@@ -27,10 +27,13 @@ const strykerConfig = await withTestFilesExcludedFromTypeCheck(await withMutator
     testRunner:        'bun',
     // bun.timeout bounds only the dry run (the whole suite, once). Mutant runs use Stryker's
     // per-mutant timeout: timeoutFactor × dry-run time of the tests run + timeoutMS + overhead.
-    // A static mutant runs the whole suite, which is ~3x slower under local concurrency 18
-    // than in the dry run (#181), so the factor carries the headroom locally.
+    // A static mutant runs the whole suite, about 3x slower under local concurrency 18 than in
+    // the dry run. Mutant runs stop at the first failing test, so the static mutants that run
+    // longest are the ones no test kills; a limit close to the whole-suite time records those
+    // survivors as Timeout, which counts as detected (#207). Hence a factor well above the
+    // slowdown; the cost is that each genuinely hanging static mutant waits that much longer.
     bun:               { inspectorTimeout: isCI ? 30_000 : 5000, timeout: 180_000 },
-    timeoutFactor:     isCI ? 1.5 : 4, // Stryker multiplies the test runner timeout by this factor for mutant runs; 1.5x is enough to avoid false Timeouts on slow static runs, but not so high that genuinely hanging mutants get a free pass
+    timeoutFactor:     isCI ? 3 : 8, // per-mutant factor, well above the ~3x static slowdown (see above)
     plugins:           isCI ? ['@hughescr/stryker-bun-runner', '@stryker-mutator/typescript-checker'] : ['@hughescr/stryker-bun-runner', '@stryker-mutator/typescript-checker', '@hughescr/stryker-llm-mutator'],
     coverageAnalysis:  'perTest',
     // Bun runner's dry run remains full; mutant runs stop after the first failing test.
