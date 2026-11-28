@@ -71,8 +71,7 @@ export function createMemoryMCPServer(
                 {
                     query: z.string().describe('Natural language query to search for semantically similar memories'),
                     layer: z.enum(SEARCHABLE_NAMESPACE_VALUES).optional().describe(SEARCH_LAYER_FILTER_DESCRIPTION),
-                    // The default lives in the handler: the Agent SDK's bundled-zod validator rejects an omitted zod `.default()` field.
-                    limit: z.number().int().positive().optional().describe('Maximum number of results to return (default: 5)'),
+                    limit: z.number().int().positive().default(5).describe('Maximum number of results to return (default: 5)'),
                 },
                 // eslint-disable-next-line @stylistic/no-extra-parens -- Babel 8 needs this disambiguation in Stryker's ternary array parser.
                 (async (args): Promise<CallToolResult> => {
@@ -85,7 +84,7 @@ export function createMemoryMCPServer(
 
                         // Query the vector index for nearest neighbors
                         const layerFilter = args.layer ? createSearchableNamespace(args.layer) : undefined;
-                        const queryResults = vectorIndex.query(queryVec, args.limit ?? 5, layerFilter);
+                        const queryResults = vectorIndex.query(queryVec, args.limit, layerFilter);
 
                         // Fetch full items by their domain paths in parallel
                         const itemPromises = queryResults.map(async (r) => {

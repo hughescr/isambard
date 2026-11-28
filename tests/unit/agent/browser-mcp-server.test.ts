@@ -113,8 +113,7 @@ describe('browser MCP discovery contract', () => {
     test('exposes defaults, enums, and range limits that protect adapter calls', () => {
         const server = createBrowserMCPServer({ adapter: makeFakeAdapter(), policy: noPolicy, ...policy2mb });
         const tools = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-        // The 'body' default is applied by the handler, so the schema leaves an omitted selector undefined.
-        expect(tools.getLinks.inputSchema.shape.containerSelector.parse(undefined)).toBeUndefined();
+        expect(tools.getLinks.inputSchema.shape.containerSelector.parse(undefined)).toBe('body');
         expect(tools.click.inputSchema.shape.button.safeParse('back').success).toBe(false);
         for(const button of ['left', 'right', 'middle']) {
             expect(tools.click.inputSchema.shape.button.safeParse(button).success).toBe(true);
@@ -393,19 +392,6 @@ describe('browserMcpServer — getLinks', () => {
         const parsed = JSON.parse(textContent(result.content[0])) as typeof links;
         expect(parsed).toHaveLength(1);
         expect(parsed[0]?.href).toBe('https://example.com');
-    });
-
-    test('getLinks uses default containerSelector "body" when not provided', async () => {
-        let capturedExpr = '';
-        const adapter = makeFakeAdapter({
-            evaluate: mock(async (expr: string): Promise<unknown[]> => {
-                capturedExpr = expr;
-                return [];
-            }) as BrowserAdapter['evaluate'],
-        });
-        const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
-        await callTool(server, 'getLinks');
-        expect(capturedExpr).toContain('"body"');
     });
 
     test('getLinks through the SDK MCP validator accepts an omitted containerSelector and scopes to body', async () => {

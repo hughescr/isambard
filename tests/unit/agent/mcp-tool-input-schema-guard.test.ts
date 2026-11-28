@@ -1,28 +1,36 @@
 /**
- * Guard: every field a tool advertises to the model as optional must be omittable at the SDK's
- * input validator.
+ * Guard: every MCP tool schema must behave the same at the Agent SDK's input validator as the
+ * schema `tools/list` advertises to the model.
  *
  * The Claude Agent SDK's `createSdkMcpServer()` hands each tool's raw zod shape to its bundled MCP
  * server, which wraps it in the object schema of the zod copy bundled inside the SDK. That object
  * schema is what `tools/call` validates arguments against, while `tools/list` advertises a JSON
- * schema generated from the same shape. When the project's zod and the bundled zod disagree about
- * a field's optionality (zod 4.6 marks `.default()` fields `optin: "defaulted"`, which the bundled
- * zod 4.4 object treats as required), the model is told a field is optional and is then rejected
- * for omitting it — "expected nonoptional, received undefined". Handler-level unit tests call the
- * handler directly and never see it, so this guard checks every registered tool of every server.
+ * schema generated from the same shape. The SDK is pinned to an exact version and the zod it bundles
+ * can differ from the project's. If the two disagree about a field's optionality or a schema type,
+ * the model is told one thing and rejected for another: a `.default()` field is advertised as
+ * optional yet fails with "expected nonoptional, received undefined" when omitted, or `tools/list`
+ * itself fails on a `z.record` field. Handler-level unit tests call the handler directly and never
+ * see that, so this guard checks every registered tool of every server through the SDK's own
+ * registered schemas: an SDK upgrade that bundles an incompatible zod fails here, loudly, before it
+ * reaches a live tool call.
  */
-import { describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import * as agent from '../../../src/agent';
 import { listSdkTools } from '../../helpers/sdk-mcp-client';
+
+type SafeParseResult = { success: true, data: Record<string, unknown> } | { success: false, error: { issues: { path: PropertyKey[] }[] } };
 
 /** The object schema the SDK's `tools/call` handler validates a tool's arguments against. */
 interface RegisteredToolInstance {
     _registeredTools: Record<string, {
-        inputSchema: {
-            safeParseAsync: (args: unknown) => Promise<{ success: true } | { success: false, error: { issues: { path: PropertyKey[] }[] } }>
-        }
+        inputSchema: { safeParseAsync: (args: unknown) => Promise<SafeParseResult> }
     }>
+}
+
+function registeredTools(server: McpSdkServerConfigWithInstance): RegisteredToolInstance['_registeredTools'] {
+    return (server.instance as unknown as RegisteredToolInstance)._registeredTools;
 }
 
 // Construction only registers tools, so empty stand-ins are enough for every dependency; no
@@ -44,7 +52,44 @@ const serverFactories: Record<string, () => McpSdkServerConfigWithInstance> = {
     createZoteroMCPServer:        () => agent.createZoteroMCPServer({} as never),
 };
 
+/**
+ * Every top-level tool field declared with a zod `.default()`: the value `tools/list` advertises as
+ * its `default`, and the smallest arguments that otherwise pass validation. Omitting the field must
+ * be accepted and must hand the handler this value.
+ */
+const defaultedFields = [
+    { factory: 'createBrowserMCPServer', tool: 'getLinks',              field: 'containerSelector',  value: 'body',         args: {} },
+    { factory: 'createBskyMCPServer',    tool: 'getFeed',               field: 'includeProcessed',   value: false,          args: {} },
+    { factory: 'createBskyMCPServer',    tool: 'getAuthorFeed',         field: 'includeProcessed',   value: false,          args: { actor: 'alice.bsky.social' } },
+    { factory: 'createBskyMCPServer',    tool: 'getNotifications',      field: 'includeProcessed',   value: false,          args: {} },
+    { factory: 'createEmailMCPServer',   tool: 'sendEmail',             field: 'senderProfile',      value: 'formal',       args: { to: 'a@example.com', subject: 's', body: 'b' } },
+    { factory: 'createEmailMCPServer',   tool: 'replyToEmail',          field: 'senderProfile',      value: 'formal',       args: { message: 'CleanInbox:42', body: 'b', mode: 'reply' } },
+    { factory: 'createEmailMCPServer',   tool: 'amendAndResubmitDraft', field: 'senderProfile',      value: 'formal',       args: { message: 'Drafts:42' } },
+    { factory: 'createMemoryMCPServer',  tool: 'semantic_search',       field: 'limit',              value: 5,              args: { query: 'q' } },
+    { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'inTrash',            value: false,          args: {} },
+    { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'limit',              value: 25,             args: {} },
+    { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'start',              value: 0,              args: {} },
+    { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'sort',               value: 'dateModified', args: {} },
+    { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'direction',          value: 'desc',         args: {} },
+    { factory: 'createZoteroMCPServer',  tool: 'getItems',              field: 'includeChildren',    value: true,           args: { keys: ['ITEM2345'] } },
+    { factory: 'createZoteroMCPServer',  tool: 'getItems',              field: 'includeAnnotations', value: true,           args: { keys: ['ITEM2345'] } },
+    { factory: 'createZoteroMCPServer',  tool: 'listCollections',       field: 'includeTrashed',     value: false,          args: {} },
+    { factory: 'createZoteroMCPServer',  tool: 'addPapers',             field: 'attachPdf',          value: true,           args: { papers: [{ doi: '10.1000/xyz' }] } },
+] as const;
+
+/** Servers built, and their `tools/list` responses fetched, once for all tests: construction only registers tools. */
+const built = new Map<string, McpSdkServerConfigWithInstance>();
+const advertised = new Map<string, Tool[]>();
+
 describe('SDK MCP tool input schema guard', () => {
+    beforeAll(async () => {
+        await Promise.all(Object.entries(serverFactories).map(async ([factoryName, create]) => {
+            const server = create();
+            built.set(factoryName, server);
+            advertised.set(factoryName, await listSdkTools(server));
+        }));
+    });
+
     test('the guard covers every MCP server factory the agent barrel exports', () => {
         const byName = (a: string, b: string): number => a.localeCompare(b);
         const exported = Object.keys(agent).filter(name => /^create\w+MCPServer$/.test(name)).toSorted(byName);
@@ -52,28 +97,72 @@ describe('SDK MCP tool input schema guard', () => {
         expect(exported).toEqual(Object.keys(serverFactories).toSorted(byName));
     });
 
-    test('the memory server stand-ins register the conditional semantic_search tool', async () => {
-        const tools = await listSdkTools(serverFactories.createMemoryMCPServer());
-
-        expect(tools.map(tool => tool.name)).toContain('semantic_search');
+    test('the memory server stand-ins register the conditional semantic_search tool', () => {
+        expect(advertised.get('createMemoryMCPServer')!.map(tool => tool.name)).toContain('semantic_search');
     });
 
     test('every field a registered SDK tool advertises as optional is accepted when omitted', async () => {
-        const perTool = await Promise.all(Object.entries(serverFactories).map(async ([factoryName, create]) => {
-            const server = create();
-            const registered = (server.instance as unknown as RegisteredToolInstance)._registeredTools;
-            const advertisedTools = await listSdkTools(server);
-            return Promise.all(advertisedTools.map(async (advertised) => {
-                const required = new Set(advertised.inputSchema.required);
-                // The same object schema, parsed the same way, as the SDK's tools/call input validation.
-                const parsed = await registered[advertised.name].inputSchema.safeParseAsync({});
-                const rejectedFields = parsed.success ? [] : parsed.error.issues.map(issue => String(issue.path[0]));
-                return rejectedFields.filter(name => !required.has(name)).map(field => `${factoryName}: ${advertised.name}.${field}`);
-            }));
-        }));
-        const toolResults = perTool.flat();
+        const perTool = await Promise.all([...advertised].flatMap(([factoryName, tools]) => tools.map(async (tool) => {
+            const required = new Set(tool.inputSchema.required);
+            // The same object schema, parsed the same way, as the SDK's tools/call input validation.
+            const parsed = await registeredTools(built.get(factoryName)!)[tool.name].inputSchema.safeParseAsync({});
+            const rejectedFields = parsed.success ? [] : parsed.error.issues.map(issue => String(issue.path[0]));
+            return rejectedFields.filter(name => !required.has(name)).map(field => `${factoryName}: ${tool.name}.${field}`);
+        })));
 
-        expect(toolResults.length).toBeGreaterThan(80);
-        expect(toolResults.flat()).toEqual([]);
+        expect(perTool.length).toBeGreaterThan(80);
+        expect(perTool.flat()).toEqual([]);
+    });
+
+    test('tools/list advertises exactly the defaulted fields listed here, with their defaults, and none of them required', () => {
+        const advertisedDefaults = [...advertised].flatMap(([factoryName, tools]) => tools.flatMap(tool => Object.entries(tool.inputSchema.properties ?? {})
+            .filter(([, schema]) => 'default' in schema)
+            .map(([field, schema]) => ({
+                id:       `${factoryName} ${tool.name}.${field}`,
+                value:    Reflect.get(schema, 'default') as unknown,
+                required: (tool.inputSchema.required ?? []).includes(field),
+            }))));
+
+        // Object equality ignores key order, so this pins the exact set of ids and each default value.
+        expect(Object.fromEntries(advertisedDefaults.map(entry => [entry.id, entry.value]))).toEqual(
+            Object.fromEntries(defaultedFields.map(entry => [`${entry.factory} ${entry.tool}.${entry.field}`, entry.value]))
+        );
+        expect(advertisedDefaults.filter(entry => entry.required)).toEqual([]);
+    });
+
+    test.each(defaultedFields.map(entry => [`${entry.factory} ${entry.tool}.${entry.field}`, entry] as const))('%s is accepted when omitted and defaults for the handler', async (_title, { factory, tool, field, value, args }) => {
+        const parsed = await registeredTools(built.get(factory)!)[tool].inputSchema.safeParseAsync(args);
+
+        expect(parsed.success).toBe(true);
+        expect(parsed.success && parsed.data[field]).toEqual(value);
+    });
+
+    test('a record-typed field (zotero updateItems fields) is accepted with string values and rejected with others', async () => {
+        const updateItems = registeredTools(built.get('createZoteroMCPServer')!).updateItems.inputSchema;
+        const update = { key: 'ITEM2345', version: 4 };
+
+        const [accepted, rejected] = await Promise.all([
+            updateItems.safeParseAsync({ updates: [{ ...update, fields: { title: 'T', abstractNote: 'A' } }] }),
+            updateItems.safeParseAsync({ updates: [{ ...update, fields: { title: 7 } }] }),
+        ]);
+
+        expect(accepted.success && accepted.data).toEqual({ updates: [{ ...update, fields: { title: 'T', abstractNote: 'A' } }] });
+        expect(rejected.success).toBe(false);
+    });
+
+    test('a record-typed field (zotero updateItems fields) accepts an empty map', async () => {
+        const parsed = await registeredTools(built.get('createZoteroMCPServer')!).updateItems.inputSchema.safeParseAsync({
+            updates: [{ key: 'ITEM2345', version: 4, fields: {} }],
+        });
+
+        expect(parsed.success).toBe(true);
+        expect(parsed.success && parsed.data).toEqual({ updates: [{ key: 'ITEM2345', version: 4, fields: {} }] });
+    });
+
+    test('tools/list advertises the zotero updateItems fields map as an object whose values are strings', () => {
+        const updateItems = advertised.get('createZoteroMCPServer')!.find(tool => tool.name === 'updateItems')!;
+        const updates = updateItems.inputSchema.properties!.updates as { items: { properties: Record<string, unknown> } };
+
+        expect(updates.items.properties.fields).toMatchObject({ type: 'object', additionalProperties: { type: 'string' } });
     });
 });

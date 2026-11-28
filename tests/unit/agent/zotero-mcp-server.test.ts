@@ -298,7 +298,8 @@ describe('createZoteroMCPServer', () => {
                 },
             });
 
-            const body = await callHandlerJson(mcp, 'addPapers', { papers: [{ doi: '10.1000/a' }] });
+            // Through the SDK's tools/call path: the omitted attachPdf takes its schema default there.
+            const body = await callJson(mcp, 'addPapers', { papers: [{ doi: '10.1000/a' }] });
 
             expect(body.results).toEqual([expect.objectContaining({ status: 'added', pdf: 'failed: fixture fetch stop' })]);
             expect(fetches).toEqual([{

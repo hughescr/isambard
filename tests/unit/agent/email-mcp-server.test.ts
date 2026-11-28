@@ -268,12 +268,13 @@ describe('createEmailMCPServer', () => {
             for(const [name, description] of [
                 ['sendEmail', 'Sender profile for the From address: formal or informal (default: formal)'],
                 ['replyToEmail', 'Sender profile for the From address: formal or informal (default: formal)'],
-                ['amendAndResubmitDraft', 'Sender profile for the From address: formal or informal'],
+                ['amendAndResubmitDraft', 'Sender profile for the From address: formal or informal (default: formal)'],
             ] as const) {
                 const shape = registered[name].inputSchema.shape;
                 expect(shape).toHaveProperty('senderProfile');
                 expect(shape).not.toHaveProperty('identity');
                 expect((shape.senderProfile as { description?: string }).description).toBe(description);
+                expect((shape.senderProfile as { parse: (value: unknown) => unknown }).parse(undefined)).toBe('formal');
             }
         });
 

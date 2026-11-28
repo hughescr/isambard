@@ -87,12 +87,7 @@ function recipientList(to: SearchEmailAddress[]): string {
     return to.length > 0 ? to.map(address => formatAddressForDisplay(address)).join(', ') : '(none)';
 }
 
-/**
- * Description for a `senderProfile` that the handler defaults to `'formal'` when omitted.
- * The default lives in the handler, not in a zod `.default()`: the Agent SDK validates tool
- * arguments with its own bundled zod, which rejects an omitted `.default()` field as
- * "expected nonoptional" even though the advertised JSON schema marks it optional.
- */
+/** Description for the `senderProfile` input, which defaults to `'formal'` when omitted. */
 const SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION = 'Sender profile for the From address: formal or informal (default: formal)';
 
 function isEmailFolder(folder: string): folder is EmailFolder {
@@ -700,13 +695,13 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     subject:       z.string().describe('Email subject'),
                     body:          z.string().describe('Email body: plain text, or markdown with bodyFormat "markdown"'),
                     bodyFormat:    bodyFormatSchema.describe(BODY_FORMAT_DESCRIPTION),
-                    senderProfile: emailSenderProfileSchema.optional().describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
+                    senderProfile: emailSenderProfileSchema.default('formal').describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
                     attachments:   z.array(z.string()).optional().describe(ATTACHMENTS_DESCRIPTION),
                 },
                 withWriteHealthGuard(options.healthRegistry, 'email', 'discord', options.reconnectionLoop,
                     withEmailToolErrorHandling('sendEmail', async (args): Promise<CallToolResult> => {
                         // Resolve from address based on sender profile (loads addresses lazily)
-                        const fromResult = await resolveFromAddress(args.senderProfile ?? 'formal');
+                        const fromResult = await resolveFromAddress(args.senderProfile);
                         if(!fromResult.ok) {
                             return fromResult.error;
                         }
@@ -757,7 +752,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     body:          z.string().describe('Reply body: plain text, or markdown with bodyFormat "markdown"'),
                     bodyFormat:    bodyFormatSchema.describe(BODY_FORMAT_DESCRIPTION),
                     mode:          z.enum(['reply', 'replyAll']).describe('Reply mode: reply to sender only, or reply-all'),
-                    senderProfile: emailSenderProfileSchema.optional().describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
+                    senderProfile: emailSenderProfileSchema.default('formal').describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
                     attachments:   z.array(z.string()).optional().describe(ATTACHMENTS_DESCRIPTION),
                 },
 
@@ -765,7 +760,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     withEmailToolErrorHandling('replyToEmail',
                         async (args): Promise<CallToolResult> => {
                         // Resolve from address based on sender profile (loads addresses lazily)
-                            const fromResult = await resolveFromAddress(args.senderProfile ?? 'formal');
+                            const fromResult = await resolveFromAddress(args.senderProfile);
                             if(!fromResult.ok) {
                                 return fromResult.error;
                             }
@@ -883,12 +878,12 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     cc:                z.union([emailAddressSchema, z.array(emailAddressSchema)]).optional().describe('New Cc address(es), replacing the draft\'s Cc: plain address string or {name, email_address} object, or array of either. Omit to keep the draft\'s Cc; pass an empty array to remove every Cc address.'),
                     removeAttachments: z.union([z.literal('all'), z.array(z.string())]).optional().describe('Attachments to drop from the draft: "all", or an array of filenames (each drops every attachment with exactly that name). Omit to keep every attachment. A filename the draft does not have refuses the amend and changes nothing.'),
                     addAttachments:    z.array(z.string()).optional().describe(`Files to attach to the new version, read as sendEmail reads its attachments: ${ATTACHMENT_PATH_RULES} An added file whose name is the same as a kept attachment's or another added file's refuses the amend and changes nothing.`),
-                    senderProfile:     emailSenderProfileSchema.optional().describe('Sender profile for the From address: formal or informal'),
+                    senderProfile:     emailSenderProfileSchema.default('formal').describe(SENDER_PROFILE_DEFAULT_FORMAL_DESCRIPTION),
                 },
                 withWriteHealthGuard(options.healthRegistry, 'email', 'discord', options.reconnectionLoop,
                     withEmailToolErrorHandling('amendAndResubmitDraft', async (args): Promise<CallToolResult> => {
                         // Resolve from address based on sender profile (loads addresses lazily)
-                        const fromResult = await resolveFromAddress(args.senderProfile ?? 'formal');
+                        const fromResult = await resolveFromAddress(args.senderProfile);
                         if(!fromResult.ok) {
                             return fromResult.error;
                         }

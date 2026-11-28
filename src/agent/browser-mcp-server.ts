@@ -180,10 +180,9 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                 'getLinks',
                 'Get links on the page as an array of {href, text} objects. Use containerSelector to scope to a specific section.',
                 {
-                    // Defaulted in the handler's destructuring: the Agent SDK's bundled-zod validator rejects an omitted zod `.default()` field.
-                    containerSelector: z.string().optional().describe('CSS selector of container element to scope link search (default: body)'),
+                    containerSelector: z.string().default('body').describe('CSS selector of container element to scope link search (default: body)'),
                 },
-                async ({ containerSelector = 'body' }): Promise<CallToolResult> => {
+                async ({ containerSelector }): Promise<CallToolResult> => {
                     try {
                         const expr = `Array.from(document.querySelectorAll(${JSON.stringify(containerSelector)} + ' a[href]')).map(a => ({ href: a.href, text: (a.textContent || '').trim() })).slice(0, 500)`;
                         const links = await adapter.evaluate<{ href: string, text: string }[]>(expr);

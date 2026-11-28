@@ -269,10 +269,9 @@ describe('createBskyMCPServer', () => {
             expect(tools.getDirectMessages.inputSchema.shape.recipients.safeParse(['alice.bsky.social']).success).toBe(true);
             expect(tools.sendDirectMessage.inputSchema.shape.recipients.safeParse([]).success).toBe(false);
             expect(tools.sendDirectMessage.inputSchema.shape.recipients.safeParse(['alice.bsky.social']).success).toBe(true);
-            // includeProcessed stays undefined when omitted; the handlers treat that as the documented false default.
-            expect(tools.getFeed.inputSchema.shape.includeProcessed.parse(undefined)).toBeUndefined();
-            expect(tools.getNotifications.inputSchema.shape.includeProcessed.parse(undefined)).toBeUndefined();
-            expect(tools.getAuthorFeed.inputSchema.shape.includeProcessed.parse(undefined)).toBeUndefined();
+            expect(tools.getFeed.inputSchema.shape.includeProcessed.parse(undefined)).toBe(false);
+            expect(tools.getNotifications.inputSchema.shape.includeProcessed.parse(undefined)).toBe(false);
+            expect(tools.getAuthorFeed.inputSchema.shape.includeProcessed.parse(undefined)).toBe(false);
             expect(tools.getFeed.inputSchema.shape.limit.safeParse(0).success).toBe(false);
         });
     });

@@ -76,8 +76,8 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
                     items:       ZOTERO_KEY_SCHEMA,
                     description: 'Item keys (up to 25)',
                 },
-                includeChildren:    { description: 'Include child notes and attachments (default true)', type: 'boolean' },
-                includeAnnotations: { description: 'Include reader annotations on PDF attachments (default true)', type: 'boolean' },
+                includeChildren:    { description: 'Include child notes and attachments (default true)', type: 'boolean', 'default': true },
+                includeAnnotations: { description: 'Include reader annotations on PDF attachments (default true)', type: 'boolean', 'default': true },
             });
         });
 
@@ -91,7 +91,7 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
             expect(listCollections.description).toBe('List every collection in the shared Zotero group, flat, with each one\'s parent, version (needed to rename or move it) and "A / B / C" path.');
             expect(listCollections.annotations?.title).toBe('List Zotero Collections');
             expect(listCollections.inputSchema.properties).toEqual({
-                includeTrashed: { description: 'Include collections in the Trash (default false)', type: 'boolean' },
+                includeTrashed: { description: 'Include collections in the Trash (default false)', type: 'boolean', 'default': false },
             });
         });
 
@@ -130,7 +130,7 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
                     type:        'array',
                     items:       { type: 'string', minLength: 1 },
                 },
-                attachPdf: { description: 'Try to attach a PDF to each new item (default true)', type: 'boolean' },
+                attachPdf: { description: 'Try to attach a PDF to each new item (default true)', type: 'boolean', 'default': true },
             });
         });
 
