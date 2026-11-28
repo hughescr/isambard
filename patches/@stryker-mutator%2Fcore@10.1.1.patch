@@ -1,5 +1,5 @@
 diff --git a/dist/src/process/4-mutation-test-executor.js b/dist/src/process/4-mutation-test-executor.js
-index 84059c9260bc7ea048b8131076424f150d248e3e..69f823512b7e178ace7125a1f0c0b631887d0683 100644
+index 84059c9260bc7ea048b8131076424f150d248e3e..fe9ab5a750f65ef7fe65472ae23213af6218e979 100644
 --- a/dist/src/process/4-mutation-test-executor.js
 +++ b/dist/src/process/4-mutation-test-executor.js
 @@ -1,11 +1,12 @@

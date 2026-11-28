@@ -1,21 +1,43 @@
 diff --git a/dist/src/grouping/create-groups.js b/dist/src/grouping/create-groups.js
-index 8088437e..a0409fc9 100644
+index 8088437e83cbf75a4ba49b264227d0e48e1a1c8d..a0409fc989335ad75a575167b8f24537fcc9c4b5 100644
 --- a/dist/src/grouping/create-groups.js
 +++ b/dist/src/grouping/create-groups.js
-@@ -40,0 +41 @@ export function createGroups(mutants, nodes) {
+@@ -38,6 +38,7 @@ import { toPosixFileName } from '../tsconfig-helpers.js';
+ export function createGroups(mutants, nodes) {
+     const groups = [];
+     const mutantsToGroup = new Set(mutants);
 +    const parentReferencesByNode = new Map();
-@@ -48 +49 @@ export function createGroups(mutants, nodes) {
+     while (mutantsToGroup.size) {
+         const group = [];
+         const groupNodes = new Set();
+@@ -45,11 +46,11 @@ export function createGroups(mutants, nodes) {
+         for (const currentMutant of mutantsToGroup) {
+             const currentNode = findNode(currentMutant.fileName, nodes);
+             if (!nodesToIgnore.has(currentNode) &&
 -                !parentsHaveOverlapWith(currentNode, groupNodes)) {
 +                !parentsHaveOverlapWith(currentNode, groupNodes, parentReferencesByNode)) {
-@@ -52 +53 @@ export function createGroups(mutants, nodes) {
+                 group.push(currentMutant.id);
+                 groupNodes.add(currentNode);
+                 mutantsToGroup.delete(currentMutant);
 -                addRangeOfNodesToSet(nodesToIgnore, currentNode.getAllParentReferencesIncludingSelf());
 +                addRangeOfNodesToSet(nodesToIgnore, parentReferencesIncludingSelf(currentNode, parentReferencesByNode));
-@@ -71,2 +72,2 @@ function findNode(fileName, nodes) {
+             }
+         }
+         groups.push(group);
+@@ -68,12 +69,20 @@ function findNode(fileName, nodes) {
+     }
+     return node;
+ }
 -function parentsHaveOverlapWith(currentNode, groupNodes) {
 -    for (const parentNode of currentNode.getAllParentReferencesIncludingSelf()) {
 +function parentsHaveOverlapWith(currentNode, groupNodes, parentReferencesByNode) {
 +    for (const parentNode of parentReferencesIncludingSelf(currentNode, parentReferencesByNode)) {
-@@ -78,0 +80,8 @@ function parentsHaveOverlapWith(currentNode, groupNodes) {
+         if (groupNodes.has(parentNode)) {
+             return true;
+         }
+     }
+     return false;
+ }
 +function parentReferencesIncludingSelf(node, parentReferencesByNode) {
 +    let parentReferences = parentReferencesByNode.get(node);
 +    if (parentReferences == null) {
@@ -24,31 +46,59 @@ index 8088437e..a0409fc9 100644
 +    }
 +    return parentReferences;
 +}
+ //# sourceMappingURL=create-groups.js.map
+\ No newline at end of file
 diff --git a/src/grouping/create-groups.ts b/src/grouping/create-groups.ts
-index 96d37d2d..09caed53 100644
+index 96d37d2d6478e02e31d539d362a8d73e34833833..09caed53cac4e814cf7a8cbf1fc510dd834c4fbb 100644
 --- a/src/grouping/create-groups.ts
 +++ b/src/grouping/create-groups.ts
-@@ -48,0 +49 @@ export function createGroups(
+@@ -46,6 +46,7 @@ export function createGroups(
+ ): string[][] {
+   const groups: string[][] = [];
+   const mutantsToGroup = new Set(mutants);
 +  const parentReferencesByNode = new Map<TSFileNode, Set<TSFileNode>>();
-@@ -59 +60,5 @@ export function createGroups(
+ 
+   while (mutantsToGroup.size) {
+     const group: string[] = [];
+@@ -56,14 +57,18 @@ export function createGroups(
+       const currentNode = findNode(currentMutant.fileName, nodes);
+       if (
+         !nodesToIgnore.has(currentNode) &&
 -        !parentsHaveOverlapWith(currentNode, groupNodes)
 +        !parentsHaveOverlapWith(
 +          currentNode,
 +          groupNodes,
 +          parentReferencesByNode,
 +        )
-@@ -66 +71 @@ export function createGroups(
+       ) {
+         group.push(currentMutant.id);
+         groupNodes.add(currentNode);
+         mutantsToGroup.delete(currentMutant);
+         addRangeOfNodesToSet(
+           nodesToIgnore,
 -          currentNode.getAllParentReferencesIncludingSelf(),
 +          parentReferencesIncludingSelf(currentNode, parentReferencesByNode),
-@@ -95,0 +101 @@ function parentsHaveOverlapWith(
+         );
+       }
+     }
+@@ -93,8 +98,12 @@ function findNode(fileName: string, nodes: Map<string, TSFileNode>) {
+ function parentsHaveOverlapWith(
+   currentNode: TSFileNode,
+   groupNodes: Set<TSFileNode>,
 +  parentReferencesByNode: Map<TSFileNode, Set<TSFileNode>>,
-@@ -97 +103,4 @@ function parentsHaveOverlapWith(
+ ) {
 -  for (const parentNode of currentNode.getAllParentReferencesIncludingSelf()) {
 +  for (const parentNode of parentReferencesIncludingSelf(
 +    currentNode,
 +    parentReferencesByNode,
 +  )) {
-@@ -104,0 +114,12 @@ function parentsHaveOverlapWith(
+     if (groupNodes.has(parentNode)) {
+       return true;
+     }
+@@ -102,3 +111,15 @@ function parentsHaveOverlapWith(
+ 
+   return false;
+ }
 +
 +function parentReferencesIncludingSelf(
 +  node: TSFileNode,
