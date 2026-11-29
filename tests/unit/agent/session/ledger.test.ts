@@ -14,7 +14,7 @@ import {
     initialLedger,
     reduceLedger
 } from '@/agent/session/ledger';
-import { ENVELOPE_KINDS, type EnvelopeMeta } from '@/agent/session/types';
+import { type EnvelopeKind, type EnvelopeMeta } from '@/agent/session/types';
 import { createChannelId } from '@/agent/types';
 
 const SENTINEL = new Date('2099-01-01T00:00:00Z');
@@ -87,6 +87,19 @@ describe('initialLedger', () => {
     });
 });
 
+/** Every non-discord kind. `satisfies` makes typecheck fail when {@link EnvelopeKind} gains or loses a member. */
+const NON_DISCORD_KINDS = {
+    perch:        true,
+    notification: true,
+    catchup:      true,
+    wrapup:       true,
+    continuation: true,
+    compact:      true,
+    boot:         true,
+    task:         true,
+    peer:         true,
+} satisfies Record<Exclude<EnvelopeKind, 'discord'>, true>;
+
 describe('reduceLedger: envelope_queued', () => {
     it('increments queued.human for kind discord with a human origin', () => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind: 'discord', origin: { role: 'human', platform: 'discord' }, at: T1 }));
@@ -94,7 +107,7 @@ describe('reduceLedger: envelope_queued', () => {
         expect(ledger.queued).toEqual({ human: 1, other: 0 });
     });
 
-    it.each(ENVELOPE_KINDS.filter(kind => kind !== 'discord'))('increments queued.other for non-discord envelope kind #%#', (kind) => {
+    it.each(Object.keys(NON_DISCORD_KINDS) as Exclude<EnvelopeKind, 'discord'>[])('increments queued.other for kind %s', (kind) => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind, at: T1 }));
 
         expect(ledger.queued).toEqual({ human: 0, other: 1 });
