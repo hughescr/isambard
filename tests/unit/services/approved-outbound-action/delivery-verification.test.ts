@@ -144,12 +144,12 @@ describe('createDeliveryVerification', () => {
         });
 
         test.each([
-            [2, 2 * DEFAULT_VERIFY_DELAY_MS],
-            [3, 4 * DEFAULT_VERIFY_DELAY_MS],
-            [4, 8 * DEFAULT_VERIFY_DELAY_MS],
-            [5, MAX_VERIFY_INTERVAL_MS],
-            [30, MAX_VERIFY_INTERVAL_MS],
-        ])('after %i unknown sends the first check waits %i ms', async (ambiguousSends, wait) => {
+            [2, '2 x the default delay', 2 * DEFAULT_VERIFY_DELAY_MS],
+            [3, '4 x the default delay', 4 * DEFAULT_VERIFY_DELAY_MS],
+            [4, '8 x the default delay', 8 * DEFAULT_VERIFY_DELAY_MS],
+            [5, 'the interval cap', MAX_VERIFY_INTERVAL_MS],
+            [30, 'the interval cap', MAX_VERIFY_INTERVAL_MS],
+        ])('after %i unknown sends the first check waits %s', async (ambiguousSends, _waitLabel, wait) => {
             const row = unverified({ ambiguousSends });
             clock = SETTLED_MS + wait - 1;
             const verification = build();

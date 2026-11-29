@@ -138,7 +138,7 @@ describe('recordEmailToolFailure', () => {
         expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'searchEmail', code: 'unavailable', reference: 'r3', error: 'BskyError', detail: 'not found', msg: 'Email tool failed' });
     });
 
-    test(`logs at most ${EMAIL_ERROR_LOG_DETAIL_MAX_CHARS} characters of the detail, marking a cut one`, () => {
+    test('logs at most 500 characters of the detail, marking a cut one', () => {
         recordEmailToolFailure('t', new Error('x'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS)), () => 'r');
         recordEmailToolFailure('t', new Error('y'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS + 1)), () => 'r');
 

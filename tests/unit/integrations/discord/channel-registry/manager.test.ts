@@ -182,8 +182,11 @@ describe('ChannelRegistryManager', () => {
             expect(backend.getChannelsByScope).toHaveBeenCalledWith(DM_SCOPE);
         });
 
-        it.each([homeGuildId, DM_SCOPE])(
-            'should not hydrate channels when backend query for %s fails', async (failingGuildId) => {
+        it.each([
+            ['the home guild', homeGuildId],
+            ['the DM scope', DM_SCOPE],
+        ])(
+            'should not hydrate channels when backend query for %s fails', async (_label, failingGuildId) => {
                 const record = createMockStorageRecord({ channelId: createChannelId('channel-1'), guildId: homeGuildId });
                 backend.getChannelsByScope = mock(async (guildId: string) => {
                     if(guildId === failingGuildId) {

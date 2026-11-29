@@ -94,7 +94,7 @@ describe('reduceLedger: envelope_queued', () => {
         expect(ledger.queued).toEqual({ human: 1, other: 0 });
     });
 
-    it.each(ENVELOPE_KINDS.filter(kind => kind !== 'discord'))('increments queued.other for kind %s', (kind) => {
+    it.each(ENVELOPE_KINDS.filter(kind => kind !== 'discord'))('increments queued.other for non-discord envelope kind #%#', (kind) => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'envelope_queued', kind, at: T1 }));
 
         expect(ledger.queued).toEqual({ human: 0, other: 1 });
