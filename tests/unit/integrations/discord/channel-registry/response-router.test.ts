@@ -4,7 +4,7 @@ import { ENVELOPE_KIND_TO_CHANNEL, ResponseRouter } from '../../../../../src/int
 import { NO_RESPONSE_SENTINEL } from '../../../../../src/integrations/discord/channel-registry/sentinel';
 import type { ChannelMetadata } from '../../../../../src/integrations/discord/channel-registry/types';
 import { createChannelId, createGuildId } from '../../../../../src/integrations/discord/types';
-import { ENVELOPE_KINDS } from '@/agent';
+import { EVERY_ENVELOPE_KIND } from '../../../../helpers/envelope-kinds';
 import { WellKnownChannelNotFoundError } from '@/errors';
 
 describe('ResponseRouter', () => {
@@ -87,7 +87,7 @@ describe('ResponseRouter', () => {
         });
 
         it('classifies every kind without an origin explicitly', () => {
-            for(const kind of ENVELOPE_KINDS) {
+            for(const kind of EVERY_ENVELOPE_KIND) {
                 const channel = ENVELOPE_KIND_TO_CHANNEL[kind];
                 expect(router.resolveDeliveryTarget({ kind })).toEqual(channel === undefined
                     ? { kind: 'fallback' }

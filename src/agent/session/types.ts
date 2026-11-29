@@ -59,9 +59,6 @@ export type SessionQueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>, o
  */
 export type EnvelopeKind = 'discord' | 'perch' | 'notification' | 'catchup' | 'wrapup' | 'continuation' | 'compact' | 'boot' | 'task' | 'peer';
 
-/** Every {@link EnvelopeKind} member, for table-driven tests that must stay exhaustive as the union grows. */
-export const ENVELOPE_KINDS: readonly EnvelopeKind[] = ['discord', 'perch', 'notification', 'catchup', 'wrapup', 'continuation', 'compact', 'boot', 'task', 'peer'];
-
 /**
  * Marks an envelope (and the turn/ledger accounting it feeds) as one a human is synchronously
  * waiting on, independent of {@link EnvelopeKind}: the ledger's `queued.human` count and the

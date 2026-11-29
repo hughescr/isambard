@@ -26,8 +26,6 @@ export type {
     JournalEntry
 } from './types';
 
-export { ENVELOPE_KINDS } from './types';
-
 export { systemClock } from './clock';
 
 export { type ActivityPhase, activityPhaseSchema, isActivityPhase, phaseFromFrame } from './activity-phase';

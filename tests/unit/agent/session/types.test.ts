@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import type { Query } from '@anthropic-ai/claude-agent-sdk';
 import type { Conductor } from '../../../../src/agent/session/conductor';
 import { buildBootEnvelope, buildCompactEnvelope, buildPeerEnvelope } from '../../../../src/agent/session/envelope';
-import { ENVELOPE_KINDS, type Envelope, type EnvelopeMeta, type JournalEntry, type SessionQuery } from '../../../../src/agent/session/types';
+import type { Envelope, EnvelopeMeta, JournalEntry, SessionQuery } from '../../../../src/agent/session/types';
 import { createChannelId, createUserId, type SystemEvent } from '../../../../src/agent/types';
 // @ts-expect-error -- McpServerRole was retired in favour of the shared SessionRole
 import type { McpServerRole } from '../../../../src/app';
@@ -40,12 +40,6 @@ describe('SessionQuery', () => {
         const ok: RealQueryAssignable = true;
 
         expect(ok).toBe(true);
-    });
-});
-
-describe('ENVELOPE_KINDS', () => {
-    it('lists exactly the 10 envelope kinds, including \'task\' (R2) and \'peer\' (session-peers block 2) — an \'each\' table-driven test over an emptied array would silently run zero cases rather than fail, so this pins the full contents directly', () => {
-        expect(ENVELOPE_KINDS).toEqual(['discord', 'perch', 'notification', 'catchup', 'wrapup', 'continuation', 'compact', 'boot', 'task', 'peer']);
     });
 });
 
