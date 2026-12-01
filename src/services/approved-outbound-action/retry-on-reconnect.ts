@@ -4,7 +4,7 @@ import { requiredServiceFor } from './executor';
 import { approvedOutboundActionTypeSchema } from './types';
 
 interface RetryDeps {
-    backend: Pick<ApprovedOutboundActionBackend, 'listByState' | 'updateState'>
+    backend: Pick<ApprovedOutboundActionBackend, 'listByState' | 'resetForRetry'>
     logger:  ServiceLogger
 }
 
@@ -31,7 +31,7 @@ export async function retryTransientFailures(deps: RetryDeps, service: ServiceNa
                 continue;
             }
             // eslint-disable-next-line no-await-in-loop -- ordered durable state transitions; a failed write stops the pass.
-            await backend.updateState(action.id, 'approved');
+            await backend.resetForRetry(action.id);
             reset++;
         }
         if(forService.length > 0) {

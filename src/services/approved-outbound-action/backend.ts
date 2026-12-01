@@ -82,6 +82,29 @@ function isConditionalCheckFailure(err: unknown): boolean {
 export type UnverifiedResolver = 'admin';
 
 /**
+ * Every stored action that could be read, and how many stored rows could not (each logged
+ * with a warning): a caller that must account for every action can refuse to decide.
+ */
+export interface ApprovedOutboundActionListing {
+    actions:    ApprovedOutboundAction[]
+    unreadable: number
+}
+
+/**
+ * Refuse, before any database call, to write a row the stored-row schema would reject: every
+ * listing skips such a row, so it would never be sent, retried, checked or reported.
+ */
+function assertWritable(row: ApprovedOutboundAction): void {
+    const parsed = approvedOutboundActionSchema.safeParse(row);
+    if(!parsed.success) {
+        throw new InvariantViolationError(
+            'ApprovedOutboundActionBackend.write',
+            `refusing to write an invalid ${row.state} row ${row.id}: ${parsed.error.message}`
+        );
+    }
+}
+
+/**
  * The fields of `prior` that carry over into its next state. `failureKind` describes only the
  * current failure, `outcomeReportPending` and `outcomeNotified` only the current outcome (a retry
  * reset drops an unreported failure, because the new attempt's own outcome supersedes it, and a
@@ -118,9 +141,11 @@ export function assertTransition(prior: ApprovedOutboundAction, to: ApprovedOutb
  */
 export class ApprovedOutboundActionBackend extends DynamoTableAccess {
     /**
-     * Persist a newly approved action with a 30-day TTL.
+     * Persist a newly approved action with a 30-day TTL. Throws InvariantViolationError, writing
+     * nothing, when the row fails the stored-row schema.
      */
     async create(action: ApprovedOutboundAction): Promise<void> {
+        assertWritable(action);
         await this.putItem({
             PK:  ACTION_PK,
             SK:  actionSK(action.id),
@@ -153,16 +178,16 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
      * a reset that raced another writer fails instead of overwriting it. If the action is not
      * found, logs a warning and returns.
      */
-    async updateState(id: string, to: 'approved'): Promise<void> {
+    async resetForRetry(id: string): Promise<void> {
         const prior = await this.get(id);
         if(prior === undefined) {
-            logger.warn({ id, to }, 'ApprovedOutboundActionBackend.updateState: action not found');
+            logger.warn({ id }, 'ApprovedOutboundActionBackend.resetForRetry: action not found');
             return;
         }
 
-        assertTransition(prior, to);
+        assertTransition(prior, 'approved');
 
-        await this.putTransition(prior, { ...carriedFields(prior), state: to, updatedAt: new Date().toISOString() }, {
+        await this.putTransition(prior, { ...carriedFields(prior), state: 'approved', updatedAt: new Date().toISOString() }, {
             ConditionExpression:       '#state = :from AND #updatedAt = :revision AND #failureKind = :transient',
             ExpressionAttributeNames:  { '#state': 'state', '#updatedAt': 'updatedAt', '#failureKind': 'failureKind' },
             ExpressionAttributeValues: { ':from': prior.state, ':revision': prior.updatedAt, ':transient': 'transient' },
@@ -279,10 +304,12 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
     }
 
     /**
-     * List every action, in any state, with a strongly consistent query: what a destination check
-     * compares an unverified row against, to tell whether another action could look the same there.
+     * List every action, in any state, with a strongly consistent query, and count the rows that
+     * could not be read: what a destination check compares an unverified row against, to tell
+     * whether another action could look the same there. An unreadable row might be such an
+     * action, so the count lets the check refuse to decide.
      */
-    async listAll(): Promise<ApprovedOutboundAction[]> {
+    async listAll(): Promise<ApprovedOutboundActionListing> {
         return this.listWhere('listAll');
     }
 
@@ -290,11 +317,12 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
      * List all actions that are in the given state, with a strongly consistent query.
      */
     async listByState(state: ApprovedOutboundActionState): Promise<ApprovedOutboundAction[]> {
-        return this.listWhere('listByState', {
+        const { actions } = await this.listWhere('listByState', {
             FilterExpression:          '#state = :state',
             ExpressionAttributeNames:  { '#state': 'state' },
             ExpressionAttributeValues: { ':state': state },
         });
+        return actions;
     }
 
     /**
@@ -304,11 +332,12 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
      * succeeded, and a wake right after a create sees the new row.
      */
     async listOpen(): Promise<ApprovedOutboundAction[]> {
-        return this.listWhere('listOpen', {
+        const { actions } = await this.listWhere('listOpen', {
             FilterExpression:          '#state IN (:approved, :sending, :unverified)',
             ExpressionAttributeNames:  { '#state': 'state' },
             ExpressionAttributeValues: { ':approved': 'approved', ':sending': 'sending', ':unverified': 'unverified' },
         });
+        return actions;
     }
 
     /**
@@ -320,11 +349,12 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
      * `updatedAt` is written by `toISOString`, so comparing the strings compares the instants.
      */
     async listOutcomeReportWork(escalateBefore: string): Promise<ApprovedOutboundAction[]> {
-        return this.listWhere('listOutcomeReportWork', {
+        const { actions } = await this.listWhere('listOutcomeReportWork', {
             FilterExpression:          '#pending = :pending OR (#state = :unverified AND #updatedAt <= :escalateBefore AND attribute_not_exists(#escalated))',
             ExpressionAttributeNames:  { '#pending': 'outcomeReportPending', '#state': 'state', '#updatedAt': 'updatedAt', '#escalated': 'escalated' },
             ExpressionAttributeValues: { ':pending': true, ':unverified': 'unverified', ':escalateBefore': escalateBefore },
         });
+        return actions;
     }
 
     /**
@@ -467,9 +497,11 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
 
     /**
      * Rewrite the whole row as `next`, conditioned by `condition`. The TTL is recomputed from
-     * `createdAt`, so a state change never removes the row's expiry.
+     * `createdAt`, so a state change never removes the row's expiry. Throws
+     * InvariantViolationError, writing nothing, when `next` fails the stored-row schema.
      */
     private async putTransition(prior: ApprovedOutboundAction, next: ApprovedOutboundAction, condition: WriteCondition): Promise<void> {
+        assertWritable(next);
         await this.docClient.send(new PutCommand({
             TableName: this.tableName,
             Item:      {
@@ -482,12 +514,12 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
         }));
     }
 
-    /** Query the actions partition, optionally filtered, and parse each row (skipping unparseable ones). */
+    /** Query the actions partition, optionally filtered, and parse each row, skipping and counting unparseable ones. */
     private async listWhere(operation: string, filter?: {
         FilterExpression:          string
         ExpressionAttributeNames:  Record<string, string>
         ExpressionAttributeValues: Record<string, unknown>
-    }): Promise<ApprovedOutboundAction[]> {
+    }): Promise<ApprovedOutboundActionListing> {
         const items = await this.query({
             KeyConditionExpression:    '#pk = :pk',
             ...filter,
@@ -496,16 +528,18 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
             ConsistentRead:            true,
         });
 
-        const results: ApprovedOutboundAction[] = [];
+        const actions: ApprovedOutboundAction[] = [];
+        let unreadable = 0;
         for(const item of items) {
             const parsed = approvedOutboundActionSchema.safeParse(item);
             if(parsed.success) {
-                results.push(parsed.data);
+                actions.push(parsed.data);
             } else {
+                unreadable++;
                 // Stryker disable next-line llm: zod's ZodError.toString() is defined as () => this.message, so both spellings log the identical string.
                 logger.warn({ item, error: parsed.error.message }, `ApprovedOutboundActionBackend.${operation}: failed to parse action`);
             }
         }
-        return results;
+        return { actions, unreadable };
     }
 }

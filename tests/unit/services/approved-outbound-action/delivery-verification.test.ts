@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
-import type { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
+import type { ApprovedOutboundActionBackend, ApprovedOutboundActionListing } from '@/services/approved-outbound-action/backend';
 import {
     DEFAULT_VERIFY_DELAY_MS,
     IDENTICAL_CONTENT_MARGIN_MS,
@@ -46,6 +46,11 @@ function unverified(overrides: Partial<ApprovedOutboundAction> = {}): Unverified
     };
 }
 
+/** A listing in which every stored row could be read. */
+function readable(actions: ApprovedOutboundAction[]): ApprovedOutboundActionListing {
+    return { actions, unreadable: 0 };
+}
+
 describe('createDeliveryVerification', () => {
     let clock: number;
     let resolveUnverified: ReturnType<typeof mock<Backend['resolveUnverified']>>;
@@ -73,7 +78,7 @@ describe('createDeliveryVerification', () => {
         jest.useFakeTimers();
         clock = SETTLED_MS + DEFAULT_VERIFY_DELAY_MS;
         resolveUnverified = mock(async (action: UnverifiedApprovedOutboundAction, to: 'executed' | 'approved'): Promise<ApprovedOutboundAction | undefined> => ({ ...action, state: to }));
-        listAll = mock(async (): Promise<ApprovedOutboundAction[]> => []);
+        listAll = mock(async (): Promise<ApprovedOutboundActionListing> => readable([]));
         checks = {
             bsky_reply: mock(async (_input: DeliveryCheckInput): Promise<DeliveryCheck> => ({ verdict: 'delivered' })),
             bsky_dm:    mock(async (_input: DeliveryCheckInput): Promise<DeliveryCheck> => ({ verdict: 'delivered' })),
@@ -351,7 +356,7 @@ describe('createDeliveryVerification', () => {
         }
 
         test('a match at the destination while another action of the same type and content was written at the margin before the window is undetermined', async () => {
-            listAll.mockImplementation(async () => [unverified(), twin()]);
+            listAll.mockImplementation(async () => readable([unverified(), twin()]));
 
             expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
 
@@ -369,7 +374,7 @@ describe('createDeliveryVerification', () => {
             });
             listAll.mockImplementation(async () => {
                 order.push('list');
-                return [twin()];
+                return readable([twin()]);
             });
 
             expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
@@ -378,7 +383,7 @@ describe('createDeliveryVerification', () => {
         });
 
         test('a not-delivered verdict is trusted whatever identical actions exist, without listing them', async () => {
-            listAll.mockImplementation(async () => [twin()]);
+            listAll.mockImplementation(async () => readable([twin()]));
             checks.bsky_dm.mockImplementation(async () => ({ verdict: 'not-delivered' }));
             const row = unverified();
 
@@ -387,7 +392,7 @@ describe('createDeliveryVerification', () => {
         });
 
         test('an undetermined verdict keeps its own reason, without listing the actions', async () => {
-            listAll.mockImplementation(async () => [twin()]);
+            listAll.mockImplementation(async () => readable([twin()]));
             checks.bsky_dm.mockImplementation(async () => ({ verdict: 'undetermined', reason: 'lookup failed' }));
 
             await build().verify([unverified()]);
@@ -400,21 +405,21 @@ describe('createDeliveryVerification', () => {
 
         test('lists every twin in the reason', async () => {
             const secondTwin = 'cccccccc-1111-4222-8333-444444444444';
-            listAll.mockImplementation(async () => [twin(), twin({ id: secondTwin, state: 'approved' })]);
+            listAll.mockImplementation(async () => readable([twin(), twin({ id: secondTwin, state: 'approved' })]));
 
             expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
             expectTwinVeto(`${TWIN_ID}, ${secondTwin}`);
         });
 
         test('an identical action last written a millisecond before the margin is not a twin, so the match stands', async () => {
-            listAll.mockImplementation(async () => [twin({ updatedAt: new Date(Date.parse(FIRST_CLAIMED_AT) - IDENTICAL_CONTENT_MARGIN_MS - 1).toISOString() })]);
+            listAll.mockImplementation(async () => readable([twin({ updatedAt: new Date(Date.parse(FIRST_CLAIMED_AT) - IDENTICAL_CONTENT_MARGIN_MS - 1).toISOString() })]));
 
             expect(await deliveredIds()).toEqual([ROW_ID]);
         });
 
         test('an identical action first claimed exactly at the margin after the row\'s outcome became unknown is a twin', async () => {
             const at = new Date(SETTLED_MS + IDENTICAL_CONTENT_MARGIN_MS).toISOString();
-            listAll.mockImplementation(async () => [twin({ firstClaimedAt: at, updatedAt: at })]);
+            listAll.mockImplementation(async () => readable([twin({ firstClaimedAt: at, updatedAt: at })]));
 
             expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
             expectTwinVeto(TWIN_ID);
@@ -422,7 +427,7 @@ describe('createDeliveryVerification', () => {
 
         test('an identical action first claimed a millisecond after that margin is not a twin, so the match stands', async () => {
             const at = new Date(SETTLED_MS + IDENTICAL_CONTENT_MARGIN_MS + 1).toISOString();
-            listAll.mockImplementation(async () => [twin({ firstClaimedAt: at, updatedAt: at })]);
+            listAll.mockImplementation(async () => readable([twin({ firstClaimedAt: at, updatedAt: at })]));
 
             expect(await deliveredIds()).toEqual([ROW_ID]);
         });
@@ -434,30 +439,51 @@ describe('createDeliveryVerification', () => {
             }
             const edge = SETTLED_MS + IDENTICAL_CONTENT_MARGIN_MS;
 
-            listAll.mockImplementation(async () => [unclaimed(new Date(edge).toISOString())]);
+            listAll.mockImplementation(async () => readable([unclaimed(new Date(edge).toISOString())]));
             expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
             expectTwinVeto(TWIN_ID);
 
-            listAll.mockImplementation(async () => [unclaimed(new Date(edge + 1).toISOString())]);
+            listAll.mockImplementation(async () => readable([unclaimed(new Date(edge + 1).toISOString())]));
             expect(await deliveredIds()).toEqual([ROW_ID]);
         });
 
         test('an action of another type with the same key is not a twin', async () => {
-            listAll.mockImplementation(async () => [twin({ type: 'bsky_reply' })]);
+            listAll.mockImplementation(async () => readable([twin({ type: 'bsky_reply' })]));
 
             expect(await deliveredIds()).toEqual([ROW_ID]);
         });
 
         test('an action with different content is not a twin', async () => {
-            listAll.mockImplementation(async () => [twin({ params: { convoId: 'c1', text: 'Thanks a lot!' } })]);
+            listAll.mockImplementation(async () => readable([twin({ params: { convoId: 'c1', text: 'Thanks a lot!' } })]));
 
             expect(await deliveredIds()).toEqual([ROW_ID]);
         });
 
         test('the row itself is not its own twin', async () => {
-            listAll.mockImplementation(async () => [unverified()]);
+            listAll.mockImplementation(async () => readable([unverified()]));
 
             expect(await deliveredIds()).toEqual([ROW_ID]);
+        });
+
+        test('a match while some stored actions could not be read is undetermined: an unreadable one could be a twin', async () => {
+            listAll.mockImplementation(async () => ({ actions: [unverified()], unreadable: 1 }));
+
+            expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
+
+            expect(resolveUnverified).not.toHaveBeenCalled();
+            expect(logger.warn).toHaveBeenCalledWith(
+                { actionId: ROW_ID, type: 'bsky_dm', reason: '1 stored action(s) could not be read, so one with identical content could match at the destination', undecidedChecks: 1 },
+                'Approved outbound action delivery still unknown; will check its destination again'
+            );
+        });
+
+        test('unreadable stored actions do not hold back a definite absence, which is decided without listing them', async () => {
+            listAll.mockImplementation(async () => ({ actions: [], unreadable: 1 }));
+            checks.bsky_dm.mockImplementation(async () => ({ verdict: 'not-delivered' }));
+            const row = unverified();
+
+            expect(await build().verify([row])).toEqual({ delivered: [], requeued: [{ ...row, state: 'approved' }] });
+            expect(listAll).not.toHaveBeenCalled();
         });
 
         test('lists the actions afresh for each match of a row with a content key, and never for a row without one', async () => {

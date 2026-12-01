@@ -109,10 +109,11 @@ function twinsOf(row: UnverifiedApprovedOutboundAction, key: string, verifier: D
  *
  * A check cannot decide — and the row waits — when the check throws or times out, or when it
  * found a match but another action with identical content (per the verifier's `contentKey`) was
- * written close enough to this one's window that the match could be either's. The actions are
- * listed only after the destination answered, so any action whose message the check saw is in
- * the listing. A definite absence stands whatever identical actions exist: the check saw no
- * identical message at all inside the window, neither this row's nor another's.
+ * written close enough to this one's window that the match could be either's, or some stored
+ * action could not be read (it might be such an action). The actions are listed only after the
+ * destination answered, so any action whose message the check saw is in the listing. A definite
+ * absence stands whatever identical or unreadable actions exist: the check saw no identical
+ * message at all inside the window, neither this row's nor another's.
  */
 export function createDeliveryVerification(deps: DeliveryVerificationDeps): DeliveryVerification {
     const { backend, verifiers, logger, timeoutMs, delayMs, now } = deps;
@@ -140,7 +141,11 @@ export function createDeliveryVerification(deps: DeliveryVerificationDeps): Deli
         const check = await lookAtDestination(row, verifier);
         const key = check.verdict === 'delivered' ? verifier.contentKey(row.params) : undefined;
         if(key !== undefined) {
-            const twins = twinsOf(row, key, verifier, await backend.listAll());
+            const { actions, unreadable } = await backend.listAll();
+            if(unreadable > 0) {
+                return { verdict: 'undetermined', reason: `${unreadable} stored action(s) could not be read, so one with identical content could match at the destination` };
+            }
+            const twins = twinsOf(row, key, verifier, actions);
             if(twins.length > 0) {
                 return { verdict: 'undetermined', reason: `other actions with identical content (${twins.join(', ')}) could match at the destination` };
             }

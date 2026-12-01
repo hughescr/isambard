@@ -140,7 +140,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             listed = listed.filter(row => row.id !== action.id);
             return resolved;
         });
-        listAll = mock(async (): Promise<ApprovedOutboundAction[]> => listed);
+        listAll = mock(async () => ({ actions: listed, unreadable: 0 }));
         backend = { listOpen, claim, settleClaim, resolveUnverified, listAll };
         checks = {
             bsky_reply: mock(async (_input: DeliveryCheckInput): Promise<DeliveryCheck> => ({ verdict: 'delivered' })),

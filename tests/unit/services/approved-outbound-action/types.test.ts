@@ -63,16 +63,14 @@ describe('approvedOutboundActionSchema', () => {
         expect(approvedOutboundActionSchema.parse(row)).toEqual(row);
     });
 
-    test('does not require firstClaimedAt outside the failed and unverified states', () => {
-        for(const state of ['approved', 'sending', 'executed'] as const) {
-            expect(approvedOutboundActionSchema.parse({ ...ROW, state })).toEqual({ ...ROW, state });
-        }
+    test('does not require firstClaimedAt on an approved row: it has not been claimed yet', () => {
+        expect(approvedOutboundActionSchema.parse(ROW)).toEqual(ROW);
     });
 
-    test('rejects a failed or unverified row without firstClaimedAt: only a claimed send can end that way', () => {
-        for(const row of [{ ...ROW, state: 'failed', failureKind: 'transient' }, { ...ROW, state: 'unverified' }]) {
-            expect(approvedOutboundActionSchema.safeParse(row).error?.issues.map(issue => [issue.path, issue.message])).toEqual([
-                [['firstClaimedAt'], 'a failed or unverified row records its first claim'],
+    test('rejects a sending, executed, failed or unverified row without firstClaimedAt: only a claim can move a row out of approved', () => {
+        for(const state of ['sending', 'executed', 'failed', 'unverified'] as const) {
+            expect(approvedOutboundActionSchema.safeParse({ ...ROW, state, failureKind: 'transient' }).error?.issues.map(issue => [issue.path, issue.message])).toEqual([
+                [['firstClaimedAt'], 'a row past approved records its first claim'],
             ]);
         }
     });
@@ -155,7 +153,7 @@ describe('approvedOutboundActionSchema', () => {
     });
 
     test('accepts and keeps an outcomeReportPending marker', () => {
-        const row = { ...ROW, state: 'executed' as const, outcomeReportPending: true };
+        const row = { ...ROW, state: 'executed' as const, firstClaimedAt: FIRST_CLAIMED_AT, outcomeReportPending: true };
         expect(approvedOutboundActionSchema.parse(row)).toEqual(row);
     });
 
@@ -173,7 +171,7 @@ describe('approvedOutboundActionSchema', () => {
     });
 
     test('accepts and keeps the escalation markers and an admin resolution (#125)', () => {
-        const row = { ...ROW, state: 'executed' as const, escalated: true, resolvedBy: 'admin' as const };
+        const row = { ...ROW, state: 'executed' as const, firstClaimedAt: FIRST_CLAIMED_AT, escalated: true, resolvedBy: 'admin' as const };
         expect(approvedOutboundActionSchema.parse(row)).toEqual(row);
     });
 
@@ -200,12 +198,12 @@ describe('approvedOutboundActionSchema', () => {
     });
 
     test('accepts and keeps a claimId uuid on a sending row', () => {
-        const row = { ...ROW, state: 'sending' as const, claimId: '11111111-2222-4333-8444-555555555555' };
+        const row = { ...ROW, state: 'sending' as const, firstClaimedAt: FIRST_CLAIMED_AT, claimId: '11111111-2222-4333-8444-555555555555' };
         expect(approvedOutboundActionSchema.parse(row)).toEqual(row);
     });
 
     test('rejects a claimId that is not a uuid', () => {
-        expect(approvedOutboundActionSchema.safeParse({ ...ROW, state: 'sending', claimId: 'claim-1' }).success).toBe(false);
+        expect(approvedOutboundActionSchema.safeParse({ ...ROW, state: 'sending', firstClaimedAt: FIRST_CLAIMED_AT, claimId: 'claim-1' }).success).toBe(false);
     });
 
     test('strips the four retired review-only fields when parsing', () => {

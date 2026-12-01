@@ -26,18 +26,18 @@ function change(service: ServiceName, newState: ServiceHealthChange['newState'] 
     return { service, previousState: 'offline', newState, epoch: 1, timestamp: new Date(TIMESTAMP) };
 }
 
-type Backend = Pick<ApprovedOutboundActionBackend, 'listByState' | 'updateState'>;
+type Backend = Pick<ApprovedOutboundActionBackend, 'listByState' | 'resetForRetry'>;
 
 describe('retryTransientFailures', () => {
     let listByState: ReturnType<typeof mock<(state: string) => Promise<ApprovedOutboundAction[]>>>;
-    let updateState: ReturnType<typeof mock<(id: string, to: string) => Promise<void>>>;
+    let resetForRetry: ReturnType<typeof mock<(id: string) => Promise<void>>>;
     let backend: Backend;
     let logger: ServiceLogger;
 
     beforeEach(() => {
         listByState = mock(async (_state: string): Promise<ApprovedOutboundAction[]> => []);
-        updateState = mock(async (_id: string, _to: string): Promise<void> => undefined);
-        backend = { listByState, updateState };
+        resetForRetry = mock(async (_id: string): Promise<void> => undefined);
+        backend = { listByState, resetForRetry };
         logger = {
             debug: mock((): void => undefined),
             info:  mock((): void => undefined),
@@ -57,9 +57,9 @@ describe('retryTransientFailures', () => {
         await retryTransientFailures({ backend, logger }, 'email');
 
         expect(listByState.mock.calls).toEqual([['failed']]);
-        expect(updateState.mock.calls).toEqual([
-            ['00000000-0000-4000-8000-000000000001', 'approved'],
-            ['00000000-0000-4000-8000-000000000005', 'approved'],
+        expect(resetForRetry.mock.calls).toEqual([
+            ['00000000-0000-4000-8000-000000000001'],
+            ['00000000-0000-4000-8000-000000000005'],
         ]);
         expect(logger.info).toHaveBeenCalledTimes(1);
         expect(logger.info).toHaveBeenCalledWith(
@@ -74,7 +74,7 @@ describe('retryTransientFailures', () => {
 
         await retryTransientFailures({ backend, logger }, 'bsky');
 
-        expect(updateState).not.toHaveBeenCalled();
+        expect(resetForRetry).not.toHaveBeenCalled();
         expect(logger.info).toHaveBeenCalledWith(
             { service: 'bsky', reset: 0, skipped: 1 },
             'Reset transient approved outbound action failures on reconnect'
@@ -86,7 +86,7 @@ describe('retryTransientFailures', () => {
 
         await retryTransientFailures({ backend, logger }, 'email');
 
-        expect(updateState).not.toHaveBeenCalled();
+        expect(resetForRetry).not.toHaveBeenCalled();
         expect(logger.info).not.toHaveBeenCalled();
     });
 
@@ -100,7 +100,7 @@ describe('retryTransientFailures', () => {
         const firstEntered = Promise.withResolvers<void>();
         const releaseFirst = Promise.withResolvers<void>();
         const order: string[] = [];
-        updateState.mockImplementation(async (id: string) => {
+        resetForRetry.mockImplementation(async (id: string) => {
             order.push(id);
             if(id === failed[0].id) {
                 firstEntered.resolve();
@@ -132,7 +132,7 @@ describe('retryTransientFailures', () => {
 
         await retryTransientFailures({ backend, logger }, 'bsky');
 
-        expect(updateState).not.toHaveBeenCalled();
+        expect(resetForRetry).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
             { service: 'bsky', error: 'dynamo unavailable' },
             'Failed to reset approved outbound actions on reconnect'
@@ -142,7 +142,7 @@ describe('retryTransientFailures', () => {
 
 describe('createApprovedActionRetryListener', () => {
     let listByState: ReturnType<typeof mock<(state: string) => Promise<ApprovedOutboundAction[]>>>;
-    let updateState: ReturnType<typeof mock<(id: string, to: string) => Promise<void>>>;
+    let resetForRetry: ReturnType<typeof mock<(id: string) => Promise<void>>>;
     let backend: Backend;
     let logger: ServiceLogger;
     let wake: ReturnType<typeof mock<() => void>>;
@@ -156,8 +156,8 @@ describe('createApprovedActionRetryListener', () => {
 
     beforeEach(() => {
         listByState = mock(async (_state: string): Promise<ApprovedOutboundAction[]> => []);
-        updateState = mock(async (_id: string, _to: string): Promise<void> => undefined);
-        backend = { listByState, updateState };
+        resetForRetry = mock(async (_id: string): Promise<void> => undefined);
+        backend = { listByState, resetForRetry };
         wake = mock((): void => undefined);
         logger = {
             debug: mock((): void => undefined),
@@ -170,14 +170,14 @@ describe('createApprovedActionRetryListener', () => {
     test('an online event for bsky resets that service\'s transient failures', async () => {
         listByState.mockImplementation(async () => [failedAction('00000000-0000-4000-8000-000000000001', 'bsky_dm', 'transient')]);
         const written = Promise.withResolvers<void>();
-        updateState.mockImplementation(async () => {
+        resetForRetry.mockImplementation(async () => {
             written.resolve();
         });
 
         createApprovedActionRetryListener({ backend, logger, wake })(change('bsky'));
         await written.promise;
 
-        expect(updateState.mock.calls).toEqual([['00000000-0000-4000-8000-000000000001', 'approved']]);
+        expect(resetForRetry.mock.calls).toEqual([['00000000-0000-4000-8000-000000000001']]);
     });
 
     test('an online event for email lists failed actions', () => {
@@ -208,11 +208,11 @@ describe('createApprovedActionRetryListener', () => {
     test('wakes the executor after the reset pass completes', async () => {
         listByState.mockImplementation(async () => [failedAction('00000000-0000-4000-8000-000000000001', 'email_send', 'transient')]);
         const release = Promise.withResolvers<undefined>();
-        updateState.mockImplementation(() => release.promise);
+        resetForRetry.mockImplementation(() => release.promise);
 
         createApprovedActionRetryListener({ backend, logger, wake })(change('email'));
         await flush();
-        expect(updateState).toHaveBeenCalledTimes(1);
+        expect(resetForRetry).toHaveBeenCalledTimes(1);
         expect(wake).not.toHaveBeenCalled();
 
         release.resolve(undefined);

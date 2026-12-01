@@ -73,7 +73,7 @@ function createFakeStore(initial: ApprovedOutboundAction) {
             await listingGate;
             return snapshot;
         }),
-        listAll:           mock(async () => [...rows.values()]),
+        listAll:           mock(async () => ({ actions: [...rows.values()], unreadable: 0 })),
         resolveUnverified: mock(async (action: UnverifiedApprovedOutboundAction, to: 'executed' | 'approved') => {
             const row = rows.get(action.id);
             if(row?.state !== 'unverified' || row.updatedAt !== action.updatedAt) {

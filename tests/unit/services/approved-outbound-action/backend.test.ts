@@ -36,8 +36,11 @@ const FAILED_TRANSIENT: ApprovedOutboundAction = {
 
 const CLAIM_ID = '11111111-2222-4333-8444-555555555555';
 
+/** BASE_ACTION once its first claim has landed: every row past `approved` records it. */
+const CLAIMED_BASE: ApprovedOutboundAction = { ...BASE_ACTION, firstClaimedAt: '2026-03-30T11:45:00.000Z' };
+
 const SENDING: ClaimedApprovedOutboundAction = {
-    ...BASE_ACTION,
+    ...CLAIMED_BASE,
     state:     'sending',
     claimId:   CLAIM_ID,
     updatedAt: '2026-03-30T11:45:00.000Z',
@@ -55,6 +58,25 @@ const UNVERIFIED: UnverifiedApprovedOutboundAction = {
 };
 
 const CONDITIONAL_CHECK_FAILED = Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+
+/** The schema rules the invalid-row tests break. */
+const UNCLAIMED_RULE = 'a row past approved records its first claim';
+const SNOWFLAKE_RULE = 'Discord ID must be a decimal snowflake';
+
+/** What a write threw, or undefined when it did not throw. */
+async function thrownBy(write: Promise<unknown>): Promise<unknown> {
+    try {
+        await write;
+    } catch (err: unknown) {
+        return err;
+    }
+    return undefined;
+}
+
+/** The context of the InvariantViolationError that refuses an invalid row before any put, naming its state and id. */
+function invalidRowRefusal(state: string): InvariantViolationError['context'] {
+    return { location: 'ApprovedOutboundActionBackend.write', invariant: expect.stringContaining(`refusing to write an invalid ${state} row ${ACTION_UUID}: `) };
+}
 
 /** TTL recomputed from BASE_ACTION.createdAt + 30 days, in epoch seconds. */
 const EXPECTED_TTL = (Date.parse('2026-03-30T10:00:00.000Z') / 1000) + (30 * 86_400);
@@ -154,6 +176,17 @@ describe('ApprovedOutboundActionBackend', () => {
 
             await expect(backend.create(BASE_ACTION)).rejects.toThrow('put failed');
         });
+
+        test('refuses to write a row the schema rejects, with an InvariantViolationError and no put', async () => {
+            ddbMock.on(PutCommand).resolves({});
+
+            const thrown = await thrownBy(backend.create({ ...BASE_ACTION, state: 'sending' }));
+
+            expect(thrown).toBeInstanceOf(InvariantViolationError);
+            expect((thrown as InvariantViolationError).context).toEqual(invalidRowRefusal('sending'));
+            expect((thrown as InvariantViolationError).message).toContain(UNCLAIMED_RULE);
+            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+        });
     });
 
     describe('get', () => {
@@ -184,7 +217,7 @@ describe('ApprovedOutboundActionBackend', () => {
         });
     });
 
-    describe('updateState', () => {
+    describe('resetForRetry', () => {
         beforeEach(() => {
             jest.useFakeTimers();
             jest.setSystemTime(new Date('2026-03-30T12:00:00.000Z'));
@@ -198,7 +231,7 @@ describe('ApprovedOutboundActionBackend', () => {
             ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT } });
             ddbMock.on(PutCommand).resolves({});
 
-            await backend.updateState(ACTION_UUID, 'approved');
+            await backend.resetForRetry(ACTION_UUID);
 
             const input = ddbMock.commandCalls(PutCommand)[0].args[0].input;
             expect(input).toEqual({
@@ -224,20 +257,20 @@ describe('ApprovedOutboundActionBackend', () => {
             ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT } });
             ddbMock.on(PutCommand).rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }));
 
-            await expect(backend.updateState(ACTION_UUID, 'approved')).rejects.toThrow('The conditional request failed');
+            await expect(backend.resetForRetry(ACTION_UUID)).rejects.toThrow('The conditional request failed');
         });
 
         test('executed -> approved throws InvariantViolationError and sends no put', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...BASE_ACTION, state: 'executed' } });
+            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...CLAIMED_BASE, state: 'executed' } });
 
-            await expect(backend.updateState(ACTION_UUID, 'approved')).rejects.toThrow(InvariantViolationError);
+            await expect(backend.resetForRetry(ACTION_UUID)).rejects.toThrow(InvariantViolationError);
             expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
         });
 
         test('failed(permanent) -> approved throws and sends no put', async () => {
             ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT, failureKind: 'permanent' } });
 
-            await expect(backend.updateState(ACTION_UUID, 'approved')).rejects.toThrow('illegal transition failed(permanent) -> approved');
+            await expect(backend.resetForRetry(ACTION_UUID)).rejects.toThrow('illegal transition failed(permanent) -> approved');
             expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
         });
 
@@ -245,7 +278,7 @@ describe('ApprovedOutboundActionBackend', () => {
             ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT } });
             ddbMock.on(PutCommand).resolves({});
 
-            await backend.updateState(ACTION_UUID, 'approved');
+            await backend.resetForRetry(ACTION_UUID);
 
             expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.ConsistentRead).toBe(true);
         });
@@ -253,35 +286,47 @@ describe('ApprovedOutboundActionBackend', () => {
         test('a sending row cannot be reset to approved, so a claimed send is never re-queued', async () => {
             ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...SENDING } });
 
-            await expect(backend.updateState(ACTION_UUID, 'approved')).rejects.toThrow('illegal transition sending -> approved');
+            await expect(backend.resetForRetry(ACTION_UUID)).rejects.toThrow('illegal transition sending -> approved');
             expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
         });
 
         test('logs a warning and returns without writing when the action is not found', async () => {
             ddbMock.on(GetCommand).resolves({ Item: undefined });
 
-            await backend.updateState('nonexistent-id', 'approved');
+            await backend.resetForRetry('nonexistent-id');
 
             expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
             expect(mockLogger.warn).toHaveBeenCalledTimes(1);
             expect(mockLogger.warn).toHaveBeenCalledWith(
-                { id: 'nonexistent-id', to: 'approved' },
-                'ApprovedOutboundActionBackend.updateState: action not found'
+                { id: 'nonexistent-id' },
+                'ApprovedOutboundActionBackend.resetForRetry: action not found'
             );
+        });
+
+        test('refuses to write a reset row the schema rejects, with an InvariantViolationError and no put', async () => {
+            // get() parses what it reads, so the only way to hand the reset a bad row is a stubbed read.
+            spyOn(backend, 'get').mockResolvedValue({ ...FAILED_TRANSIENT, approvalCard: { channelId: 'admin-review', messageId: '1419283746501928374' } });
+
+            const thrown = await thrownBy(backend.resetForRetry(ACTION_UUID));
+
+            expect(thrown).toBeInstanceOf(InvariantViolationError);
+            expect((thrown as InvariantViolationError).context).toEqual(invalidRowRefusal('approved'));
+            expect((thrown as InvariantViolationError).message).toContain(SNOWFLAKE_RULE);
+            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
         });
 
         test('propagates rejection from the underlying put', async () => {
             ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT } });
             ddbMock.on(PutCommand).rejects(new Error('put failed'));
 
-            await expect(backend.updateState(ACTION_UUID, 'approved')).rejects.toThrow('put failed');
+            await expect(backend.resetForRetry(ACTION_UUID)).rejects.toThrow('put failed');
         });
 
         test('a retry reset drops an unreported failure outcome so only the new attempt is reported', async () => {
             ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT, outcomeReportPending: true, outcomeNotified: true } });
             ddbMock.on(PutCommand).resolves({});
 
-            await backend.updateState(ACTION_UUID, 'approved');
+            await backend.resetForRetry(ACTION_UUID);
 
             const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item as Record<string, unknown>;
             expect(item).toEqual({
@@ -399,6 +444,17 @@ describe('ApprovedOutboundActionBackend', () => {
             await expect(backend.claim(BASE_ACTION)).rejects.toBeNull();
         });
 
+        test('refuses to write a claimed row the schema rejects, with an InvariantViolationError and no put', async () => {
+            ddbMock.on(PutCommand).resolves({});
+
+            const thrown = await thrownBy(backend.claim({ ...BASE_ACTION, approvalCard: { channelId: 'admin-review', messageId: '1419283746501928374' } }));
+
+            expect(thrown).toBeInstanceOf(InvariantViolationError);
+            expect((thrown as InvariantViolationError).context).toEqual(invalidRowRefusal('sending'));
+            expect((thrown as InvariantViolationError).message).toContain(SNOWFLAKE_RULE);
+            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+        });
+
         test('refuses to claim a row that is already sending, and writes nothing', async () => {
             await expect(backend.claim(SENDING)).rejects.toThrow('illegal transition sending -> sending');
             expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
@@ -419,7 +475,7 @@ describe('ApprovedOutboundActionBackend', () => {
             ddbMock.on(PutCommand).resolves({});
 
             expect(await backend.settleClaim(SENDING, { state: 'executed' })).toEqual({
-                ...BASE_ACTION,
+                ...CLAIMED_BASE,
                 state:                'executed',
                 outcomeReportPending: true,
                 updatedAt:            '2026-03-30T12:00:00.000Z',
@@ -432,7 +488,7 @@ describe('ApprovedOutboundActionBackend', () => {
                 TableName: 'TestTable',
                 Item:      {
                     ...KEY,
-                    ...BASE_ACTION,
+                    ...CLAIMED_BASE,
                     state:                'executed',
                     outcomeReportPending: true,
                     updatedAt:            '2026-03-30T12:00:00.000Z',
@@ -448,7 +504,7 @@ describe('ApprovedOutboundActionBackend', () => {
             ddbMock.on(PutCommand).resolves({});
 
             expect(await backend.settleClaim(SENDING, { state: 'failed', lastError: 'Post not found', failureKind: 'permanent' })).toEqual({
-                ...BASE_ACTION,
+                ...CLAIMED_BASE,
                 state:                'failed',
                 lastError:            'Post not found',
                 failureKind:          'permanent',
@@ -458,7 +514,7 @@ describe('ApprovedOutboundActionBackend', () => {
 
             expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.Item).toEqual({
                 ...KEY,
-                ...BASE_ACTION,
+                ...CLAIMED_BASE,
                 state:                'failed',
                 lastError:            'Post not found',
                 failureKind:          'permanent',
@@ -472,7 +528,7 @@ describe('ApprovedOutboundActionBackend', () => {
             ddbMock.on(PutCommand).resolves({});
 
             expect(await backend.settleClaim(SENDING, { state: 'unverified', lastError: 'fetch failed' })).toEqual({
-                ...BASE_ACTION,
+                ...CLAIMED_BASE,
                 state:                'unverified',
                 lastError:            'fetch failed',
                 ambiguousSends:       1,
@@ -485,7 +541,7 @@ describe('ApprovedOutboundActionBackend', () => {
                 TableName: 'TestTable',
                 Item:      {
                     ...KEY,
-                    ...BASE_ACTION,
+                    ...CLAIMED_BASE,
                     state:                'unverified',
                     lastError:            'fetch failed',
                     ambiguousSends:       1,
@@ -528,7 +584,7 @@ describe('ApprovedOutboundActionBackend', () => {
             const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item as Record<string, unknown>;
             expect(item).toEqual({
                 ...KEY,
-                ...BASE_ACTION,
+                ...CLAIMED_BASE,
                 state:                'executed',
                 outcomeReportPending: true,
                 updatedAt:            '2026-03-30T12:00:00.000Z',
@@ -563,6 +619,18 @@ describe('ApprovedOutboundActionBackend', () => {
             ddbMock.on(PutCommand).callsFake(() => Promise.reject(null));
 
             await expect(backend.settleClaim(SENDING, { state: 'executed' })).rejects.toBeNull();
+        });
+
+        test('refuses to write a settled row the schema rejects, with an InvariantViolationError and no put', async () => {
+            ddbMock.on(PutCommand).resolves({});
+            const { firstClaimedAt: _claimed, ...unclaimed } = SENDING;
+
+            const thrown = await thrownBy(backend.settleClaim(unclaimed, { state: 'executed' }));
+
+            expect(thrown).toBeInstanceOf(InvariantViolationError);
+            expect((thrown as InvariantViolationError).context).toEqual(invalidRowRefusal('executed'));
+            expect((thrown as InvariantViolationError).message).toContain(UNCLAIMED_RULE);
+            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
         });
 
         test('refuses to settle a row that is not sending, and writes nothing', async () => {
@@ -668,6 +736,18 @@ describe('ApprovedOutboundActionBackend', () => {
             await expect(backend.resolveUnverified(UNVERIFIED, 'executed')).rejects.toThrow('throughput exceeded');
         });
 
+        test('refuses to write a resolved row the schema rejects, with an InvariantViolationError and no put', async () => {
+            ddbMock.on(PutCommand).resolves({});
+            const { firstClaimedAt: _claimed, ...unclaimed } = UNVERIFIED;
+
+            const thrown = await thrownBy(backend.resolveUnverified(unclaimed, 'executed'));
+
+            expect(thrown).toBeInstanceOf(InvariantViolationError);
+            expect((thrown as InvariantViolationError).context).toEqual(invalidRowRefusal('executed'));
+            expect((thrown as InvariantViolationError).message).toContain(UNCLAIMED_RULE);
+            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+        });
+
         test('refuses to resolve a row that is not unverified, and writes nothing', async () => {
             const notUnverified = { ...SENDING } as unknown as UnverifiedApprovedOutboundAction;
 
@@ -680,7 +760,7 @@ describe('ApprovedOutboundActionBackend', () => {
         test('queries the whole partition, unfiltered, with a strongly consistent read', async () => {
             ddbMock.on(QueryCommand).resolves({ Items: [{ ...KEY, ...UNVERIFIED }, { PK: 'APPROVAL#SAGA', SK: 'SAGA#bad-item', id: 'not-a-uuid' }] });
 
-            expect(await backend.listAll()).toEqual([UNVERIFIED]);
+            expect(await backend.listAll()).toEqual({ actions: [UNVERIFIED], unreadable: 1 });
 
             expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input).toEqual({
                 TableName:                 'TestTable',
@@ -693,6 +773,19 @@ describe('ApprovedOutboundActionBackend', () => {
                 expect.objectContaining({ item: expect.objectContaining({ SK: 'SAGA#bad-item' }) }),
                 'ApprovedOutboundActionBackend.listAll: failed to parse action'
             );
+        });
+
+        test('counts every row it could not read, so a caller can refuse to decide without them', async () => {
+            ddbMock.on(QueryCommand).resolves({ Items: [{ PK: 'APPROVAL#SAGA', SK: 'SAGA#bad-1' }, { ...KEY, ...UNVERIFIED }, { PK: 'APPROVAL#SAGA', SK: 'SAGA#bad-2' }] });
+
+            expect(await backend.listAll()).toEqual({ actions: [UNVERIFIED], unreadable: 2 });
+            expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+        });
+
+        test('reports no unreadable rows when every row parses', async () => {
+            ddbMock.on(QueryCommand).resolves({ Items: [{ ...KEY, ...UNVERIFIED }] });
+
+            expect(await backend.listAll()).toEqual({ actions: [UNVERIFIED], unreadable: 0 });
         });
     });
 
@@ -733,7 +826,7 @@ describe('ApprovedOutboundActionBackend', () => {
     });
 
     describe('listOutcomeReportWork', () => {
-        const EXECUTED: ApprovedOutboundAction = { ...BASE_ACTION, state: 'executed', outcomeReportPending: true, updatedAt: '2026-03-30T12:00:00.000Z' };
+        const EXECUTED: ApprovedOutboundAction = { ...CLAIMED_BASE, state: 'executed', outcomeReportPending: true, updatedAt: '2026-03-30T12:00:00.000Z' };
 
         test('queries the partition for pending reports and unescalated unverified rows due for escalation, with a strongly consistent read', async () => {
             ddbMock.on(QueryCommand).resolves({ Items: [] });
@@ -865,7 +958,7 @@ describe('ApprovedOutboundActionBackend', () => {
     });
 
     describe('markOutcomeNotified', () => {
-        const EXECUTED: ApprovedOutboundAction = { ...BASE_ACTION, state: 'executed', outcomeReportPending: true, updatedAt: '2026-03-30T12:00:00.000Z' };
+        const EXECUTED: ApprovedOutboundAction = { ...CLAIMED_BASE, state: 'executed', outcomeReportPending: true, updatedAt: '2026-03-30T12:00:00.000Z' };
 
         test('records acceptance for the current pending state and revision without changing updatedAt', async () => {
             ddbMock.on(UpdateCommand).resolves({});
@@ -899,7 +992,7 @@ describe('ApprovedOutboundActionBackend', () => {
     });
 
     describe('markOutcomeReported', () => {
-        const EXECUTED: ApprovedOutboundAction = { ...BASE_ACTION, state: 'executed', outcomeReportPending: true, updatedAt: '2026-03-30T12:00:00.000Z' };
+        const EXECUTED: ApprovedOutboundAction = { ...CLAIMED_BASE, state: 'executed', outcomeReportPending: true, updatedAt: '2026-03-30T12:00:00.000Z' };
 
         test('removes the pending marker conditioned on the reported state and revision', async () => {
             ddbMock.on(UpdateCommand).resolves({});

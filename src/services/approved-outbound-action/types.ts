@@ -66,17 +66,19 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  * takes. `ambiguousSends` counts the sends that ended unknown, and spaces out the checks (and so
  * the resends) as it grows; `firstClaimedAt` is when the row was first claimed, the earliest
  * moment any of its sends could have reached the destination. The claim records it, and every
- * later transition carries it, so a `failed` or `unverified` row always has it; an `approved`
- * row lacks it until its first claim.
+ * later transition carries it, so every row in any state but `approved` has it; an `approved`
+ * row lacks it until its first claim (and keeps it after a retry reset or a requeue).
  *
  * `claimId` is present only on a `sending` row; every other transition drops it.
  *
  * `approvalCard` points at the Discord approval card the admin clicked, so the card can show
  * the real outcome.
  *
- * A stored row that breaks these rules (a `failed` row without `failureKind`, a `failed` or
- * `unverified` row without `firstClaimedAt`, a row without `approvalCard`) fails validation, so
- * a listing skips it and is never sent, retried or reported from it.
+ * A row that breaks these rules (a `failed` row without `failureKind`, a row past `approved`
+ * without `firstClaimedAt`, a row without `approvalCard`) fails validation. The backend refuses
+ * to write one, throwing before any database call; a stored one (written by an older build)
+ * is skipped with a warning by every listing, so it is never sent, retried or reported from;
+ * while one exists, a destination match that another action could share stays undecided.
  *
  * `outcomeReportPending` is the durable outbox for outcome reporting: the backend sets it on
  * every outcome write (`executed`, `failed`, or the interim `unverified`) in the same put as the
@@ -126,8 +128,8 @@ export const approvedOutboundActionSchema = z.object({
 }).refine(row => row.state !== 'failed' || row.failureKind !== undefined, {
     message: 'a failed row records its failureKind',
     path:    ['failureKind'],
-}).refine(row => (row.state !== 'failed' && row.state !== 'unverified') || row.firstClaimedAt !== undefined, {
-    message: 'a failed or unverified row records its first claim',
+}).refine(row => row.state === 'approved' || row.firstClaimedAt !== undefined, {
+    message: 'a row past approved records its first claim',
     path:    ['firstClaimedAt'],
 });
 export type ApprovedOutboundAction = z.infer<typeof approvedOutboundActionSchema>;
@@ -203,9 +205,9 @@ export interface DeliveryVerifier {
      * What two actions of this type would look identical by at the destination (for a Bluesky
      * reply, its parent and exact text), or undefined when each action is uniquely identifiable
      * there (an email, by its Message-ID) or its `params` do not parse. While another action with
-     * the same key could have been delivered inside this one's window, a match cannot be
-     * attributed to either, so a check that found one is undetermined; a check that found none
-     * still stands.
+     * the same key could have been delivered inside this one's window, or some stored action
+     * cannot be read (it might be such an action), a match cannot be attributed to either, so a
+     * check that found one is undetermined; a check that found none still stands.
      */
     contentKey(params: Record<string, unknown>): string | undefined
 }
