@@ -157,30 +157,6 @@ describe('createApprovedActionOutcomeDelivery', () => {
         expect(editedEmbeds(h)).toEqual([{ title: 'Send failed — will not be retried', description: 'uid not found', color: 0xFF_00_00 }]);
     });
 
-    test('skips the card edit when the row has no approvalCard and still reports delivery', async () => {
-        const h = makeHarness();
-        const { approvalCard: _card, ...legacy } = row();
-
-        expect(await h.deliver(legacy)).toBe(true);
-
-        expect(h.fetchChannel).not.toHaveBeenCalled();
-        expect(h.notify).toHaveBeenCalledTimes(1);
-        expect(h.getAdminPing.mock.calls).toEqual([[ID]]);
-    });
-
-    test('draws a card-less row\'s outcome on the admin ping that carried its controls, clearing them', async () => {
-        const h = makeHarness();
-        h.getAdminPing.mockImplementation(async () => ({ message: PING }));
-        const { approvalCard: _card, ...legacy } = row();
-
-        expect(await h.deliver(legacy)).toBe(true);
-
-        expect(h.fetchChannel.mock.calls).toEqual([[PING.channelId as ChannelId]]);
-        expect(h.edit.mock.calls[0]?.[0]).toBe(PING.messageId);
-        expect((h.edit.mock.calls[0][1] as { components: unknown[] }).components).toEqual([]);
-        expect(editedEmbeds(h)).toStrictEqual([{ title: 'Sent ✓', color: 0x00_AA_00 }]);
-    });
-
     test('reports undelivered when Izzy could not be told, even though the card was updated', async () => {
         const h = makeHarness();
         h.notify.mockImplementation(() => false);
@@ -612,27 +588,11 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(h.markAdminNotified).not.toHaveBeenCalled();
         });
 
-        test('a row with no card carries the controls on the ping itself, and records the ping as their message', async () => {
-            const h = makeHarness();
-            const { approvalCard: _card, ...cardless } = ESCALATED;
-
-            expect(await h.deliver(cardless)).toBe(true);
-
-            expect(h.edit).not.toHaveBeenCalled();
-            expect(h.fetchChannel.mock.calls).toEqual([[ADMIN_CHANNEL]]);
-            const options = h.send.mock.calls[0]?.[0] as { content: string, allowedMentions: unknown };
-            expect(options.content).toBe(`<@${ADMIN_USER}> ${ALERT}`);
-            expect(options.allowedMentions).toEqual({ users: [ADMIN_USER] });
-            expect(componentsJson(options)).toEqual(CONTROLS);
-            expect(h.markAdminNotified.mock.calls).toEqual([[cardless, PING]]);
-        });
-
-        test('a card-less row pinged in an earlier episode regains the controls on that ping, without a second ping', async () => {
+        test('a row whose ping carried the controls in an earlier episode regains them on that ping, without a second ping', async () => {
             const h = escalatedHarness();
             h.getAdminPing.mockImplementation(async () => ({ message: PING }));
-            const { approvalCard: _card, ...cardless } = ESCALATED;
 
-            expect(await h.deliver(cardless)).toBe(true);
+            expect(await h.deliver(ESCALATED)).toBe(true);
 
             expect(h.fetchChannel.mock.calls).toEqual([[PING.channelId as ChannelId]]);
             expect(h.edit.mock.calls[0]?.[0]).toBe(PING.messageId);
@@ -665,13 +625,17 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(h.send).not.toHaveBeenCalled();
         });
 
-        test('sends no ping for a card-less row while Discord is not ready', async () => {
-            const h = makeHarness();
-            h.ready.value = false;
-            const { approvalCard: _card, ...cardless } = ESCALATED;
+        test('sends no ping when Discord disconnects after the card edit, leaving it for a later pass', async () => {
+            const h = escalatedHarness();
+            h.edit.mockImplementation(async () => {
+                h.ready.value = false;
+                return { url: CARD_URL };
+            });
 
-            expect(await h.deliver(cardless)).toBe(false);
-            expect(h.fetchChannel).not.toHaveBeenCalled();
+            expect(await h.deliver(ESCALATED)).toBe(false);
+            expect(h.fetchChannel.mock.calls).toEqual([['admin-ch' as ChannelId]]);
+            expect(h.send).not.toHaveBeenCalled();
+            expect(h.markAdminNotified).not.toHaveBeenCalled();
         });
 
         test('a transient ping failure is retried later and the ping is not recorded', async () => {

@@ -55,12 +55,13 @@ async function flush(): Promise<void> {
 
 function makeAction(overrides: Partial<ApprovedOutboundAction> = {}): ApprovedOutboundAction {
     return {
-        id:        BSKY_ID,
-        state:     'approved',
-        type:      'bsky_reply',
-        params:    { text: 'hello' },
-        createdAt: '2026-03-30T10:00:00.000Z',
-        updatedAt: '2026-03-30T10:00:00.000Z',
+        id:           BSKY_ID,
+        state:        'approved',
+        type:         'bsky_reply',
+        params:       { text: 'hello' },
+        approvalCard: { channelId: '1283746501928374650', messageId: '1419283746501928374' },
+        createdAt:    '2026-03-30T10:00:00.000Z',
+        updatedAt:    '2026-03-30T10:00:00.000Z',
         ...overrides,
     };
 }

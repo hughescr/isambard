@@ -141,6 +141,6 @@ export async function runCli(argv: string[], deps: PruneCliDeps = {}): Promise<v
 
 // Stryker disable next-line BlockStatement: main-entry block runs only as a CLI subprocess, invisible to in-process coverage
 if(import.meta.main) {
-    // Stryker disable next-line AwaitDrop: entrypoint call with nothing following it in this block; same equivalent-mutant reasoning as tools/backfill-contact-lookup-gsi2.ts's identical AwaitDrop disable.
+    // Stryker disable next-line AwaitDrop: entrypoint call with nothing following it in this block; telling a top-level rejection from an unhandled rejection needs a main-entry subprocess, beyond the sub-1ms test budget.
     await runCli(process.argv);
 }

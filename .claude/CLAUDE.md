@@ -85,7 +85,6 @@ bun run lint:fix     # Oxlint --fix + ESLint --fix on package.json
 bun run lint:overview # Same checks as lint, with Oxlint's grouped output for triage
 bun run check:ast-grep # ast-grep syntax bans (.ast-grep/ plus the shared package's rules, via sgconfig.yml)
 bun run typecheck    # TypeScript validation (root tsconfig.json, then src/tsconfig.json)
-bun run backfill:contact-lookup-gsi2  # Backfill GSI2 keys on existing CONTACT_LOOKUP rows
 ```
 
 - Oxlint runs under Node (`node node_modules/oxlint/bin/oxlint`), never Bun (Bun truncates large piped output; #188 tracks the return). `bun run lint` runs from the repo root; the boundaries rules resolve against the `root` in `boundaries.config.mjs`, so their findings do not depend on the working directory.

@@ -11,7 +11,6 @@
     "url": "https://github.com/hughescr/isambard.git"
   },
   "scripts": {
-    "backfill:contact-lookup-gsi2": "sst shell -- bun tools/backfill-contact-lookup-gsi2.ts",
     "check:ast-grep": "ast-grep scan --report-style short --globs '!sst-env.d.ts' --error=unused-suppression",
     "clones": "jscpd src/",
     "dead-code": "knip",

@@ -21,7 +21,7 @@ interface ContactLookupKeys {
     PK:     string
     /** Sort Key: CONTACT#{personId} */
     SK:     string
-    /** GSI2 Partition Key: CONTACT_LOOKUPS — enables efficient Phase A orphan scan */
+    /** GSI2 Partition Key: CONTACT_LOOKUPS — every lookup row carries it; no current reader */
     GSI2PK: string
     /** GSI2 Sort Key: CONTACT#{personId}#{platform}#{normalizedValue} — unique within the partition */
     GSI2SK: string
@@ -79,8 +79,8 @@ export const ContactKeyGenerator = {
      * Creates a DynamoDB lookup key for resolving an identifier to a contact.
      * The value is normalized with {@link normalizeIdentifierValue} for case-insensitive lookup.
      *
-     * Also sets GSI2PK='CONTACT_LOOKUPS'; those keys have no current reader
-     * but remain persisted with the existing backfill tool.
+     * Also sets GSI2PK='CONTACT_LOOKUPS', so every lookup row carries GSI2
+     * keys; those keys have no current reader.
      * GSI2SK encodes both the personId and the platform+value so it is unique
      * within the CONTACT_LOOKUPS partition.
      *

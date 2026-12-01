@@ -32,8 +32,8 @@ describe('allowlistSagaSchema', () => {
             .toEqual({ ...BASE, state: 'pending_name', displayNameHint: 'Alice' });
     });
 
-    test('parses a cancelled row', () => {
-        expect(allowlistSagaSchema.parse({ ...BASE, state: 'cancelled' })).toEqual({ ...BASE, state: 'cancelled' });
+    test('rejects a cancelled row, a state no writer produces', () => {
+        expect(allowlistSagaSchema.safeParse({ ...BASE, state: 'cancelled' }).success).toBe(false);
     });
 
     test('parses a pending_review row with its candidate list and cursor', () => {

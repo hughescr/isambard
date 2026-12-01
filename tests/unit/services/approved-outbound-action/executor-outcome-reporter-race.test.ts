@@ -265,12 +265,13 @@ describe('approved outbound action executor and outcome reporter, driven against
 
     test('a lost settle response, a reporter notification, and the executor\'s retry never double-count or clobber the outcome-notification marker', async () => {
         await backend.create({
-            id:        ACTION_ID,
-            state:     'approved',
-            type:      'bsky_reply',
-            params:    { text: 'hello' },
-            createdAt: FROZEN_AT,
-            updatedAt: FROZEN_AT,
+            id:           ACTION_ID,
+            state:        'approved',
+            type:         'bsky_reply',
+            params:       { text: 'hello' },
+            approvalCard: { channelId: '111', messageId: '222' },
+            createdAt:    FROZEN_AT,
+            updatedAt:    FROZEN_AT,
         });
 
         const executors = makeExecutors();
@@ -343,12 +344,13 @@ describe('approved outbound action executor and outcome reporter, driven against
 
     test('a destination-check resolution wins over a late timeout success without duplicate sent side effects', async () => {
         await backend.create({
-            id:        ACTION_ID,
-            state:     'approved',
-            type:      'bsky_reply',
-            params:    { text: 'hello' },
-            createdAt: FROZEN_AT,
-            updatedAt: FROZEN_AT,
+            id:           ACTION_ID,
+            state:        'approved',
+            type:         'bsky_reply',
+            params:       { text: 'hello' },
+            approvalCard: { channelId: '111', messageId: '222' },
+            createdAt:    FROZEN_AT,
+            updatedAt:    FROZEN_AT,
         });
         const send = Promise.withResolvers<undefined>();
         const executors = makeExecutors();
@@ -395,12 +397,13 @@ describe('approved outbound action executor and outcome reporter, driven against
 
     test('settleClaim\'s claimId guard alone rejects a stale claim once the row is reclaimed under a new claimId while still sending', async () => {
         await backend.create({
-            id:        ACTION_ID,
-            state:     'approved',
-            type:      'bsky_reply',
-            params:    { text: 'hello' },
-            createdAt: FROZEN_AT,
-            updatedAt: FROZEN_AT,
+            id:           ACTION_ID,
+            state:        'approved',
+            type:         'bsky_reply',
+            params:       { text: 'hello' },
+            approvalCard: { channelId: '111', messageId: '222' },
+            createdAt:    FROZEN_AT,
+            updatedAt:    FROZEN_AT,
         });
 
         const approved = await backend.get(ACTION_ID);
@@ -426,12 +429,13 @@ describe('approved outbound action executor and outcome reporter, driven against
 
     test('settleClaim\'s state guard alone rejects a settle whose stale claimId matches a row that has moved off sending', async () => {
         await backend.create({
-            id:        ACTION_ID,
-            state:     'approved',
-            type:      'bsky_reply',
-            params:    { text: 'hello' },
-            createdAt: FROZEN_AT,
-            updatedAt: FROZEN_AT,
+            id:           ACTION_ID,
+            state:        'approved',
+            type:         'bsky_reply',
+            params:       { text: 'hello' },
+            approvalCard: { channelId: '111', messageId: '222' },
+            createdAt:    FROZEN_AT,
+            updatedAt:    FROZEN_AT,
         });
 
         const approved = await backend.get(ACTION_ID);
@@ -666,14 +670,20 @@ describe('an outcome unknown for 24 h, escalated to the admin, driven against th
         expect(discord.send).toHaveBeenCalledTimes(1);
     });
 
-    test('a card-less row keeps working controls on its one ping across unknown episodes', async () => {
-        await createUnknown({ approvalCard: undefined });
+    test('a row whose card can never be edited keeps working controls on its one ping across unknown episodes', async () => {
+        await createUnknown();
         const discord = makeDiscord();
+        const cardEdit = discord.edit.getMockImplementation()!;
+        discord.edit.mockImplementation(async (messageId, options) => {
+            if(messageId === '222') {
+                throw new Error('Unknown Message');
+            }
+            return cardEdit(messageId, options);
+        });
         const reporterAt = (at: number) => createApprovedActionOutcomeReporter({ backend, deliver: discord.deliver, logger: makeLogger(), now: () => at });
 
         await reporterAt(Date.parse(FROZEN_AT) + DAY_MS).reportOnce();
         expect(discord.send).toHaveBeenCalledTimes(1);
-        expect(discord.edit).not.toHaveBeenCalled();
         expect(await backend.getAdminPing(ACTION_ID)).toStrictEqual({ message: PING });
 
         // The admin resends from the ping; the resend ends unknown again.
@@ -681,12 +691,13 @@ describe('an outcome unknown for 24 h, escalated to the admin, driven against th
         await makeHandler().handler.handleButton(click('approved-action-resend', FROZEN_AT, PING.messageId).interaction);
         const secondEpisode = await resendEndingUnknown();
 
-        // Its interim report clears the ping's old controls; 24 h later the ping regains controls for the new episode.
+        // 24 h into the new episode the ping regains controls for it, without a second ping.
         await reporterAt(Date.parse(secondEpisode)).reportOnce();
+        discord.edit.mockClear();
         await reporterAt(Date.parse(secondEpisode) + DAY_MS).reportOnce();
-        expect(discord.edit.mock.calls.map(([messageId]) => messageId)).toEqual([PING.messageId, PING.messageId]);
-        expect(controlsShown(discord.edit)).toEqual([false, true]);
-        const [controls] = (discord.edit.mock.calls[1][1] as unknown as { components: { toJSON: () => { components: { custom_id: string }[] } }[] }).components.map(row => row.toJSON());
+        expect(discord.edit.mock.calls.map(([messageId]) => messageId)).toEqual([PING.messageId]);
+        expect(controlsShown(discord.edit)).toEqual([true]);
+        const [controls] = (discord.edit.mock.calls[0][1] as unknown as { components: { toJSON: () => { components: { custom_id: string }[] } }[] }).components.map(row => row.toJSON());
         expect(controls.components.map(button => button.custom_id)).toEqual([`approved-action-mark-sent:${ACTION_ID}:${secondEpisode}`, `approved-action-resend:${ACTION_ID}:${secondEpisode}`]);
         expect(discord.send).toHaveBeenCalledTimes(1);
     });

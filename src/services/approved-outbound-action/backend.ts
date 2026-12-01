@@ -49,8 +49,9 @@ interface WriteCondition {
     ExpressionAttributeValues: Record<string, string>
 }
 
+/** The state, with the failure's kind for a `failed` row: `failed(transient)`. */
 function describeState(action: ApprovedOutboundAction): string {
-    return action.state === 'failed' ? `failed(${action.failureKind ?? 'unclassified'})` : action.state;
+    return action.failureKind === undefined ? action.state : `${action.state}(${action.failureKind})`;
 }
 
 function isLegalTransition(prior: ApprovedOutboundAction, to: ApprovedOutboundActionState): boolean {
@@ -65,7 +66,7 @@ function isLegalTransition(prior: ApprovedOutboundAction, to: ApprovedOutboundAc
             return to === 'executed' || to === 'approved';
         }
         case 'failed': {
-            return (to === 'approved' || to === 'unverified') && prior.failureKind === 'transient';
+            return to === 'approved' && prior.failureKind === 'transient';
         }
         case 'executed': {
             return false;
@@ -98,10 +99,9 @@ function carriedFields(prior: ApprovedOutboundAction): Omit<ApprovedOutboundActi
  * Enforce the ApprovedOutboundAction lifecycle: `approved → sending` (the executor's claim),
  * `sending → executed`, `sending → failed` and `sending → unverified` (settling that claim),
  * `unverified → executed` and `unverified → approved` (a destination check found it, or found it
- * definitely absent), and `failed(transient) → approved` or `failed(transient) → unverified`
- * (on reconnect: a retry, or a check first for a failure an older build may have mislabelled).
- * Anything else — including sending without a claim, resending an unverified row without a
- * check, `executed → approved` and resetting a permanent or unclassified failure — throws.
+ * definitely absent), and `failed(transient) → approved` (a retry on reconnect). Anything else —
+ * including sending without a claim, resending an unverified row without a check,
+ * `executed → approved` and resetting a permanent failure — throws.
  */
 export function assertTransition(prior: ApprovedOutboundAction, to: ApprovedOutboundActionState): void {
     if(!isLegalTransition(prior, to)) {
@@ -146,16 +146,14 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
     }
 
     /**
-     * Move a transiently failed action on when its service reconnects: to `approved` so the
-     * executor retries it, or to `unverified` so the executor checks the destination first (for a
-     * failure an older build may have mislabelled transient). The prior row is read consistently,
-     * the move is checked by {@link assertTransition}, and the whole row is rewritten with a put
-     * conditioned on the state and `updatedAt` revision that was read and on the stored failure
-     * still being transient, so a reset that raced another writer fails instead of overwriting
-     * it. A move to `unverified` carries the outcome-report marker, so the approval card shows the
-     * check. If the action is not found, logs a warning and returns.
+     * Move a transiently failed action back to `approved` when its service reconnects, so the
+     * executor retries it. The prior row is read consistently, the move is checked by
+     * {@link assertTransition}, and the whole row is rewritten with a put conditioned on the state
+     * and `updatedAt` revision that was read and on the stored failure still being transient, so
+     * a reset that raced another writer fails instead of overwriting it. If the action is not
+     * found, logs a warning and returns.
      */
-    async updateState(id: string, to: 'approved' | 'unverified'): Promise<void> {
+    async updateState(id: string, to: 'approved'): Promise<void> {
         const prior = await this.get(id);
         if(prior === undefined) {
             logger.warn({ id, to }, 'ApprovedOutboundActionBackend.updateState: action not found');
@@ -164,8 +162,7 @@ export class ApprovedOutboundActionBackend extends DynamoTableAccess {
 
         assertTransition(prior, to);
 
-        const marker = to === 'unverified' ? { outcomeReportPending: true } : {};
-        await this.putTransition(prior, { ...carriedFields(prior), ...marker, state: to, updatedAt: new Date().toISOString() }, {
+        await this.putTransition(prior, { ...carriedFields(prior), state: to, updatedAt: new Date().toISOString() }, {
             ConditionExpression:       '#state = :from AND #updatedAt = :revision AND #failureKind = :transient',
             ExpressionAttributeNames:  { '#state': 'state', '#updatedAt': 'updatedAt', '#failureKind': 'failureKind' },
             ExpressionAttributeValues: { ':from': prior.state, ':revision': prior.updatedAt, ':transient': 'transient' },

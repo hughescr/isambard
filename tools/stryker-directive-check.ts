@@ -256,6 +256,6 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<void> 
 
 // Stryker disable next-line ConditionalExpression, BlockStatement: import.meta.main is only true when this file runs as the CLI entry point; a test harness never satisfies it (and can't, short of a real subprocess launch), so this guard and its block are structurally unreachable from `bun test`.
 if(import.meta.main) {
-    // Stryker disable next-line AwaitDrop, MethodExpression, NumberLiteralValue: entrypoint call with nothing following it in this block; same equivalent-mutant reasoning as tools/backfill-contact-lookup-gsi2.ts's identical AwaitDrop disable. process.argv.slice(2) is likewise only exercised when this file runs as the CLI entry point.
+    // Stryker disable next-line AwaitDrop, MethodExpression, NumberLiteralValue: entrypoint call with nothing following it in this block; telling a top-level rejection from an unhandled rejection needs a main-entry subprocess, beyond the sub-1ms test budget. process.argv.slice(2) is likewise only exercised when this file runs as the CLI entry point.
     await runCli(process.argv.slice(2));
 }

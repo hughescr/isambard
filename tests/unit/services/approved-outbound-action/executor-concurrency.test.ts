@@ -32,12 +32,13 @@ const ACTION_ID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const FROZEN_AT = '2026-03-30T10:00:00.000Z';
 
 const ROW: ApprovedOutboundAction = {
-    id:        ACTION_ID,
-    state:     'approved',
-    type:      'bsky_reply',
-    params:    { text: 'hello' },
-    createdAt: FROZEN_AT,
-    updatedAt: FROZEN_AT,
+    id:           ACTION_ID,
+    state:        'approved',
+    type:         'bsky_reply',
+    params:       { text: 'hello' },
+    approvalCard: { channelId: '1283746501928374650', messageId: '1419283746501928374' },
+    createdAt:    FROZEN_AT,
+    updatedAt:    FROZEN_AT,
 };
 
 async function flush(): Promise<void> {

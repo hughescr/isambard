@@ -97,8 +97,7 @@ function label(action: ApprovedOutboundAction, copy: TypeCopy): string {
 
 /**
  * Describe the outcome of an executed, failed or unverified approved action, for the approval
- * card and for Izzy. A failure with no `failureKind` (written before #40) is never retried, so it
- * reads as permanent. An `unverified` row is an interim report (amber, not waking Izzy): the
+ * card and for Izzy. An `unverified` row is an interim report (amber, not waking Izzy): the
  * send's outcome is unknown and its destination is being checked, and the check's result is
  * reported in turn. An escalated `unverified` row (#125) also offers the admin its controls and
  * carries the admin alert; an `executed` row the admin marked sent says so, and that the

@@ -169,6 +169,12 @@ describe('AllowlistSagaBackend', () => {
                 'AllowlistSagaBackend.get: stored saga failed validation'
             );
         });
+
+        test('reports a stored cancelled row as invalid', async () => {
+            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...BASE_SAGA, state: 'cancelled' } });
+
+            expect(await backend.get(SAGA_UUID)).toEqual({ status: 'invalid' });
+        });
     });
 
     describe('transitions', () => {

@@ -151,28 +151,22 @@ describe('bskyDmCheckpointSchema', () => {
         expect(result.success).toBe(true);
     });
 
-    test('decodes legacy processedUris into canonical processedMessageIds', () => {
-        const { processedMessageIds: _, ...legacy } = VALID_DM_CHECKPOINT;
-        const result = bskyDmCheckpointSchema.safeParse({ ...legacy, processedUris: ['legacy-id'] });
-        expect(result).toMatchObject({ success: true, data: { processedMessageIds: ['legacy-id'] } });
-        if(result.success) {
-            expect(result.data).not.toHaveProperty('processedUris');
-        }
+    test('rejects a checkpoint whose processed ids are under processedUris', () => {
+        const { processedMessageIds: _, ...checkpoint } = VALID_DM_CHECKPOINT;
+        const result = bskyDmCheckpointSchema.safeParse({ ...checkpoint, processedUris: ['3juj3x2qmuf2z'] });
+        expect(result.error?.issues.map(issue => issue.path)).toEqual([['processedMessageIds']]);
     });
 
-    test('prefers canonical processedMessageIds when both persisted fields occur', () => {
-        const result = bskyDmCheckpointSchema.safeParse({ ...VALID_DM_CHECKPOINT, processedUris: ['legacy-id'] });
-        expect(result).toMatchObject({ success: true, data: { processedMessageIds: ['3juj3x2qmuf2z'] } });
+    test('strips a stray processedUris beside processedMessageIds', () => {
+        const result = bskyDmCheckpointSchema.safeParse({ ...VALID_DM_CHECKPOINT, processedUris: ['other-id'] });
+        expect(result.data?.processedMessageIds).toEqual(['3juj3x2qmuf2z']);
+        expect(result.data).not.toHaveProperty('processedUris');
     });
 
-    test('reports the canonical-field requirement when both processed-message fields are absent', () => {
+    test('rejects a checkpoint without processedMessageIds', () => {
         const { processedMessageIds: _, ...missing } = VALID_DM_CHECKPOINT;
         const result = bskyDmCheckpointSchema.safeParse(missing);
-
-        expect(result.success).toBe(false);
-        if(!result.success) {
-            expect(result.error.issues[0]?.message).toBe('DM checkpoint requires processedMessageIds');
-        }
+        expect(result.error?.issues.map(issue => issue.path)).toEqual([['processedMessageIds']]);
     });
 
     test('rejects wrong service literal', () => {

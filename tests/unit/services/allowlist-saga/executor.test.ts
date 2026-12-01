@@ -244,14 +244,6 @@ describe('AllowlistSagaExecutor', () => {
             });
         });
 
-        test.each(allSteps)('%s reports a cancelled saga as wrong_state', async (step) => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found({ ...SAGA_BASE, state: 'cancelled' }));
-
-            expect(await steps[step](executor)).toEqual({ action: 'unavailable', reason: 'wrong_state' });
-            expect(contactBackend.getContact).not.toHaveBeenCalled();
-            expectNoStepEffects();
-        });
-
         test.each([
             ['submitName', makeReview({ fuzzyMatches: ['bob-jones'] })],
             ['confirmMatch', makePendingName()],

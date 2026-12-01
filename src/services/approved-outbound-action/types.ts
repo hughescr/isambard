@@ -65,18 +65,18 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  * a check that cannot decide leaves it `unverified` to be checked again later, however long that
  * takes. `ambiguousSends` counts the sends that ended unknown, and spaces out the checks (and so
  * the resends) as it grows; `firstClaimedAt` is when the row was first claimed, the earliest
- * moment any of its sends could have reached the destination.
- *
- * A `failed(transient)` row with no `firstClaimedAt` was written by a build that labelled
- * ambiguous errors transient (before #108), so it may have been delivered: a reconnect moves it
- * `failed(transient) → unverified` to be checked, never straight back to `approved`.
- * A `failed` row with no `failureKind` was written before #40 and is never retried.
+ * moment any of its sends could have reached the destination. The claim records it, and every
+ * later transition carries it, so a `failed` or `unverified` row always has it; an `approved`
+ * row lacks it until its first claim.
  *
  * `claimId` is present only on a `sending` row; every other transition drops it.
  *
  * `approvalCard` points at the Discord approval card the admin clicked, so the card can show
- * the real outcome. Rows written before it existed lack it; their outcome is still reported to
- * Izzy, just not on a card.
+ * the real outcome.
+ *
+ * A stored row that breaks these rules (a `failed` row without `failureKind`, a `failed` or
+ * `unverified` row without `firstClaimedAt`, a row without `approvalCard`) fails validation, so
+ * a listing skips it and is never sent, retried or reported from it.
  *
  * `outcomeReportPending` is the durable outbox for outcome reporting: the backend sets it on
  * every outcome write (`executed`, `failed`, or the interim `unverified`) in the same put as the
@@ -104,9 +104,7 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  *   destination never confirmed; it is terminal, so nothing ever carries it further.
  *
  * No `ttl` field: the persisted DynamoDB `TTL` attribute is written directly by the backend via
- * `DynamoTableAccess.expiresAt`, never through this domain schema — see issue #88. Stored rows
- * written before #40 may carry the retired review-only fields (`approvalChannelId`,
- * `approvalMessageId`, `adminUserId`, `rejectionReason`); `z.object` strips them on read.
+ * `DynamoTableAccess.expiresAt`, never through this domain schema — see issue #88.
  */
 export const approvedOutboundActionSchema = z.object({
     id:                   z.uuid(),
@@ -115,7 +113,7 @@ export const approvedOutboundActionSchema = z.object({
     params:               z.record(z.string(), z.unknown()),
     lastError:            z.string().optional(),
     failureKind:          failureKindSchema.optional(),
-    approvalCard:         approvalCardRefSchema.optional(),
+    approvalCard:         approvalCardRefSchema,
     outcomeReportPending: z.boolean().optional(),
     outcomeNotified:      z.boolean().optional(),
     claimId:              z.uuid().optional(),
@@ -125,6 +123,12 @@ export const approvedOutboundActionSchema = z.object({
     ambiguousSends:       z.number().int().nonnegative().optional(),
     createdAt:            z.iso.datetime(),
     updatedAt:            z.iso.datetime(),
+}).refine(row => row.state !== 'failed' || row.failureKind !== undefined, {
+    message: 'a failed row records its failureKind',
+    path:    ['failureKind'],
+}).refine(row => (row.state !== 'failed' && row.state !== 'unverified') || row.firstClaimedAt !== undefined, {
+    message: 'a failed or unverified row records its first claim',
+    path:    ['firstClaimedAt'],
 });
 export type ApprovedOutboundAction = z.infer<typeof approvedOutboundActionSchema>;
 
@@ -133,8 +137,8 @@ export type ApprovedOutboundAction = z.infer<typeof approvedOutboundActionSchema
  * hours (#125), stored as its own item beside the action row and expiring with it. Its presence
  * means the ping went out; later unknown episodes of the row only regain the controls. `message`
  * is the ping itself when it carried the "Mark sent" / "Resend" controls because the row had no
- * editable approval card: that message then stands in for the card, so later outcomes and
- * episodes of the row are drawn on it.
+ * editable approval card: that message then stands in for the card, so the row's later
+ * escalations are drawn on it.
  */
 export const adminPingSchema = z.object({
     message: approvalCardRefSchema.optional(),
@@ -154,7 +158,7 @@ export function isUnverified(action: ApprovedOutboundAction): action is Unverifi
 
 /**
  * The earliest moment any send of `action` could have reached its destination: its first claim,
- * or — for a row claimed only by a build that did not record it — its approval.
+ * or its approval for a row not yet claimed.
  */
 export function deliveryWindowStart(action: ApprovedOutboundAction): Date {
     return new Date(action.firstClaimedAt ?? action.createdAt);

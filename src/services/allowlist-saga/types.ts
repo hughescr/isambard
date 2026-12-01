@@ -44,11 +44,6 @@ const completedAllowlistSagaSchema = allowlistSagaBaseSchema.extend({
     resultPersonId: personIdSchema,
 });
 
-/** Flow abandoned (terminal). No code path writes this today; legacy rows still parse. */
-const cancelledAllowlistSagaSchema = allowlistSagaBaseSchema.extend({
-    state: z.literal('cancelled'),
-});
-
 /**
  * A persisted allowlist saga. Each state carries exactly the data valid in that state,
  * so a review without a candidate list or a completion without a result cannot be stored.
@@ -57,7 +52,6 @@ export const allowlistSagaSchema = z.discriminatedUnion('state', [
     pendingNameAllowlistSagaSchema,
     pendingReviewAllowlistSagaSchema,
     completedAllowlistSagaSchema,
-    cancelledAllowlistSagaSchema,
 ]);
 export type AllowlistSaga = z.infer<typeof allowlistSagaSchema>;
 export type PendingNameAllowlistSaga = z.infer<typeof pendingNameAllowlistSagaSchema>;

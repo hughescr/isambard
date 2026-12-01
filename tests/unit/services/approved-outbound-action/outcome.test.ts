@@ -8,12 +8,13 @@ const REVISION = '2026-09-24T12:00:00.000Z';
 
 function row(overrides: Partial<ApprovedOutboundAction>): ApprovedOutboundAction {
     return {
-        id:        ID,
-        state:     'executed',
-        type:      'email_send',
-        params:    { uid: 42 },
-        createdAt: '2026-09-24T11:00:00.000Z',
-        updatedAt: REVISION,
+        id:           ID,
+        state:        'executed',
+        type:         'email_send',
+        params:       { uid: 42 },
+        approvalCard: { channelId: '1283746501928374650', messageId: '1419283746501928374' },
+        createdAt:    '2026-09-24T11:00:00.000Z',
+        updatedAt:    REVISION,
         ...overrides,
     };
 }
@@ -187,13 +188,6 @@ describe('describeApprovedActionOutcome', () => {
             text:   'Bluesky DM "See you Tuesday" failed to send and will not be retried: convo gone',
             card:   { tone: 'failed', title: 'DM failed — will not be retried', detail: 'convo gone' },
         });
-    });
-
-    test('a failure with no failureKind is described as never retried', () => {
-        const report = describeApprovedActionOutcome(row({ ...EMAIL, state: 'failed', lastError: 'old' }));
-
-        expect(report.card).toEqual({ tone: 'failed', title: 'Send failed — will not be retried', detail: 'old' });
-        expect(report.text).toBe('Outbound email (uid 42) failed to send and will not be retried: old');
     });
 
     test('a failure with no lastError reports an unknown error', () => {

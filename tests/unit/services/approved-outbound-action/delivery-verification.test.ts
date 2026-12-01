@@ -35,6 +35,7 @@ function unverified(overrides: Partial<ApprovedOutboundAction> = {}): Unverified
         type:                 'bsky_dm',
         params:               { convoId: 'c1', text: 'Thanks!' },
         lastError:            'fetch failed',
+        approvalCard:         { channelId: '1283746501928374650', messageId: '1419283746501928374' },
         ambiguousSends:       1,
         firstClaimedAt:       FIRST_CLAIMED_AT,
         outcomeReportPending: true,
@@ -120,14 +121,6 @@ describe('createDeliveryVerification', () => {
             expect(input.until).toEqual(new Date(SETTLED_AT));
             expect(input.signal).toBeInstanceOf(AbortSignal);
             expect(input.signal.aborted).toBe(false);
-        });
-
-        test('a row that never recorded its first claim is searched from its approval', async () => {
-            const { firstClaimedAt: _firstClaimedAt, ...legacy } = unverified();
-
-            await build().verify([legacy]);
-
-            expect(checks.bsky_dm.mock.calls[0]?.[0].since).toEqual(new Date('2026-03-30T09:59:00.000Z'));
         });
 
         test('a row with no count of unknown sends waits the base delay', async () => {
@@ -431,6 +424,21 @@ describe('createDeliveryVerification', () => {
             const at = new Date(SETTLED_MS + IDENTICAL_CONTENT_MARGIN_MS + 1).toISOString();
             listAll.mockImplementation(async () => [twin({ firstClaimedAt: at, updatedAt: at })]);
 
+            expect(await deliveredIds()).toEqual([ROW_ID]);
+        });
+
+        test('an identical approved action not yet claimed has its window start at its approval: a twin exactly at the margin after the row\'s outcome became unknown, not a millisecond later', async () => {
+            function unclaimed(createdAt: string): ApprovedOutboundAction {
+                const { type, params, approvalCard } = unverified();
+                return { id: TWIN_ID, type, params, approvalCard, state: 'approved', createdAt, updatedAt: new Date(Date.parse(createdAt) + 1).toISOString() };
+            }
+            const edge = SETTLED_MS + IDENTICAL_CONTENT_MARGIN_MS;
+
+            listAll.mockImplementation(async () => [unclaimed(new Date(edge).toISOString())]);
+            expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
+            expectTwinVeto(TWIN_ID);
+
+            listAll.mockImplementation(async () => [unclaimed(new Date(edge + 1).toISOString())]);
             expect(await deliveredIds()).toEqual([ROW_ID]);
         });
 

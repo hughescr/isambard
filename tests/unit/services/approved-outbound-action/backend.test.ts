@@ -16,20 +16,22 @@ const ACTION_UUID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const KEY = { PK: 'APPROVAL#SAGA', SK: `SAGA#${ACTION_UUID}` };
 
 const BASE_ACTION: ApprovedOutboundAction = {
-    id:        ACTION_UUID,
-    state:     'approved',
-    type:      'bsky_reply',
-    params:    { text: 'hello', targetHandle: 'user.bsky.social' },
-    createdAt: '2026-03-30T10:00:00.000Z',
-    updatedAt: '2026-03-30T10:00:00.000Z',
+    id:           ACTION_UUID,
+    state:        'approved',
+    type:         'bsky_reply',
+    params:       { text: 'hello', targetHandle: 'user.bsky.social' },
+    approvalCard: { channelId: '1283746501928374650', messageId: '1419283746501928374' },
+    createdAt:    '2026-03-30T10:00:00.000Z',
+    updatedAt:    '2026-03-30T10:00:00.000Z',
 };
 
 const FAILED_TRANSIENT: ApprovedOutboundAction = {
     ...BASE_ACTION,
-    state:       'failed',
-    lastError:   'socket hang up',
-    failureKind: 'transient',
-    updatedAt:   '2026-03-30T11:00:00.000Z',
+    state:          'failed',
+    lastError:      'socket hang up',
+    failureKind:    'transient',
+    firstClaimedAt: '2026-03-30T10:30:00.000Z',
+    updatedAt:      '2026-03-30T11:00:00.000Z',
 };
 
 const CLAIM_ID = '11111111-2222-4333-8444-555555555555';
@@ -66,7 +68,6 @@ describe('assertTransition', () => {
         ['unverified -> executed', UNVERIFIED, 'executed'],
         ['unverified -> approved', UNVERIFIED, 'approved'],
         ['failed(transient) -> approved', FAILED_TRANSIENT, 'approved'],
-        ['failed(transient) -> unverified', FAILED_TRANSIENT, 'unverified'],
     ];
     for(const [name, prior, to] of legal) {
         test(`allows ${name}`, () => {
@@ -85,12 +86,11 @@ describe('assertTransition', () => {
         ['sending -> approved', SENDING, 'approved', 'illegal transition sending -> approved'],
         ['sending -> sending', SENDING, 'sending', 'illegal transition sending -> sending'],
         ['failed(permanent) -> approved', { ...FAILED_TRANSIENT, failureKind: 'permanent' }, 'approved', 'illegal transition failed(permanent) -> approved'],
-        ['failed(no failureKind) -> approved', { ...BASE_ACTION, state: 'failed', lastError: 'old' }, 'approved', 'illegal transition failed(unclassified) -> approved'],
         ['failed(transient) -> executed', FAILED_TRANSIENT, 'executed', 'illegal transition failed(transient) -> executed'],
         ['failed(transient) -> failed', FAILED_TRANSIENT, 'failed', 'illegal transition failed(transient) -> failed'],
         ['failed(transient) -> sending', FAILED_TRANSIENT, 'sending', 'illegal transition failed(transient) -> sending'],
         ['failed(permanent) -> unverified', { ...FAILED_TRANSIENT, failureKind: 'permanent' }, 'unverified', 'illegal transition failed(permanent) -> unverified'],
-        ['failed(no failureKind) -> unverified', { ...BASE_ACTION, state: 'failed', lastError: 'old' }, 'unverified', 'illegal transition failed(unclassified) -> unverified'],
+        ['failed(transient) -> unverified (a reconnect retries, it never checks first)', FAILED_TRANSIENT, 'unverified', 'illegal transition failed(transient) -> unverified'],
         ['approved -> unverified (an unknown outcome without a claim)', BASE_ACTION, 'unverified', 'illegal transition approved -> unverified'],
         ['executed -> unverified', { ...BASE_ACTION, state: 'executed' }, 'unverified', 'illegal transition executed -> unverified'],
         ['unverified -> sending (a resend without a check)', UNVERIFIED, 'sending', 'illegal transition unverified -> sending'],
@@ -206,9 +206,10 @@ describe('ApprovedOutboundActionBackend', () => {
                 Item:      {
                     ...KEY,
                     ...BASE_ACTION,
-                    lastError: 'socket hang up',
-                    updatedAt: '2026-03-30T12:00:00.000Z',
-                    TTL:       EXPECTED_TTL,
+                    lastError:      'socket hang up',
+                    firstClaimedAt: '2026-03-30T10:30:00.000Z',
+                    updatedAt:      '2026-03-30T12:00:00.000Z',
+                    TTL:            EXPECTED_TTL,
                 },
                 ConditionExpression:       '#state = :from AND #updatedAt = :revision AND #failureKind = :transient',
                 ExpressionAttributeNames:  { '#state': 'state', '#updatedAt': 'updatedAt', '#failureKind': 'failureKind' },
@@ -286,43 +287,13 @@ describe('ApprovedOutboundActionBackend', () => {
             expect(item).toEqual({
                 ...KEY,
                 ...BASE_ACTION,
-                lastError: 'socket hang up',
-                updatedAt: '2026-03-30T12:00:00.000Z',
-                TTL:       EXPECTED_TTL,
+                lastError:      'socket hang up',
+                firstClaimedAt: '2026-03-30T10:30:00.000Z',
+                updatedAt:      '2026-03-30T12:00:00.000Z',
+                TTL:            EXPECTED_TTL,
             });
             expect('outcomeReportPending' in item).toBe(false);
             expect('outcomeNotified' in item).toBe(false);
-        });
-
-        test('failed(transient) -> unverified keeps lastError, drops failureKind, and marks the interim outcome for reporting', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT, outcomeNotified: true } });
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.updateState(ACTION_UUID, 'unverified');
-
-            const input = ddbMock.commandCalls(PutCommand)[0].args[0].input;
-            expect(input).toEqual({
-                TableName: 'TestTable',
-                Item:      {
-                    ...KEY,
-                    ...BASE_ACTION,
-                    state:                'unverified',
-                    lastError:            'socket hang up',
-                    outcomeReportPending: true,
-                    updatedAt:            '2026-03-30T12:00:00.000Z',
-                    TTL:                  EXPECTED_TTL,
-                },
-                ConditionExpression:       '#state = :from AND #updatedAt = :revision AND #failureKind = :transient',
-                ExpressionAttributeNames:  { '#state': 'state', '#updatedAt': 'updatedAt', '#failureKind': 'failureKind' },
-                ExpressionAttributeValues: { ':from': 'failed', ':revision': '2026-03-30T11:00:00.000Z', ':transient': 'transient' },
-            });
-        });
-
-        test('failed(permanent) -> unverified throws and sends no put', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...FAILED_TRANSIENT, failureKind: 'permanent' } });
-
-            await expect(backend.updateState(ACTION_UUID, 'unverified')).rejects.toThrow('illegal transition failed(permanent) -> unverified');
-            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
         });
     });
 
@@ -373,7 +344,7 @@ describe('ApprovedOutboundActionBackend', () => {
 
         test('a claim keeps lastError and approvalCard but drops stray outcome markers, failureKind and claimId', async () => {
             ddbMock.on(PutCommand).resolves({});
-            const card = { channelId: '1283746501928374650', messageId: '1419283746501928374' };
+            const card = { channelId: '1283746501928374651', messageId: '1419283746501928375' };
             const prior: ApprovedOutboundAction = {
                 ...BASE_ACTION,
                 lastError:            'socket hang up',
@@ -761,25 +732,6 @@ describe('ApprovedOutboundActionBackend', () => {
         });
     });
 
-    describe('create with an approval card', () => {
-        test('create persists approvalCard on the row', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2026-03-30T10:00:00.000Z'));
-            const withCard: ApprovedOutboundAction = { ...BASE_ACTION, approvalCard: { channelId: '1283746501928374650', messageId: '1419283746501928374' } };
-
-            await backend.create(withCard);
-
-            expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.Item).toEqual({ ...KEY, ...withCard, TTL: EXPECTED_TTL });
-        });
-
-        test('get parses a legacy row without approvalCard', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...BASE_ACTION, approvalChannelId: 'old-ch', TTL: EXPECTED_TTL } });
-
-            expect(await backend.get(ACTION_UUID)).toEqual(BASE_ACTION);
-        });
-    });
-
     describe('listOutcomeReportWork', () => {
         const EXECUTED: ApprovedOutboundAction = { ...BASE_ACTION, state: 'executed', outcomeReportPending: true, updatedAt: '2026-03-30T12:00:00.000Z' };
 
@@ -1046,6 +998,16 @@ describe('ApprovedOutboundActionBackend', () => {
                 expect.objectContaining({ item: expect.objectContaining({ SK: 'SAGA#bad-item' }), error: expect.any(String) }),
                 'ApprovedOutboundActionBackend.listByState: failed to parse action'
             );
+        });
+
+        test('skips a failed row no claim could have written, so a reconnect never resets it', async () => {
+            const { firstClaimedAt: _claimed, ...unclaimed } = FAILED_TRANSIENT;
+            const { failureKind: _kind, ...unclassified } = FAILED_TRANSIENT;
+            const { approvalCard: _card, ...cardless } = FAILED_TRANSIENT;
+            ddbMock.on(QueryCommand).resolves({ Items: [unclaimed, unclassified, cardless, FAILED_TRANSIENT].map(row => ({ ...KEY, ...row })) });
+
+            expect(await backend.listByState('failed')).toEqual([FAILED_TRANSIENT]);
+            expect(mockLogger.warn).toHaveBeenCalledTimes(3);
         });
     });
 });

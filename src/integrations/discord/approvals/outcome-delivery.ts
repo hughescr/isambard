@@ -71,8 +71,8 @@ function escalationControls(action: ApprovedOutboundAction): ActionRowBuilder<Bu
 }
 
 /**
- * A card done with for this pass: with its link when the edit landed, empty when there is no
- * card or it can never be edited. `updateCard` resolves undefined instead when it must be retried.
+ * A card done with for this pass: with its link when the edit landed, empty when it can never be
+ * edited. `updateCard` resolves undefined instead when it must be retried.
  */
 interface ShownCard {
     url?: string
@@ -90,9 +90,7 @@ const NO_CARD: ShownCard = {};
  * could not be reached yet (Discord not connected, or the channel lookup or edit failed
  * transiently). A card that can never be edited (its channel gone or not a text channel, the
  * message deleted, missing permissions) is logged and given up on, so it cannot hold Izzy's
- * report hostage. Rows written before cards were recorded have no card: Izzy is told, and no
- * edit is attempted unless an admin ping carried the row's controls (below), which is then
- * edited in the card's place. Accepted notification is conditionally persisted on the outcome row
+ * report hostage. Accepted notification is conditionally persisted on the outcome row
  * before the card edit; a later pass (including after restart) retries only the card. If that
  * conditional write finds a newer revision, the stale card edit is skipped. A crash precisely
  * between the external notification and its database write may still duplicate it on restart.
@@ -101,12 +99,13 @@ const NO_CARD: ShownCard = {};
  * its card edit is ordered with every other outcome of the row: the card gains the admin's
  * controls, and Izzy is not told again (unless they have not yet taken the interim report). Once
  * the card shows the controls (or can never be edited), the admin is pinged in the admin channel,
- * mentioning only the admin and linking the card; a row with no editable card gets the controls
- * on the ping itself — whether or not Izzy has been told. The ping is sent only while the row has
- * no admin-ping record, and recorded (in its own item, see the backend) once Discord accepted it,
- * so it goes out once per row: a later unknown episode only regains the controls, and a ping that
- * carried them stands in for the missing card from then on. A ping refused transiently is
- * retried on a later pass; the same crash window as for Izzy's notification can duplicate it.
+ * mentioning only the admin and linking the card; a row whose card cannot be edited gets the
+ * controls on the ping itself — whether or not Izzy has been told. The ping is sent only while the
+ * row has no admin-ping record, and recorded (in its own item, see the backend) once Discord
+ * accepted it, so it goes out once per row: a later unknown episode only regains the controls,
+ * and a ping that carried them stands in for the card in every later escalation. A ping refused
+ * transiently is retried on a later pass; the same crash window as for Izzy's notification can
+ * duplicate it.
  *
  * Every card edit holds the card exclusively on the {@link ApprovalCardEditGate}, as the admin's
  * escalation buttons do, and an escalated card is redrawn only if a consistent re-read, taken
@@ -200,10 +199,9 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
             return false;
         }
         // The ping record says whether the admin was pinged, and a ping that carried the controls
-        // stands in for a missing card; only an escalation or a card-less row needs it.
-        const ping = report.escalation !== undefined || action.approvalCard === undefined ? await deps.backend.getAdminPing(action.id) : undefined;
-        const cardRef = ping?.message ?? action.approvalCard;
-        const card = cardRef === undefined ? NO_CARD : await updateCard(action, cardRef, report);
+        // stands in for a card that could not be edited; only an escalation needs it.
+        const ping = report.escalation === undefined ? undefined : await deps.backend.getAdminPing(action.id);
+        const card = await updateCard(action, ping?.message ?? action.approvalCard, report);
         if(card === undefined) {
             return false;
         }

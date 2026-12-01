@@ -12,27 +12,33 @@ import {
 
 const CARD_CHANNEL_ID = '1283746501928374650';
 const CARD_MESSAGE_ID = '1419283746501928374';
+const CARD = { channelId: CARD_CHANNEL_ID, messageId: CARD_MESSAGE_ID };
+const FIRST_CLAIMED_AT = '2026-09-23T00:01:00.000Z';
 
 const ROW: ApprovedOutboundAction = {
-    id:        '550e8400-e29b-41d4-a716-446655440000',
-    state:     'approved',
-    type:      'email_send',
-    params:    { uid: 7 },
-    createdAt: '2026-09-23T00:00:00.000Z',
-    updatedAt: '2026-09-23T00:00:00.000Z',
+    id:           '550e8400-e29b-41d4-a716-446655440000',
+    state:        'approved',
+    type:         'email_send',
+    params:       { uid: 7 },
+    approvalCard: CARD,
+    createdAt:    '2026-09-23T00:00:00.000Z',
+    updatedAt:    '2026-09-23T00:00:00.000Z',
 };
 
 describe('ApprovedOutboundActionWriter', () => {
     test('accepts records whose state is approved and rejects retired review states at compile time', () => {
         const state: ApprovedOutboundActionState = 'approved';
         const action: Parameters<ApprovedOutboundActionWriter['create']>[0] = {
-            id:        '550e8400-e29b-41d4-a716-446655440000',
+            id:           '550e8400-e29b-41d4-a716-446655440000',
             state,
-            type:      'email_send',
-            params:    {},
-            createdAt: '2026-09-23T00:00:00.000Z',
-            updatedAt: '2026-09-23T00:00:00.000Z',
+            type:         'email_send',
+            params:       {},
+            approvalCard: CARD,
+            createdAt:    '2026-09-23T00:00:00.000Z',
+            updatedAt:    '2026-09-23T00:00:00.000Z',
         };
+        // @ts-expect-error -- every approved action carries the card the admin clicked.
+        const cardless: Parameters<ApprovedOutboundActionWriter['create']>[0] = { ...action, approvalCard: undefined };
         // @ts-expect-error -- the writer must reject misspelled states.
         const misspelled: Parameters<ApprovedOutboundActionWriter['create']>[0] = { ...action, state: 'aproved' };
         // @ts-expect-error -- pending_approval is no longer part of the lifecycle (#40).
@@ -41,20 +47,34 @@ describe('ApprovedOutboundActionWriter', () => {
         const rejected: Parameters<ApprovedOutboundActionWriter['create']>[0] = { ...action, state: 'rejected' };
 
         expect(action.state).toBe('approved');
-        expect([misspelled, pending, rejected]).toHaveLength(3);
+        expect([misspelled, pending, rejected, cardless]).toHaveLength(4);
     });
 });
 
 describe('approvedOutboundActionSchema', () => {
     test('accepts each of the five lifecycle states', () => {
         for(const state of ['approved', 'sending', 'executed', 'failed', 'unverified'] as const) {
-            expect(approvedOutboundActionSchema.parse({ ...ROW, state }).state).toBe(state);
+            expect(approvedOutboundActionSchema.parse({ ...ROW, state, failureKind: 'transient', firstClaimedAt: FIRST_CLAIMED_AT }).state).toBe(state);
         }
     });
 
     test('accepts and keeps firstClaimedAt and ambiguousSends', () => {
-        const row = { ...ROW, state: 'unverified' as const, firstClaimedAt: '2026-09-23T00:01:00.000Z', ambiguousSends: 0 };
+        const row = { ...ROW, state: 'unverified' as const, firstClaimedAt: FIRST_CLAIMED_AT, ambiguousSends: 0 };
         expect(approvedOutboundActionSchema.parse(row)).toEqual(row);
+    });
+
+    test('does not require firstClaimedAt outside the failed and unverified states', () => {
+        for(const state of ['approved', 'sending', 'executed'] as const) {
+            expect(approvedOutboundActionSchema.parse({ ...ROW, state })).toEqual({ ...ROW, state });
+        }
+    });
+
+    test('rejects a failed or unverified row without firstClaimedAt: only a claimed send can end that way', () => {
+        for(const row of [{ ...ROW, state: 'failed', failureKind: 'transient' }, { ...ROW, state: 'unverified' }]) {
+            expect(approvedOutboundActionSchema.safeParse(row).error?.issues.map(issue => [issue.path, issue.message])).toEqual([
+                [['firstClaimedAt'], 'a failed or unverified row records its first claim'],
+            ]);
+        }
     });
 
     test('rejects a firstClaimedAt that is not an ISO datetime', () => {
@@ -89,26 +109,26 @@ describe('approvedOutboundActionSchema', () => {
 
     test('accepts a failed row with each failureKind', () => {
         for(const failureKind of ['transient', 'permanent'] as const) {
-            expect(approvedOutboundActionSchema.parse({ ...ROW, state: 'failed', lastError: 'boom', failureKind }).failureKind).toBe(failureKind);
+            expect(approvedOutboundActionSchema.parse({ ...ROW, state: 'failed', lastError: 'boom', failureKind, firstClaimedAt: FIRST_CLAIMED_AT }).failureKind).toBe(failureKind);
         }
     });
 
-    test('accepts a failed row without a failureKind (written before #40)', () => {
-        const parsed = approvedOutboundActionSchema.parse({ ...ROW, state: 'failed', lastError: 'boom' });
-        expect(parsed).toEqual({ ...ROW, state: 'failed', lastError: 'boom' });
+    test('rejects a failed row without a failureKind', () => {
+        const result = approvedOutboundActionSchema.safeParse({ ...ROW, state: 'failed', lastError: 'boom', firstClaimedAt: FIRST_CLAIMED_AT });
+        expect(result.error?.issues.map(issue => [issue.path, issue.message])).toEqual([[['failureKind'], 'a failed row records its failureKind']]);
     });
 
     test('rejects an unknown failureKind', () => {
-        expect(approvedOutboundActionSchema.safeParse({ ...ROW, state: 'failed', failureKind: 'maybe' }).success).toBe(false);
+        expect(approvedOutboundActionSchema.safeParse({ ...ROW, state: 'failed', failureKind: 'maybe', firstClaimedAt: FIRST_CLAIMED_AT }).success).toBe(false);
     });
 
-    test('accepts a row without an approvalCard (written before the card ref existed)', () => {
-        expect(approvedOutboundActionSchema.parse(ROW)).toEqual(ROW);
+    test('rejects a row without an approvalCard', () => {
+        const { approvalCard: _card, ...cardless } = ROW;
+        expect(approvedOutboundActionSchema.safeParse(cardless).error?.issues.map(issue => issue.path)).toEqual([['approvalCard']]);
     });
 
     test('accepts and keeps an approvalCard reference of two Discord snowflakes', () => {
-        const row = { ...ROW, approvalCard: { channelId: CARD_CHANNEL_ID, messageId: CARD_MESSAGE_ID } };
-        expect(approvedOutboundActionSchema.parse(row)).toEqual(row);
+        expect(approvedOutboundActionSchema.parse(ROW)).toEqual(ROW);
     });
 
     test('accepts an approvalCard whose ids are single-digit snowflakes', () => {
@@ -229,7 +249,7 @@ describe('deliveryWindowStart', () => {
         expect(deliveryWindowStart({ ...ROW, firstClaimedAt: '2026-09-23T00:05:00.000Z' })).toEqual(new Date('2026-09-23T00:05:00.000Z'));
     });
 
-    test('is the approval when no first claim was recorded', () => {
+    test('is the approval for a row not yet claimed', () => {
         expect(deliveryWindowStart({ ...ROW, createdAt: '2026-09-22T23:00:00.000Z' })).toEqual(new Date('2026-09-22T23:00:00.000Z'));
     });
 });

@@ -13,6 +13,7 @@ function pendingRow(id: string, overrides: Partial<ApprovedOutboundAction> = {})
         state:                'executed',
         type:                 'email_send',
         params:               { uid: 42 },
+        approvalCard:         { channelId: '1283746501928374650', messageId: '1419283746501928374' },
         outcomeReportPending: true,
         createdAt:            '2026-09-24T11:00:00.000Z',
         updatedAt:            '2026-09-24T12:00:00.000Z',
