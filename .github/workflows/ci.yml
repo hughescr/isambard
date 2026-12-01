@@ -251,7 +251,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       # Reads the meta file (never writes it), writes the provenance table (matched
-      # key, per-slice state, refresh date and age) to the summary, and goes red on
+      # key, per-slice state, refresh date and age) to the summary and the job log, and goes red on
       # BASELINE INCOMPLETE or BASELINE OVERDUE (runbook steps 3-4). Red here stops the
       # job before Stryker: an incomplete baseline would send whole unseeded slices
       # through the full glob, a doomed run.

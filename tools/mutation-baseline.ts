@@ -10,7 +10,8 @@
  *   (any command) [--incremental <path>] [--meta <path>]
  *
  * Environment: FINGERPRINT (required), MATCHED_KEY (gate), GITHUB_RUN_ID (finish),
- * GITHUB_OUTPUT (pick, finish), GITHUB_STEP_SUMMARY (markdown is appended; stdout when unset).
+ * GITHUB_OUTPUT (pick, finish), GITHUB_STEP_SUMMARY (markdown is always
+ * written to stdout, so it reaches the job log, and also appended to that file when set).
  *
  * Only `finish` writes files (the incremental report and the meta file); `gate` and `pick` only read.
  *
@@ -97,11 +98,11 @@ export function createDefaultDeps(): CliDeps {
     };
 }
 
-/** Sends markdown to the step summary file, or to stdout when there is none. */
+/** Writes markdown to stdout (so it lands in the job log) and, when there is a step summary file, appends it there too. */
 async function emitSummary(deps: CliDeps, markdown: string): Promise<void> {
+    deps.stdout(markdown);
     const target = deps.env.GITHUB_STEP_SUMMARY;
     if(target === undefined || target === '') {
-        deps.stdout(markdown);
         return;
     }
     await deps.appendText(target, `${markdown}\n`);

@@ -174,7 +174,18 @@ describe('runCli: gate', () => {
         expect(h.files.get('summary.md')).toStartWith('earlier\n## Mutation baseline\n');
         expect(h.files.get('summary.md')).toContain('| 0 | 1 | current | 2026-11-16T00:00:00.000Z | 1 |');
         expect(h.files.get('summary.md')).toEndWith('|\n\n');
-        expect(h.stdout).toEqual(['Baseline provenance ok\n']);
+        expect(h.stdout).toHaveLength(2);
+        expect(h.stdout[1]).toBe('Baseline provenance ok\n');
+    });
+
+    test('with GITHUB_STEP_SUMMARY set, the summary is appended to that file and also written to stdout exactly once, before the status line', async () => {
+        const h = harness({ FINGERPRINT: FP, GITHUB_STEP_SUMMARY: 'summary.md' }, { [META]: metaText(stamps) });
+        expect(await runCli(argv('gate'), h.deps)).toBe(0);
+        expect(h.ops).toEqual(['append:summary.md']);
+        expect(h.stdout).toHaveLength(2);
+        expect(h.stdout[0]).toStartWith('## Mutation baseline\n');
+        expect(h.files.get('summary.md')).toBe(`${h.stdout[0]}\n`);
+        expect(h.stdout[1]).toBe('Baseline provenance ok\n');
     });
 
     test('passes MATCHED_KEY to the gate; an inherited baseline within 10 days is green and the meta is left alone', async () => {
@@ -199,6 +210,7 @@ describe('runCli: gate', () => {
             expect(h.stdout).toHaveLength(2);
             expect(h.stdout[0]).toStartWith('## Mutation baseline\n');
             expect(h.stdout[1]).toBe('Baseline provenance ok\n');
+            expect(h.ops).toEqual([]);
         }
     });
 
@@ -206,7 +218,8 @@ describe('runCli: gate', () => {
         const h = harness({ FINGERPRINT: FP, GITHUB_STEP_SUMMARY: 'summary.md' });
         expect(await runCli(argv('gate'), h.deps)).toBe(1);
         const message = `BASELINE INCOMPLETE: slice(s) 0, 1 have never been refreshed. A seed is in progress or needed: ${SEED_COMMAND}`;
-        expect(h.stdout).toEqual([`${message}\n`, `::error::${message}\n`]);
+        expect(h.stdout.slice(1)).toEqual([`${message}\n`, `::error::${message}\n`]);
+        expect(h.files.get('summary.md')).toBe(`${h.stdout[0]}\n`);
         expect(h.written).toEqual([]);
         expect(h.files.has(META)).toBe(false);
     });
@@ -215,8 +228,8 @@ describe('runCli: gate', () => {
         const text = metaText({ '0': stampOf(OLD_FP, '2026-10-01T00:00:00.000Z'), '1': stampOf(FP, '2026-11-16T00:00:00.000Z') });
         const h = harness({ FINGERPRINT: FP, GITHUB_STEP_SUMMARY: 'summary.md' }, { [META]: text });
         expect(await runCli(argv('gate'), h.deps)).toBe(1);
-        expect(h.stdout).toHaveLength(2);
-        expect(h.stdout[1]).toStartWith('::error::BASELINE OVERDUE: ');
+        expect(h.stdout).toHaveLength(3);
+        expect(h.stdout[2]).toStartWith('::error::BASELINE OVERDUE: ');
         expect(h.files.get(META)).toBe(text);
         expect(h.written).toEqual([]);
     });
@@ -243,7 +256,7 @@ describe('runCli: pick', () => {
         expect(await runCli(argv('pick'), h.deps)).toBe(0);
         expect(h.files.get('out.txt')).toBe('earlier=1\nslice=1\nglobs=src/f14.ts\n');
         expect(h.files.get('summary.md')).toBe('Refreshing slice 1 (never refreshed, 1 files)\n\n');
-        expect(h.stdout).toEqual(['Refreshing slice 1 (never refreshed, 1 files)\n']);
+        expect(h.stdout).toEqual(['Refreshing slice 1 (never refreshed, 1 files)\n', 'Refreshing slice 1 (never refreshed, 1 files)\n']);
         expect(h.written).toEqual([]);
         expect(h.files.get(META)).toBe(text);
     });
@@ -283,7 +296,7 @@ describe('runCli: finish', () => {
         expect(loadMeta(h.files.get(META)).slices).toEqual({ '1': stampOf(OLD_FP, '2026-11-01T00:00:00.000Z', 'x'), '5': stampOf(FP, NOW_ISO, '4242') });
         expect(h.files.get('out.txt')).toBe('save=true\n');
         expect(h.files.get('summary.md')).toBe('slice 5 re-earned: 2 mutants, 0 survivors\n\n');
-        expect(h.stdout).toEqual(['slice 5 re-earned: 2 mutants, 0 survivors\n']);
+        expect(h.stdout).toEqual(['slice 5 re-earned: 2 mutants, 0 survivors\n', 'slice 5 re-earned: 2 mutants, 0 survivors\n']);
     });
 
     test('survivors: removed from the written report, annotations on stdout, exit 1, save=true', async () => {
@@ -292,8 +305,9 @@ describe('runCli: finish', () => {
         const written = JSON.parse(h.files.get(INCREMENTAL) ?? '') as { files: Record<string, { mutants: { status: string }[] }> };
         expect(written.files['src/a.ts']?.mutants.map(m => m.status)).toEqual(['Killed']);
         expect(h.files.get('out.txt')).toBe('save=true\n');
-        expect(h.stdout[0]).toBe('Slice 5 refreshed with 2 mutant(s) surviving under the current toolchain\n');
-        expect(h.stdout.slice(1)).toEqual([
+        expect(h.files.get('summary.md')).toBe(`${h.stdout[0]}\n`);
+        expect(h.stdout[1]).toBe('Slice 5 refreshed with 2 mutant(s) surviving under the current toolchain\n');
+        expect(h.stdout.slice(2)).toEqual([
             '::error file=src/a.ts,line=1,col=2::Mutant survived under the current toolchain: M (Survived) replaced with r\n',
             '::error file=src/a.ts,line=1,col=2::Mutant survived under the current toolchain: M (NoCoverage) replaced with r\n',
         ]);
@@ -306,7 +320,8 @@ describe('runCli: finish', () => {
         expect(await runCli(argv('finish', '--slice', '5', '--stryker-exit', '1'), h.deps)).toBe(2);
         expect(h.written).toEqual([]);
         expect(h.files.get('out.txt')).toBe('save=false\n');
-        expect(h.stdout).toEqual(['Slice 5 not saved: Stryker exited 1 without any Survived or NoCoverage mutant, so this is not a threshold failure.\n']);
+        const reason = 'Slice 5 not saved: Stryker exited 1 without any Survived or NoCoverage mutant, so this is not a threshold failure.\n';
+        expect(h.stdout).toEqual([reason, reason]);
     });
 
     test.each([['missing', undefined], ['unparseable', '{truncated']])('a %s incremental file is exit 2 with nothing written', async (_name, text) => {
