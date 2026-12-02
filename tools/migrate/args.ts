@@ -2,6 +2,8 @@ import path from 'node:path';
 
 const REQUIRED = ['--table', '--region', '--out', '--export', '--read-units-per-second'] as const;
 type RequiredFlag = typeof REQUIRED[number];
+/** The files SQLite keeps beside a database in its rollback and WAL modes. */
+const SIDE_FILE_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
 
 export class ArgumentError extends Error {
     override readonly name = 'ArgumentError';
@@ -10,7 +12,9 @@ export class ArgumentError extends Error {
 export interface MigrationArgs {
     table:              string
     region:             string
+    /** Absolute. */
     outPath:            string
+    /** Absolute; the rejects file is {@link rejectedPath} of it. */
     exportPath:         string
     readUnitsPerSecond: number
     consistent:         boolean
@@ -53,21 +57,37 @@ export function parseArgs(argv: readonly string[], exists: (path: string) => boo
     };
     const table = required('--table');
     const region = required('--region');
-    const outPath = required('--out');
-    const exportPath = required('--export');
+    const rawOut = required('--out');
+    // SQLite opens ':memory:' in memory and treats a 'file:' name as a URI, so neither would create the file the report names.
+    if(rawOut === ':memory:' || rawOut.toLowerCase().startsWith('file:')) {
+        throw new ArgumentError("--out must be a plain filesystem path, not ':memory:' or a file: URI");
+    }
+    // From here on every path is absolute: the checks and the opens see the same file whatever the working directory does.
+    const outPath = path.resolve(rawOut);
+    const exportPath = path.resolve(required('--export'));
     const readUnitsPerSecond = Number(required('--read-units-per-second'));
     const delayMsPerUnit = 1000 / readUnitsPerSecond;
     if(!Number.isFinite(delayMsPerUnit) || delayMsPerUnit <= 0) {
         throw new ArgumentError('--read-units-per-second must be a finite positive rate with a representable delay');
     }
+    checkDestinations(outPath, exportPath, exists);
+    return { table, region, outPath, exportPath, readUnitsPerSecond, consistent };
+}
+
+/** The three destinations are distinct, none is a side file of the database, and none exists, nor does a side file of the database. */
+function checkDestinations(outPath: string, exportPath: string, exists: (path: string) => boolean): void {
     const paths = [outPath, exportPath, rejectedPath(exportPath)];
-    if(new Set(paths.map(destination => path.resolve(destination))).size !== paths.length) {
+    if(new Set(paths).size !== paths.length) {
         throw new ArgumentError('The output, export, and rejects paths must be distinct');
     }
-    for(const destination of paths) {
+    // The rejects path always ends in '.rejects.jsonl', so only the export path can collide with a side file.
+    const sideFiles = SIDE_FILE_SUFFIXES.map(suffix => `${outPath}${suffix}`);
+    if(sideFiles.includes(exportPath)) {
+        throw new ArgumentError(`The export and rejects paths must not be SQLite side files of --out: ${exportPath}`);
+    }
+    for(const destination of [...paths, ...sideFiles]) {
         if(exists(destination)) {
             throw new ArgumentError(`Path already exists: ${destination}`);
         }
     }
-    return { table, region, outPath, exportPath, readUnitsPerSecond, consistent };
 }

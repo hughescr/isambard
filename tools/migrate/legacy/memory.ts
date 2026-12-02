@@ -16,6 +16,7 @@
  */
 import { z } from 'zod';
 import { invalidRow, type LegacyKeys } from './shared';
+import { MemoryToolKeyGenerator } from '@/storage';
 import {
     memoryAccessStatsSchema,
     memoryPathSchema,
@@ -40,28 +41,33 @@ export interface LegacyMemoryAccess {
     /** True when either key was present with a value that had to be replaced (the report lists these). */
     readonly coerced:        boolean
     /**
-     * Why a row whose stored values were carried unchanged will still read back differently after the
-     * migration (the new columns always hold both a count and a timestamp slot): exactly one of the two
-     * keys was stored, or the count was a stored 0 with no timestamp. Distinct from {@link coerced}.
+     * Why a row whose stored values were carried unchanged will still read back with different
+     * metadata keys after the migration (the new backend adds `accessCount` when either column is
+     * set, and adds neither key for a count of 0 with no timestamp): a valid timestamp stored with no
+     * count, or a count stored as 0 with no timestamp. A valid positive count with no timestamp reads
+     * back exactly as stored, so it is not listed. Distinct from {@link coerced}, which already
+     * covers every replaced value.
      */
     readonly partial:        LegacyAccessPartial | undefined
 }
 
-/** The named reasons a row's access stats are only partly stored; see {@link LegacyMemoryAccess.partial}. */
-export type LegacyAccessPartial = 'only-access-count' | 'only-last-accessed' | 'zero-count-without-last-accessed';
+/** The named reasons a row's access stats read back with different keys; see {@link LegacyMemoryAccess.partial}. */
+export type LegacyAccessPartial = 'only-last-accessed' | 'zero-count-without-last-accessed';
 
-/** One memory item as the production reader decoded it, minus the derived `contentPreview`. */
+/** One memory item as the production reader decoded it. */
 export interface LegacyMemory {
-    readonly path:        MemoryPath
-    readonly content:     string
-    readonly contentType: ContentType
+    readonly path:           MemoryPath
+    readonly content:        string
+    readonly contentType:    ContentType
     /** The stored metadata with `accessCount` and `lastAccessed` removed; they live in {@link access}. */
-    readonly metadata:    Record<string, unknown>
+    readonly metadata:       Record<string, unknown>
     /** The stored tags in their stored case and order; empty when the row has none. */
-    readonly tags:        readonly string[]
-    readonly createdAt:   string
-    readonly updatedAt:   string
-    readonly access:      LegacyMemoryAccess
+    readonly tags:           readonly string[]
+    readonly createdAt:      string
+    readonly updatedAt:      string
+    /** The stored preview, `undefined` when the row has none. Never migrated: the new store derives it from `content`. */
+    readonly contentPreview: string | undefined
+    readonly access:         LegacyMemoryAccess
 }
 
 const memoryRowSchema = memoryToolItemSchema.extend({
@@ -101,15 +107,15 @@ function pathFromKeys(keys: LegacyKeys): string {
     return parent === '/' ? `/${file}` : `${parent}/${file}`;
 }
 
-/** Exactly one of the two stored keys is present, or the count is a stored 0 with no timestamp. */
-function decodePartial(metadata: Record<string, unknown>): LegacyAccessPartial | undefined {
+/** A valid timestamp stored with no count, or a stored count of 0 with no timestamp. */
+function decodePartial(metadata: Record<string, unknown>, validTimestamp: boolean): LegacyAccessPartial | undefined {
     const hasCount = 'accessCount' in metadata;
     const hasTimestamp = 'lastAccessed' in metadata;
-    if(hasTimestamp && !hasCount) {
+    if(validTimestamp && !hasCount) {
         return 'only-last-accessed';
     }
-    if(hasCount && !hasTimestamp) {
-        return metadata.accessCount === 0 ? 'zero-count-without-last-accessed' : 'only-access-count';
+    if(hasCount && !hasTimestamp && metadata.accessCount === 0) {
+        return 'zero-count-without-last-accessed';
     }
     return undefined;
 }
@@ -121,7 +127,7 @@ function decodeAccess(metadata: Record<string, unknown>): LegacyMemoryAccess {
         count:          count.success ? count.data : 0,
         lastAccessedAt: timestamp.success ? timestamp.data : undefined,
         coerced:        ('accessCount' in metadata && !count.success) || ('lastAccessed' in metadata && !timestamp.success),
-        partial:        decodePartial(metadata),
+        partial:        decodePartial(metadata, timestamp.success),
     };
 }
 
@@ -132,16 +138,22 @@ function readMemory(keys: LegacyKeys, value: Record<string, unknown>): LegacyMem
     if(row.path !== expectedPath) {
         return invalidRow('memory path differs from its keys');
     }
+    // Production writes both index keys from the path and updatedAt; the new store derives namespace and order from them.
+    const { GSI1PK, GSI1SK } = MemoryToolKeyGenerator.createKeys(row.path, row.updatedAt);
+    if(row.GSI1PK !== GSI1PK || row.GSI1SK !== GSI1SK) {
+        return invalidRow('memory time-index keys differ from its path or update time');
+    }
     const { accessCount: _count, lastAccessed: _stamp, ...metadata } = row.metadata;
     return {
-        path:        row.path,
-        content:     row.content,
-        contentType: row.contentType,
+        path:           row.path,
+        content:        row.content,
+        contentType:    row.contentType,
         metadata,
-        tags:        [...row.tags ?? []],
-        createdAt:   row.createdAt,
-        updatedAt:   row.updatedAt,
-        access:      decodeAccess(row.metadata),
+        tags:           [...row.tags ?? []],
+        createdAt:      row.createdAt,
+        updatedAt:      row.updatedAt,
+        contentPreview: row.contentPreview,
+        access:         decodeAccess(row.metadata),
     };
 }
 

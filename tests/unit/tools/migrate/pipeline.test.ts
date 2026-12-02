@@ -6,8 +6,10 @@ import { diagnoseScan, run } from '../../../../tools/migrate/cli';
 import { applyCutoff } from '../../../../tools/migrate/cutoff';
 import type { AttributeMap } from '../../../../tools/migrate/legacy/shared';
 import { preflight } from '../../../../tools/migrate/preflight';
-import { DIAGNOSTIC_ONLY, formatReport } from '../../../../tools/migrate/report';
-import { fakeFiles, slowFiles, validArgs } from './fixture';
+import { formatReport, NOT_BUILT, VERIFIED_READ_BACK_PENDING } from '../../../../tools/migrate/report';
+import { fakeFiles, inMemoryOutput, slowFiles, validArgs } from './fixture';
+
+const skipped = { status: 'skipped' } as const;
 
 const instant = '2026-01-01T00:00:00.000Z';
 const uuid = '0adf919a-968a-42dd-b116-08d6ea1b3afe';
@@ -108,7 +110,8 @@ function fixture(rows: AttributeMap[], existing: string[] = []) {
     const log = mock<(line: string) => void>();
     const sleep = mock<(ms: number) => Promise<void>>().mockResolvedValue(undefined);
     const sendPageForRegion = mock((_region: string) => sendPage);
-    return { files, sendPage, sendPageForRegion, log, now: () => time, sleep };
+    const { createDatabase, openReadOnly } = inMemoryOutput();
+    return { files, sendPage, sendPageForRegion, selectSqliteLibrary: mock<() => void>(), createDatabase, openReadOnly, log, now: () => time, sleep };
 }
 
 describe('migration classification and cutoff', () => {
@@ -299,11 +302,11 @@ describe('migration preflight', () => {
             expect(deps.log.mock.calls.flat().join('\n')).toContain('outbox-not-empty: FAIL — Outbox must be empty\n  {"PK":"OUTBOX#discord","SK":"ITEM#0#dedupe"}');
         });
 
-        it('exits nonzero for an expired approved action alone, and zero once it is terminal', async () => {
+        it('exits nonzero for an expired approved action alone, and 3 (built, not verified) once it is terminal', async () => {
             const stuck = fixture([action('approved', 30)]);
             expect(await run(validArgs, stuck)).toBe(1);
             expect(stuck.log.mock.calls.flat().join('\n')).toContain(`approval-in-flight: FAIL — Approved or sending actions must be settled\n  {"PK":"APPROVAL#SAGA","SK":"SAGA#${uuid}"}`);
-            expect(await run(validArgs, fixture([action('executed', 30)]))).toBe(0);
+            expect(await run(validArgs, fixture([action('executed', 30)]))).toBe(3);
         });
     });
 
@@ -374,20 +377,20 @@ describe('migration preflight', () => {
         it('prints the failure and both differences, with the row keys, in the report and exits nonzero', async () => {
             const deps = fixture([allowlistIndex('sam', 'zed'), allowlist, bob, contact, { ...contact, PK: { S: 'CONTACT#bob' }, GSI2SK: { S: 'CONTACT#bob' }, personId: { S: 'bob' } }]);
             const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
-            expect(formatReport(result)).toContain([
+            expect(formatReport(result, '/work/new.sqlite', skipped)).toContain([
                 `allowlist-index-mismatch: FAIL — ${message}`,
                 '  in index only: zed',
                 '  in person rows only: bob',
                 '  {"PK":"PERSON#ALLOWLIST","SK":"INDEX"}',
                 '  {"PK":"PERSON#ALLOWLIST","SK":"PERSON#bob"}',
             ].join('\n'));
-            expect(await run(validArgs, fixture([allowlistIndex('sam'), allowlist, contact]))).toBe(0);
+            expect(await run(validArgs, fixture([allowlistIndex('sam'), allowlist, contact]))).toBe(3);
             expect(await run(validArgs, fixture([allowlistIndex('zed'), allowlist, contact]))).toBe(1);
         });
 
         it('prints PASS when the index agrees', async () => {
             const deps = fixture([allowlistIndex('sam'), allowlist, contact]);
-            expect(await run(validArgs, deps)).toBe(0);
+            expect(await run(validArgs, deps)).toBe(3);
             expect(deps.log.mock.calls.flat().join('\n')).toContain('allowlist-index-mismatch: PASS');
         });
     });
@@ -431,9 +434,10 @@ describe('unexpected decode errors', () => {
         expect(await run(validArgs, deps)).toBe(1);
         const [progress, failure, disclaimer] = deps.log.mock.calls.flat();
         expect(progress).toBe('Scan: 1 pages, 1 items, 0.5 read units');
-        expect(failure).toStartWith('Migration diagnostic failed: Unexpected error while decoding {"PK":{"S":"DIR#/state"},"SK":{"S":"FILE#broken"}}: ');
+        expect(failure).toStartWith('Migration failed: Unexpected error while decoding {"PK":{"S":"DIR#/state"},"SK":{"S":"FILE#broken"}}: ');
         expect(failure).not.toContain('scan or file operation failed');
-        expect(disclaimer).toBe(DIAGNOSTIC_ONLY);
+        expect(disclaimer).toBe(NOT_BUILT);
+        expect(deps.createDatabase).not.toHaveBeenCalled();
     });
 });
 
@@ -447,7 +451,7 @@ describe('diagnostic migration CLI', () => {
         expect(result.cutoff.expired.memory).toBe(1);
         expect(result.classification.segmentCount).toBe(1);
         expect(result.elapsedMs).toBe(1000);
-        expect(deps.files.contents).toEqual(new Map([['./export.jsonl', `${JSON.stringify(example)}\n`], ['./export.jsonl.rejects.jsonl', '']]));
+        expect(deps.files.contents).toEqual(new Map([['/work/export.jsonl', `${JSON.stringify(example)}\n`], ['/work/export.jsonl.rejects.jsonl', '']]));
         expect(deps.sendPageForRegion.mock.calls).toEqual([['region']]);
         expect(deps.log.mock.calls).toEqual([['Scan: 1 pages, 2 items, 0.5 read units']]);
     });
@@ -455,7 +459,7 @@ describe('diagnostic migration CLI', () => {
     it('writes every page in scan order, one line per row, finishing each write before it closes', async () => {
         const second = row('UNACCOUNTED#y', 'THING', { body: { S: 'second' } });
         const third = row('UNACCOUNTED#z', 'THING', { body: { S: 'third' } });
-        const files = slowFiles({ './export.jsonl': { write: 60 }, './export.jsonl.rejects.jsonl': { write: 20 } });
+        const files = slowFiles({ '/work/export.jsonl': { write: 60 }, '/work/export.jsonl.rejects.jsonl': { write: 20 } });
         const deps = { ...fixture([]), files };
         deps.sendPage
             .mockResolvedValueOnce({ $metadata: {}, Items: [unknown, segment, second], LastEvaluatedKey: { PK: { S: 'cursor' } }, ConsumedCapacity: { CapacityUnits: 0 } })
@@ -463,22 +467,22 @@ describe('diagnostic migration CLI', () => {
         const result = await diagnoseScan(parseArgs(validArgs, files.exists), deps);
         const rejectLine = (item: AttributeMap) => JSON.stringify({ keys: { PK: item.PK, SK: item.SK }, reason: 'Unknown item type', item });
         expect(files.contents).toEqual(new Map([
-            ['./export.jsonl', `${JSON.stringify(unknown)}\n${JSON.stringify(second)}\n${JSON.stringify(third)}\n`],
-            ['./export.jsonl.rejects.jsonl', `${rejectLine(unknown)}\n${rejectLine(second)}\n${rejectLine(third)}\n`],
+            ['/work/export.jsonl', `${JSON.stringify(unknown)}\n${JSON.stringify(second)}\n${JSON.stringify(third)}\n`],
+            ['/work/export.jsonl.rejects.jsonl', `${rejectLine(unknown)}\n${rejectLine(second)}\n${rejectLine(third)}\n`],
         ]));
         expect(files.events).toEqual([
-            'write ./export.jsonl', 'write ./export.jsonl', 'write ./export.jsonl.rejects.jsonl', 'close ./export.jsonl.rejects.jsonl', 'close ./export.jsonl',
+            'write /work/export.jsonl', 'write /work/export.jsonl', 'write /work/export.jsonl.rejects.jsonl', 'close /work/export.jsonl.rejects.jsonl', 'close /work/export.jsonl',
         ]);
         expect(result.classification.rejects.map(reject => reject.keys.PK)).toEqual([unknown.PK, second.PK, third.PK]);
     });
 
-    it('prints the whole report: counts per store, rejects, case changes, normalizations and every preflight line', async () => {
+    it('prints the whole report of a run that cannot build: counts per store, rejects, every preflight line and no build', async () => {
         const deps = fixture([
             { ...memory('upper'), tags: { SS: ['ABC'] } }, { ...memory('lower'), tags: { SS: ['lowercase'] } }, memory('mixed'), memory('old', 30),
             unknown, outbox, segment, allowlist,
         ]);
         const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
-        expect(formatReport(result).split('\n')).toEqual([
+        expect(formatReport(result, '/work/new.sqlite', skipped).split('\n')).toEqual([
             'DynamoDB scan: 1 pages, 8 items, 0.5 read units, 1000 ms elapsed',
             'Cutoff (T0): 1970-01-01T00:00:30.000Z',
             '  memory: 4 decoded, 3 live, 1 expired skipped',
@@ -498,13 +502,6 @@ describe('diagnostic migration CLI', () => {
             'Derived rows (not migrated): tag=0, tagCounter=0, contactLookup=0, allowlistIndex=0',
             'Rejects: 1',
             '  {"PK":{"S":"UNACCOUNTED#x"},"SK":{"S":"THING"}}: Unknown item type',
-            'Memory tag case changes: 2',
-            '  {"PK":"DIR#/state","SK":"FILE#upper"}',
-            '  {"PK":"DIR#/state","SK":"FILE#mixed"}',
-            'Memory access stats normalization: 3',
-            '  {"PK":"DIR#/state","SK":"FILE#upper"}: invalid-stored-value, only-access-count',
-            '  {"PK":"DIR#/state","SK":"FILE#lower"}: invalid-stored-value, only-access-count',
-            '  {"PK":"DIR#/state","SK":"FILE#mixed"}: invalid-stored-value, only-access-count',
             'Preflight:',
             'approval-in-flight: PASS',
             'allowlist-contact-missing: FAIL — Allowlist person has no live contact',
@@ -517,28 +514,33 @@ describe('diagnostic migration CLI', () => {
             '  no allowlist index row',
             '  in person rows only: sam',
             '  {"PK":"PERSON#ALLOWLIST","SK":"PERSON#sam"}',
-            DIAGNOSTIC_ONLY,
+            'SQLite build: not run, because of rejects or preflight failures; nothing was written to /work/new.sqlite',
+            NOT_BUILT,
         ]);
+        expect(await run(validArgs, deps)).toBe(1);
+        expect(deps.createDatabase).not.toHaveBeenCalled();
     });
 
-    it('returns zero only for a successful diagnostic, with a report that explicitly disclaims verification', async () => {
+    it('returns 3, never 0, for a clean diagnostic, build and comparison, with a report that says the backend read-back is pending', async () => {
         const deps = fixture([memory('sample'), segment]);
-        expect(await run(validArgs, deps)).toBe(0);
+        expect(await run(validArgs, deps)).toBe(3);
         const report = deps.log.mock.calls.flat().join('\n');
         expect(report).toContain('DynamoDB scan: 1 pages, 2 items, 0.5 read units, 1000 ms elapsed');
         expect(report).toContain('memory: 1 decoded, 1 live, 0 expired skipped');
         expect(report).toContain('SEGMENT rows skipped (not exported): 1');
         expect(report).toContain('Derived rows (not migrated): tag=0, tagCounter=0, contactLookup=0, allowlistIndex=0');
-        expect(report).toContain('Memory tag case changes: 1\n  {"PK":"DIR#/state","SK":"FILE#sample"}');
-        expect(report).toContain('Memory access stats normalization: 1\n  {"PK":"DIR#/state","SK":"FILE#sample"}: invalid-stored-value, only-access-count');
+        expect(report).toContain('SQLite build: /work/new.sqlite\n  memories: 1 rows\n  memory_tags: 2 rows');
+        expect(report).toContain('Builder memory tag case changes: 1\n  {"PK":"DIR#/state","SK":"FILE#sample"}');
+        expect(report).toContain('Builder memory access stats normalization: 1\n  {"PK":"DIR#/state","SK":"FILE#sample"}: invalid-stored-value');
         expect(report).toContain('outbox-not-empty: PASS');
-        expect(report.endsWith('DIAGNOSTIC ONLY: the SQLite file was not built or verified by this version')).toBe(true);
+        expect(report.endsWith(VERIFIED_READ_BACK_PENDING)).toBe(true);
+        expect(deps.createDatabase.mock.calls).toEqual([['/work/new.sqlite']]);
     });
 
     it('lists each access-stats normalization with its reason and carries the stored values unchanged', async () => {
         const withMetadata = (id: string, metadata: Record<string, AttributeValue>) => ({ ...memory(id), metadata: { M: metadata } });
         const stamp = { S: instant };
-        const deps = fixture([
+        const items = [
             withMetadata('both', { accessCount: { N: '3' }, lastAccessed: stamp }),
             withMetadata('neither', {}),
             withMetadata('count-only', { accessCount: { N: '3' } }),
@@ -546,29 +548,40 @@ describe('diagnostic migration CLI', () => {
             withMetadata('zero-only', { accessCount: { N: '0' } }),
             withMetadata('bad-both', { accessCount: { S: 'x' }, lastAccessed: { S: 'y' } }),
             { ...withMetadata('expired', { accessCount: { N: '3' } }), TTL: { N: '30' } },
-        ]);
-        const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
+        ];
+        const diagnosed = fixture(items);
+        const result = await diagnoseScan(parseArgs(validArgs, diagnosed.files.exists), diagnosed);
         expect(result.classification.counts.memory).toBe(7);
         expect(result.cutoff.live.memory.map(record => [record.keys.SK, record.value.access.count, record.value.access.lastAccessedAt, record.value.access.partial])).toEqual([
-            ['FILE#both', 3, instant, undefined], ['FILE#neither', 0, undefined, undefined], ['FILE#count-only', 3, undefined, 'only-access-count'],
+            ['FILE#both', 3, instant, undefined], ['FILE#neither', 0, undefined, undefined], ['FILE#count-only', 3, undefined, undefined],
             ['FILE#stamp-only', 0, instant, 'only-last-accessed'], ['FILE#zero-only', 0, undefined, 'zero-count-without-last-accessed'],
             ['FILE#bad-both', 0, undefined, undefined],
         ]);
-        expect(formatReport(result)).toContain([
-            'Memory access stats normalization: 4',
-            '  {"PK":"DIR#/state","SK":"FILE#count-only"}: only-access-count',
+        const deps = fixture(items);
+        expect(await run(validArgs, deps)).toBe(3);
+        const report = deps.log.mock.calls.flat().join('\n');
+        expect(report).toContain([
+            'Builder memory access stats normalization: 3',
+            '  {"PK":"DIR#/state","SK":"FILE#bad-both"}: invalid-stored-value',
             '  {"PK":"DIR#/state","SK":"FILE#stamp-only"}: only-last-accessed',
             '  {"PK":"DIR#/state","SK":"FILE#zero-only"}: zero-count-without-last-accessed',
-            '  {"PK":"DIR#/state","SK":"FILE#bad-both"}: invalid-stored-value',
-            'Preflight:',
+            'Builder memory stored previews that differ from the content preview (not migrated): 0',
         ].join('\n'));
+        // The verifier, independently, names the same three memories; a valid count with no timestamp reads back as stored.
+        expect(report).toContain([
+            'Verifier memory access normalisations: 3',
+            '  {"PK":"DIR#/state","SK":"FILE#stamp-only"}: only-last-accessed',
+            '  {"PK":"DIR#/state","SK":"FILE#zero-only"}: zero-count-without-last-accessed',
+            '  {"PK":"DIR#/state","SK":"FILE#bad-both"}: accessCount -> 0; lastAccessed -> NULL',
+        ].join('\n'));
+        expect(report.endsWith(VERIFIED_READ_BACK_PENDING)).toBe(true);
     });
 
     it('returns nonzero for rejects and records the typed raw row only in the private file', async () => {
         const deps = fixture([unknown]);
         expect(await run(validArgs, deps)).toBe(1);
-        expect(deps.files.contents.get('./export.jsonl')).toBe(`${JSON.stringify(unknown)}\n`);
-        expect(deps.files.contents.get('./export.jsonl.rejects.jsonl')).toBe(`${JSON.stringify({ keys: { PK: unknown.PK, SK: unknown.SK }, reason: 'Unknown item type', item: unknown })}\n`);
+        expect(deps.files.contents.get('/work/export.jsonl')).toBe(`${JSON.stringify(unknown)}\n`);
+        expect(deps.files.contents.get('/work/export.jsonl.rejects.jsonl')).toBe(`${JSON.stringify({ keys: { PK: unknown.PK, SK: unknown.SK }, reason: 'Unknown item type', item: unknown })}\n`);
         const report = deps.log.mock.calls.flat().join('\n');
         expect(report).toContain('Rejects: 1\n  {"PK":{"S":"UNACCOUNTED#x"},"SK":{"S":"THING"}}: Unknown item type');
         expect(report).not.toContain('secret payload');
@@ -577,30 +590,31 @@ describe('diagnostic migration CLI', () => {
     it('returns nonzero and names the exact preflight key even without rejects', async () => {
         const deps = fixture([resume('leftover')]);
         const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
-        expect(formatReport(result)).toContain('unknown-session-role: FAIL — Unknown session-resume role\n  {"PK":"TASK_SESSION#leftover","SK":"TASK_SESSION#leftover"}');
+        expect(formatReport(result, '/work/new.sqlite', skipped)).toContain('unknown-session-role: FAIL — Unknown session-resume role\n  {"PK":"TASK_SESSION#leftover","SK":"TASK_SESSION#leftover"}');
         expect(await run(validArgs, fixture([resume('leftover')]))).toBe(1);
     });
 
     it('never sends on invalid arguments or an existing path', async () => {
-        const deps = fixture([], ['./export.jsonl']);
+        const deps = fixture([], ['/work/export.jsonl']);
         expect(await run(validArgs, deps)).toBe(1);
         expect(deps.sendPageForRegion).not.toHaveBeenCalled();
         expect(deps.files.open).not.toHaveBeenCalled();
-        expect(deps.log.mock.calls.flat()).toEqual(['Migration diagnostic failed: Path already exists: ./export.jsonl', DIAGNOSTIC_ONLY]);
+        expect(deps.log.mock.calls.flat()).toEqual(['Migration failed: Path already exists: /work/export.jsonl', NOT_BUILT]);
+        expect(deps.createDatabase).not.toHaveBeenCalled();
     });
 
     it('returns nonzero on scan failures and retains the partial export, with no unchecked error text', async () => {
         const deps = fixture([]);
         deps.sendPage.mockRejectedValue(new TypeError('secret request text'));
         expect(await run(validArgs, deps)).toBe(1);
-        expect(deps.log.mock.calls.flat()).toEqual(['Migration diagnostic failed: scan or file operation failed', DIAGNOSTIC_ONLY]);
-        expect(deps.files.contents).toEqual(new Map([['./export.jsonl', ''], ['./export.jsonl.rejects.jsonl', '']]));
+        expect(deps.log.mock.calls.flat()).toEqual(['Migration failed: scan or file operation failed', NOT_BUILT]);
+        expect(deps.files.contents).toEqual(new Map([['/work/export.jsonl', ''], ['/work/export.jsonl.rejects.jsonl', '']]));
     });
 
     it('explains why a scan without reported capacity aborted', async () => {
         const deps = fixture([]);
         deps.sendPage.mockResolvedValue({ $metadata: {} });
         expect(await run(validArgs, deps)).toBe(1);
-        expect(deps.log.mock.calls.flat()).toEqual(['Migration diagnostic failed: Scan page 1: missing or invalid consumed capacity', DIAGNOSTIC_ONLY]);
+        expect(deps.log.mock.calls.flat()).toEqual(['Migration failed: Scan page 1: missing or invalid consumed capacity', NOT_BUILT]);
     });
 });

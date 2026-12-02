@@ -1,17 +1,127 @@
+import type { Database } from 'bun:sqlite';
 import { ArgumentError, parseArgs, type MigrationArgs } from './args';
+import { buildDatabase, type BuildResult } from './builder/build';
+import type { MemoryNormalizations } from './builder/memory';
 import { classify, isSegment, UnexpectedDecodeError, type ClassificationResult } from './classify';
 import { applyCutoff, type CutoffResult } from './cutoff';
 import { encodeTypedItem, typedJsonItem, withExportFiles, type ExportFile, type ExportFileSystem } from './export';
-import type { AttributeMap } from './legacy/shared';
+import type { AttributeMap, LegacyKeys } from './legacy/shared';
 import { ConsumedCapacityMissingError } from './pacing';
 import { preflight, type PreflightCheck } from './preflight';
-import { DIAGNOSTIC_ONLY, formatReport } from './report';
+import { formatReport, NOT_BUILT } from './report';
 import { scanTable, ScanThrottledError, type ScanDeps, type ScanSummary } from './scan';
+import { verifyDatabase, type VerifyResult } from './verify/verify';
 
 export interface MigrationDeps extends Pick<ScanDeps, 'now' | 'sleep' | 'log'> {
-    files:             ExportFileSystem & { exists: (path: string) => boolean }
-    sendPageForRegion: (region: string) => ScanDeps['sendPage']
+    files:               ExportFileSystem & {
+        exists:    (path: string) => boolean
+        /** Streams the lines of a written file, one at a time, without a trailing empty line. */
+        readLines: (path: string) => AsyncIterable<string>
+    }
+    sendPageForRegion:   (region: string) => ScanDeps['sendPage']
+    /**
+     * Selects the process's SQLite library (production: `selectSqliteLibrary` from `@/storage`),
+     * once, before the first database is opened, so the tool writes and reads the file with the
+     * same library as the application.
+     */
+    selectSqliteLibrary: () => void
+    /**
+     * Creates the output file exclusively (an existing path is an error, never overwritten), with
+     * its parent directory (mode 0700) when missing, and opens it through the shared `openDatabase`,
+     * so it holds the production schema at the current version. The caller closes it.
+     */
+    createDatabase:      (path: string) => Database
+    /** Opens an existing database read-only (production: `openDatabaseReadOnly`). The caller closes it. */
+    openReadOnly:        (path: string) => Database
 }
+
+interface BuildSkipped {
+    status: 'skipped'
+}
+
+interface BuildSucceeded {
+    status:       'built'
+    result:       BuildResult
+    verification: VerifyOutcome
+}
+
+interface CloseFailure {
+    error: unknown
+}
+
+interface BuildNotCreated {
+    status: 'not-created'
+    error:  unknown
+}
+
+interface BuildFailed {
+    status:       'failed'
+    error:        unknown
+    /** What closing the database threw after the failed build, or `undefined` when it closed cleanly. */
+    closeFailure: CloseFailure | undefined
+}
+
+interface BuildNotClosed {
+    status: 'not-closed'
+    result: BuildResult
+    /** What closing the database threw after the build committed. */
+    error:  unknown
+}
+
+/**
+ * What became of the SQLite build: not attempted (rejects or a failed preflight); the output could
+ * not be created (nothing was built; a file may or may not exist); built, closed and then verified
+ * (with whatever {@link VerifyOutcome} the verification had); failed and
+ * rolled back (the file holds at most the empty schema); or committed but not closed cleanly (the
+ * file holds every row but is unverified and must not be used).
+ */
+export type BuildOutcome = BuildSkipped | BuildNotCreated | BuildSucceeded | BuildFailed | BuildNotClosed;
+
+/** The verification connection could not be opened: nothing was compared. */
+interface VerifyNotOpened {
+    status: 'not-opened'
+    error:  unknown
+}
+
+/** The verifier stopped with an error (not printed: it may hold exported values). */
+interface VerifyThrew {
+    status:       'threw'
+    closeFailure: CloseFailure | undefined
+}
+
+/** One normalisation list on which the builder and the verifier name different memories. */
+export interface NormalizationDisagreement {
+    /** The builder's list name, then the verifier's. */
+    readonly lists:        string
+    readonly builderOnly:  readonly LegacyKeys[]
+    readonly verifierOnly: readonly LegacyKeys[]
+}
+
+/** The verifier compared the file with the export. */
+interface VerifyCompared {
+    status:        'compared'
+    result:        VerifyResult
+    disagreements: NormalizationDisagreement[]
+    closeFailure:  CloseFailure | undefined
+}
+
+/**
+ * What became of the independent verification of a built file (design §8.2 step 5): the read-only
+ * connection could not be opened, the verifier threw, or it compared the file with the export.
+ * The file is verified only when the comparison found no difference, the builder's and the
+ * verifier's normalisation lists name the same memories, and the connection closed cleanly.
+ */
+export type VerifyOutcome = VerifyNotOpened | VerifyThrew | VerifyCompared;
+
+/** Exit code of every failure: arguments, scan, decoding, preflight, build, or a close that failed. */
+export const EXIT_FAILED = 1;
+/**
+ * Exit code of every run that built and closed the file. Design §8.2 step 6 allows exit 0 only if
+ * step 5 passed, and step 5 includes reading every memory path, contact and operational-state key
+ * back through the new backends; until that read-back exists, a file the independent comparison
+ * verified still exits 3, as does one that failed verification. The report tells them apart.
+ */
+export const EXIT_BUILT_NOT_VERIFIED = 3;
 
 /** The SQLite build consumes cutoff.live; the verifier reads the typed JSON export independently. */
 export interface DiagnosticResult {
@@ -61,15 +171,107 @@ function failureMessage(error: unknown): string {
     return 'scan or file operation failed';
 }
 
+function isClean(result: DiagnosticResult): boolean {
+    return result.classification.rejects.length === 0 && result.checks.every(check => check.rows.length === 0);
+}
+
+/** What closing `db` threw, or `undefined` when it closed cleanly. */
+function closeFailure(db: Database): CloseFailure | undefined {
+    try {
+        db.close();
+        return undefined;
+    } catch (error) {
+        return { error };
+    }
+}
+
+const keyIdentity = ({ PK, SK }: LegacyKeys): string => JSON.stringify([PK, SK]);
+
+/** The memories one list names and the other does not, by legacy keys; nothing when they agree. */
+function disagreement(lists: string, builder: readonly LegacyKeys[], verifier: readonly LegacyKeys[]): NormalizationDisagreement[] {
+    const inBuilder = new Set(builder.map(keys => keyIdentity(keys)));
+    const inVerifier = new Set(verifier.map(keys => keyIdentity(keys)));
+    const builderOnly = builder.filter(keys => !inVerifier.has(keyIdentity(keys)));
+    const verifierOnly = verifier.filter(keys => !inBuilder.has(keyIdentity(keys)));
+    return builderOnly.length + verifierOnly.length === 0 ? [] : [{ lists, builderOnly, verifierOnly }];
+}
+
+/**
+ * The builder and the verifier compute the normalisation lists independently (they share no
+ * code); a list on which they name different memories means one half misread the legacy rows.
+ */
+function compareNormalizations(builder: MemoryNormalizations, verifier: VerifyResult): NormalizationDisagreement[] {
+    return [
+        ...disagreement('tagCaseChanges / tagCaseChanges', builder.tagCaseChanges, verifier.tagCaseChanges),
+        ...disagreement('accessStats / accessNormalisations', builder.accessStats.map(({ keys }) => keys), verifier.accessNormalisations.map(({ keys }) => keys)),
+        ...disagreement('previewChanges / previewChanges', builder.previewChanges, verifier.previewChanges),
+    ];
+}
+
+/**
+ * Re-opens the built file read-only, re-reads the export it wrote and compares the two with the
+ * independent verifier at the scan's cutoff (design §8.2 step 5), closing the connection on every
+ * path. A later piece adds the backend read-back on the same connection, after the comparison.
+ */
+async function verifyOutput(args: MigrationArgs, cutoffMs: number, built: BuildResult, deps: MigrationDeps): Promise<VerifyOutcome> {
+    let db: Database;
+    try {
+        db = deps.openReadOnly(args.outPath);
+    } catch (error) {
+        return { status: 'not-opened', error };
+    }
+    let result: VerifyResult;
+    try {
+        result = await verifyDatabase(db, deps.files.readLines(args.exportPath), { cutoffMs });
+    } catch{
+        return { status: 'threw', closeFailure: closeFailure(db) };
+    }
+    return { status: 'compared', result, disagreements: compareNormalizations(built.normalizations, result), closeFailure: closeFailure(db) };
+}
+
+/**
+ * Selects the SQLite library, creates the output database, builds it and closes it, telling the
+ * three failures apart: the file could not be created (or no library could be selected), the build
+ * failed (rolled back, so the file holds at most the empty schema), or the close failed after the
+ * build committed. Only a build that committed and closed cleanly is verified. No file is ever
+ * deleted, as no file the tool writes is.
+ */
+async function buildOutput(args: MigrationArgs, diagnostic: DiagnosticResult, deps: MigrationDeps): Promise<BuildOutcome> {
+    let db: Database;
+    try {
+        deps.selectSqliteLibrary();
+        db = deps.createDatabase(args.outPath);
+    } catch (error) {
+        return { status: 'not-created', error };
+    }
+    let result: BuildResult;
+    try {
+        result = buildDatabase(db, diagnostic.cutoff.live);
+    } catch (error) {
+        return { status: 'failed', error, closeFailure: closeFailure(db) };
+    }
+    const failure = closeFailure(db);
+    if(failure !== undefined) {
+        return { status: 'not-closed', result, error: failure.error };
+    }
+    return { status: 'built', result, verification: await verifyOutput(args, diagnostic.cutoff.cutoffMs, result, deps) };
+}
+
+/**
+ * Exit 0 never yet: design §8.2 step 6 allows it only if step 5 passed, including the backend
+ * read-back that a later piece adds. A built file exits 3 whatever the verification found; the
+ * report's last line says whether it was verified by the independent comparison.
+ */
 export async function run(argv: readonly string[], deps: MigrationDeps): Promise<number> {
     try {
         const args = parseArgs(argv, deps.files.exists);
         const result = await diagnoseScan(args, deps);
-        deps.log(formatReport(result));
-        return result.classification.rejects.length === 0 && result.checks.every(check => check.rows.length === 0) ? 0 : 1;
+        const build: BuildOutcome = isClean(result) ? await buildOutput(args, result, deps) : { status: 'skipped' };
+        deps.log(formatReport(result, args.outPath, build));
+        return build.status === 'built' ? EXIT_BUILT_NOT_VERIFIED : EXIT_FAILED;
     } catch (error) {
-        deps.log(`Migration diagnostic failed: ${failureMessage(error)}`);
-        deps.log(DIAGNOSTIC_ONLY);
-        return 1;
+        deps.log(`Migration failed: ${failureMessage(error)}`);
+        deps.log(NOT_BUILT);
+        return EXIT_FAILED;
     }
 }

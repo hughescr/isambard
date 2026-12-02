@@ -81,18 +81,25 @@ describe('memory reader list', () => {
 });
 
 describe('memory reader', () => {
-    it('decodes a full row, dropping the derived fields', () => {
-        const decoded = memory.read(memoryKeys, memoryBody({ tags: new Set(['Party', 'cake']), TTL: 1_800_000_000 }));
-        expect<unknown>(decoded).toEqual({
-            path:        '/events/2026/party.md',
-            content:     'cake and candles',
-            contentType: 'text/markdown',
-            metadata:    { source: 'chat' },
-            tags:        ['Party', 'cake'],
-            createdAt:   NOW,
-            updatedAt:   LATER,
-            access:      { count: 0, lastAccessedAt: undefined, coerced: false, partial: undefined },
+    it('decodes a full row, dropping the index keys and exposing the stored preview', () => {
+        const decoded = memory.read(memoryKeys, memoryBody({ tags: new Set(['Party', 'cake']), TTL: 1_800_000_000, contentPreview: 'cake' }));
+        expect<unknown>(decoded).toStrictEqual({
+            path:           '/events/2026/party.md',
+            content:        'cake and candles',
+            contentType:    'text/markdown',
+            metadata:       { source: 'chat' },
+            tags:           ['Party', 'cake'],
+            createdAt:      NOW,
+            updatedAt:      LATER,
+            contentPreview: 'cake',
+            access:         { count: 0, lastAccessedAt: undefined, coerced: false, partial: undefined },
         });
+    });
+
+    it('exposes the stored preview as absent when the row has none, and keeps an empty one', () => {
+        const { contentPreview: _preview, ...withoutPreview } = memoryBody();
+        expect(memory.read(memoryKeys, withoutPreview).contentPreview).toBeUndefined();
+        expect(memory.read(memoryKeys, memoryBody({ contentPreview: '' })).contentPreview).toBe('');
     });
 
     it('reads a root-level path from the directory key /', () => {
@@ -166,6 +173,20 @@ describe('memory reader', () => {
         }
     });
 
+    it('throws a row error when the time-index keys disagree with the path or the update time, as production never writes them', () => {
+        const wrong: Record<string, unknown>[] = [
+            { GSI1PK: 'LAYER#state' },
+            { GSI1PK: 'LAYER#events/2026' },
+            { GSI1SK: `UPDATED#${NOW}` },
+            { GSI1SK: LATER },
+        ];
+        for(const overrides of wrong) {
+            const error = failure(() => memory.read(memoryKeys, memoryBody(overrides)));
+            expect(error).toBeInstanceOf(LegacyRowError);
+            expect((error as LegacyRowError).message).toBe('memory time-index keys differ from its path or update time');
+        }
+    });
+
     it('throws a row error for structurally impossible keys', () => {
         const bad: LegacyKeys[] = [
             { PK: 'DIR#events', SK: 'FILE#party.md' },
@@ -203,26 +224,30 @@ describe('memory reader access stats', () => {
         expect(stats({})).toEqual({ count: 0, lastAccessedAt: undefined, coerced: false, partial: undefined });
     });
 
-    it('flags a nonzero count without a timestamp as a distinct reason, keeping the value', () => {
-        expect(stats({ accessCount: 2 })).toEqual({ count: 2, lastAccessedAt: undefined, coerced: false, partial: 'only-access-count' });
+    it('does not flag a valid nonzero count without a timestamp: it reads back as it was stored', () => {
+        expect(stats({ accessCount: 2 })).toEqual({ count: 2, lastAccessedAt: undefined, coerced: false, partial: undefined });
     });
 
     it('flags a timestamp without a count as a distinct reason, keeping the value', () => {
         expect(stats({ lastAccessed: NOW })).toEqual({ count: 0, lastAccessedAt: NOW, coerced: false, partial: 'only-last-accessed' });
     });
 
+    it('does not flag a timestamp without a count when the timestamp itself was replaced', () => {
+        expect(stats({ lastAccessed: 'yesterday' }).partial).toBeUndefined();
+    });
+
     it('flags a zero count without a timestamp as its own reason', () => {
         expect(stats({ accessCount: 0 })).toEqual({ count: 0, lastAccessedAt: undefined, coerced: false, partial: 'zero-count-without-last-accessed' });
     });
 
-    it('flags a lone invalid key as both coerced and partial', () => {
-        expect(stats({ accessCount: 'x' })).toEqual({ count: 0, lastAccessedAt: undefined, coerced: true, partial: 'only-access-count' });
-        expect(stats({ lastAccessed: 'y' })).toEqual({ count: 0, lastAccessedAt: undefined, coerced: true, partial: 'only-last-accessed' });
+    it('flags a lone invalid key as coerced only: the invalid value is the whole reason', () => {
+        expect(stats({ accessCount: 'x' })).toEqual({ count: 0, lastAccessedAt: undefined, coerced: true, partial: undefined });
+        expect(stats({ lastAccessed: 'y' })).toEqual({ count: 0, lastAccessedAt: undefined, coerced: true, partial: undefined });
     });
 
     it('does not call a stored zero-like but invalid count a zero count', () => {
-        expect(stats({ accessCount: '0' }).partial).toBe('only-access-count');
-        expect(stats({ accessCount: null }).partial).toBe('only-access-count');
+        expect(stats({ accessCount: '0' }).partial).toBeUndefined();
+        expect(stats({ accessCount: null }).partial).toBeUndefined();
     });
 
     it('stores every non-conforming count as 0 and flags it', () => {
