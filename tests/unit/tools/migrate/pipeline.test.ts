@@ -6,7 +6,7 @@ import { diagnoseScan, run } from '../../../../tools/migrate/cli';
 import { applyCutoff } from '../../../../tools/migrate/cutoff';
 import type { AttributeMap } from '../../../../tools/migrate/legacy/shared';
 import { preflight } from '../../../../tools/migrate/preflight';
-import { formatReport, NOT_BUILT, VERIFIED_READ_BACK_PENDING } from '../../../../tools/migrate/report';
+import { formatReport, NOT_BUILT, VERIFIED } from '../../../../tools/migrate/report';
 import { fakeFiles, inMemoryOutput, slowFiles, validArgs } from './fixture';
 
 const skipped = { status: 'skipped' } as const;
@@ -303,11 +303,11 @@ describe('migration preflight', () => {
             expect(deps.log.mock.calls.flat().join('\n')).toContain('outbox-not-empty: FAIL — Outbox must be empty\n  {"PK":"OUTBOX#discord","SK":"ITEM#0#dedupe"}');
         });
 
-        it('exits nonzero for an expired approved action alone, and 3 (built, not verified) once it is terminal', async () => {
+        it('exits nonzero for an expired approved action alone, and 0 once it is terminal', async () => {
             const stuck = fixture([action('approved', 30)]);
             expect(await run(validArgs, stuck)).toBe(1);
             expect(stuck.log.mock.calls.flat().join('\n')).toContain(`approval-in-flight: FAIL — Approved or sending actions must be settled\n  {"PK":"APPROVAL#SAGA","SK":"SAGA#${uuid}"}`);
-            expect(await run(validArgs, fixture([action('executed', 30)]))).toBe(3);
+            expect(await run(validArgs, fixture([action('executed', 30)]))).toBe(0);
         });
     });
 
@@ -385,13 +385,13 @@ describe('migration preflight', () => {
                 '  {"PK":"PERSON#ALLOWLIST","SK":"INDEX"}',
                 '  {"PK":"PERSON#ALLOWLIST","SK":"PERSON#bob"}',
             ].join('\n'));
-            expect(await run(validArgs, fixture([allowlistIndex('sam'), allowlist, contact]))).toBe(3);
+            expect(await run(validArgs, fixture([allowlistIndex('sam'), allowlist, contact]))).toBe(0);
             expect(await run(validArgs, fixture([allowlistIndex('zed'), allowlist, contact]))).toBe(1);
         });
 
         it('prints PASS when the index agrees', async () => {
             const deps = fixture([allowlistIndex('sam'), allowlist, contact]);
-            expect(await run(validArgs, deps)).toBe(3);
+            expect(await run(validArgs, deps)).toBe(0);
             expect(deps.log.mock.calls.flat().join('\n')).toContain('allowlist-index-mismatch: PASS');
         });
     });
@@ -527,9 +527,9 @@ describe('diagnostic migration CLI', () => {
         expect(deps.createDatabase).not.toHaveBeenCalled();
     });
 
-    it('returns 3, never 0, for a clean diagnostic, build and comparison, with a report that says the backend read-back is pending', async () => {
+    it('returns 0 for a clean diagnostic, build, SQL comparison and backend read-back', async () => {
         const deps = fixture([memory('sample'), segment]);
-        expect(await run(validArgs, deps)).toBe(3);
+        expect(await run(validArgs, deps)).toBe(0);
         const report = deps.log.mock.calls.flat().join('\n');
         expect(report).toContain('DynamoDB scan: 1 pages, 2 items, 0.5 read units; the scan, the export, decoding and preflight took 1000 ms');
         expect(report).toContain('memory: 1 decoded, 1 live, 0 expired skipped');
@@ -539,7 +539,7 @@ describe('diagnostic migration CLI', () => {
         expect(report).toContain('Builder memory tag case changes: 1\n  {"PK":"DIR#/state","SK":"FILE#sample"}');
         expect(report).toContain('Builder memory access stats normalization: 1\n  {"PK":"DIR#/state","SK":"FILE#sample"}: invalid-stored-value');
         expect(report).toContain('outbox-not-empty: PASS');
-        expect(report.endsWith(VERIFIED_READ_BACK_PENDING)).toBe(true);
+        expect(report.endsWith(VERIFIED)).toBe(true);
         expect(deps.createDatabase.mock.calls).toEqual([['/work/new.sqlite']]);
     });
 
@@ -564,14 +564,14 @@ describe('diagnostic migration CLI', () => {
             ['FILE#bad-both', 0, undefined, undefined],
         ]);
         const deps = fixture(items);
-        expect(await run(validArgs, deps)).toBe(3);
+        expect(await run(validArgs, deps)).toBe(0);
         const report = deps.log.mock.calls.flat().join('\n');
         expect(report).toContain([
             'Builder memory access stats normalization: 3',
             '  {"PK":"DIR#/state","SK":"FILE#bad-both"}: invalid-stored-value',
             '  {"PK":"DIR#/state","SK":"FILE#stamp-only"}: only-last-accessed',
             '  {"PK":"DIR#/state","SK":"FILE#zero-only"}: zero-count-without-last-accessed',
-            'Builder memory stored previews that differ from the content preview (not migrated): 0',
+            'Builder memory legacy previews absent or different from the generated preview: 0',
         ].join('\n'));
         // The verifier, independently, names the same three memories; a valid count with no timestamp reads back as stored.
         expect(report).toContain([
@@ -580,7 +580,7 @@ describe('diagnostic migration CLI', () => {
             '  {"PK":"DIR#/state","SK":"FILE#zero-only"}: zero-count-without-last-accessed',
             '  {"PK":"DIR#/state","SK":"FILE#bad-both"}: accessCount -> 0; lastAccessed -> NULL',
         ].join('\n'));
-        expect(report.endsWith(VERIFIED_READ_BACK_PENDING)).toBe(true);
+        expect(report.endsWith(VERIFIED)).toBe(true);
     });
 
     it('returns nonzero for rejects and records the typed raw row only in the private file', async () => {

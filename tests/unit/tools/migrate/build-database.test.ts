@@ -111,7 +111,10 @@ describe('buildDatabase', () => {
         expect(result.normalizations).toEqual({
             tagCaseChanges: [{ PK: 'DIR#/state', SK: 'FILE#b' }],
             accessStats:    [{ keys: { PK: 'DIR#/', SK: 'FILE#identity' }, reason: 'invalid-stored-value' }],
-            previewChanges: [],
+            previewChanges: [
+                { PK: 'DIR#/events/2026', SK: 'FILE#z' }, { PK: 'DIR#/', SK: 'FILE#identity' },
+                { PK: 'DIR#/state', SK: 'FILE#a' }, { PK: 'DIR#/state', SK: 'FILE#b' },
+            ],
             staleIndexKeys: [],
         });
     });

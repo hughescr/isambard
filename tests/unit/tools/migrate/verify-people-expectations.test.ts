@@ -34,9 +34,10 @@ const calendarSource = { PK: 'CALCAL#SHARED', SK: 'CALENDARS', fields: { servers
 const discordSource = { PK: 'CHANNEL#123', SK: 'METADATA', fields: { channelId: '123', guildId: 'DM', createdAt, updatedAt } };
 
 describe('verify people expectations', () => {
-    test('absent access, tags and TTL default without reporting a normalization for a root-level memory', () => {
+    test('absent access, tags and TTL default, and an absent legacy preview is reported for a root-level memory', () => {
         expect(memory(memorySource)).toStrictEqual({
-            rows: [{
+            previewChanged: true,
+            rows:           [{
                 table:  'memories',
                 values: {
                     path:             '/root.txt',

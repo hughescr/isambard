@@ -9,7 +9,8 @@ import { encodeTypedItem, typedJsonItem, withExportFiles, type ExportFile, type 
 import type { AttributeMap, LegacyKeys } from './legacy/shared';
 import { ConsumedCapacityMissingError } from './pacing';
 import { preflight, type PreflightCheck } from './preflight';
-import { formatReport, formatReportWriteFailure, leftOnDiskLine, NOT_BUILT } from './report';
+import { readBack, type ReadBackResult } from './readback/read-back';
+import { formatReport, formatReportWriteFailure, isVerified, leftOnDiskLine, NOT_BUILT, sqlComparisonPassed } from './report';
 import { scanTable, ScanThrottledError, type ScanDeps, type ScanSummary } from './scan';
 import { verifyDatabase, type VerifyResult } from './verify/verify';
 import { TransactionRollbackFailedError } from '@/errors';
@@ -115,6 +116,7 @@ interface VerifyCompared {
     disagreements: NormalizationDisagreement[]
     /** The lines the scan wrote to the export; the verifier must have read exactly that many (`result.linesRead`). */
     linesWritten:  number
+    readBack:      ReadBackResult | 'skipped' | 'threw'
     closeFailure:  CloseFailure | undefined
 }
 
@@ -123,18 +125,15 @@ interface VerifyCompared {
  * connection could not be opened, the verifier threw, or it compared the file with the export.
  * The file is verified only when the comparison found no difference, the verifier read as many
  * export lines as the scan wrote, the builder's and the verifier's normalisation lists name the
- * same memories, and the connection closed cleanly.
+ * same memories, backend read-back passed, and the connection closed cleanly.
  */
 export type VerifyOutcome = VerifyNotOpened | VerifyThrew | VerifyCompared;
 
-/** Exit code of every failure: arguments, scan, decoding, preflight, build, or a close that failed. */
+/** Exit code when both verification passes succeed and the verification connection closes. */
+export const EXIT_VERIFIED = 0;
+/** Argument, scan, decoding, preflight, build, or build-connection close failure. */
 export const EXIT_FAILED = 1;
-/**
- * Exit code of every run that built and closed the file. Design §8.2 step 6 allows exit 0 only if
- * step 5 passed, and step 5 includes reading every memory path, contact and operational-state key
- * back through the new backends; until that read-back exists, a file the independent comparison
- * verified still exits 3, as does one that failed verification. The report tells them apart.
- */
+/** The built file closed but could not be verified. */
 export const EXIT_BUILT_NOT_VERIFIED = 3;
 
 /** The SQLite build consumes cutoff.live; the verifier reads the typed JSON export independently. */
@@ -231,9 +230,8 @@ function compareNormalizations(builder: MemoryNormalizations, verifier: VerifyRe
 /**
  * Re-opens the built file read-only, re-reads the export it wrote and compares the two with the
  * independent verifier at the scan's cutoff (design §8.2 step 5), then compares the normalisation
- * lists; the verification and that comparison share one `try`, and the connection closes in its
- * `finally`, whatever happened, with the close outcome recorded. A later piece adds the backend
- * read-back on the same connection, after the comparison.
+ * lists. If those checks and the export line count agree, read the keys through the application
+ * backends on the same connection. The connection closes in `finally`, whatever happened.
  */
 async function verifyOutput(args: MigrationArgs, diagnostic: DiagnosticResult, built: BuildResult, deps: MigrationDeps): Promise<VerifyOutcome> {
     let db: Database;
@@ -245,8 +243,20 @@ async function verifyOutput(args: MigrationArgs, diagnostic: DiagnosticResult, b
     let outcome: Omit<VerifyThrew, 'closeFailure'> | Omit<VerifyCompared, 'closeFailure'>;
     let closed: CloseFailure | undefined;
     try {
-        const result = await verifyDatabase(db, deps.files.readLines(args.exportPath), { cutoffMs: diagnostic.cutoff.cutoffMs });
-        outcome = { status: 'compared', result, disagreements: compareNormalizations(built.normalizations, result), linesWritten: diagnostic.exportedLines };
+        const { cutoffMs, live } = diagnostic.cutoff;
+        const result = await verifyDatabase(db, deps.files.readLines(args.exportPath), { cutoffMs });
+        const disagreements = compareNormalizations(built.normalizations, result);
+        const linesWritten = diagnostic.exportedLines;
+        let backend: VerifyCompared['readBack'] = 'skipped';
+        if(sqlComparisonPassed(result, disagreements, linesWritten)) {
+            try {
+                backend = await readBack(db, live, cutoffMs, built.normalizations);
+            } catch{
+                // As with the SQL verifier, never print an error that may contain exported values.
+                backend = 'threw';
+            }
+        }
+        outcome = { status: 'compared', result, disagreements, linesWritten, readBack: backend };
     } catch{
         outcome = { status: 'threw' };
     } finally {
@@ -291,13 +301,7 @@ function failureKind(error: unknown): BuildFailureKind {
     return error instanceof TransactionRollbackFailedError ? 'rollback-failed' : 'rolled-back';
 }
 
-/**
- * Exit 0 never yet: design §8.2 step 6 allows it only if step 5 passed, including the backend
- * read-back that a later piece adds. A built file exits 3 whatever the verification found; the
- * report's last line says whether it was verified by the independent comparison. The exit code is
- * fixed before the report is written, and a report that cannot be written (the output is gone)
- * never changes it: a built file must not be reported as `NOT BUILT` because the last write failed.
- */
+/** The exit code is fixed before writing the report; a broken output cannot change the verdict. */
 export async function run(argv: readonly string[], deps: MigrationDeps): Promise<number> {
     let args: MigrationArgs | undefined;
     let result: DiagnosticResult;
@@ -316,7 +320,10 @@ export async function run(argv: readonly string[], deps: MigrationDeps): Promise
         deps.log(NOT_BUILT);
         return EXIT_FAILED;
     }
-    const exitCode = build.status === 'built' ? EXIT_BUILT_NOT_VERIFIED : EXIT_FAILED;
+    let exitCode = EXIT_FAILED;
+    if(build.status === 'built') {
+        exitCode = isVerified(build.verification) ? EXIT_VERIFIED : EXIT_BUILT_NOT_VERIFIED;
+    }
     try {
         deps.log(report);
     } catch{

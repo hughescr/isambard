@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import type { ScanCommandInput, ScanCommandOutput } from '@aws-sdk/client-dynamodb';
 import { EXIT_BUILT_NOT_VERIFIED, run } from '../../../../tools/migrate/cli';
 import type { AttributeMap } from '../../../../tools/migrate/legacy/shared';
-import { NOT_BUILT, NOT_CLOSED, NOT_VERIFIED, VERIFIED_READ_BACK_PENDING } from '../../../../tools/migrate/report';
+import { NOT_BUILT, NOT_CLOSED, NOT_VERIFIED, VERIFIED } from '../../../../tools/migrate/report';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { allowlisted, contact, item, memory, NOW, outboxItem, resume, rows } from './build-fixtures';
 import { fakeFiles, validArgs } from './fixture';
@@ -54,7 +54,7 @@ describe('migration command build', () => {
         jest.restoreAllMocks();
     });
 
-    it('builds into the database it created after a clean diagnostic, closes it once, reports it, verifies it and exits 3: backend read-back pending', async () => {
+    it('builds into the database it created after a clean diagnostic, closes it once, reports it, verifies it through both checks and exits 0', async () => {
         const { db, close } = keptOpen();
         const { deps, report } = command([
             memory('/state/a', { tags: new Set(['Trip', 'car']), metadata: { accessCount: 'x' }, content: 'new text', contentPreview: 'old text' }),
@@ -65,13 +65,12 @@ describe('migration command build', () => {
             item('TAG#trip', 'META_COUNT', { count: 1 }),
             item('CONTACT_LOOKUP#name#person sam', 'CONTACT#sam', { personId: 'sam' }),
         ], () => db, () => Database.deserialize(db.serialize(), { readonly: true, strict: true }));
-        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
-        expect(EXIT_BUILT_NOT_VERIFIED).toBe(3);
+        expect(await run(validArgs, deps)).toBe(0);
         expect(deps.createDatabase.mock.calls).toEqual([['/work/new.sqlite']]);
         expect(close.mock.calls).toEqual([[true]]);
         expect(rows(db, 'allowlist')).toHaveLength(1);
         const lines = report().split('\n');
-        expect(lines.at(-1)).toBe(VERIFIED_READ_BACK_PENDING);
+        expect(lines.at(-1)).toBe(VERIFIED);
         const builderSection = lines.slice(0, lines.indexOf('Independent comparison with the export, per store (exported items, expired skipped, expected SQL rows, found, matched):'));
         expect(builderSection.slice(-30)).toEqual([
             'allowlist-index-mismatch: PASS',
@@ -101,7 +100,7 @@ describe('migration command build', () => {
             '  {"PK":"DIR#/state","SK":"FILE#a"}',
             'Builder memory access stats normalization: 1',
             '  {"PK":"DIR#/state","SK":"FILE#a"}: invalid-stored-value',
-            'Builder memory stored previews that differ from the content preview (not migrated): 1',
+            'Builder memory legacy previews absent or different from the generated preview: 1',
             '  {"PK":"DIR#/state","SK":"FILE#a"}',
             'Builder memory legacy time-index keys that are not the current format (migrated normally): 0',
         ]);
@@ -292,16 +291,16 @@ describe('migration command build', () => {
             });
         }
 
-        it('keeps exit code 3 and the build verdict after a built, verified file, instead of reporting NOT BUILT', async () => {
+        it('keeps exit code 0 and the verified verdict after a successful run, instead of reporting NOT BUILT', async () => {
             const { db, close } = keptOpen();
             const { deps } = command([memory('/state/a')], () => db, () => Database.deserialize(db.serialize(), { readonly: true, strict: true }));
             failFinalWriteOnce(deps);
-            expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+            expect(await run(validArgs, deps)).toBe(0);
             const written = deps.log.mock.calls.flat();
             expect(written.at(-1)).toBe([
-                'The final report could not be written to the output; its verdict line follows, and the exit code is 3',
+                'The final report could not be written to the output; its verdict line follows, and the exit code is 0',
                 ALL_FILES,
-                VERIFIED_READ_BACK_PENDING,
+                VERIFIED,
             ].join('\n'));
             expect(written.join('\n')).not.toContain(NOT_BUILT);
             expect(written.join('\n')).not.toContain('Migration failed');
@@ -351,7 +350,7 @@ describe('migration command build', () => {
                     throw new TypeError('EPIPE');
                 }
             });
-            expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+            expect(await run(validArgs, deps)).toBe(0);
             close.mockRestore();
             db.close();
         });

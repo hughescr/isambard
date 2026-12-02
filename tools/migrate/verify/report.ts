@@ -49,7 +49,7 @@ function counts(): Counts {
 }
 
 /** Text and composite values are private by default, including unexpected values in nominally public columns. */
-function printable(value: unknown): unknown {
+export function printable(value: unknown): unknown {
     if(value === undefined) {
         return { absent: true };
     }
@@ -82,7 +82,7 @@ const keyText = (keys: Keys): string => `  ${JSON.stringify(keys)}`;
  * The result as report lines: per-store counts (the `segment` store is left out, because an export
  * written by the migration command holds no SEGMENT lines and the scan's count is the authoritative
  * one), the difference count and the sampled differences (whose values `differ` already reduced to
- * length and hash), the derived-row comparison, and the three normalisation lists by legacy keys.
+ * length and hash), the derived-row comparison, and the four normalisation lists by legacy keys.
  */
 export function formatVerifyResult(result: VerifyResult): string[] {
     return [
@@ -98,7 +98,7 @@ export function formatVerifyResult(result: VerifyResult): string[] {
         ...result.tagCaseChanges.map(keyText),
         `Verifier memory access normalisations: ${result.accessNormalisations.length}`,
         ...result.accessNormalisations.map(({ keys, reason }) => `${keyText(keys)}: ${reason}`),
-        `Verifier memory stored previews that differ from the content preview: ${result.previewChanges.length}`,
+        `Verifier memory legacy previews absent or different from the generated preview: ${result.previewChanges.length}`,
         ...result.previewChanges.map(keyText),
         `Verifier memory legacy time-index keys that are not the current format (migrated normally): ${result.staleIndexKeys.length}`,
         ...result.staleIndexKeys.map(keyText),

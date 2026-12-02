@@ -81,7 +81,7 @@ function readMemoryFields(source: Source): z.infer<typeof memoryFields> {
 /** Compare a source memory and its recomputed children without the builder's mapping code. */
 export function memory(source: Source): Expectation {
     const item = readMemoryFields(source);
-    const previewChanged = item.contentPreview !== undefined && item.contentPreview !== item.content.slice(0, CONTENT_PREVIEW_MAX_LENGTH);
+    const previewChanged = item.contentPreview !== item.content.slice(0, CONTENT_PREVIEW_MAX_LENGTH);
     const path = item.path;
     const lastSlash = path.lastIndexOf('/');
     const dir = path.slice(0, lastSlash) || '/';

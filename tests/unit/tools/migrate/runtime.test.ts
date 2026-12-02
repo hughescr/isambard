@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { describe, expect, it, mock } from 'bun:test';
 import path from 'node:path';
 import '../../../../tools/migrate-dynamodb-to-sqlite';
-import { VERIFIED_READ_BACK_PENDING } from '../../../../tools/migrate/report';
+import { VERIFIED } from '../../../../tools/migrate/report';
 import { InvocationError, launchIfSelected, runWithClient, type ScanClientFactory } from '../../../../tools/migrate/runtime';
 import { memory } from './build-fixtures';
 import { fakeFiles, inMemoryOutput, validArgs } from './fixture';
@@ -63,17 +63,17 @@ describe('migration runtime boundary', () => {
         expect(destroy).toHaveBeenCalledTimes(1);
     });
 
-    it('scans, builds and verifies the output database it was given and exits 3 (backend read-back pending) for a clean table', async () => {
+    it('scans, builds and verifies the output database it was given and exits 0 for a clean table', async () => {
         const send = mock<ReturnType<ScanClientFactory>['send']>().mockResolvedValue({ $metadata: {}, Items: [memory('/state/a')], ConsumedCapacity: { CapacityUnits: 1 } });
         const destroy = mock<() => void>();
         const createClient = mock<ScanClientFactory>(() => ({ send, destroy }));
         const log = mock<(line: string) => void>();
         const { createDatabase, openReadOnly } = inMemoryOutput();
-        expect(await runWithClient(validArgs, { files: fakeFiles(), log, sleep: async () => {}, now: () => 0, createClient, createDatabase, selectSqliteLibrary: () => {}, openReadOnly })).toBe(3);
+        expect(await runWithClient(validArgs, { files: fakeFiles(), log, sleep: async () => {}, now: () => 0, createClient, createDatabase, selectSqliteLibrary: () => {}, openReadOnly })).toBe(0);
         expect(createDatabase.mock.calls).toEqual([['/work/new.sqlite']]);
         expect(openReadOnly.mock.calls).toEqual([['/work/new.sqlite']]);
         expect(log.mock.calls.flat().join('\n')).toContain('SQLite build: /work/new.sqlite\n  memories: 1 rows');
-        expect(log.mock.calls.flat().at(-1)?.endsWith(VERIFIED_READ_BACK_PENDING)).toBe(true);
+        expect(log.mock.calls.flat().at(-1)?.endsWith(VERIFIED)).toBe(true);
         expect(destroy).toHaveBeenCalledTimes(1);
     });
 });

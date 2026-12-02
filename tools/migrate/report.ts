@@ -5,7 +5,8 @@ import type { MemoryNormalizations } from './builder/memory';
 import { MIGRATED_KINDS, type DerivedCounts } from './classify';
 import type { BuildOutcome, DiagnosticResult, NormalizationDisagreement, VerifyOutcome } from './cli';
 import { typedJsonItem } from './export';
-import { formatVerifyResult } from './verify/report';
+import { formatReadBackResult } from './readback/read-back';
+import { formatVerifyResult, type VerifyResult } from './verify/report';
 import { DatabaseOpenRefusedError } from '@/errors';
 
 /** The two paths of a run the report names. */
@@ -14,12 +15,8 @@ export type ReportPaths = Pick<MigrationArgs, 'outPath' | 'exportPath'>;
 /** The last line of every run that did not build the file. */
 export const NOT_BUILT = 'NOT BUILT: this run produced no migrated SQLite file; do not deploy anything from it';
 
-/**
- * The last line of a run whose built file the independent comparison verified. Design §8.2 step 6
- * allows exit 0 only if step 5 passed, and step 5 includes the backend read-back that this version
- * does not yet do, so this run exits 3.
- */
-export const VERIFIED_READ_BACK_PENDING = 'VERIFIED BY INDEPENDENT COMPARISON; BACKEND READ-BACK PENDING (exit code 3). Checked: the scan completed; every row decoded; every preflight check passed; the build committed and the file closed cleanly; an independent SQL comparison of every row against the export, of the schema, integrity_check and foreign_key_check found no difference; and the builder and the verifier name the same memories in every normalisation list. NOT yet done: reading every memory path, contact and operational-state key back through the application\'s own store code with the clock at T0 (design §8.2 step 5), which exit 0 requires. Do not deploy the file.';
+/** The last line only when the independent comparison and the application reads both passed. */
+export const VERIFIED = 'VERIFIED (exit code 0). Checked: complete scan and decoding; preflight; committed build and clean closes; independent SQL comparison of the export, schema, integrity_check and foreign_key_check; agreement on every normalisation list; and application backend read-back of every live memory path, contact, contact identifier and operational-state key at T0. Deploy this file only if this was the cutover run with --consistent after Izzy was stopped.';
 
 /** The last line of a run that built and closed the file but did not verify it; the lines before it say why. */
 export const NOT_VERIFIED = 'BUILT BUT NOT VERIFIED (exit code 3): the file was built and closed, but verification did not pass (see above). Do not deploy the file.';
@@ -47,7 +44,7 @@ function normalizationLines({ tagCaseChanges, accessStats, previewChanges, stale
         ...tagCaseChanges.map(keys => `  ${JSON.stringify(keys)}`),
         `Builder memory access stats normalization: ${accessStats.length}`,
         ...accessStats.map(({ keys, reason }) => `  ${JSON.stringify(keys)}: ${reason}`),
-        `Builder memory stored previews that differ from the content preview (not migrated): ${previewChanges.length}`,
+        `Builder memory legacy previews absent or different from the generated preview: ${previewChanges.length}`,
         ...previewChanges.map(keys => `  ${JSON.stringify(keys)}`),
         `Builder memory legacy time-index keys that are not the current format (migrated normally): ${staleIndexKeys.length}`,
         ...staleIndexKeys.map(keys => `  ${JSON.stringify(keys)}`),
@@ -88,7 +85,19 @@ function agreementLines(disagreements: readonly NormalizationDisagreement[]): st
     ];
 }
 
-/** The independent verification of a built and closed file, ending in the verdict. */
+/** All preconditions for starting backend read-back, also required by the final verdict. */
+export function sqlComparisonPassed(result: VerifyResult, disagreements: readonly NormalizationDisagreement[], linesWritten: number): boolean {
+    return result.verified && disagreements.length === 0 && result.linesRead === linesWritten;
+}
+
+/** Both verification passes must succeed, and the read-only connection must close cleanly. */
+export function isVerified(verification: VerifyOutcome): boolean {
+    return verification.status === 'compared' && verification.closeFailure === undefined
+      && sqlComparisonPassed(verification.result, verification.disagreements, verification.linesWritten)
+      && typeof verification.readBack !== 'string' && verification.readBack.passed;
+}
+
+/** The two verification passes for a built and closed file, ending in the verdict. */
 function verificationLines({ outPath, exportPath }: ReportPaths, verification: VerifyOutcome): string[] {
     const unverified = [leftOnDiskLine(exportPath, outPath), NOT_VERIFIED];
     switch(verification.status) {
@@ -107,14 +116,23 @@ function verificationLines({ outPath, exportPath }: ReportPaths, verification: V
             ];
         }
         case 'compared': {
-            const { result, disagreements, linesWritten, closeFailure } = verification;
+            const { result, disagreements, linesWritten, closeFailure, readBack } = verification;
+            let backendLines: string[] = [];
+            if(readBack === 'threw') {
+                backendLines = ['Backend read-back failed: the backend stopped with an error (not printed, as it may hold exported values); difference count unavailable'];
+            } else if(readBack !== 'skipped') {
+                backendLines = formatReadBackResult(readBack);
+                if(!readBack.passed) {
+                    backendLines.push(`Backend read-back failed: found ${readBack.differenceCount} differences`);
+                }
+            }
             const reasons = [
                 ...result.verified ? [] : [`Verification failed: the independent comparison found ${result.differenceCount} differences`],
                 ...result.linesRead === linesWritten ? [] : [`Verification failed: the export has ${result.linesRead} lines but the scan wrote ${linesWritten}`],
                 ...disagreements.length === 0 ? [] : ['Verification failed: the builder and the verifier disagree on a normalisation list'],
                 ...closeLines(closeFailure),
             ];
-            return [...formatVerifyResult(result), ...agreementLines(disagreements), ...reasons, ...reasons.length === 0 ? [VERIFIED_READ_BACK_PENDING] : unverified];
+            return [...formatVerifyResult(result), ...agreementLines(disagreements), ...backendLines, ...reasons, ...isVerified(verification) ? [VERIFIED] : unverified];
         }
     }
 }

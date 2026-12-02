@@ -52,7 +52,7 @@ describe('memory build', () => {
         expect(result.rows.memory_tags).toBe(2);
         // The memory expires, so its tags are not among the permanent memories' distinct tags.
         expect(result.distinctTags).toBe(0);
-        expect(result.normalizations).toEqual({ tagCaseChanges: [{ PK: 'DIR#/state/plans', SK: 'FILE#today' }], accessStats: [], previewChanges: [], staleIndexKeys: [] });
+        expect(result.normalizations).toEqual({ tagCaseChanges: [{ PK: 'DIR#/state/plans', SK: 'FILE#today' }], accessStats: [], previewChanges: [{ PK: 'DIR#/state/plans', SK: 'FILE#today' }], staleIndexKeys: [] });
     });
 
     it('writes absent tags, expiry, metadata and access stats as no tag rows, NULL, {} and the never-accessed columns', () => {
@@ -75,7 +75,7 @@ describe('memory build', () => {
         expect(rows(db, 'memory_tags')).toEqual([]);
         expect(result.rows.memory_tags).toBe(0);
         expect(result.distinctTags).toBe(0);
-        expect(result.normalizations).toEqual({ tagCaseChanges: [], accessStats: [], previewChanges: [], staleIndexKeys: [] });
+        expect(result.normalizations).toEqual({ tagCaseChanges: [], accessStats: [], previewChanges: [{ PK: 'DIR#/', SK: 'FILE#identity' }], staleIndexKeys: [] });
     });
 
     it('migrates memories whose legacy time-index keys are old-format or stale like any other, and lists them in insert order by legacy keys only', () => {
@@ -134,14 +134,16 @@ describe('memory build', () => {
     describe('stored content previews', () => {
         const long = 'x'.repeat(150);
 
-        it('lists, by legacy keys only, the memories whose present stored preview differs from the preview generated from the content, in insert order', () => {
+        it('lists, by legacy keys only, the memories whose legacy preview was absent or differs from the generated preview, in insert order', () => {
             const result = buildDatabase(db, live([
                 memory('/state/stale', { createdAt: LATER, content: 'new text', contentPreview: 'old text' }),
                 memory('/state/same', { content: 'some text', contentPreview: 'some text' }),
                 memory('/state/absent', { content: 'no preview stored' }),
                 memory('/state/empty', { createdAt: EARLY, content: 'text', contentPreview: '' }),
             ]));
-            expect(result.normalizations.previewChanges).toEqual([{ PK: 'DIR#/state', SK: 'FILE#empty' }, { PK: 'DIR#/state', SK: 'FILE#stale' }]);
+            expect(result.normalizations.previewChanges).toEqual([
+                { PK: 'DIR#/state', SK: 'FILE#empty' }, { PK: 'DIR#/state', SK: 'FILE#absent' }, { PK: 'DIR#/state', SK: 'FILE#stale' },
+            ]);
             expect(JSON.stringify(result.normalizations.previewChanges)).not.toContain('old text');
             expect(db.query('SELECT content FROM memories WHERE path = $path').get({ path: '/state/stale' })).toEqual({ content: 'new text' });
         });

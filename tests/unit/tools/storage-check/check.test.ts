@@ -32,12 +32,15 @@ const SCHEMA_TABLES = [
     'session_resume',
 ];
 
+const VECTORS_ABSENT = 'vector tables not created yet (the embedding worker creates them)';
+
 const CLEAN_RESULT: StorageCheckResult = {
     integrityCheck:         ['ok'],
     foreignKeyViolations:   [],
     userVersion:            SCHEMA_VERSION,
     tables:                 [{ table: 'memories', rows: 3 }, { table: 'outbox', rows: 0 }],
     unqueriedVirtualTables: [],
+    vectors:                undefined,
 };
 
 let db: Database;
@@ -47,6 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
     db.close();
 });
@@ -69,6 +73,93 @@ function insertMemory(path: string): void {
     );
 }
 
+describe('vector bookkeeping', () => {
+    beforeEach(() => {
+        db.run(`CREATE TABLE memory_embeddings (
+            memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+            content_hash TEXT NOT NULL, model TEXT NOT NULL) STRICT`);
+    });
+
+    it('counts only pending live memories and auto-detects all stored models without touching vector tables', () => {
+        for(const name of ['fresh', 'stale', 'other', 'older', 'boundary', 'future', 'unembedded']) {
+            insertMemory(`/state/${name}`);
+        }
+        db.run('UPDATE memories SET expires_at = 9 WHERE id = 4');
+        db.run('UPDATE memories SET expires_at = 10 WHERE id = 5');
+        db.run('UPDATE memories SET expires_at = 11 WHERE id = 6');
+        db.run("INSERT INTO memory_embeddings VALUES (1, 'h', 'a'), (2, 'stale', 'a'), (3, 'h', 'b'), (4, 'h', 'expired-only')");
+        db.run('CREATE TABLE memory_vec (x)');
+        db.run('CREATE TABLE memory_vec_shadow (x)');
+        const statements = recordStatements();
+
+        expect(formatReport('test', checkStorage(db, { model: 'a', nowSeconds: 10 }))).toContain('Pending embeddings for model "a": 4');
+        expect(formatReport('test', checkStorage(db, { model: 'new', nowSeconds: 10 }))).toContain('Pending embeddings for model "new": 5');
+        const inferred = formatReport('test', checkStorage(db, { nowSeconds: 10 }));
+        expect(inferred).toContain('Active model not given; reporting pending embeddings per model found in memory_embeddings.');
+        expect(inferred.filter(line => line.startsWith('Pending embeddings'))).toEqual([
+            'Pending embeddings for model "a": 4',
+            'Pending embeddings for model "b": 4',
+            'Pending embeddings for model "expired-only": 5',
+        ]);
+        expect(statements.filter(sql => /\bmemory_vec(?:_|\b)/.test(sql))).toEqual([]);
+    });
+
+    it('fails the check for orphan bookkeeping, like any foreign-key violation, and still counts the orphans', () => {
+        db.run('PRAGMA foreign_keys = OFF');
+        db.run("INSERT INTO memory_embeddings VALUES (99, 'h', 'a')");
+        const result = checkStorage(db, { nowSeconds: 10 });
+        expect(formatReport('test', result).slice(-3)).toEqual([
+            'Orphan vector bookkeeping rows: 1 (orphans in memory_vec cannot be counted without sqlite-vec).',
+            'NOT CLEAN:',
+            '  foreign_key_check: memory_embeddings row 99 references a missing memories row',
+        ]);
+        expect(problems(result)).toEqual(['foreign_key_check: memory_embeddings row 99 references a missing memories row']);
+    });
+
+    it('exits 1 for orphan bookkeeping', () => {
+        db.run('PRAGMA foreign_keys = OFF');
+        db.run("INSERT INTO memory_embeddings VALUES (99, 'h', 'a')");
+        const lines: string[] = [];
+        expect(run(['f'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(1);
+        expect(lines.at(-2)).toBe('NOT CLEAN:');
+    });
+
+    it('does not infer an active model from empty bookkeeping', () => {
+        const lines = formatReport('test', checkStorage(db, { nowSeconds: 10 }));
+        expect(lines).toContain('No models found in memory_embeddings.');
+        expect(lines).toContain('Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).');
+    });
+
+    it('accepts an explicit model and uses the supplied clock in the command', () => {
+        insertMemory('/state/expired-at-the-boundary');
+        insertMemory('/state/live');
+        db.run('UPDATE memories SET expires_at = 1000 WHERE id = 1');
+        db.run('UPDATE memories SET expires_at = 1001 WHERE id = 2');
+        const lines: string[] = [];
+        const deps = { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: (line: string) => lines.push(line), now: () => 1_000_000 };
+        expect(run(['--model', 'a', 'test'], deps)).toBe(0);
+        expect(lines).toContain('Pending embeddings for model "a": 1');
+        expect(lines).not.toContain('Active model not given; reporting pending embeddings per model found in memory_embeddings.');
+    });
+
+    it('reports pending embeddings as information: exit 0 and CLEAN', () => {
+        insertMemory('/state/only');
+        const lines: string[] = [];
+        expect(run(['f', '--model', 'a'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(0);
+        expect(lines.slice(-4)).toEqual(['  session_resume: 0', 'Pending embeddings for model "a": 1', 'Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).', 'CLEAN']);
+    });
+
+    it('reads the system clock when none is given', () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(1_010_000);
+        for(const expiresAt of [1009, 1010, 1011]) {
+            insertMemory(`/state/expires-${expiresAt}`);
+            db.run('UPDATE memories SET expires_at = ? WHERE path = ?', [expiresAt, `/state/expires-${expiresAt}`]);
+        }
+        expect(checkStorage(db, { model: 'a' }).vectors?.pending).toEqual([{ model: 'a', pending: 1 }]);
+    });
+});
+
 describe('checkStorage', () => {
     it('reports a fresh database as sound, at the current schema version, with every table empty', () => {
         expect(checkStorage(db)).toEqual({
@@ -77,6 +168,7 @@ describe('checkStorage', () => {
             userVersion:            SCHEMA_VERSION,
             tables:                 SCHEMA_TABLES.map(table => ({ table, rows: 0 })),
             unqueriedVirtualTables: [],
+            vectors:                undefined,
         });
     });
 
@@ -237,6 +329,7 @@ describe('problems', () => {
             userVersion:            0,
             tables:                 [],
             unqueriedVirtualTables: [],
+            vectors:                undefined,
         })).toEqual([
             'integrity_check: bad',
             'foreign_key_check: t row 1 references a missing p row',
@@ -255,12 +348,13 @@ describe('formatReport', () => {
             'Row counts:',
             '  memories: 3',
             '  outbox: 0',
+            VECTORS_ABSENT,
             'CLEAN',
         ]);
     });
 
     it('lists a single virtual table not queried', () => {
-        expect(formatReport('f', { ...CLEAN_RESULT, tables: [], unqueriedVirtualTables: ['memory_vec'] }).at(-2))
+        expect(formatReport('f', { ...CLEAN_RESULT, tables: [], unqueriedVirtualTables: ['memory_vec'] }).at(-3))
             .toBe('Not queried (virtual tables, need the sqlite-vec extension): memory_vec');
     });
 
@@ -272,6 +366,7 @@ describe('formatReport', () => {
             'foreign_key_check: 0 violations',
             'Row counts:',
             'Not queried (virtual tables, need the sqlite-vec extension): memory_vec, other_vec',
+            VECTORS_ABSENT,
             'CLEAN',
         ]);
     });
@@ -289,6 +384,7 @@ describe('formatReport', () => {
             'Row counts:',
             '  memories: 3',
             '  outbox: 0',
+            VECTORS_ABSENT,
             'NOT CLEAN:',
             '  integrity_check: bad a; bad b',
             '  foreign_key_check: t row 1 references a missing p row',
@@ -384,15 +480,39 @@ describe('run', () => {
         ['an option', ['--help']],
         ['a single dash', ['-']],
         ['an empty path', ['']],
+        ['a missing model', ['f', '--model']],
+        ['an empty model', ['f', '--model', '']],
+        ['an option instead of a model', ['--model', '--bad', 'f']],
+        ['a repeated model flag', ['f', '--model', 'a', '--model', 'b']],
     ])('exits 2 with the usage line for %s, without opening anything', (_title, argv) => {
         const { lines, events, deps } = harness();
         expect(run(argv, deps)).toBe(2);
-        expect(lines).toEqual(['UsageError: Usage: bun tools/storage-check.ts <database-file>']);
+        expect(lines).toEqual(['UsageError: Usage: bun tools/storage-check.ts <database-file> [--model <name>]']);
         expect(events).toEqual([]);
     });
 
     it('accepts a path that merely contains a dash', () => {
         expect(run(['my-data.sqlite'], harness().deps)).toBe(0);
+    });
+
+    it.each([
+        ['the model after the file', ['f', '--model', 'a']],
+        ['the model before the file', ['--model', 'a', 'f']],
+        ['a model name containing a dash', ['f', '--model', 'q4-k']],
+    ])('accepts %s', (_title, argv) => {
+        const { events, deps } = harness();
+        expect(run(argv, deps)).toBe(0);
+        expect(events).toEqual(['select library', 'open f']);
+    });
+
+    it.each([
+        ['an unknown flag in the model position', ['f', '--other', 'a']],
+        ['a blank model', ['f', '--model', ' ']],
+    ])('exits 2 for %s', (_title, argv) => {
+        const { lines, events, deps } = harness();
+        expect(run(argv, deps)).toBe(2);
+        expect(lines).toEqual(['UsageError: Usage: bun tools/storage-check.ts <database-file> [--model <name>]']);
+        expect(events).toEqual([]);
     });
 });
 

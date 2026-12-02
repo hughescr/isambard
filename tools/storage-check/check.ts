@@ -5,13 +5,10 @@
  *
  * The vector tables (`memory_vec`, a sqlite-vec virtual table, and the shadow tables it keeps) are
  * never queried: that needs the sqlite-vec extension, and the check must work, and say so, without
- * it. They are listed as not queried. `memory_embeddings` is an ordinary table and is counted.
- *
- * FUTURE VECTOR-CHECK EXTENSION POINT: the design's remaining items (pending embeddings, orphan
- * vector rows) need the extension loaded and belong in a separate module that contributes to
- * `problems` and `formatReport`; nothing here anticipates them.
+ * it. `memory_embeddings` is an ordinary table and supplies the informational vector checks.
  */
 import type { Database } from 'bun:sqlite';
+import { checkVectors, formatVectorCheck, type VectorCheckOptions, type VectorCheckResult } from './vectors';
 import { readUserVersion, SCHEMA_VERSION } from '@/storage';
 
 export class UsageError extends Error {
@@ -38,6 +35,7 @@ export interface StorageCheckResult {
     readonly tables:                 readonly TableCount[]
     /** Virtual tables, left unqueried because they need an extension; their shadow tables are left out too. */
     readonly unqueriedVirtualTables: readonly string[]
+    readonly vectors:                VectorCheckResult | undefined
 }
 
 export interface StorageCheckDeps {
@@ -50,9 +48,11 @@ export interface StorageCheckDeps {
     /** Opens an existing database read-only; throws when it cannot. */
     readonly openReadOnly:        (file: string) => Database
     readonly log:                 (line: string) => void
+    /** Epoch milliseconds; defaults to the system clock. */
+    readonly now?:                () => number
 }
 
-const USAGE = 'Usage: bun tools/storage-check.ts <database-file>';
+const USAGE = 'Usage: bun tools/storage-check.ts <database-file> [--model <name>]';
 const EXIT_CLEAN = 0;
 const EXIT_NOT_CLEAN = 1;
 const EXIT_USAGE = 2;
@@ -72,7 +72,7 @@ function isLeftOut(name: string, virtualTables: readonly string[]): boolean {
 }
 
 /** Runs the checks against an open database and returns what they found. Only reads. */
-export function checkStorage(db: Database): StorageCheckResult {
+export function checkStorage(db: Database, options: VectorCheckOptions = {}): StorageCheckResult {
     const integrityCheck = db.query<{ integrity_check: string }, []>('PRAGMA integrity_check').all().map(row => row.integrity_check);
     const foreignKeyViolations = db.query<ForeignKeyViolation, []>('PRAGMA foreign_key_check').all()
         .map(({ table, rowid, parent }) => ({ table, rowid, parent }));
@@ -86,15 +86,17 @@ export function checkStorage(db: Database): StorageCheckResult {
             // count(*) always returns exactly one row.
             rows:  (db.query<{ rows: number }, []>(`SELECT count(*) AS rows FROM ${quoteIdentifier(name)}`).get() as { rows: number }).rows,
         }));
-    return { integrityCheck, foreignKeyViolations, userVersion, tables, unqueriedVirtualTables: virtualTables };
+    const vectors = tables.some(({ table }) => table === 'memory_embeddings') ? checkVectors(db, options) : undefined;
+    return { integrityCheck, foreignKeyViolations, userVersion, tables, unqueriedVirtualTables: virtualTables, vectors };
 }
 
-/** What is wrong, one sentence each; empty when the file is clean. */
+/** Every problem that fails the check, one sentence each. The application refuses to open a file with any foreign-key violation. */
 export function problems(result: StorageCheckResult): string[] {
     const integrityCheck = result.integrityCheck.join('; ');
     return [
         ...integrityCheck === 'ok' ? [] : [`integrity_check: ${integrityCheck}`],
-        ...result.foreignKeyViolations.map(({ table, rowid, parent }) => `foreign_key_check: ${table} row ${rowid} references a missing ${parent} row`),
+        ...result.foreignKeyViolations
+            .map(({ table, rowid, parent }) => `foreign_key_check: ${table} row ${rowid} references a missing ${parent} row`),
         ...result.userVersion === SCHEMA_VERSION ? [] : [`user_version: ${result.userVersion}, but this code expects ${SCHEMA_VERSION}`],
     ];
 }
@@ -112,23 +114,31 @@ export function formatReport(file: string, result: StorageCheckResult): string[]
         ...(result.unqueriedVirtualTables.length > 0
             ? [`Not queried (virtual tables, need the sqlite-vec extension): ${result.unqueriedVirtualTables.join(', ')}`]
             : []),
+        ...formatVectorCheck(result.vectors),
         ...(found.length === 0 ? ['CLEAN'] : ['NOT CLEAN:', ...found.map(problem => `  ${problem}`)]),
     ];
 }
 
-function parseFile(argv: readonly string[]): string {
-    const [file] = argv;
-    if(argv.length !== 1 || file === '' || file.startsWith('-')) {
+function parseArgs(argv: readonly string[]): { file: string, model: string | undefined } {
+    const first = argv.at(0);
+    const second = argv.at(1);
+    const third = argv.at(2);
+    const atStart = first === '--model';
+    const file = atStart ? third : first;
+    const model = atStart ? second : third;
+    const validFile = file !== undefined && file !== '' && !file.startsWith('-');
+    const validModelFlag = argv.length === 3 && (atStart || second === '--model') && model !== undefined && model.trim() !== '' && !model.startsWith('-');
+    if(!validFile || (argv.length !== 1 && !validModelFlag)) {
         throw new UsageError(USAGE);
     }
-    return file;
+    return { file, model };
 }
 
 /** Checks the database named by `argv` and logs the report. Exits 0 only when it is clean, 2 on bad usage. */
-export function run(argv: readonly string[], { selectSqliteLibrary, openReadOnly, log }: StorageCheckDeps): number {
-    let file: string;
+export function run(argv: readonly string[], { selectSqliteLibrary, openReadOnly, log, now = Date.now }: StorageCheckDeps): number {
+    let args: ReturnType<typeof parseArgs>;
     try {
-        file = parseFile(argv);
+        args = parseArgs(argv);
     } catch (error) {
         log(String(error));
         return EXIT_USAGE;
@@ -136,9 +146,9 @@ export function run(argv: readonly string[], { selectSqliteLibrary, openReadOnly
     let db: Database | undefined;
     try {
         selectSqliteLibrary();
-        db = openReadOnly(file);
-        const result = checkStorage(db);
-        for(const line of formatReport(file, result)) {
+        db = openReadOnly(args.file);
+        const result = checkStorage(db, { model: args.model, nowSeconds: Math.floor(now() / 1000) });
+        for(const line of formatReport(args.file, result)) {
             log(line);
         }
         return problems(result).length === 0 ? EXIT_CLEAN : EXIT_NOT_CLEAN;

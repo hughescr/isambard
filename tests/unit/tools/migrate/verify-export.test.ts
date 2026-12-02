@@ -112,7 +112,7 @@ describe('export accountability', () => {
     });
     it.each([
         ['matching', { S: 'a'.repeat(100) }, []],
-        ['absent', undefined, []],
+        ['absent', undefined, [memoryKeys]],
         ['empty', { S: '' }, [memoryKeys]],
         ['stale and long', { S: 'private preview'.repeat(20) }, [memoryKeys]],
     ] as const)('verifies the %s preview case and only reports affected keys', async (_description, preview, changes) => {

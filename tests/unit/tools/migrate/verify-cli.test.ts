@@ -7,13 +7,17 @@ import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import type { ScanCommandInput, ScanCommandOutput } from '@aws-sdk/client-dynamodb';
 import { EXIT_BUILT_NOT_VERIFIED, run, type MigrationDeps } from '../../../../tools/migrate/cli';
 import type { AttributeMap } from '../../../../tools/migrate/legacy/shared';
-import { NOT_BUILT, NOT_CLOSED, NOT_VERIFIED, VERIFIED_READ_BACK_PENDING } from '../../../../tools/migrate/report';
+import { NOT_BUILT, NOT_CLOSED, NOT_VERIFIED, VERIFIED } from '../../../../tools/migrate/report';
 import * as verifier from '../../../../tools/migrate/verify/verify';
 import {
     action, adminPing, allowlisted, calendar, channel, contact, ID_A, ID_B, ID_C, item, journal, LATER, memory, NOW,
     operationalState, rejection, resume, saga, server, SNOWFLAKE, SNOWFLAKE_B, TTL
 } from './build-fixtures';
 import { fakeFiles, inMemoryOutput, validArgs } from './fixture';
+import { createContentType, createMemoryPath, createPersonId, type Contact, type MemoryToolItemData, type OperationalStateKey, type OperationalStateSchema } from '@/storage';
+import { SqliteContactBackend } from '@/storage/contacts/sqlite-backend';
+import { SqliteMemoryToolBackend } from '@/storage/memory-tool/sqlite-backend';
+import { SqliteOperationalStateBackend } from '@/storage/operational-state/sqlite-backend';
 
 const ID_D = '44444444-4444-4444-8444-444444444444';
 /** The scan's cutoff: every fixture row with the default TTL is live, every row with EXPIRED is not. */
@@ -23,17 +27,21 @@ const OUT = '/work/new.sqlite';
 const EXPORT = '/work/export.jsonl';
 const ALL_FILES = 'Files this run may have left on disk (the tool deletes none of them): the export /work/export.jsonl, the rejects file /work/export.jsonl.rejects.jsonl, the database /work/new.sqlite and its side files /work/new.sqlite-wal and /work/new.sqlite-shm';
 
+function mixedMemory(): AttributeMap {
+    return memory('/state/mixed', {
+        tags:           new Set(['Trip', 'trip', 'car']),
+        metadata:       { accessCount: 'x', lastAccessed: 'not a time', mood: 'calm' },
+        contentPreview: 'stale preview',
+        version:        3,
+        GSI2PK:         'TAGS',
+        GSI2SK:         'TAG#trip',
+    });
+}
+
 /** Every store and every legacy shape the two halves must agree on. */
 function richTable(): AttributeMap[] {
     return [
-        memory('/state/mixed', {
-            tags:           new Set(['Trip', 'trip', 'car']),
-            metadata:       { accessCount: 'x', lastAccessed: 'not a time', mood: 'calm' },
-            contentPreview: 'stale preview',
-            version:        3,
-            GSI2PK:         'TAGS',
-            GSI2SK:         'TAG#trip',
-        }),
+        mixedMemory(),
         memory('/state/count-only', { metadata: { accessCount: 4 } }),
         memory('/state/stamp-only', { metadata: { lastAccessed: NOW } }),
         memory('/state/zero-only', { metadata: { accessCount: 0 } }),
@@ -124,7 +132,7 @@ function command(items: AttributeMap[], output: Output = inMemoryOutput()) {
 
 describe('migration report verdicts', () => {
     it('says exactly what each last line proves, and that only exit 0 may be deployed', () => {
-        expect(VERIFIED_READ_BACK_PENDING).toBe('VERIFIED BY INDEPENDENT COMPARISON; BACKEND READ-BACK PENDING (exit code 3). Checked: the scan completed; every row decoded; every preflight check passed; the build committed and the file closed cleanly; an independent SQL comparison of every row against the export, of the schema, integrity_check and foreign_key_check found no difference; and the builder and the verifier name the same memories in every normalisation list. NOT yet done: reading every memory path, contact and operational-state key back through the application\'s own store code with the clock at T0 (design §8.2 step 5), which exit 0 requires. Do not deploy the file.');
+        expect(VERIFIED).toBe('VERIFIED (exit code 0). Checked: complete scan and decoding; preflight; committed build and clean closes; independent SQL comparison of the export, schema, integrity_check and foreign_key_check; agreement on every normalisation list; and application backend read-back of every live memory path, contact, contact identifier and operational-state key at T0. Deploy this file only if this was the cutover run with --consistent after Izzy was stopped.');
         expect(NOT_VERIFIED).toBe('BUILT BUT NOT VERIFIED (exit code 3): the file was built and closed, but verification did not pass (see above). Do not deploy the file.');
         expect(NOT_CLOSED).toBe('BUILT BUT NOT CLOSED CLEANLY AND NOT VERIFIED (exit code 1): do not deploy or use this file.');
         expect(NOT_BUILT).toBe('NOT BUILT: this run produced no migrated SQLite file; do not deploy anything from it');
@@ -136,15 +144,23 @@ describe('migration command: build, then independent verification', () => {
         jest.restoreAllMocks();
     });
 
-    it('builds and verifies every store of a rich table, with the scan cutoff, and exits 3 because the backend read-back is pending', async () => {
+    it('builds and verifies every store of a rich table, including backend reads at the scan cutoff', async () => {
         const { deps, events, lines, closeArguments } = command(richTable());
-        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        expect(await run(validArgs, deps)).toBe(0);
         expect(events).toEqual(['select library', `create ${OUT}`, `open read-only ${OUT}`, 'close read-only']);
         expect(closeArguments).toEqual([true]);
         expect(deps.files.readLines.mock.calls).toEqual([[EXPORT]]);
         const report = lines();
-        expect(report.at(-1)).toBe(VERIFIED_READ_BACK_PENDING);
-        expect(report.at(-2)).toBe('Normalisation lists, builder and verifier: both name the same memories in all four lists');
+        expect(report.at(-1)).toBe(VERIFIED);
+        expect(report.slice(-8, -1)).toEqual([
+            'Normalisation lists, builder and verifier: both name the same memories in all four lists',
+            'Backend read-back at T0 (reads, matched):',
+            '  memory: read 8, matched 8',
+            '  contact: read 3, matched 3',
+            '  contactIdentifier: read 4, matched 4',
+            '  operationalState: read 2, matched 2',
+            'Read-back differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)',
+        ]);
         expect(report).toContain('SEGMENT rows skipped (not exported): 1');
         expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
         const verifierLines = report.slice(report.indexOf('Independent comparison with the export, per store (exported items, expired skipped, expected SQL rows, found, matched):') + 1);
@@ -169,7 +185,7 @@ describe('migration command: build, then independent verification', () => {
             '  unknown: exported 0, expired 0, expected 0, found 0, matched 0',
             '  database: exported 0, expired 0, expected 0, found 0, matched 0',
         ]);
-        expect(verifierLines.slice(20, 44)).toEqual([
+        expect(verifierLines.slice(20, verifierLines.indexOf('Backend read-back at T0 (reads, matched):'))).toEqual([
             'Derived rows compared by the verifier (information only):',
             '  tagIndex: exported 1, rebuilt 3, difference 2',
             '  tagCounter: exported 2, rebuilt 2, difference 0',
@@ -181,21 +197,189 @@ describe('migration command: build, then independent verification', () => {
             '  {"PK":"DIR#/state","SK":"FILE#stamp-only"}: only-last-accessed',
             '  {"PK":"DIR#/state","SK":"FILE#zero-only"}: zero-count-without-last-accessed',
             '  {"PK":"DIR#/state","SK":"FILE#negative"}: accessCount -> 0',
-            'Verifier memory stored previews that differ from the content preview: 1',
+            'Verifier memory legacy previews absent or different from the generated preview: 7',
             '  {"PK":"DIR#/state","SK":"FILE#mixed"}',
+            '  {"PK":"DIR#/state","SK":"FILE#count-only"}',
+            '  {"PK":"DIR#/state","SK":"FILE#stamp-only"}',
+            '  {"PK":"DIR#/state","SK":"FILE#zero-only"}',
+            '  {"PK":"DIR#/state","SK":"FILE#negative"}',
+            '  {"PK":"DIR#/","SK":"FILE#identity"}',
+            '  {"PK":"DIR#/events/2026","SK":"FILE#after-cutoff"}',
             'Verifier memory legacy time-index keys that are not the current format (migrated normally): 0',
             'Normalisation lists, builder and verifier: both name the same memories in all four lists',
-            VERIFIED_READ_BACK_PENDING,
         ]);
     });
 
+    it.each([
+        ['path', { path: createMemoryPath('/state/other') }],
+        ['content', { content: 'private changed content' }],
+        ['contentType', { contentType: createContentType('application/json') }],
+        ['createdAt', { createdAt: LATER }],
+        ['updatedAt', { updatedAt: NOW }],
+        ['tags', { tags: new Set(['Trip', 'car']) }],
+        ['metadata', { metadata: { mood: 'other' } }],
+        ['metadata', { metadata: { mood: 'calm', accessCount: 'x', lastAccessed: 'not a time' } }],
+        ['contentPreview', { contentPreview: 'stale preview' }],
+    ] satisfies [string, Partial<MemoryToolItemData>][])('rejects a backend memory %s difference, even on a normalised path', async (field, alteration) => {
+        const get = SqliteMemoryToolBackend.prototype.get;
+        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockImplementation(async function(this: SqliteMemoryToolBackend, path) {
+            const found = await get.call(this, path);
+            return found === undefined ? undefined : { ...found, ...alteration };
+        });
+        const { deps, lines } = command([mixedMemory()]);
+        expect(await run(validArgs, deps)).toBe(3);
+        const report = lines();
+        expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
+        expect(report).toContain('  memory: read 1, matched 0');
+        expect(report).toContain('Backend read-back failed: found 1 differences');
+        expect(report.find(line => line.includes(`"field":"${field}"`))).toMatch(/^ {2}\{"store":"memory","keys":\{"PK":"DIR#\/state","SK":"FILE#mixed"\},"field":"[A-Za-z]+","expected":\{"bytes":\d+,"sha256Prefix":"[0-9a-f]{12}"\},"found":\{"bytes":\d+,"sha256Prefix":"[0-9a-f]{12}"\}\}$/);
+        expect(report.join('\n')).not.toContain('private changed content');
+        expect(report.at(-1)).toBe(NOT_VERIFIED);
+    });
+
+    it.each([
+        ['tags', { tags: new Set(['Car']) }],
+        ['metadata', { metadata: { accessCount: 0 } }],
+        ['contentPreview', { contentPreview: 'different preview' }],
+    ] satisfies [string, Partial<MemoryToolItemData>][])('does not waive %s on a row not listed for that normalisation', async (field, alteration) => {
+        const path = '/state/unchanged';
+        const get = SqliteMemoryToolBackend.prototype.get;
+        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockImplementation(async function(this: SqliteMemoryToolBackend, memoryPath) {
+            const found = await get.call(this, memoryPath);
+            return found?.path === path ? { ...found, ...alteration } : found;
+        });
+        const { deps, lines } = command([
+            mixedMemory(),
+            memory(path, { tags: new Set(['car']), metadata: { accessCount: 4 }, contentPreview: `content of ${path}` }),
+        ]);
+        expect(await run(validArgs, deps)).toBe(3);
+        const report = lines();
+        expect(report).toContain('  memory: read 2, matched 1');
+        expect(report).toContain('Backend read-back failed: found 1 differences');
+        expect(report.some(line => line.includes(`"SK":"FILE#unchanged"},"field":"${field}"`))).toBe(true);
+    });
+
+    it('reports a missing memory, even though the independent verifier found its row', async () => {
+        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockResolvedValue(undefined);
+        const { deps, lines } = command(smallTable);
+        expect(await run(validArgs, deps)).toBe(3);
+        const report = lines();
+        expect(report).toContain('  {"store":"memory","keys":{"PK":"DIR#/state","SK":"FILE#a"},"field":"item","expected":true,"found":{"absent":true}}');
+        expect(report.slice(-3)).toEqual(['Backend read-back failed: found 1 differences', ALL_FILES, NOT_VERIFIED]);
+    });
+
+    it.each([
+        ['personId', { personId: createPersonId('other') }],
+        ['displayName', { displayName: 'Changed' }],
+        ['createdAt', { createdAt: LATER }],
+        ['updatedAt', { updatedAt: NOW }],
+        ['identifiers', { identifiers: [{ platform: 'email', value: 'Ada@Example.com' }, { platform: 'name', value: 'Ada' }] }],
+        ['notes', { notes: '' }],
+        ['_internal', { _internal: undefined }],
+    ] satisfies [string, Partial<Contact>][])('checks contact %s as returned by both the profile and identifier lookups', async (field, alteration) => {
+        const get = SqliteContactBackend.prototype.getContact;
+        const resolve = SqliteContactBackend.prototype.resolveIdentifier;
+        spyOn(SqliteContactBackend.prototype, 'getContact').mockImplementation(async function(this: SqliteContactBackend, id) {
+            const found = await get.call(this, id);
+            return found === undefined ? undefined : { ...found, ...alteration };
+        });
+        spyOn(SqliteContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: SqliteContactBackend, platform, id) {
+            const found = await resolve.call(this, platform, id);
+            return found.map(result => ({ ...result, ...alteration }));
+        });
+        const { deps, lines } = command([contact('ada', { identifiers: [{ platform: 'name', value: 'Ada' }, { platform: 'email', value: 'Ada@Example.com' }], _internal: {} })]);
+        expect(await run(validArgs, deps)).toBe(3);
+        const report = lines();
+        expect(report).toContain('  contact: read 1, matched 0');
+        expect(report).toContain('  contactIdentifier: read 2, matched 0');
+        for(const label of [field, `resolveIdentifier[0][0].${field}`, `resolveIdentifier[1][0].${field}`]) {
+            expect(report.some(line => line.includes(`"SK":"PROFILE"},"field":"${label}"`))).toBe(true);
+        }
+    });
+
+    it('resolves all people sharing a normalised handle, and checks identifier reads independently of getContact', async () => {
+        const resolve = SqliteContactBackend.prototype.resolveIdentifier;
+        const rows = [contact('bob', { identifiers: [{ platform: 'name', value: ' Sam ' }] }), contact('ada', { identifiers: [{ platform: 'name', value: 'sam' }] })];
+        const clean = command(rows);
+        expect(await run(validArgs, clean.deps)).toBe(0);
+        const spy = spyOn(SqliteContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: SqliteContactBackend, platform, id) {
+            const found = await resolve.call(this, platform, id);
+            return found.slice(0, 1);
+        });
+        const { deps, lines } = command(rows);
+        expect(await run(validArgs, deps)).toBe(3);
+        expect(spy.mock.calls).toEqual([['name', ' Sam '], ['name', 'sam']]);
+        expect(lines()).toContain('  contact: read 2, matched 2');
+        expect(lines()).toContain('  contactIdentifier: read 2, matched 0');
+        expect(lines().filter(line => line.includes('"field":"resolveIdentifier[0].personIds"'))).toHaveLength(2);
+    });
+
+    it.each(['status', 'value', 'reason'] as const)('checks operational-state %s independently of the SQL comparison', async (field) => {
+        spyOn(SqliteOperationalStateBackend.prototype, 'read').mockImplementation(async <T>(_key: OperationalStateKey, schema: OperationalStateSchema<T>) => {
+            switch(field) {
+                case 'status': {
+                    return { status: 'absent' };
+                }
+                case 'reason': {
+                    return { status: 'invalid', reason: 'schema', error: new TypeError('private failure') };
+                }
+                case 'value': {
+                    return { status: 'valid', value: schema.parse({ a: 2 }) };
+                }
+            }
+        });
+        const { deps, lines } = command([operationalState('bsky', 'cursor', field === 'reason' ? 'not json {' : '{ "a": 1 }')]);
+        expect(await run(validArgs, deps)).toBe(3);
+        const report = lines();
+        expect(report).toContain('  operationalState: read 1, matched 0');
+        expect(report.some(line => line.includes(`"SK":"cursor"},"field":"${field}"`))).toBe(true);
+        expect(report.join('\n')).not.toContain('private failure');
+    });
+
+    it('reports backend exceptions as read-back failure, never printing their text, and closes the connection', async () => {
+        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockRejectedValue(new TypeError('private payload'));
+        const { deps, events, lines, closeArguments } = command(smallTable);
+        expect(await run(validArgs, deps)).toBe(3);
+        expect(lines().slice(-3)).toEqual([
+            'Backend read-back failed: the backend stopped with an error (not printed, as it may hold exported values); difference count unavailable',
+            ALL_FILES,
+            NOT_VERIFIED,
+        ]);
+        expect(lines().join('\n')).not.toContain('private payload');
+        expect(events.at(-1)).toBe('close read-only');
+        expect(closeArguments).toEqual([true]);
+    });
+
+    it('performs real backend reads on a read-only database without changing total_changes', async () => {
+        const output = inMemoryOutput();
+        const totals: number[] = [];
+        const { deps } = command(richTable(), {
+            ...output,
+            openReadOnly: (path) => {
+                const db = output.openReadOnly(path);
+                const total = db.query<{ n: number }, []>('SELECT total_changes() AS n');
+                const close = db.close.bind(db);
+                totals.push(total.get()!.n);
+                db.close = (throwOnError) => {
+                    totals.push(total.get()!.n);
+                    close(throwOnError);
+                };
+                return db;
+            },
+        });
+        expect(await run(validArgs, deps)).toBe(0);
+        expect(totals).toEqual([0, 0]);
+    });
+
     it('exits 3 NOT VERIFIED and reports the difference, by hash, when one column changes between the build and the verification', async () => {
+        const get = spyOn(SqliteMemoryToolBackend.prototype, 'get');
         const output = inMemoryOutput((db) => {
             db.run('UPDATE discord_channels SET is_muted = 1 - is_muted');
             db.run("UPDATE operational_state SET content = 'altered' WHERE owner = 'bsky'");
         });
         const { deps, events, lines } = command(richTable(), output);
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        expect(get).not.toHaveBeenCalled();
         expect(events.at(-1)).toBe('close read-only');
         const report = lines();
         expect(report).toContain('  discordChannel: exported 2, expired 0, expected 2, found 2, matched 0');
@@ -214,6 +398,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('exits 3 NOT VERIFIED when the builder and the verifier name different memories in a normalisation list, even with no difference', async () => {
+        const get = spyOn(SqliteMemoryToolBackend.prototype, 'get');
         const { deps, lines } = command(richTable());
         // The verifier re-reads an export in which stored tags, access keys and a preview differ from what the builder decoded, but every row maps the same.
         const written = deps.files.readLines.getMockImplementation();
@@ -229,8 +414,15 @@ describe('migration command: build, then independent verification', () => {
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
         const report = lines();
         expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
-        expect(report.slice(-13)).toEqual([
-            'Verifier memory stored previews that differ from the content preview: 0',
+        expect(get).not.toHaveBeenCalled();
+        expect(report.slice(-19)).toEqual([
+            'Verifier memory legacy previews absent or different from the generated preview: 6',
+            '  {"PK":"DIR#/state","SK":"FILE#count-only"}',
+            '  {"PK":"DIR#/state","SK":"FILE#stamp-only"}',
+            '  {"PK":"DIR#/state","SK":"FILE#zero-only"}',
+            '  {"PK":"DIR#/state","SK":"FILE#negative"}',
+            '  {"PK":"DIR#/","SK":"FILE#identity"}',
+            '  {"PK":"DIR#/events/2026","SK":"FILE#after-cutoff"}',
             'Verifier memory legacy time-index keys that are not the current format (migrated normally): 0',
             'Normalisation lists DISAGREE: the builder and the verifier name different memories:',
             '  tagCaseChanges / tagCaseChanges:',
@@ -252,9 +444,9 @@ describe('migration command: build, then independent verification', () => {
             memory('/state/stale-time', { GSI1SK: `UPDATED#${NOW}` }),
             memory('/state/current'),
         ]);
-        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        expect(await run(validArgs, deps)).toBe(0);
         const report = lines();
-        expect(report.at(-1)).toBe(VERIFIED_READ_BACK_PENDING);
+        expect(report.at(-1)).toBe(VERIFIED);
         expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
         const text = report.join('\n');
         expect(text).toContain('Builder memory legacy time-index keys that are not the current format (migrated normally): 2\n  {"PK":"DIR#/state","SK":"FILE#old-format"}\n  {"PK":"DIR#/state","SK":"FILE#stale-time"}');
@@ -282,6 +474,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('refuses the positive verdict when a complete derived line was removed from the export after the build, though no row differs', async () => {
+        const get = spyOn(SqliteMemoryToolBackend.prototype, 'get');
         const { deps, lines } = command(richTable());
         const written = deps.files.readLines.getMockImplementation();
         deps.files.readLines.mockImplementation(async function* (path: string) {
@@ -296,6 +489,7 @@ describe('migration command: build, then independent verification', () => {
         const report = lines();
         expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
         expect(report.slice(-3)).toEqual([`Verification failed: the export has ${wrote - 1} lines but the scan wrote ${wrote}`, ALL_FILES, NOT_VERIFIED]);
+        expect(get).not.toHaveBeenCalled();
     });
 
     it('refuses the positive verdict when a line was duplicated: the duplicate is a difference and the line count is wrong too', async () => {
@@ -317,10 +511,12 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('accepts an export with exactly as many lines as the scan wrote, SEGMENT rows (never written) not counted', async () => {
-        const { deps, lines } = command(richTable());
-        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
-        expect(lines().join('\n')).not.toContain('lines but the scan wrote');
-        expect(lines().at(-1)).toBe(VERIFIED_READ_BACK_PENDING);
+        const { deps, lines } = command([...smallTable, item(`CHANNEL#${SNOWFLAKE}`, 'SEGMENT#1#2', { message: 'obsolete cache' })]);
+        expect(await run(validArgs, deps)).toBe(0);
+        const report = lines();
+        expect(report).toContain('SEGMENT rows skipped (not exported): 1');
+        expect(report.join('\n')).not.toContain('lines but the scan wrote');
+        expect(report.at(-1)).toBe(VERIFIED);
     });
 
     it('closes the read-only connection once, with close(true), even when the comparison of the normalisation lists throws after the verifier succeeded', async () => {
@@ -406,9 +602,8 @@ describe('migration command: build, then independent verification', () => {
             }),
         });
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
-        expect(lines().slice(-5)).toEqual([
-            'Verifier memory legacy time-index keys that are not the current format (migrated normally): 0',
-            'Normalisation lists, builder and verifier: both name the same memories in all four lists',
+        expect(lines().slice(-4)).toEqual([
+            'Read-back differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)',
             'Closing the verification connection failed: TypeError: close failed',
             ALL_FILES,
             NOT_VERIFIED,
