@@ -9,7 +9,8 @@ import {
 import { mockClient } from 'aws-sdk-client-mock';
 import { mockLogger } from '../../../setup';
 import { InvariantViolationError } from '@/errors';
-import { ApprovedOutboundActionBackend, assertTransition } from '@/services/approved-outbound-action/backend';
+import { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
+import { assertTransition } from '@/services/approved-outbound-action/transitions';
 import type { ApprovedOutboundAction, ApprovedOutboundActionState, ClaimedApprovedOutboundAction, UnverifiedApprovedOutboundAction } from '@/services/approved-outbound-action/types';
 
 const ACTION_UUID = 'aaaaaaaa-1111-4222-8333-444444444444';
