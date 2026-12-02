@@ -26,6 +26,8 @@ classDiagram
     StorageError <|-- BatchWriteExhaustedError
     StorageError <|-- ConsumedCapacityMissingError
     StorageError <|-- MemoryAccessRepairConflictError
+    StorageError <|-- DatabaseOpenRefusedError
+    StorageError <|-- SchemaCopyExistsError
     StorageError <|-- VectorIndexError
 
     VectorIndexError <|-- VectorIndexClosedError

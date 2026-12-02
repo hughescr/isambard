@@ -254,6 +254,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
                 quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
             },
             session: { ...sessionConfig, ...sessionOverrides },
+            storage: { dbPath: '/test/isambard.sqlite' },
             ...(emailEnabled
                 ? {
                     email: {
@@ -662,6 +663,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -729,6 +731,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -887,6 +890,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2131,6 +2135,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2276,6 +2281,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2423,6 +2429,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2577,6 +2584,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2683,6 +2691,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2752,6 +2761,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2824,6 +2834,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -2891,6 +2902,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
@@ -3054,6 +3066,7 @@ describe('createApp', () => {
                     quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
                 },
                 session: sessionConfig,
+                storage: { dbPath: '/test/isambard.sqlite' },
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',

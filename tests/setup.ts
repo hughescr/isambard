@@ -1,33 +1,16 @@
 // Test setup and configuration
 /* eslint-disable import-x-js/order -- imports are intentionally interleaved with mock.module() calls to ensure correct mock ordering */
-import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { Database } from 'bun:sqlite';
 import { afterAll, afterEach, beforeEach, jest, mock, type Mock } from 'bun:test';
 import { CONCURRENT_TESTS_MESSAGE, createTimerGuard, formatLeakedTimers, type AbortSignalHost, type LeakedTimerKind, type PromiseTimersHost, type SleepHost, type TimerGuardHost } from './helpers/leaked-timer-guard';
 import { enableRunningLoopTracking, listRunningReconnectionLoops } from '../src/services/running-reconnection-loops';
+import { selectSqliteLibrary } from '../src/storage/sqlite/library';
 
-// Configure Bun to use the Homebrew-installed libsqlite3.dylib on macOS.
-// Database.setCustomSQLite MUST be called before the first new Database() in the process.
-// It can only be called once — this is the single correct place to do it (preloaded first).
-// On non-macOS, this is a no-op (system SQLite supports extensions by default).
-/* istanbul ignore next -- platform-specific macOS setup */
-if(process.platform === 'darwin') {
-    let sqlitePath: string | null = process.env.SQLITE_VEC_LIB_PATH ?? null;
-    // eslint-disable-next-line n/no-sync -- sync probe required before any Database is opened; no async alternative at this point in preload execution
-    if(sqlitePath === null && existsSync('/opt/homebrew/opt/sqlite3/lib/libsqlite3.dylib')) {
-        sqlitePath = '/opt/homebrew/opt/sqlite3/lib/libsqlite3.dylib';
-    }
-    // eslint-disable-next-line n/no-sync -- sync probe required before any Database is opened; no async alternative at this point in preload execution
-    if(sqlitePath === null && existsSync('/usr/local/opt/sqlite3/lib/libsqlite3.dylib')) {
-        sqlitePath = '/usr/local/opt/sqlite3/lib/libsqlite3.dylib';
-    }
-    if(sqlitePath !== null) {
-        Database.setCustomSQLite(sqlitePath);
-    }
-}
-// Stryker restore all
+// The process-wide SQLite library selection (#155), made here because the preload runs before any
+// test constructs a Database. The production selector, with its real dependencies, so the test
+// process uses the same library the program does; every later call reports this outcome.
+selectSqliteLibrary();
 
 type ContentItem = CallToolResult['content'][number];
 

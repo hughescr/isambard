@@ -15,7 +15,7 @@ import {
     type ScanCommandInput
 } from '@aws-sdk/lib-dynamodb';
 import { type DynamoDBClientHolder, resolveDocClientGetter } from '../client-holder';
-import { epochSecondsSchema, type EpochSeconds } from './types';
+import { expiresAt, type EpochSeconds } from '../expiry';
 import { withDynamoTimeout } from '@/storage/dynamo-retry';
 
 export interface DynamoDBKey {
@@ -152,11 +152,9 @@ export abstract class DynamoTableAccess {
      * Constructs the DynamoDB `TTL` attribute value (epoch seconds, floored) for an item that
      * should expire `duration` after `base`. `base` may be a `Date` or an epoch-millisecond
      * number (e.g. `Date.now()`, or a persisted row's `createdAt` to recompute the original
-     * expiry). The one shared constructor for every backend's row expiry — see EpochSeconds.
+     * expiry). Delegates to the one definition, `expiresAt` in `../expiry`.
      */
     public static expiresAt(base: Date | number, duration: { days?: number, hours?: number }): EpochSeconds {
-        const baseMs = base instanceof Date ? base.getTime() : base;
-        const seconds = Math.floor(baseMs / 1000) + (duration.days ?? 0) * 86_400 + (duration.hours ?? 0) * 3600;
-        return epochSecondsSchema.parse(seconds);
+        return expiresAt(base, duration);
     }
 }

@@ -6,6 +6,8 @@ export {
     TaskBoardConfigSchema,
     DEFAULT_TASK_BOARD_CONFIG,
     vectorIndexConfigSchema,
+    storageConfigSchema,
+    defaultStorageDbPath,
     agentGatewayConfigSchema,
     type EmailConfig,
     type EmailPreviewConfig,
@@ -16,6 +18,7 @@ export {
     type InboxConfig,
     type TaskBoardConfig,
     type VectorIndexConfig,
+    type StorageConfig,
     type SessionConfig,
     type ZoteroConfig,
     type Config,
@@ -27,7 +30,8 @@ export { channelIdSchema, discordSnowflakeSchema, userIdSchema, type ChannelId, 
 
 export {
     loadConfig,
-    loadDynamoDBConfig
+    loadDynamoDBConfig,
+    loadStorageDbPath
 } from './loader';
 
 export {

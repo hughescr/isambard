@@ -97,6 +97,44 @@ export class MemoryAccessRepairConflictError extends StorageError {
     }
 }
 
+/** Why the SQLite database was refused at open (#155, design §4.2). */
+export type DatabaseOpenRefusalReason = 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new';
+
+/**
+ * Error thrown when the SQLite database fails a startup check: WAL cannot be set, `quick_check`
+ * or `foreign_key_check` reports a problem, or the file's schema version is newer than the code
+ * knows. The store fails closed; the message names the restore procedure.
+ */
+export class DatabaseOpenRefusedError extends StorageError {
+    declare public readonly context: { path: string, reason: DatabaseOpenRefusalReason, detail: string };
+
+    constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string) {
+        super(
+            `Refusing to open the database ${path} (${reason}): ${detail}. Follow the restore procedure in docs/storage-operations.md.`,
+            ErrorCode.DATABASE_OPEN_REFUSED,
+            { path, reason, detail }
+        );
+        this.name = 'DatabaseOpenRefusedError';
+    }
+}
+
+/**
+ * Error thrown when a schema change would write its pre-change copy (`VACUUM INTO`) to a path
+ * that already exists. The copy is never overwritten, so the change does not start.
+ */
+export class SchemaCopyExistsError extends StorageError {
+    declare public readonly context: { path: string, copyPath: string };
+
+    constructor(path: string, copyPath: string) {
+        super(
+            `Refusing to change the schema of ${path}: the pre-change copy ${copyPath} already exists. Move it aside and start again; see docs/storage-operations.md.`,
+            ErrorCode.SCHEMA_COPY_EXISTS,
+            { path, copyPath }
+        );
+        this.name = 'SchemaCopyExistsError';
+    }
+}
+
 // ============================================================================
 // Contact Errors
 // ============================================================================

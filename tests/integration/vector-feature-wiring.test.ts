@@ -199,6 +199,7 @@ describe('Vector feature wiring', () => {
                     app:     { nodeEnv: 'test', logLevel: 'info', port: 3000 },
                     agent:   { oauthToken: 'test-oauth-token', mainModel: 'sonnet', fallbackModel: 'sonnet', quota: { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] } },
                     session: sessionConfig,
+                    storage: { dbPath: '/test/isambard.sqlite' },
                     discord: {
                         botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
                         applicationId: '123456789012345678',
@@ -463,6 +464,7 @@ describe('Vector feature wiring', () => {
                     app:     { nodeEnv: 'test', logLevel: 'info', port: 3000 },
                     agent:   { oauthToken: 'test-oauth-token', mainModel: 'sonnet', fallbackModel: 'sonnet', quota: { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] } },
                     session: sessionConfig,
+                    storage: { dbPath: '/test/isambard.sqlite' },
                     discord: {
                         botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
                         applicationId: '123456789012345678',

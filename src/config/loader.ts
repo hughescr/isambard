@@ -1,6 +1,6 @@
 import env from 'env-var';
 import { Resource, type Resource as SstResource  } from 'sst';
-import { configSchema, dynamoDBConfigSchema, type Config, type DynamoDBConfig } from './schemas';
+import { configSchema, dynamoDBConfigSchema, storageConfigSchema, type Config, type DynamoDBConfig } from './schemas';
 import { ConfigValidationError } from '@/errors';
 import { resolveTimezone } from '@/utils';
 
@@ -55,6 +55,24 @@ function rawEmailPreviewConfig(): Record<string, unknown> {
         ttlHours:      nonEmptyEnv('EMAIL_PREVIEW_TTL_HOURS'),
         allowedLogins: allowedLogins?.length ? allowedLogins : undefined,
     };
+}
+
+/** The raw storage settings (#155): the database path, with an empty value counted as unset. */
+function rawStorageConfig(): Record<string, unknown> {
+    return { dbPath: nonEmptyEnv('ISAMBARD_DB_PATH') };
+}
+
+/**
+ * The database path alone (#155), without loading the rest of the configuration: operator tools
+ * use it without Discord or SST settings. The same rules as `loadConfig().storage.dbPath`.
+ */
+export function loadStorageDbPath(): string {
+    const result = storageConfigSchema.safeParse(rawStorageConfig());
+    if(!result.success) {
+        // storageConfigSchema has one field; every issue belongs to dbPath.
+        throw new ConfigValidationError('Storage config validation failed', result.error.issues.map(issue => ({ path: 'storage.dbPath', message: issue.message })));
+    }
+    return result.data.dbPath;
 }
 
 export function loadConfig(resources: SstResources = Resource): Config {
@@ -172,6 +190,7 @@ export function loadConfig(resources: SstResources = Resource): Config {
             modelSlug:  env.get('VECTOR_INDEX_MODEL_SLUG').asString() as '0.6b' | '4b' | undefined,
             modelQuant: env.get('VECTOR_INDEX_MODEL_QUANT').asString() as 'Q8_0' | 'Q4_K_M' | undefined,
         },
+        storage: rawStorageConfig(),
         // Planned integrations (commented out until implemented):
         // caldav: {
         //     url:      resources.CaldavUrl.value,

@@ -21,8 +21,11 @@ export {
     ContactNoIdentifiersError,
     BatchWriteExhaustedError,
     ConsumedCapacityMissingError,
-    MemoryAccessRepairConflictError
+    MemoryAccessRepairConflictError,
+    DatabaseOpenRefusedError,
+    SchemaCopyExistsError
 } from './storage';
+export type { DatabaseOpenRefusalReason } from './storage';
 
 export {
     DiscordError,

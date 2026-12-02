@@ -9,7 +9,12 @@ export { createPrefixedKey, parsePrefixedKey, stripDynamoKeys } from './utils';
 
 // Base repository
 export { DynamoTableAccess, type DeleteItemOptions } from './repositories/base';
-export { epochSecondsSchema, createEpochSeconds, isEpochSeconds, type EpochSeconds } from './repositories/types';
+
+// Row expiry in epoch seconds (one definition; repositories/types re-exports it)
+export { epochSecondsSchema, createEpochSeconds, isEpochSeconds, expiresAt, type EpochSeconds } from './expiry';
+
+// Shared SQLite module (#155)
+export * from './sqlite';
 
 // Session Resume
 export { SessionResumeBackend, createSessionId, type SessionId } from './session-resume';

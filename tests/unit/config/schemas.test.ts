@@ -1,4 +1,6 @@
 import { describe, test, expect } from 'bun:test';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { channelIdSchema } from '@/config/discord-ids';
 import {
     appConfigSchema,
@@ -20,7 +22,9 @@ import {
     DEFAULT_TASK_BOARD_CONFIG,
     guildIdSchema,
     typesafeConfigSchema,
-    zoteroConfigSchema
+    zoteroConfigSchema,
+    storageConfigSchema,
+    defaultStorageDbPath
 } from '@/config/schemas';
 import { createGuildId } from '@/integrations/discord/types';
 import { resolveTimezone } from '@/utils/time';
@@ -544,6 +548,39 @@ describe('dynamoDBConfigSchema', () => {
     });
 });
 
+describe('storageConfigSchema (#155)', () => {
+    test('the default database file is under the given home directory', () => {
+        expect(defaultStorageDbPath('/Users/izzy')).toBe('/Users/izzy/Library/Application Support/Isambard/isambard.sqlite');
+    });
+
+    test('the home directory defaults to the process user\'s', () => {
+        expect(defaultStorageDbPath()).toBe(path.join(homedir(), 'Library', 'Application Support', 'Isambard', 'isambard.sqlite'));
+    });
+
+    test('dbPath defaults to the default file and accepts an absolute override', () => {
+        expect(storageConfigSchema.parse({})).toEqual({ dbPath: defaultStorageDbPath() });
+        expect(storageConfigSchema.parse({ dbPath: '/srv/x.sqlite' })).toEqual({ dbPath: '/srv/x.sqlite' });
+    });
+
+    test('dbPath must be absolute', () => {
+        const result = storageConfigSchema.safeParse({ dbPath: 'x.sqlite' });
+        expect(result.success).toBe(false);
+        expect(result.error?.issues.map(issue => issue.message)).toEqual(['storage.dbPath must be an absolute path']);
+    });
+
+    test('configSchema keeps an explicit storage block', () => {
+        const result = configSchema.safeParse({
+            app:                   { nodeEnv: 'test', port: 1 },
+            agent:                 { oauthToken: 'x' },
+            discord:               { botToken: 'x', applicationId: 'x', homeGuildId: createGuildId('111222333444555666') },
+            adminDiscordUserId:    'x',
+            adminDiscordChannelId: 'x',
+            storage:               { dbPath: '/srv/x.sqlite' },
+        });
+        expect(result.data?.storage).toEqual({ dbPath: '/srv/x.sqlite' });
+    });
+});
+
 describe('configSchema', () => {
     test('should validate complete configuration with all sections', () => {
         const validConfig = {
@@ -607,6 +644,7 @@ describe('configSchema', () => {
         if(result.success) {
             expect(result.data.app.logLevel).toBe('info');
             expect(result.data.session).toStrictEqual(sessionConfigSchema.parse({}));
+            expect(result.data.storage).toStrictEqual({ dbPath: defaultStorageDbPath() });
         }
     });
 

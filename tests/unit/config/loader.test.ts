@@ -1,6 +1,8 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { channelIdSchema } from '@/config/discord-ids';
-import { loadConfig, loadDynamoDBConfig, type SstResources, type DynamoDBResources } from '@/config/loader';
+import { loadConfig, loadDynamoDBConfig, loadStorageDbPath, type SstResources, type DynamoDBResources } from '@/config/loader';
 import type { EmailPreviewConfig } from '@/config/schemas';
 import { ConfigValidationError } from '@/errors/config';
 import { resolveTimezone } from '@/utils/time';
@@ -508,6 +510,45 @@ describe('loadConfig - vector index', () => {
             modelSlug:  '4b',
             modelQuant: 'Q4_K_M',
         });
+    });
+});
+
+// Sequential (not concurrent) because these mutate process.env.
+describe('storage.dbPath (#155)', () => {
+    const defaultPath = path.join(homedir(), 'Library', 'Application Support', 'Isambard', 'isambard.sqlite');
+
+    afterEach(() => {
+        delete process.env.ISAMBARD_DB_PATH;
+    });
+
+    test('defaults to the absolute path under the home directory, in loadConfig and alone', () => {
+        expect(loadConfig(createMockResources()).storage).toEqual({ dbPath: defaultPath });
+        expect(loadStorageDbPath()).toBe(defaultPath);
+    });
+
+    test('an empty ISAMBARD_DB_PATH counts as unset', () => {
+        process.env.ISAMBARD_DB_PATH = '';
+        expect(loadStorageDbPath()).toBe(defaultPath);
+    });
+
+    test('ISAMBARD_DB_PATH overrides it', () => {
+        process.env.ISAMBARD_DB_PATH = '/srv/izzy/test.sqlite';
+        expect(loadConfig(createMockResources()).storage.dbPath).toBe('/srv/izzy/test.sqlite');
+        expect(loadStorageDbPath()).toBe('/srv/izzy/test.sqlite');
+    });
+
+    test('a relative ISAMBARD_DB_PATH is refused', () => {
+        process.env.ISAMBARD_DB_PATH = 'isambard.sqlite';
+        const expected = [{ path: 'storage.dbPath', message: 'storage.dbPath must be an absolute path' }];
+        let caught: unknown;
+        try {
+            loadStorageDbPath();
+        } catch (error) {
+            caught = error;
+        }
+        expect(caught).toBeInstanceOf(ConfigValidationError);
+        expect((caught as ConfigValidationError).message).toBe(`Storage config validation failed: ${JSON.stringify(expected)}`);
+        expect(() => loadConfig(createMockResources())).toThrow(JSON.stringify(expected));
     });
 });
 

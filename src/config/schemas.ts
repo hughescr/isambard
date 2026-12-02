@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
 import { channelIdSchema, discordSnowflakeSchema } from './discord-ids';
 import { resolveTimezone } from '@/utils';
@@ -288,6 +290,22 @@ export const vectorIndexConfigSchema = z.object({
 
 export type VectorIndexConfig = z.infer<typeof vectorIndexConfigSchema>;
 
+/**
+ * The default SQLite database file (#155, decision D5): `<home>/Library/Application Support/Isambard/isambard.sqlite`.
+ * Absolute, resolved from the home directory, so it stays correct after the process changes directory.
+ */
+export function defaultStorageDbPath(home: string = homedir()): string {
+    return path.join(home, 'Library', 'Application Support', 'Isambard', 'isambard.sqlite');
+}
+
+// Storage config schema (#155): the one SQLite file that holds all of Izzy's storage
+export const storageConfigSchema = z.object({
+    /** The database file; must be absolute (Izzy's working directory is not the repository). Env: ISAMBARD_DB_PATH. */
+    dbPath: z.string().refine(value => path.isAbsolute(value), { message: 'storage.dbPath must be an absolute path' }).default(() => defaultStorageDbPath()),
+});
+
+export type StorageConfig = z.infer<typeof storageConfigSchema>;
+
 // Session configuration for long-lived conversations
 export const sessionConfigSchema = z.object({
     compactThresholdPercent:    z.number().int().positive().default(60),
@@ -324,6 +342,7 @@ export const configSchema = z.object({
     discord:               discordConfigSchema,
     perch:                 perchConfigSchema,
     session:               sessionConfigSchema.default(sessionConfigSchema.parse({})),
+    storage:               storageConfigSchema.prefault({}),
     adminDiscordUserId:    z.string().min(1),
     /**
      * The Discord channel where the admin reviews every outbound action — email sends, Bluesky
