@@ -1,19 +1,24 @@
 /**
  * The expiry job (#155, design §4.5): deletes rows with `expires_at <= now` (epoch seconds) from a
- * fixed list of tables, at start and then hourly.
+ * fixed list of tables, at start and then hourly. Every delete the job runs itself is one
+ * `BEGIN IMMEDIATE` transaction per table.
  *
- * Three optional hooks let other modules take part without storage importing them:
- * - `deleteExpiredOutbox(nowSeconds)` replaces the job's own outbox delete: the outbox backend
- *   lives in another module and logs each expired item. It returns the number of rows deleted.
+ * Hooks let other modules take part without storage importing them; each is synchronous, and one
+ * that returns a promise is refused at run time as well as by its type:
+ * - `deleteExpiredOutbox(nowSeconds)` deletes the expired outbox rows: the outbox backend lives in
+ *   another module and logs each expired item, so the job never deletes outbox rows itself. It is
+ *   required whenever the tables include `outbox`. It returns the number of rows deleted.
  * - `deleteMemoryVectors(db, memoryIds)` runs inside the transaction that deletes expired
  *   memories, before the delete, with the ids about to go: the vector table is virtual, so no
  *   foreign key reaches it. Without the hook no vector statement runs.
  * - `afterPass()` runs after every completed pass (it wakes the embedding worker).
- * A table whose delete fails is logged and the pass goes on with the other tables.
+ * A table whose delete fails is logged and the pass goes on with the other tables. The hourly
+ * timer does not keep an otherwise idle process alive.
  */
 import type { Database } from 'bun:sqlite';
 import { createEpochSeconds, type EpochSeconds } from '../expiry';
-import { immediateTransaction } from './transaction';
+import { immediateTransaction, refuseThenable } from './transaction';
+import { ConfigValidationError } from '@/errors';
 
 /** Every table with an `expires_at` column, in the order a pass visits them. */
 export const EXPIRING_TABLES = [
@@ -31,16 +36,19 @@ export type ExpiringTable = typeof EXPIRING_TABLES[number];
 /** One hour, the interval between passes. */
 export const EXPIRY_INTERVAL_MS = 3_600_000;
 
-/** Deletes the expired outbox rows (logging each) in place of the job's own delete; returns how many went. */
+const LOCATION = 'expiry job';
+
+/** Deletes the expired outbox rows (logging each), synchronously; returns how many went. */
 export type DeleteExpiredOutbox = (nowSeconds: EpochSeconds) => number;
 
-/** Deletes the vector rows of the memories about to be deleted, inside the job's transaction. */
-export type DeleteMemoryVectors = (db: Database, memoryIds: readonly number[]) => void;
+/** Deletes the vector rows of the memories about to be deleted, synchronously, inside the job's transaction. */
+export type DeleteMemoryVectors = (db: Database, memoryIds: readonly number[]) => undefined;
 
 /** Called after each completed pass. */
 export type AfterExpiryPass = () => void;
 
 export interface ExpiryJobHooks {
+    /** Required when the job's tables include `outbox`. */
     readonly deleteExpiredOutbox?: DeleteExpiredOutbox
     readonly deleteMemoryVectors?: DeleteMemoryVectors
     readonly afterPass?:           AfterExpiryPass
@@ -78,6 +86,12 @@ export interface ExpiryJob {
     stop:    () => void
 }
 
+type DeleteExpired = (nowSeconds: EpochSeconds) => number;
+
+/**
+ * Creates the job. Throws a `ConfigValidationError` when the tables include `outbox` but no
+ * `deleteExpiredOutbox` hook is given (pass a table list without `outbox` to skip outbox expiry).
+ */
 export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
     const { db, now, intervalMs = EXPIRY_INTERVAL_MS, tables = EXPIRING_TABLES, hooks = {}, logger } = options;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -88,30 +102,45 @@ export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
             if(deleteMemoryVectors) {
                 const ids = db.query<{ id: number }, [number]>('SELECT id FROM memories WHERE expires_at <= ? ORDER BY id').all(nowSeconds).map(row => row.id);
                 if(ids.length > 0) {
-                    deleteMemoryVectors(db, ids);
+                    // eslint-disable-next-line typescript/no-confusing-void-expression -- typed undefined, but a promise can still arrive past the type (a cast), so the value is checked at run time
+                    refuseThenable(deleteMemoryVectors(db, ids), LOCATION, 'deleteMemoryVectors');
                 }
             }
             return db.run('DELETE FROM memories WHERE expires_at <= ?', [nowSeconds]).changes;
         });
     }
 
-    function deleteExpired(table: ExpiringTable, nowSeconds: EpochSeconds): number {
+    /** The delete a pass runs for `table`. */
+    function deleterFor(table: ExpiringTable): DeleteExpired {
         if(table === 'memories') {
-            return deleteExpiredMemories(nowSeconds);
+            return deleteExpiredMemories;
         }
-        if(table === 'outbox' && hooks.deleteExpiredOutbox) {
-            return hooks.deleteExpiredOutbox(nowSeconds);
+        if(table === 'outbox') {
+            const { deleteExpiredOutbox } = hooks;
+            if(deleteExpiredOutbox === undefined) {
+                throw new ConfigValidationError('Expiry job options', [{
+                    path:    'hooks.deleteExpiredOutbox',
+                    message: 'required when the tables include outbox: expired outbox items are deleted through the outbox backend, which logs each one',
+                }]);
+            }
+            return (nowSeconds) => {
+                const deleted = deleteExpiredOutbox(nowSeconds);
+                refuseThenable(deleted, LOCATION, 'deleteExpiredOutbox');
+                return deleted;
+            };
         }
-        return db.run(`DELETE FROM ${table} WHERE expires_at <= ?`, [nowSeconds]).changes;
+        return nowSeconds => immediateTransaction(db, () => db.run(`DELETE FROM ${table} WHERE expires_at <= ?`, [nowSeconds]).changes);
     }
+
+    const deleters = tables.map(table => [table, deleterFor(table)] as const);
 
     function runOnce(): ExpiryPassResult {
         const nowSeconds = createEpochSeconds(Math.floor(now() / 1000));
         const deleted: Partial<Record<ExpiringTable, number>> = {};
         const failed: ExpiringTable[] = [];
-        for(const table of tables) {
+        for(const [table, deleteExpired] of deleters) {
             try {
-                deleted[table] = deleteExpired(table, nowSeconds);
+                deleted[table] = deleteExpired(nowSeconds);
             } catch (error) {
                 failed.push(table);
                 logger.error({ error, table, msg: 'Expiry job could not delete expired rows; continuing with the other tables' });
@@ -133,6 +162,7 @@ export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
                 return;
             }
             timer = setInterval(runOnce, intervalMs);
+            timer.unref();
             runOnce();
         },
         stop() {

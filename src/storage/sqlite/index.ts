@@ -14,7 +14,6 @@ export {
 } from './library';
 export {
     BUSY_TIMEOUT_MS,
-    MEMORY_DATABASE_PATH,
     configureConnection,
     openDatabase,
     openDatabaseReadOnly,
@@ -22,6 +21,7 @@ export {
     type OpenDatabaseOptions
 } from './open';
 export {
+    MEMORY_DATABASE_PATH,
     SCHEMA_STEPS,
     SCHEMA_V1_SQL,
     SCHEMA_VERSION,

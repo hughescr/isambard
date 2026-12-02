@@ -7,8 +7,8 @@
  * Each test works in its own fresh directory under $TMPDIR, removed afterwards.
  */
 import { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseOpenRefusedError, SchemaCopyExistsError } from '@/errors';
@@ -38,13 +38,14 @@ describe('SQLite on a real file', () => {
     });
 
     afterEach(() => {
+        jest.restoreAllMocks();
         for(const db of open.splice(0)) {
             db.close();
         }
         rmSync(dir, { recursive: true, force: true });
     });
 
-    test('a new file is in WAL mode, in a new directory of mode 0700, with mode 0600 (its WAL file too)', () => {
+    test('a new file is in WAL mode, in a new directory of mode 0700, with mode 0600 (its WAL and shared-memory files too), and gets no pre-change copy', () => {
         const file = path.join(dir, 'Isambard', 'isambard.sqlite');
         const db = track(openDatabase(file));
         expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
@@ -52,6 +53,70 @@ describe('SQLite on a real file', () => {
         expect(modeOf(path.join(dir, 'Isambard'))).toBe('700');
         expect(modeOf(file)).toBe('600');
         expect(modeOf(`${file}-wal`)).toBe('600');
+        expect(modeOf(`${file}-shm`)).toBe('600');
+        expect(readdirSync(path.join(dir, 'Isambard')).toSorted((a, b) => a.localeCompare(b))).toEqual(['isambard.sqlite', 'isambard.sqlite-shm', 'isambard.sqlite-wal']);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('a directory, file or side file open to other users is refused with the fix, and left as it was', () => {
+        const refusal = (file: string): DatabaseOpenRefusedError['context'] => {
+            try {
+                track(openDatabase(file));
+            } catch (error) {
+                expect(error).toBeInstanceOf(DatabaseOpenRefusedError);
+                return (error as DatabaseOpenRefusedError).context;
+            }
+            throw new RangeError(`expected ${file} to be refused`);
+        };
+
+        const wideDir = path.join(dir, 'wide');
+        mkdirSync(wideDir);
+        chmodSync(wideDir, 0o755);
+        const inWideDir = path.join(wideDir, 'isambard.sqlite');
+        expect(refusal(inWideDir)).toEqual({
+            path:   inWideDir,
+            reason: 'unsafe-permissions',
+            detail: `${wideDir} has mode 0755, open to other users; run: chmod 700 ${wideDir}`,
+        });
+        expect(modeOf(wideDir)).toBe('755');
+
+        const wideFile = path.join(dir, 'wide-file.sqlite');
+        writeFileSync(wideFile, '');
+        chmodSync(wideFile, 0o644);
+        expect(refusal(wideFile)).toEqual({
+            path:   wideFile,
+            reason: 'unsafe-permissions',
+            detail: `${wideFile} has mode 0644, open to other users; run: chmod 600 ${wideFile}`,
+        });
+        expect(modeOf(wideFile)).toBe('644');
+
+        // Any one group or other bit is enough: group read on one side file, only other-execute on the other.
+        for(const [suffix, mode] of [['-wal', 0o640], ['-shm', 0o601]] as const) {
+            const file = path.join(dir, `side${suffix}.sqlite`);
+            const side = `${file}${suffix}`;
+            writeFileSync(side, '');
+            chmodSync(side, mode);
+            expect(refusal(file)).toEqual({
+                path:   file,
+                reason: 'unsafe-permissions',
+                detail: `${side} has mode 0${mode.toString(8)}, open to other users; run: chmod 600 ${side}`,
+            });
+            expect(modeOf(file)).toBe('600');
+            expect(modeOf(side)).toBe(mode.toString(8));
+        }
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('a file that cannot be created fails with the file-system error', () => {
+        const locked = path.join(dir, 'locked');
+        mkdirSync(locked, { mode: 0o500 });
+        chmodSync(locked, 0o500);
+        let caught: unknown;
+        try {
+            track(openDatabase(path.join(locked, 'isambard.sqlite')));
+        } catch (error) {
+            caught = error;
+        }
+        chmodSync(locked, 0o700);
+        expect(caught).toEqual(expect.objectContaining({ code: 'EACCES' }));
     }, REAL_FILE_TIMEOUT_MS);
 
     test('BEGIN IMMEDIATE holds the write lock: a second connection gets SQLITE_BUSY until the commit', () => {
@@ -81,22 +146,48 @@ describe('SQLite on a real file', () => {
         raw.run('PRAGMA user_version = 1');
         raw.run('INSERT INTO allowlist (person_id, added_at, added_by) VALUES (?, ?, ?)', ['ghost', ISO, 'admin']);
         raw.close();
-        expect(() => track(openDatabase(file))).toThrow(DatabaseOpenRefusedError);
+        chmodSync(file, 0o600);
+        expect(() => track(openDatabase(file))).toThrow('(foreign-key-check-failed)');
     }, REAL_FILE_TIMEOUT_MS);
 
-    test('migrating an existing file writes the pre-change copy first, and refuses an existing copy path', () => {
+    test('a populated file at version 0 gets its pre-change copy, of mode 0600, before the first step', () => {
+        const file = path.join(dir, 'isambard.sqlite');
+        const raw = track(new Database(file));
+        raw.run('CREATE TABLE legacy (x INTEGER) STRICT');
+        raw.run('INSERT INTO legacy VALUES (42)');
+        migrate(raw, file, [{
+            version: 1,
+            apply:   (target) => {
+                target.run('DELETE FROM legacy');
+            },
+        }]);
+        expect(readUserVersion(raw)).toBe(1);
+        const copyPath = path.join(dir, 'isambard.pre-v1.sqlite');
+        expect(modeOf(copyPath)).toBe('600');
+        const copy = track(openDatabaseReadOnly(copyPath));
+        expect(readUserVersion(copy)).toBe(0);
+        expect(copy.query('SELECT x FROM legacy').all()).toEqual([{ x: 42 }]);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('migrating an existing file writes the pre-change copy (mode 0600) first, and refuses an existing copy path', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const db = track(openDatabase(file));
         db.run("INSERT INTO session_resume (role, session_id, updated_at) VALUES ('conversation', 's', ?)", [ISO]);
         const v1 = mock(() => undefined);
         const steps: SchemaStep[] = [
             { version: 1, apply: v1 },
-            { version: 2, apply: target => target.run('CREATE TABLE added_in_v2 (x INTEGER) STRICT') },
+            {
+                version: 2,
+                apply:   (target) => {
+                    target.run('CREATE TABLE added_in_v2 (x INTEGER) STRICT');
+                },
+            },
         ];
         migrate(db, file, steps);
         expect(v1).not.toHaveBeenCalled();
         expect(readUserVersion(db)).toBe(2);
 
+        expect(modeOf(path.join(dir, 'isambard.pre-v2.sqlite'))).toBe('600');
         const copy = track(openDatabaseReadOnly(path.join(dir, 'isambard.pre-v2.sqlite')));
         expect(readUserVersion(copy)).toBe(1);
         expect(copy.query('SELECT role FROM session_resume').all()).toEqual([{ role: 'conversation' }]);
@@ -124,5 +215,17 @@ describe('SQLite on a real file', () => {
         // Strict mode: a missing named parameter is an error, not NULL.
         expect(() => reader.query('SELECT $x AS x').get({})).toThrow('Missing parameter "x"');
         expect(() => reader.run('DELETE FROM session_resume')).toThrow('attempt to write a readonly database');
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('a read-only open whose setup fails closes its connection and rethrows', () => {
+        const file = path.join(dir, 'isambard.sqlite');
+        track(openDatabase(file));
+        const failure = new RangeError('busy_timeout failed');
+        spyOn(Database.prototype, 'run').mockImplementation(() => {
+            throw failure;
+        });
+        const close = spyOn(Database.prototype, 'close');
+        expect(() => track(openDatabaseReadOnly(file))).toThrow(failure);
+        expect(close).toHaveBeenCalledTimes(1);
     }, REAL_FILE_TIMEOUT_MS);
 });

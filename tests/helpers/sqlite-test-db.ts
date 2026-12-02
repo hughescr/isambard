@@ -6,7 +6,8 @@
  * @module tests/helpers/sqlite-test-db
  */
 import type { Database } from 'bun:sqlite';
-import { MEMORY_DATABASE_PATH, openDatabase } from '../../src/storage/sqlite/open';
+import { openDatabase } from '../../src/storage/sqlite/open';
+import { MEMORY_DATABASE_PATH } from '../../src/storage/sqlite/schema';
 
 export function createTestDatabase(): Database {
     return openDatabase(MEMORY_DATABASE_PATH);

@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { DatabaseOpenRefusedError } from '@/errors';
 import { SCHEMA_STEPS, SCHEMA_V1_SQL, SCHEMA_VERSION, migrate, preChangeCopyPath, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
@@ -28,18 +29,28 @@ const EXPECTED_COLUMNS: Record<string, string[]> = {
     bsky_rejections:             ['uuid', 'rejected_at', 'rejection', 'expires_at'],
 };
 
-const EXPECTED_INDEXES = [
-    'approved_actions_state',
-    'contact_identifiers_lookup',
-    'discord_channels_scope',
-    'discord_channels_well_known',
-    'memories_dir',
-    'memories_expires',
-    'memories_namespace_updated',
-    'memory_tags_by_memory',
-    'outbox_due',
-    'session_journal_role_at',
-];
+interface IndexDefinition {
+    table:   string
+    unique:  boolean
+    /** Key columns in order, a descending one suffixed ` DESC`. */
+    columns: string[]
+    /** The partial-index condition, or null for a full index. */
+    where:   string | null
+}
+
+/** Every index of design §5.1-§5.10, by name. */
+const EXPECTED_INDEXES: Record<string, IndexDefinition> = {
+    approved_actions_state:      { table: 'approved_actions', unique: false, columns: ['state'], where: null },
+    contact_identifiers_lookup:  { table: 'contact_identifiers', unique: false, columns: ['platform', 'normalized_value'], where: null },
+    discord_channels_scope:      { table: 'discord_channels', unique: false, columns: ['scope'], where: null },
+    discord_channels_well_known: { table: 'discord_channels', unique: true, columns: ['well_known'], where: 'well_known IS NOT NULL' },
+    memories_dir:                { table: 'memories', unique: false, columns: ['dir', 'created_at', 'id'], where: null },
+    memories_expires:            { table: 'memories', unique: false, columns: ['expires_at'], where: 'expires_at IS NOT NULL' },
+    memories_namespace_updated:  { table: 'memories', unique: false, columns: ['namespace', 'updated_at DESC', 'id DESC'], where: null },
+    memory_tags_by_memory:       { table: 'memory_tags', unique: false, columns: ['memory_id'], where: null },
+    outbox_due:                  { table: 'outbox', unique: false, columns: ['service', 'priority', 'seq'], where: null },
+    session_journal_role_at:     { table: 'session_journal', unique: false, columns: ['role', 'at', 'id'], where: null },
+};
 
 const NOW = '2026-12-02T00:00:00.000Z';
 
@@ -84,9 +95,19 @@ describe('schema version 1', () => {
         }
     });
 
-    test('creates every index of design §5.1-§5.10, and no other', () => {
-        const indexes = db.query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name);
-        expect(indexes).toEqual(EXPECTED_INDEXES);
+    test('creates every index of design §5.1-§5.10, with its table, columns, order, uniqueness and condition, and no other', () => {
+        const rows = db.query<{ name: string, tbl: string, uniq: number, sql: string }, []>(
+            "SELECT s.name, s.tbl_name AS tbl, l.\"unique\" AS uniq, s.sql FROM sqlite_schema s JOIN pragma_index_list(s.tbl_name) l ON l.name = s.name WHERE s.type = 'index' AND s.name NOT LIKE 'sqlite_%' ORDER BY s.name"
+        ).all();
+        const actual = Object.fromEntries(rows.map((row): [string, IndexDefinition] => [row.name, {
+            table:   row.tbl,
+            unique:  row.uniq === 1,
+            columns: db.query<{ name: string, desc: number }, [string]>('SELECT name, desc FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno')
+                .all(row.name)
+                .map(column => (column.desc === 1 ? `${column.name} DESC` : column.name)),
+            where: row.sql.split(' WHERE ').at(1) ?? null,
+        }]));
+        expect(actual).toEqual(EXPECTED_INDEXES);
     });
 
     test('tables are STRICT', () => {
@@ -265,7 +286,12 @@ describe('migrate', () => {
     test('a failing step rolls back every step and the version', () => {
         const failure = new RangeError('step 2 failed');
         const steps: SchemaStep[] = [
-            { version: 1, apply: target => target.run('CREATE TABLE a (x INTEGER) STRICT') },
+            {
+                version: 1,
+                apply:   (target) => {
+                    target.run('CREATE TABLE a (x INTEGER) STRICT');
+                },
+            },
             {
                 version: 2,
                 apply:   () => {
@@ -276,6 +302,83 @@ describe('migrate', () => {
         expect(() => migrate(db, ':memory:', steps)).toThrow(failure);
         expect(readUserVersion(db)).toBe(0);
         expect(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'a'").get()).toEqual({ n: 0 });
+    });
+
+    test('a step that returns a thenable is refused before its version is recorded, and rolls back', () => {
+        const createAndReturnThenable = (target: Database): PromiseLike<void> => {
+            target.run('CREATE TABLE a (x INTEGER) STRICT');
+            // eslint-disable-next-line unicorn/no-thenable -- deliberately a bare thenable: the refusal must not depend on instanceof Promise
+            return { then: () => undefined } as unknown as PromiseLike<void>; // double cast: a bare thenable stands in for a promise
+        };
+        // @ts-expect-error -- a step must be synchronous; a promise-returning apply is a type error.
+        const steps: SchemaStep[] = [{ version: 1, apply: createAndReturnThenable }];
+        expect(() => migrate(db, ':memory:', steps)).toThrow('Invariant violated in migrate: schema step 1 returned a promise; it must be synchronous');
+        expect(readUserVersion(db)).toBe(0);
+        expect(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'a'").get()).toEqual({ n: 0 });
+        expect(db.inTransaction).toBe(false);
+    });
+
+    test('an async step is a type error', () => {
+        // @ts-expect-error -- a step must be synchronous; an async apply is a type error.
+        const step: SchemaStep = { version: 1, apply: async () => undefined };
+        expect(() => migrate(db, ':memory:', [step])).toThrow('Invariant violated in migrate: schema step 1 returned a promise; it must be synchronous');
+    });
+
+    /** Makes the version change to `version` just before BEGIN IMMEDIATE, as another process migrating meanwhile would. */
+    function migratedMeanwhile(version: number): void {
+        const run = db.run.bind(db);
+        spyOn(db, 'run').mockImplementation((sql: string) => {
+            if(sql === 'BEGIN IMMEDIATE') {
+                run(`PRAGMA user_version = ${version}`);
+            }
+            return run(sql);
+        });
+    }
+
+    test('a version that reached the newest step meanwhile is not migrated again', () => {
+        db.run('PRAGMA user_version = 1');
+        migratedMeanwhile(2);
+        const apply = mock(() => undefined);
+        migrate(db, NO_COPY_PATH, [{ version: 1, apply }, { version: 2, apply }]);
+        expect(apply).not.toHaveBeenCalled();
+        expect(readUserVersion(db)).toBe(2);
+        expect(db.inTransaction).toBe(false);
+    });
+
+    test('a version newer than the newest step, reached meanwhile, is refused under the lock', () => {
+        db.run('PRAGMA user_version = 1');
+        migratedMeanwhile(3);
+        const apply = mock(() => undefined);
+        let caught: unknown;
+        try {
+            migrate(db, NO_COPY_PATH, [{ version: 1, apply }, { version: 2, apply }]);
+        } catch (error) {
+            caught = error;
+        }
+        expect(caught).toBeInstanceOf(DatabaseOpenRefusedError);
+        expect((caught as DatabaseOpenRefusedError).context).toEqual({
+            path:   NO_COPY_PATH,
+            reason: 'schema-too-new',
+            detail: 'schema version 3 is newer than version 2, the newest this code knows',
+        });
+        expect(apply).not.toHaveBeenCalled();
+        expect(readUserVersion(db)).toBe(3);
+        expect(db.inTransaction).toBe(false);
+    });
+
+    test('upgrading a populated in-memory database writes no pre-change copy', () => {
+        db.run('CREATE TABLE kept (x INTEGER) STRICT');
+        db.run('PRAGMA user_version = 1');
+        const query = db.query.bind(db);
+        const copies: unknown[] = [];
+        spyOn(db, 'query').mockImplementation(((sql: string) => (sql === 'VACUUM INTO ?'
+            ? { run: (target: unknown) => copies.push(target) }
+            : query(sql))) as unknown as typeof db.query); // double cast: a minimal statement stand-in that records a copy instead of writing it
+        migrate(db, ':memory:', [{ version: 1, apply: () => undefined }, { version: 2, apply: () => undefined }]);
+        expect(copies).toEqual([]);
+        expect(readUserVersion(db)).toBe(2);
+        // eslint-disable-next-line n/no-sync -- a synchronous probe of the working directory, no I/O beyond a stat
+        expect(existsSync(':memory:.pre-v2.sqlite')).toBe(false);
     });
 });
 

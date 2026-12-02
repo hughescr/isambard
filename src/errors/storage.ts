@@ -98,23 +98,45 @@ export class MemoryAccessRepairConflictError extends StorageError {
 }
 
 /** Why the SQLite database was refused at open (#155, design §4.2). */
-export type DatabaseOpenRefusalReason = 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new';
+export type DatabaseOpenRefusalReason = 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new' | 'unsafe-permissions';
 
 /**
- * Error thrown when the SQLite database fails a startup check: WAL cannot be set, `quick_check`
- * or `foreign_key_check` reports a problem, or the file's schema version is newer than the code
- * knows. The store fails closed; the message names the restore procedure.
+ * Error thrown when the SQLite database fails a startup check: its directory, file or side files
+ * are open to other users, WAL cannot be set, `quick_check` or `foreign_key_check` reports a
+ * problem or fails to run (the SQLite error is the `cause`), or the file's schema version is newer
+ * than the code knows. The store fails closed; the message names the restore procedure.
  */
 export class DatabaseOpenRefusedError extends StorageError {
     declare public readonly context: { path: string, reason: DatabaseOpenRefusalReason, detail: string };
 
-    constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string) {
+    constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string, cause?: unknown) {
         super(
             `Refusing to open the database ${path} (${reason}): ${detail}. Follow the restore procedure in docs/storage-operations.md.`,
             ErrorCode.DATABASE_OPEN_REFUSED,
             { path, reason, detail }
         );
         this.name = 'DatabaseOpenRefusedError';
+        if(cause !== undefined) {
+            this.cause = cause;
+        }
+    }
+}
+
+/**
+ * Error thrown when a write transaction failed and the `ROLLBACK` after it failed too. The
+ * transaction's own failure is the `cause` (the primary error); the rollback failure is in the context.
+ */
+export class TransactionRollbackFailedError extends StorageError {
+    declare public readonly context: { rollbackError: unknown };
+
+    constructor(error: unknown, rollbackError: unknown) {
+        super(
+            `A write transaction failed (${String(error)}) and rolling it back failed too (${String(rollbackError)}); the cause is the transaction failure`,
+            ErrorCode.TRANSACTION_ROLLBACK_FAILED,
+            { rollbackError }
+        );
+        this.name = 'TransactionRollbackFailedError';
+        this.cause = error;
     }
 }
 

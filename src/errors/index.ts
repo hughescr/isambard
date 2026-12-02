@@ -23,7 +23,8 @@ export {
     ConsumedCapacityMissingError,
     MemoryAccessRepairConflictError,
     DatabaseOpenRefusedError,
-    SchemaCopyExistsError
+    SchemaCopyExistsError,
+    TransactionRollbackFailedError
 } from './storage';
 export type { DatabaseOpenRefusalReason } from './storage';
 

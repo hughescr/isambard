@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:
 import { existsSync } from 'node:fs';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { DatabaseOpenRefusedError } from '@/errors';
-import { BUSY_TIMEOUT_MS, MEMORY_DATABASE_PATH, configureConnection, openDatabase, verifyDatabase } from '@/storage/sqlite/open';
-import { readUserVersion } from '@/storage/sqlite/schema';
+import { BUSY_TIMEOUT_MS, configureConnection, openDatabase, verifyDatabase } from '@/storage/sqlite/open';
+import { MEMORY_DATABASE_PATH, readUserVersion } from '@/storage/sqlite/schema';
 
 function refusal(fn: () => unknown): DatabaseOpenRefusedError {
     try {
@@ -47,7 +47,14 @@ describe('openDatabase', () => {
     });
 
     test('applies injected schema steps', () => {
-        db = openDatabase(MEMORY_DATABASE_PATH, { steps: [{ version: 4, apply: target => target.run('CREATE TABLE only_this (x INTEGER) STRICT') }] });
+        db = openDatabase(MEMORY_DATABASE_PATH, {
+            steps: [{
+                version: 4,
+                apply:   (target) => {
+                    target.run('CREATE TABLE only_this (x INTEGER) STRICT');
+                },
+            }],
+        });
         expect(readUserVersion(db)).toBe(4);
         expect(db.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([{ name: 'only_this' }]);
     });
@@ -166,6 +173,36 @@ describe('verifyDatabase', () => {
             : query(sql))) as unknown as typeof db.query); // double cast: a minimal statement stand-in for the one pragma
         const error = refusal(() => verifyDatabase(db, '/data/isambard.sqlite'));
         expect(error.context).toEqual({ path: '/data/isambard.sqlite', reason: 'quick-check-failed', detail: 'row 1 missing from index i; ok' });
+    });
+
+    test('refuses a database whose quick_check throws, keeping the SQLite error as the cause', () => {
+        const failure = new RangeError('database disk image is malformed');
+        const query = db.query.bind(db);
+        spyOn(db, 'query').mockImplementation((sql: string) => {
+            if(sql === 'PRAGMA quick_check') {
+                throw failure;
+            }
+            return query(sql);
+        });
+        const error = refusal(() => verifyDatabase(db, '/data/isambard.sqlite'));
+        expect(error.context).toEqual({
+            path:   '/data/isambard.sqlite',
+            reason: 'quick-check-failed',
+            detail: 'PRAGMA quick_check failed: RangeError: database disk image is malformed',
+        });
+        expect(error.cause).toBe(failure);
+    });
+
+    test('refuses a database whose foreign_key_check throws on a malformed foreign key', () => {
+        db.run('CREATE TABLE p (id INTEGER)');
+        db.run('CREATE TABLE c (pid INTEGER REFERENCES p(missing))');
+        const error = refusal(() => verifyDatabase(db, '/data/isambard.sqlite'));
+        expect(error.context).toEqual({
+            path:   '/data/isambard.sqlite',
+            reason: 'foreign-key-check-failed',
+            detail: 'PRAGMA foreign_key_check failed: SQLiteError: foreign key mismatch - "c" referencing "p"',
+        });
+        expect(error.cause).toEqual(expect.objectContaining({ message: 'foreign key mismatch - "c" referencing "p"' }));
     });
 
     test('refuses a database with foreign-key violations, listing each', () => {

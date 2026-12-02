@@ -1,31 +1,32 @@
 /**
  * Opening the SQLite database (#155, design §4.1–§4.3, §7).
  *
- * `openDatabase` creates the parent directory (mode 0700) and the file (mode 0600) when absent;
- * SQLite gives the `-wal` and `-shm` files the database file's mode. Every connection then sets,
+ * `openDatabase` creates the parent directory (mode 0700) and the file (mode 0600, exclusively)
+ * when absent; SQLite gives the `-wal` and `-shm` files the database file's mode. It then refuses
+ * to open when the directory, the file or an existing `-wal`/`-shm` file has any group or other
+ * permission bit set (the file holds CalDAV passwords, design §4.1), naming the `chmod` that fixes
+ * it; it never changes the mode of anything that already existed. Every connection then sets,
  * in this order: `busy_timeout = 5000`, `journal_mode = WAL`, `synchronous = FULL`,
  * `fullfsync = ON` (a real disk flush per commit on macOS), `foreign_keys = ON`. The open fails
  * closed, naming the restore procedure, when WAL cannot be set, when `quick_check` or
- * `foreign_key_check` reports a problem, or when the file's schema is newer than the code knows;
- * otherwise the schema is brought up to date.
+ * `foreign_key_check` reports a problem or cannot run, or when the file's schema is newer than
+ * the code knows; otherwise the schema is brought up to date.
  *
- * `:memory:` (tests) is the one explicit exception, keyed on the path: no file is prepared, and its
- * journal mode is `memory`, which cannot be WAL. A real file that does not report `wal` is refused.
+ * `:memory:` (tests) is the one explicit exception, keyed on the path: no file is prepared or
+ * checked, and its journal mode is `memory`, which cannot be WAL. A real file that does not report
+ * `wal` is refused.
  *
  * Connections use bun:sqlite's strict mode: named parameters bind without their prefix, and a
  * missing parameter is an error instead of NULL.
  */
 import { Database } from 'bun:sqlite';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { migrate, type SchemaStep } from './schema';
-import { DatabaseOpenRefusedError } from '@/errors';
+import { MEMORY_DATABASE_PATH, migrate, type SchemaStep } from './schema';
+import { DatabaseOpenRefusedError, type DatabaseOpenRefusalReason } from '@/errors';
 
 /** How long a connection waits for another connection's lock before SQLITE_BUSY. */
 export const BUSY_TIMEOUT_MS = 5000;
-
-/** The in-memory database path, the one path exempt from the file and WAL rules. */
-export const MEMORY_DATABASE_PATH = ':memory:';
 
 export interface OpenDatabaseOptions {
     /** The schema steps to apply; the shipped schema when absent. Tests inject their own. */
@@ -38,12 +39,42 @@ interface ForeignKeyViolationRow {
     parent: string
 }
 
-/** Creates the parent directory (0700) and the file (0600) when absent; leaves existing ones as they are. */
+/**
+ * Refuses `target` (the directory, the file or a side file of the database `file`) when it exists
+ * with any group or other permission bit set; `privateMode` is the mode the named fix sets.
+ */
+function refuseUnlessPrivate(file: string, target: string, privateMode: string): void {
+    // eslint-disable-next-line n/no-sync -- bun:sqlite opens synchronously; the check must come before the open
+    const stats = statSync(target, { throwIfNoEntry: false });
+    // eslint-disable-next-line no-bitwise -- permission bits are a bit mask: 0o077 is every group and other bit
+    if(stats !== undefined && (stats.mode & 0o077) !== 0) {
+        // eslint-disable-next-line no-bitwise -- as above: 0o777 keeps only the permission bits of the mode
+        const mode = (stats.mode & 0o777).toString(8).padStart(4, '0');
+        throw new DatabaseOpenRefusedError(file, 'unsafe-permissions', `${target} has mode ${mode}, open to other users; run: chmod ${privateMode} ${target}`);
+    }
+}
+
+/**
+ * Creates the parent directory (0700) and the file (0600, exclusively) when absent, leaving
+ * existing ones as they are, then refuses the open when the directory, the file or an existing
+ * side file is open to other users.
+ */
 function prepareFile(file: string): void {
+    const directory = path.dirname(file);
     // eslint-disable-next-line n/no-sync -- bun:sqlite opens synchronously; the directory must exist first
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    // eslint-disable-next-line n/no-sync -- as above: the file must exist, with its mode, before SQLite opens it
-    closeSync(openSync(file, 'a', 0o600));
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    try {
+        // eslint-disable-next-line n/no-sync -- as above: the file must exist, with its mode, before SQLite opens it
+        closeSync(openSync(file, 'wx', 0o600));
+    } catch (error) {
+        if((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+            throw error;
+        }
+    }
+    refuseUnlessPrivate(file, directory, '700');
+    for(const target of [file, `${file}-wal`, `${file}-shm`]) {
+        refuseUnlessPrivate(file, target, '600');
+    }
 }
 
 /**
@@ -68,17 +99,37 @@ export function configureConnection(db: Database, file: string): void {
     db.run('PRAGMA foreign_keys = ON');
 }
 
-/** The startup checks: `quick_check` must report exactly `ok`, and `foreign_key_check` nothing. */
+/** Runs a check pragma; one that throws is a refusal for `reason`, with the SQLite error as its cause. */
+function runCheck<Row>(db: Database, file: string, pragma: string, reason: DatabaseOpenRefusalReason): Row[] {
+    try {
+        return db.query<Row, []>(`PRAGMA ${pragma}`).all();
+    } catch (error) {
+        throw new DatabaseOpenRefusedError(file, reason, `PRAGMA ${pragma} failed: ${String(error)}`, error);
+    }
+}
+
+/** The startup checks: `quick_check` must report exactly `ok`, and `foreign_key_check` nothing; both must run. */
 export function verifyDatabase(db: Database, file: string): void {
-    const quickCheck = db.query<{ quick_check: string }, []>('PRAGMA quick_check').all().map(row => row.quick_check).join('; ');
+    const quickCheck = runCheck<{ quick_check: string }>(db, file, 'quick_check', 'quick-check-failed').map(row => row.quick_check).join('; ');
     if(quickCheck !== 'ok') {
         throw new DatabaseOpenRefusedError(file, 'quick-check-failed', quickCheck);
     }
-    const violations = db.query<ForeignKeyViolationRow, []>('PRAGMA foreign_key_check').all();
+    const violations = runCheck<ForeignKeyViolationRow>(db, file, 'foreign_key_check', 'foreign-key-check-failed');
     if(violations.length > 0) {
         const detail = violations.map(row => `${row.table} row ${row.rowid} references a missing ${row.parent} row`).join('; ');
         throw new DatabaseOpenRefusedError(file, 'foreign-key-check-failed', detail);
     }
+}
+
+/** Runs `setup` on the new connection, closing it before rethrowing when setup fails. */
+function closeOnFailure(db: Database, setup: () => void): Database {
+    try {
+        setup();
+    } catch (error) {
+        db.close();
+        throw error;
+    }
+    return db;
 }
 
 /**
@@ -91,23 +142,20 @@ export function openDatabase(file: string, options: OpenDatabaseOptions = {}): D
         prepareFile(file);
     }
     const db = new Database(file, { strict: true });
-    try {
+    return closeOnFailure(db, () => {
         configureConnection(db, file);
         verifyDatabase(db, file);
         migrate(db, file, options.steps);
-    } catch (error) {
-        db.close();
-        throw error;
-    }
-    return db;
+    });
 }
 
 /**
  * Opens an existing database read-only, for check tools: never creates, migrates or writes the
- * file (a missing file is an error). Only `busy_timeout` is set.
+ * file (a missing file is an error). Only `busy_timeout` is set; a failure closes the connection.
  */
 export function openDatabaseReadOnly(file: string): Database {
     const db = new Database(file, { readonly: true, strict: true });
-    db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    return db;
+    return closeOnFailure(db, () => {
+        db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    });
 }

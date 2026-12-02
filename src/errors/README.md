@@ -28,6 +28,7 @@ classDiagram
     StorageError <|-- MemoryAccessRepairConflictError
     StorageError <|-- DatabaseOpenRefusedError
     StorageError <|-- SchemaCopyExistsError
+    StorageError <|-- TransactionRollbackFailedError
     StorageError <|-- VectorIndexError
 
     VectorIndexError <|-- VectorIndexClosedError

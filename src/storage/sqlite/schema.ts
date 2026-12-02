@@ -2,24 +2,32 @@
  * The SQLite schema of Izzy's storage (#155, design §5.1–§5.10) and its versioning (§4.3).
  *
  * `PRAGMA user_version` holds the schema version. Each version is one step; pending steps run in
- * one `BEGIN IMMEDIATE` transaction. Before an existing file (version > 0) is changed, a copy is
- * written beside it with `VACUUM INTO`, outside the transaction, to a path that must not exist:
+ * one `BEGIN IMMEDIATE` transaction. Before a real file that already holds anything (a table,
+ * index, view or trigger, whatever its version) is changed, a copy is written beside it with
+ * `VACUUM INTO`, outside the transaction, to a path that must not exist, and made mode 0600:
  * `<name>.pre-v<N>.sqlite`, N being the first version the change applies (for the default file,
- * `isambard.pre-v2.sqlite` before version 2). That copy is the only snapshot the design keeps.
+ * `isambard.pre-v2.sqlite` before version 2). That copy is the only snapshot the design keeps. A new,
+ * empty file and the in-memory database get no copy.
  *
  * The two vector tables of §6 are not here: they are created by the vector feature whenever it is
  * enabled and they are missing, independently of the schema version.
  */
 import type { Database } from 'bun:sqlite';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { immediateTransaction } from './transaction';
+import { immediateTransaction, refuseThenable } from './transaction';
 import { DatabaseOpenRefusedError, SchemaCopyExistsError } from '@/errors';
 
-/** One schema version: the statements that take the file from `version - 1` to `version`. */
+/** The in-memory database path, the one path exempt from the file, WAL and pre-change copy rules. */
+export const MEMORY_DATABASE_PATH = ':memory:';
+
+/**
+ * One schema version: the statements that take the file from `version - 1` to `version`. `apply`
+ * is synchronous and returns nothing, so a promise-returning (async) step is a type error.
+ */
 export interface SchemaStep {
     readonly version: number
-    readonly apply:   (db: Database) => void
+    readonly apply:   (db: Database) => undefined
 }
 
 /** Version 1: every table and index of design §5.1–§5.10, exactly as written there. */
@@ -191,7 +199,12 @@ CREATE TABLE bsky_rejections (
 
 /** The shipped schema steps, oldest first. */
 export const SCHEMA_STEPS: readonly SchemaStep[] = [
-    { version: 1, apply: db => db.run(SCHEMA_V1_SQL) },
+    {
+        version: 1,
+        apply:   (db) => {
+            db.run(SCHEMA_V1_SQL);
+        },
+    },
 ];
 
 /** The newest schema version the code knows. */
@@ -208,37 +221,57 @@ export function preChangeCopyPath(file: string, version: number): string {
     return path.join(path.dirname(file), `${path.parse(file).name}.pre-v${version}.sqlite`);
 }
 
+/** Refuses a schema version newer than the newest step: the code does not know that schema. */
+function refuseTooNew(file: string, version: number, known: number): void {
+    if(version > known) {
+        throw new DatabaseOpenRefusedError(file, 'schema-too-new', `schema version ${version} is newer than version ${known}, the newest this code knows`);
+    }
+}
+
+/** True when the database already holds a table, index, view or trigger of its own. */
+function holdsAnything(db: Database): boolean {
+    // count(*) always returns exactly one row.
+    return (db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").get() as { n: number }).n > 0;
+}
+
+/** Writes the pre-change copy (mode 0600) before the file changes to `version`; an existing copy path stops the change. */
+function writePreChangeCopy(db: Database, file: string, version: number): void {
+    const copyPath = preChangeCopyPath(file, version);
+    // eslint-disable-next-line n/no-sync -- bun:sqlite is synchronous; the check guards the synchronous VACUUM INTO just below
+    if(existsSync(copyPath)) {
+        throw new SchemaCopyExistsError(file, copyPath);
+    }
+    db.query('VACUUM INTO ?').run(copyPath);
+    // eslint-disable-next-line n/no-sync -- as above: the copy holds everything the file does, so it is made private at once
+    chmodSync(copyPath, 0o600);
+}
+
 /**
- * Brings the database at `path` to the newest version in `steps`. A file whose version is newer
- * than the newest step is refused (the code does not know its schema). An existing file (version
- * above 0) gets its pre-change copy first; an existing copy path stops the change. The pending
- * steps and the version change commit together or not at all.
+ * Brings the database at `file` to the newest version in `steps`. A version newer than the newest
+ * step is refused (the code does not know its schema), both before and under the write lock. A
+ * real file that already holds anything gets its pre-change copy first. The pending steps and the
+ * version change commit together or not at all; a step that returns a thenable is refused.
  */
 export function migrate(db: Database, file: string, steps: readonly SchemaStep[] = SCHEMA_STEPS): void {
     const before = readUserVersion(db);
     const known = Math.max(...steps.map(step => step.version));
-    if(before > known) {
-        throw new DatabaseOpenRefusedError(file, 'schema-too-new', `schema version ${before} is newer than version ${known}, the newest this code knows`);
-    }
+    refuseTooNew(file, before, known);
     // Steps are in ascending version order, so the first pending one is the next version.
     const next = steps.find(step => step.version > before);
     if(next === undefined) {
         return;
     }
-    if(before > 0) {
-        const copyPath = preChangeCopyPath(file, next.version);
-        // eslint-disable-next-line n/no-sync -- bun:sqlite is synchronous; the check guards the synchronous VACUUM INTO just below
-        if(existsSync(copyPath)) {
-            throw new SchemaCopyExistsError(file, copyPath);
-        }
-        db.query('VACUUM INTO ?').run(copyPath);
+    if(file !== MEMORY_DATABASE_PATH && holdsAnything(db)) {
+        writePreChangeCopy(db, file, next.version);
     }
     immediateTransaction(db, () => {
         // Read again under the write lock: another connection may have migrated meanwhile.
         const current = readUserVersion(db);
+        refuseTooNew(file, current, known);
         for(const step of steps) {
             if(step.version > current) {
-                step.apply(db);
+                // eslint-disable-next-line typescript/no-confusing-void-expression -- typed undefined, but a promise can still arrive past the type (a cast), so the value is checked at run time
+                refuseThenable(step.apply(db), 'migrate', `schema step ${step.version}`);
                 db.run(`PRAGMA user_version = ${step.version}`);
             }
         }

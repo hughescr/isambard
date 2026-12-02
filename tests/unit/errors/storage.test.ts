@@ -14,7 +14,8 @@ import {
     ConsumedCapacityMissingError,
     MemoryAccessRepairConflictError,
     DatabaseOpenRefusedError,
-    SchemaCopyExistsError
+    SchemaCopyExistsError,
+    TransactionRollbackFailedError
 } from '@/errors/storage';
 
 describe('DatabaseOpenRefusedError', () => {
@@ -29,11 +30,37 @@ describe('DatabaseOpenRefusedError', () => {
             + 'Follow the restore procedure in docs/storage-operations.md.'
         );
         expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason: 'quick-check-failed', detail: 'row 3 missing from index x' });
+        expect(Object.hasOwn(error, 'cause')).toBe(false);
+    });
+
+    test('carries the error that caused the refusal', () => {
+        const cause = new RangeError('foreign key mismatch');
+        const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'foreign-key-check-failed', 'PRAGMA foreign_key_check failed', cause);
+        expect(error.cause).toBe(cause);
     });
 
     test('is exported from the errors barrel', () => {
         expect(errorsBarrel.DatabaseOpenRefusedError).toBe(DatabaseOpenRefusedError);
         expect(errorsBarrel.SchemaCopyExistsError).toBe(SchemaCopyExistsError);
+        expect(errorsBarrel.TransactionRollbackFailedError).toBe(TransactionRollbackFailedError);
+    });
+});
+
+describe('TransactionRollbackFailedError', () => {
+    test('keeps the transaction failure as its cause and the rollback failure in its context', () => {
+        const failure = new RangeError('UNIQUE constraint failed');
+        const rollbackFailure = new TypeError('disk I/O error');
+        const error = new TransactionRollbackFailedError(failure, rollbackFailure);
+        expect(error).toBeInstanceOf(TransactionRollbackFailedError);
+        expect(error).toBeInstanceOf(StorageError);
+        expect(error.name).toBe('TransactionRollbackFailedError');
+        expect(error.code).toBe(ErrorCode.TRANSACTION_ROLLBACK_FAILED);
+        expect(error.message).toBe(
+            'A write transaction failed (RangeError: UNIQUE constraint failed) and rolling it back failed too (TypeError: disk I/O error); '
+            + 'the cause is the transaction failure'
+        );
+        expect(error.cause).toBe(failure);
+        expect(error.context).toEqual({ rollbackError: rollbackFailure });
     });
 });
 
