@@ -1,0 +1,70 @@
+import type { Database } from 'bun:sqlite';
+import { logger } from '@hughescr/logger';
+import { StoredBskyRejectionItemSchema, fromStoredReply, toStoredReply, type BskyRejectionItem } from './rejection-types';
+import { expiresAt, immediateTransaction } from '@/storage';
+
+const TTL_DAYS = 30;
+
+/** SQLite persistence for rejected Bluesky replies and DMs. */
+export class SqliteBskyRejectionBackend {
+    static readonly expiresAt = expiresAt;
+
+    constructor(private readonly db: Database) {}
+
+    async recordRejection(item: BskyRejectionItem): Promise<void> {
+        const stored = item.type === 'reply' ? toStoredReply(item) : item;
+        immediateTransaction(this.db, () => {
+            this.db.query(`
+                INSERT OR REPLACE INTO bsky_rejections (uuid, rejected_at, rejection, expires_at)
+                VALUES ($uuid, $rejectedAt, $rejection, $expiresAt)
+            `).run({
+                uuid:       item.uuid,
+                rejectedAt: item.rejectedAt,
+                rejection:  JSON.stringify(stored),
+                expiresAt:  SqliteBskyRejectionBackend.expiresAt(Date.now(), { days: TTL_DAYS }),
+            });
+        });
+    }
+
+    async listRejections(): Promise<BskyRejectionItem[]> {
+        // The old stable timestamp sort left equal timestamps in DynamoDB sort-key (UUID) order.
+        const rows = this.db.query<{ rejection: string }, []>(`
+            SELECT rejection FROM bsky_rejections ORDER BY rejected_at DESC, uuid ASC
+        `).all();
+        const results: BskyRejectionItem[] = [];
+        for(const row of rows) {
+            let body: unknown;
+            try {
+                body = JSON.parse(row.rejection);
+            } catch{
+                // Treat invalid JSON as schema-invalid too, even if it bypassed the table's CHECK.
+                body = null;
+            }
+            const parsedRow = StoredBskyRejectionItemSchema.safeParse(body);
+            if(!parsedRow.success) {
+                logger.warn({ error: parsedRow.error, msg: 'Skipping malformed Bluesky rejection row' });
+                continue;
+            }
+            if(parsedRow.data.type === 'dm') {
+                results.push(parsedRow.data);
+                continue;
+            }
+            try {
+                results.push(fromStoredReply(parsedRow.data));
+            } catch (err) {
+                logger.warn({ err, uuid: parsedRow.data.uuid, msg: 'Skipping Bluesky rejection row with an invalid strong ref' });
+            }
+        }
+        return results;
+    }
+
+    async deleteRejection(uuid: string): Promise<void> {
+        immediateTransaction(this.db, () => {
+            this.db.query('DELETE FROM bsky_rejections WHERE uuid = $uuid').run({ uuid });
+        });
+    }
+
+    async clearAll(): Promise<number> {
+        return immediateTransaction(this.db, () => this.db.query('DELETE FROM bsky_rejections').run().changes);
+    }
+}
