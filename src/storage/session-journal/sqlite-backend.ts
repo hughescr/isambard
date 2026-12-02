@@ -37,18 +37,26 @@ export class SqliteSessionJournalBackend {
 
     /**
      * Appends one journal entry for `role`: the entry's own `at` and `type` go in columns, the whole
-     * entry as JSON, and the expiry is `ttlDays` after the moment of the write. Never throws for a
-     * validation reason (the caller already holds a typed `JournalEntry`); it rejects only on a
-     * database failure.
+     * entry as JSON, and the expiry is `ttlDays` after the moment of the write. The JSON text that
+     * will be stored is validated with {@link journalEntrySchema} first — the check `readSince`
+     * applies — so a value `JSON.stringify` would silently turn into `null` (a NaN or infinite
+     * `totalUsd`) rejects with the `ZodError` and inserts nothing. It also rejects on a database
+     * failure, or with a `RangeError` for an `at` that is not a valid date.
      */
     async append(role: SessionRole, entry: JournalEntry, ttlDays = DEFAULT_TTL_DAYS): Promise<void> {
+        const at = entry.at.toISOString();
+        const text = JSON.stringify(entry);
+        const decoded = decodeEntry(text);
+        if('error' in decoded) {
+            throw decoded.error;
+        }
         this.db.query<unknown, { role: string, at: string, type: string, entry: string, expiresAt: number }>(
             'INSERT INTO session_journal (role, at, type, entry, expires_at) VALUES ($role, $at, $type, $entry, $expiresAt)'
         ).run({
             role,
-            at:        entry.at.toISOString(),
+            at,
             type:      entry.type,
-            entry:     JSON.stringify(entry),
+            entry:     text,
             expiresAt: expiresAt(this.now(), { days: ttlDays }),
         });
     }

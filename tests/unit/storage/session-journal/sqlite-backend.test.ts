@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
+import { z } from 'zod';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { SqliteSessionJournalBackend } from '@/storage/session-journal/sqlite-backend';
@@ -95,6 +96,49 @@ describe('SqliteSessionJournalBackend', () => {
 
             expect(rows()).toEqual([]);
         });
+
+        test.each([['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY], ['-Infinity', Number.NEGATIVE_INFINITY]])(
+            'rejects with the zod error and writes nothing when totalUsd is %s (JSON.stringify would store null)',
+            async (_label, totalUsd) => {
+                const entry: JournalEntry = {
+                    type: 'cost_ceiling_snapshot', at: AT, dateKey: '2026-09-05', totalUsd, paused: false,
+                };
+
+                await expect(backend.append('conversation', entry)).rejects.toBeInstanceOf(z.ZodError);
+
+                expect(rows()).toEqual([]);
+            }
+        );
+
+        test('rejects with the zod error and writes nothing when the entry does not match its type\'s schema', async () => {
+            // The compiler forbids this entry; the write path must still refuse it.
+            const entry = { type: 'task_started', at: AT, taskId: 't1' } as unknown as JournalEntry;
+
+            await expect(backend.append('conversation', entry)).rejects.toBeInstanceOf(z.ZodError);
+
+            expect(rows()).toEqual([]);
+        });
+
+        test('a rejected append does not disturb the rows already stored, and the next valid append succeeds', async () => {
+            await backend.append('conversation', { type: 'shutdown', at: AT });
+            const bad: JournalEntry = {
+                type: 'cost_ceiling_snapshot', at: AT, dateKey: 'd', totalUsd: Number.NaN, paused: false,
+            };
+            await expect(backend.append('conversation', bad)).rejects.toBeInstanceOf(z.ZodError);
+            await backend.append('conversation', { type: 'compaction_completed', at: AT });
+
+            expect(rows().map(row => [row.id, row.type])).toEqual([[1, 'shutdown'], [2, 'compaction_completed']]);
+        });
+
+        test('a fractional totalUsd is stored and validated as written', async () => {
+            const entry: JournalEntry = {
+                type: 'cost_ceiling_snapshot', at: AT, dateKey: '2026-09-05', totalUsd: 0.1234, paused: false,
+            };
+
+            await backend.append('conversation', entry);
+
+            expect(await backend.readSince('conversation', SINCE)).toEqual([entry]);
+        });
     });
 
     describe('readSince', () => {
@@ -126,6 +170,20 @@ describe('SqliteSessionJournalBackend', () => {
             await backend.append('conversation', alsoEarly);
 
             expect(await backend.readSince('conversation', SINCE)).toEqual([early, alsoEarly, late]);
+        });
+
+        test('the order comes from ORDER BY: with unordered scans reversed, insertion order that differs from time order still reads in time order', async () => {
+            db.run('PRAGMA reverse_unordered_selects = ON');
+            const t3: JournalEntry = { type: 'shutdown', at: new Date('2026-09-05T10:00:03.000Z') };
+            const t1a: JournalEntry = { type: 'compaction_started', at: new Date('2026-09-05T10:00:01.000Z') };
+            const t2: JournalEntry = { type: 'compaction_completed', at: new Date('2026-09-05T10:00:02.000Z') };
+            const t1b: JournalEntry = { type: 'compaction_failed', at: new Date('2026-09-05T10:00:01.000Z'), error: 'x' };
+            await backend.append('conversation', t3);
+            await backend.append('conversation', t1a);
+            await backend.append('conversation', t2);
+            await backend.append('conversation', t1b);
+
+            expect(await backend.readSince('conversation', SINCE)).toEqual([t1a, t1b, t2, t3]);
         });
 
         test('the bound is inclusive: an entry exactly at sinceIso is returned, one millisecond earlier is not', async () => {
