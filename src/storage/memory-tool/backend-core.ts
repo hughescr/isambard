@@ -2,32 +2,17 @@ import { DateTime } from 'luxon';
 import { type DynamoDBKey } from '../repositories/base';
 import { type EpochSeconds } from '../repositories/types';
 import { decodeStoredMemoryToolItem, storedTtl } from './decode-stored-item';
-import { MemoryToolKeyGenerator, generateContentPreview } from './key-generator';
+import { MemoryToolKeyGenerator } from './key-generator';
+import { generateContentPreview } from './tags';
 import {
     memoryToolItemSchema,
     type MemoryPath,
-    type ContentType,
+    type CreateMemoryToolItemInput,
+    type UpdateMemoryToolItemInput,
     type MemoryToolItemData,
     type MemoryToolItem
 } from './types';
 import { ItemNotFoundError, ValidationError } from '@/errors';
-
-export interface CreateMemoryToolItemInput {
-    path:        MemoryPath
-    content:     string
-    contentType: ContentType
-    metadata?:   Record<string, unknown>
-    tags?:       Set<string>
-    ttl?:        EpochSeconds   // DynamoDB TTL attribute. When set, the item will be expired by DDB.
-}
-
-export interface UpdateMemoryToolItemInput {
-    content?:           string
-    metadata?:          Record<string, unknown>
-    tags?:              Set<string>
-    preserveUpdatedAt?: boolean
-    ttl?:               EpochSeconds   // DynamoDB TTL attribute. When set, overrides the existing TTL (or adds one if absent). When omitted, existing TTL is preserved.
-}
 
 /**
  * Core CRUD operations for the memory tool backend.

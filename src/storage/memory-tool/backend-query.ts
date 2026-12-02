@@ -10,6 +10,10 @@ import {
     type LayerName,
     type IndexLayer,
     type TagIndexReadItem,
+    type ListOptions,
+    type ListResult,
+    type IndexNamespacePage,
+    type ScoredMemoryItem,
     LAYER_NAMES,
     createLayerName,
     decodeMemoryAccessStats
@@ -19,32 +23,6 @@ import { InvariantViolationError } from '@/errors';
 /** Type guard for filtering out rows `decodeStoredMemoryToolItem` skipped as malformed. */
 function isDefined<T>(item: T | undefined): item is T {
     return item !== undefined;
-}
-
-export interface ListOptions {
-    limit?:     number
-    cursor?:    string
-    startDate?: string  // ISO8601 datetime, inclusive
-    endDate?:   string  // ISO8601 datetime, inclusive
-}
-
-export interface ListResult<T> {
-    items:       T[]
-    nextCursor?: string
-}
-
-/** A GSI1 namespace page plus the read capacity DynamoDB charged for it. */
-export interface IndexNamespacePage extends ListResult<MemoryToolItemData> {
-    /**
-     * `ConsumedCapacity.CapacityUnits` for the query — every row read, including rows dropped
-     * from `items` as malformed — or undefined when DynamoDB did not report it.
-     */
-    consumedReadUnits: number | undefined
-}
-
-export interface ScoredMemoryItem {
-    item:  MemoryToolItemData
-    score: number
 }
 
 // Default date bounds for open-ended queries

@@ -6,8 +6,7 @@ import type { BskyRejectionBackend } from '../../../src/integrations/bsky/reject
 import type { CalDAVClient, CalendarRegistryBackend, CalendarEventsResult, CalendarServerEntry } from '../../../src/integrations/caldav';
 import type { ServiceHealthRegistry } from '../../../src/services';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
-import type { ListResult } from '../../../src/storage/memory-tool/backend-query';
-import { createMemoryPath, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { createMemoryPath, type ListResult, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { mockLogger } from '../../setup';
 
 describe('createContextBuilder loading methods', () => {

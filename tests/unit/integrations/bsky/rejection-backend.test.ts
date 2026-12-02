@@ -10,7 +10,8 @@ import * as loggerModule from '@hughescr/logger';
 import { mockClient } from 'aws-sdk-client-mock';
 import { z } from 'zod';
 import { mockLogger } from '../../../setup';
-import { BskyRejectionBackend, type BskyRejectedReply, type BskyRejectedDM } from '@/integrations/bsky/rejection-backend';
+import { BskyRejectionBackend } from '@/integrations/bsky/rejection-backend';
+import type { BskyRejectedReply, BskyRejectedDM } from '@/integrations/bsky/rejection-types';
 import { createAtUri, createCid } from '@/integrations/bsky/types';
 
 async function drainMicrotasks(ticks = 10): Promise<void> {

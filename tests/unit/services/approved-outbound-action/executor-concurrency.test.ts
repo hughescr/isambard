@@ -1,6 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { BskyAuthError } from '@/errors';
-import type { ClaimOutcome } from '@/services/approved-outbound-action/backend';
 import {
     DEFAULT_CLAIM_LEASE_MS,
     STALE_CLAIM_ERROR,
@@ -12,6 +11,7 @@ import type {
     ApprovedOutboundAction,
     ApprovedOutboundActionType,
     ClaimedApprovedOutboundAction,
+    ClaimOutcome,
     DeliveryCheck,
     DeliveryVerifier,
     UnverifiedApprovedOutboundAction

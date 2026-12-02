@@ -3,6 +3,7 @@ import { logger } from '@hughescr/logger';
 import {
     allowlistSagaSchema,
     type AllowlistSaga,
+    type AllowlistSagaLookup,
     type OpenAllowlistSaga,
     type PendingNameAllowlistSaga,
     type PendingReviewAllowlistSaga
@@ -17,12 +18,6 @@ const TTL_DAYS = 30;
 function sagaSK(id: string): string {
     return createPrefixedKey(SAGA_SK_PREFIX, id);
 }
-
-/** Outcome of reading a saga row: present and valid, absent, or present but unparseable. */
-export type AllowlistSagaLookup
-    = | { status: 'found', saga: AllowlistSaga }
-      | { status: 'not_found' }
-      | { status: 'invalid' };
 
 /**
  * DynamoDB backend for persisting allowlist saga state.

@@ -7,19 +7,13 @@ import {
 import { logger } from '@hughescr/logger';
 import pLimit from 'p-limit';
 import { type DynamoDBClientHolder, resolveDocClientGetter } from './client-holder';
+import { type PersonAllowlistEntry } from './person-allowlist-types';
 import { type Contact, type ContactBackend, type ContactIdentifierKey, type PersonId, type PlatformType, contactIdentifierKey, createPersonId } from '@/storage/contacts';
 
 const PK = 'PERSON#ALLOWLIST';
 const SK_INDEX  = 'INDEX';
 const SK_PREFIX = 'PERSON#';
 const ALLOWLIST_READ_CONCURRENCY = 8;
-
-export interface PersonAllowlistEntry {
-    personId: PersonId
-    notes?:   string
-    addedAt:  string   // ISO timestamp
-    addedBy:  string   // 'outbound-approval' | 'discord-command' | 'migration'
-}
 
 export class PersonAllowlist {
     private readonly getDocClient:   () => DynamoDBDocumentClient;

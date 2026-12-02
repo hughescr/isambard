@@ -1,9 +1,10 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
-import type { AllowlistSagaBackend, AllowlistSagaLookup } from '@/services/allowlist-saga/backend';
+import type { AllowlistSagaBackend } from '@/services/allowlist-saga/backend';
 import { AllowlistSagaExecutor } from '@/services/allowlist-saga/executor';
 import {
     allowlistSagaSchema,
     type AllowlistSaga,
+    type AllowlistSagaLookup,
     type PendingNameAllowlistSaga,
     type PendingReviewAllowlistSaga
 } from '@/services/allowlist-saga/types';

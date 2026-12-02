@@ -256,3 +256,46 @@ export function isLayerName(value: unknown): value is LayerName {
     const result = layerNameSchema.safeParse(value);
     return result.success;
 }
+
+export interface CreateMemoryToolItemInput {
+    path:        MemoryPath
+    content:     string
+    contentType: ContentType
+    metadata?:   Record<string, unknown>
+    tags?:       Set<string>
+    ttl?:        EpochSeconds   // DynamoDB TTL attribute. When set, the item will be expired by DDB.
+}
+
+export interface UpdateMemoryToolItemInput {
+    content?:           string
+    metadata?:          Record<string, unknown>
+    tags?:              Set<string>
+    preserveUpdatedAt?: boolean
+    ttl?:               EpochSeconds   // DynamoDB TTL attribute. When set, overrides the existing TTL (or adds one if absent). When omitted, existing TTL is preserved.
+}
+
+export interface ListOptions {
+    limit?:     number
+    cursor?:    string
+    startDate?: string  // ISO8601 datetime, inclusive
+    endDate?:   string  // ISO8601 datetime, inclusive
+}
+
+export interface ListResult<T> {
+    items:       T[]
+    nextCursor?: string
+}
+
+/** A GSI1 namespace page plus the read capacity DynamoDB charged for it. */
+export interface IndexNamespacePage extends ListResult<MemoryToolItemData> {
+    /**
+     * `ConsumedCapacity.CapacityUnits` for the query — every row read, including rows dropped
+     * from `items` as malformed — or undefined when DynamoDB did not report it.
+     */
+    consumedReadUnits: number | undefined
+}
+
+export interface ScoredMemoryItem {
+    item:  MemoryToolItemData
+    score: number
+}

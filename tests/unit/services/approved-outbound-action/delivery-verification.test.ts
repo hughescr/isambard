@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
-import type { ApprovedOutboundActionBackend, ApprovedOutboundActionListing } from '@/services/approved-outbound-action/backend';
+import type { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
 import {
     DEFAULT_VERIFY_DELAY_MS,
     IDENTICAL_CONTENT_MARGIN_MS,
@@ -9,6 +9,7 @@ import {
 } from '@/services/approved-outbound-action/delivery-verification';
 import type {
     ApprovedOutboundAction,
+    ApprovedOutboundActionListing,
     ApprovedOutboundActionType,
     DeliveryCheck,
     DeliveryCheckInput,

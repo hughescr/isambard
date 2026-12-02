@@ -58,3 +58,9 @@ export type PendingNameAllowlistSaga = z.infer<typeof pendingNameAllowlistSagaSc
 export type PendingReviewAllowlistSaga = z.infer<typeof pendingReviewAllowlistSagaSchema>;
 /** A saga an admin interaction can still advance. */
 export type OpenAllowlistSaga = PendingNameAllowlistSaga | PendingReviewAllowlistSaga;
+
+/** Outcome of reading a saga row: present and valid, absent, or present but unparseable. */
+export type AllowlistSagaLookup
+    = | { status: 'found', saga: AllowlistSaga }
+      | { status: 'not_found' }
+      | { status: 'invalid' };

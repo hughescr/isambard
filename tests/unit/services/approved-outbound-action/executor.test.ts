@@ -1,7 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { z } from 'zod';
 import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, WildDuckAuthError, WildDuckError } from '@/errors';
-import type { ClaimOutcome } from '@/services/approved-outbound-action/backend';
 import {
     DEFAULT_CLAIM_LEASE_MS,
     DEFAULT_SEND_TIMEOUT_MS,
@@ -18,6 +17,7 @@ import type {
     ApprovedOutboundAction,
     ApprovedOutboundActionType,
     ClaimedApprovedOutboundAction,
+    ClaimOutcome,
     DeliveryCheck,
     DeliveryCheckInput,
     SendAttempt,

@@ -1,6 +1,7 @@
 import { logger } from '@hughescr/logger';
 import { z } from 'zod';
-import type { BskyRejectionBackend, BskyRejectionItem } from './rejection-backend';
+import type { BskyRejectionBackend } from './rejection-backend';
+import type { BskyRejectionItem } from './rejection-types';
 import { atUriSchema, cidSchema } from './types';
 import type { ActivityLogger, NotifyFn } from '@/agent';
 import type { ApprovalCardRef, ApprovedOutboundActionWriter } from '@/services';

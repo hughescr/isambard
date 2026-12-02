@@ -4,9 +4,8 @@ import pLimit from 'p-limit';
 import { z } from 'zod';
 import { type DynamoDBClientHolder, resolveDocClientGetter } from '../client-holder';
 import type { EpochSeconds } from '../repositories/types';
-import type { ListOptions, ListResult } from './backend-query';
-import { normalizeTags } from './key-generator';
-import { type IndexLayer, type TagIndexItem, type TagIndexReadItem, type MemoryPath  } from './types';
+import { normalizeTags } from './tags';
+import { type IndexLayer, type TagIndexItem, type TagIndexReadItem, type MemoryPath, type ListOptions, type ListResult } from './types';
 import { InvariantViolationError } from '@/errors';
 
 /** Native SDK request and retry response shapes. */

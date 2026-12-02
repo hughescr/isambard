@@ -8,7 +8,10 @@ import {
     type ApprovedOutboundAction,
     type ApprovedOutboundActionState,
     type ClaimedApprovedOutboundAction,
-    type FailureKind,
+    type ClaimOutcome,
+    type DeliveryResolution,
+    type ApprovedOutboundActionListing,
+    type UnverifiedResolver,
     type UnverifiedApprovedOutboundAction
 } from './types';
 import { InvariantViolationError } from '@/errors';
@@ -26,22 +29,6 @@ const TTL_DAYS = 30;
 function actionSK(id: string): string {
     return createPrefixedKey(ACTION_SK_PREFIX, id);
 }
-
-/** What a failed execution records. */
-export interface ActionFailure {
-    lastError:   string
-    failureKind: FailureKind
-}
-
-/**
- * What the holder of a claim records once its send has ended: `executed`, `failed` with its
- * failure, or `unverified` when the send's outcome is unknown and must be checked at the
- * destination (#108).
- */
-export type ClaimOutcome = { state: 'executed' } | ({ state: 'failed' } & ActionFailure) | { state: 'unverified', lastError: string };
-
-/** What a destination check resolves an `unverified` row to: found, or definitely absent and so to be sent again. */
-export type DeliveryResolution = 'executed' | 'approved';
 
 interface WriteCondition {
     ConditionExpression:       string
@@ -76,18 +63,6 @@ function isLegalTransition(prior: ApprovedOutboundAction, to: ApprovedOutboundAc
 
 function isConditionalCheckFailure(err: unknown): boolean {
     return err instanceof Error && err.name === 'ConditionalCheckFailedException';
-}
-
-/** Who resolved an `unverified` row other than a destination check: the admin, from its escalated card (#125). */
-export type UnverifiedResolver = 'admin';
-
-/**
- * Every stored action that could be read, and how many stored rows could not (each logged
- * with a warning): a caller that must account for every action can refuse to decide.
- */
-export interface ApprovedOutboundActionListing {
-    actions:    ApprovedOutboundAction[]
-    unreadable: number
 }
 
 /**

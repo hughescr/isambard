@@ -2,7 +2,7 @@ import { truncate } from 'lodash-es';
 import { ZodError } from 'zod';
 import type { ServiceHealthRegistry } from '../health-registry';
 import type { ServiceLogger, ServiceName } from '../types';
-import type { ApprovedOutboundActionBackend, ClaimOutcome } from './backend';
+import type { ApprovedOutboundActionBackend } from './backend';
 import { DEFAULT_VERIFY_DELAY_MS, createDeliveryVerification } from './delivery-verification';
 import { raceSendTimeout } from './send-timeout';
 import { DEFAULT_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, createSingleFlightLoop, type SingleFlightLoop } from './single-flight-loop';
@@ -13,6 +13,7 @@ import {
     type ApprovedOutboundAction,
     type ApprovedOutboundActionType,
     type ClaimedApprovedOutboundAction,
+    type ClaimOutcome,
     type DeliveryVerifier,
     type FailureKind,
     type SendAttempt,

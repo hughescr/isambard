@@ -39,7 +39,8 @@ export { runDynamoDBProbe, type ProbeEventSender } from './dynamo-probe-callback
 export * from './contacts';
 
 // Person Allowlist
-export { PersonAllowlist, type PersonAllowlistEntry } from './person-allowlist';
+export { PersonAllowlist } from './person-allowlist';
+export type { PersonAllowlistEntry } from './person-allowlist-types';
 
 // Activity Logger
 export { createActivityLogger, type ActivityLogger, type ActivityLogEntry } from './activity-log';

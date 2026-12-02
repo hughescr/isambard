@@ -3,17 +3,24 @@ import { logger } from '@hughescr/logger';
 import { type DynamoDBClientHolder } from '../client-holder';
 import type { IndexerJob } from '../memory-vec-store/types.js';
 import { DynamoTableAccess } from '../repositories/base';
-import { MemoryToolBackendCore, type CreateMemoryToolItemInput, type UpdateMemoryToolItemInput } from './backend-core';
-import { MemoryToolBackendQuery, type IndexNamespacePage, type ListOptions, type ListResult, type ScoredMemoryItem } from './backend-query';
+import { MemoryToolBackendCore } from './backend-core';
+import { MemoryToolBackendQuery } from './backend-query';
 import { MemoryToolBackendTagIndex } from './backend-tag-index';
 import { storedTtl } from './decode-stored-item';
-import { normalizeTags, generateContentPreview, MemoryToolKeyGenerator } from './key-generator';
+import { MemoryToolKeyGenerator } from './key-generator';
+import { normalizeTags, generateContentPreview } from './tags';
 import {
     type MemoryPath,
     type MemoryToolItemData,
     type LayerName,
     type IndexLayer,
     type TagIndexReadItem,
+    type CreateMemoryToolItemInput,
+    type UpdateMemoryToolItemInput,
+    type IndexNamespacePage,
+    type ListOptions,
+    type ListResult,
+    type ScoredMemoryItem,
     classifyMemoryPath
 } from './types';
 import { MemoryAccessRepairConflictError } from '@/errors';

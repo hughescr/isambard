@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { MemoryToolKeyGenerator, generateContentPreview, normalizeTags } from '@/storage/memory-tool/key-generator';
+import { MemoryToolKeyGenerator } from '@/storage/memory-tool/key-generator';
+import { generateContentPreview, normalizeTags } from '@/storage/memory-tool/tags';
 import type { MemoryPath } from '@/storage/memory-tool/types';
 
 describe('MemoryToolKeyGenerator', () => {

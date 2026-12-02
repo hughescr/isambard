@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:t
 import { mockLogger } from '../../../setup';
 import type { NotifyParams } from '@/agent';
 import { BskyOutboundApprovals, bskyDmParamsSchema, bskyReplyParamsSchema, type BskyOutboundApprovalsDeps } from '@/integrations/bsky/outbound-approvals';
-import type { BskyRejectionItem } from '@/integrations/bsky/rejection-backend';
+import type { BskyRejectionItem } from '@/integrations/bsky/rejection-types';
 import { createAtUri, createCid } from '@/integrations/bsky/types';
 import type { ApprovedOutboundAction } from '@/services';
 
