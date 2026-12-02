@@ -68,6 +68,11 @@ export interface LegacyMemory {
     /** The stored preview, `undefined` when the row has none. Never migrated: the new store derives it from `content`. */
     readonly contentPreview: string | undefined
     readonly access:         LegacyMemoryAccess
+    /**
+     * True when the stored `GSI1PK`/`GSI1SK` (strings, but possibly the earlier `PATH#`/`CREATED#` format or stale
+     * `LAYER#`/`UPDATED#` values) differ from what production writes today for the path and `updatedAt`. Reported, never refused.
+     */
+    readonly staleIndexKeys: boolean
 }
 
 const memoryRowSchema = memoryToolItemSchema.extend({
@@ -138,11 +143,10 @@ function readMemory(keys: LegacyKeys, value: Record<string, unknown>): LegacyMem
     if(row.path !== expectedPath) {
         return invalidRow('memory path differs from its keys');
     }
-    // Production writes both index keys from the path and updatedAt; the new store derives namespace and order from them.
+    // GSI1PK and GSI1SK are a derived DynamoDB index, not data, and the production reader ignores them: a row may hold
+    // the earlier format or stale values. They must be strings (the schema checked that, and that they are present,
+    // because the production reader skips a row without them); a difference from today's values is only reported.
     const { GSI1PK, GSI1SK } = MemoryToolKeyGenerator.createKeys(row.path, row.updatedAt);
-    if(row.GSI1PK !== GSI1PK || row.GSI1SK !== GSI1SK) {
-        return invalidRow('memory time-index keys differ from its path or update time');
-    }
     const { accessCount: _count, lastAccessed: _stamp, ...metadata } = row.metadata;
     return {
         path:           row.path,
@@ -154,6 +158,7 @@ function readMemory(keys: LegacyKeys, value: Record<string, unknown>): LegacyMem
         updatedAt:      row.updatedAt,
         contentPreview: row.contentPreview,
         access:         decodeAccess(row.metadata),
+        staleIndexKeys: row.GSI1PK !== GSI1PK || row.GSI1SK !== GSI1SK,
     };
 }
 

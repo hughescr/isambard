@@ -81,17 +81,12 @@ describe('migration arguments', () => {
         expect(new ArgumentError('x').name).toBe('ArgumentError');
     });
 
-    it.each(['1000', '5000'])('accepts a rate of %s units per second, however short the delay', (rate) => {
+    it.each(['0.1', '1000', '5000', '10000', '1e4'])('accepts a rate of %s units per second', (rate) => {
         expect(parseArgs([...validArgs.slice(0, -1), rate], fakeFiles().exists).readUnitsPerSecond).toBe(Number(rate));
     });
 
-    it('accepts the smallest rate whose per-unit delay is finite and refuses just below it', () => {
-        expect(parseArgs([...validArgs.slice(0, -1), '5.565e-306'], fakeFiles().exists).readUnitsPerSecond).toBe(5.565e-306);
-        expect(() => parseArgs([...validArgs.slice(0, -1), '5.56e-306'], fakeFiles().exists)).toThrow('--read-units-per-second must be a finite positive rate with a representable delay');
-    });
-
-    it.each(['0', '-0', '-0.5', '-1', 'Infinity', '-Infinity', 'wat', '1e-320'])('refuses an invalid rate (%s)', (rate) => {
-        expect(() => parseArgs([...validArgs.slice(0, -1), rate], fakeFiles().exists)).toThrow('--read-units-per-second must be a finite positive rate with a representable delay');
+    it.each(['0.0999', '0.09', '10000.5', '10001', '1e-305', '5.565e-306', '0', '-0', '-0.5', '-1', 'Infinity', '-Infinity', 'wat', '1e-320', '1e400'])('refuses a rate outside 0.1 to 10000 (%s)', (rate) => {
+        expect(() => parseArgs([...validArgs.slice(0, -1), rate], fakeFiles().exists)).toThrow(new ArgumentError('--read-units-per-second must be a number from 0.1 to 10000 read units per second'));
     });
 
     it.each([OUT, EXPORT, REJECTS])('refuses existing path %s', (existing) => {

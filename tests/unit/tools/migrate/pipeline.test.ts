@@ -10,6 +10,7 @@ import { formatReport, NOT_BUILT, VERIFIED_READ_BACK_PENDING } from '../../../..
 import { fakeFiles, inMemoryOutput, slowFiles, validArgs } from './fixture';
 
 const skipped = { status: 'skipped' } as const;
+const paths = { outPath: '/work/new.sqlite', exportPath: '/work/export.jsonl' };
 
 const instant = '2026-01-01T00:00:00.000Z';
 const uuid = '0adf919a-968a-42dd-b116-08d6ea1b3afe';
@@ -377,7 +378,7 @@ describe('migration preflight', () => {
         it('prints the failure and both differences, with the row keys, in the report and exits nonzero', async () => {
             const deps = fixture([allowlistIndex('sam', 'zed'), allowlist, bob, contact, { ...contact, PK: { S: 'CONTACT#bob' }, GSI2SK: { S: 'CONTACT#bob' }, personId: { S: 'bob' } }]);
             const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
-            expect(formatReport(result, '/work/new.sqlite', skipped)).toContain([
+            expect(formatReport(result, paths, skipped)).toContain([
                 `allowlist-index-mismatch: FAIL — ${message}`,
                 '  in index only: zed',
                 '  in person rows only: bob',
@@ -432,10 +433,11 @@ describe('unexpected decode errors', () => {
     it('makes the run report what happened, with the keys, and exit 1', async () => {
         const deps = fixture([broken]);
         expect(await run(validArgs, deps)).toBe(1);
-        const [progress, failure, disclaimer] = deps.log.mock.calls.flat();
+        const [progress, failure, onDisk, disclaimer] = deps.log.mock.calls.flat();
         expect(progress).toBe('Scan: 1 pages, 1 items, 0.5 read units');
         expect(failure).toStartWith('Migration failed: Unexpected error while decoding {"PK":{"S":"DIR#/state"},"SK":{"S":"FILE#broken"}}: ');
         expect(failure).not.toContain('scan or file operation failed');
+        expect(onDisk).toBe('Files this run may have left on disk (the tool deletes none of them): the export /work/export.jsonl, the rejects file /work/export.jsonl.rejects.jsonl');
         expect(disclaimer).toBe(NOT_BUILT);
         expect(deps.createDatabase).not.toHaveBeenCalled();
     });
@@ -450,6 +452,7 @@ describe('diagnostic migration CLI', () => {
         expect(result.cutoff.live.memory).toEqual([]);
         expect(result.cutoff.expired.memory).toBe(1);
         expect(result.classification.segmentCount).toBe(1);
+        expect(result.exportedLines).toBe(1);
         expect(result.elapsedMs).toBe(1000);
         expect(deps.files.contents).toEqual(new Map([['/work/export.jsonl', `${JSON.stringify(example)}\n`], ['/work/export.jsonl.rejects.jsonl', '']]));
         expect(deps.sendPageForRegion.mock.calls).toEqual([['region']]);
@@ -474,6 +477,8 @@ describe('diagnostic migration CLI', () => {
             'write /work/export.jsonl', 'write /work/export.jsonl', 'write /work/export.jsonl.rejects.jsonl', 'close /work/export.jsonl.rejects.jsonl', 'close /work/export.jsonl',
         ]);
         expect(result.classification.rejects.map(reject => reject.keys.PK)).toEqual([unknown.PK, second.PK, third.PK]);
+        // The writer's own count of every line it wrote over both pages: the SEGMENT row is not among them.
+        expect(result.exportedLines).toBe(3);
     });
 
     it('prints the whole report of a run that cannot build: counts per store, rejects, every preflight line and no build', async () => {
@@ -482,8 +487,8 @@ describe('diagnostic migration CLI', () => {
             unknown, outbox, segment, allowlist,
         ]);
         const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
-        expect(formatReport(result, '/work/new.sqlite', skipped).split('\n')).toEqual([
-            'DynamoDB scan: 1 pages, 8 items, 0.5 read units, 1000 ms elapsed',
+        expect(formatReport(result, paths, skipped).split('\n')).toEqual([
+            'DynamoDB scan: 1 pages, 8 items, 0.5 read units; the scan, the export, decoding and preflight took 1000 ms',
             'Cutoff (T0): 1970-01-01T00:00:30.000Z',
             '  memory: 4 decoded, 3 live, 1 expired skipped',
             '  contact: 0 decoded, 0 live, 0 expired skipped',
@@ -515,6 +520,7 @@ describe('diagnostic migration CLI', () => {
             '  in person rows only: sam',
             '  {"PK":"PERSON#ALLOWLIST","SK":"PERSON#sam"}',
             'SQLite build: not run, because of rejects or preflight failures; nothing was written to /work/new.sqlite',
+            'Files this run may have left on disk (the tool deletes none of them): the export /work/export.jsonl, the rejects file /work/export.jsonl.rejects.jsonl',
             NOT_BUILT,
         ]);
         expect(await run(validArgs, deps)).toBe(1);
@@ -525,7 +531,7 @@ describe('diagnostic migration CLI', () => {
         const deps = fixture([memory('sample'), segment]);
         expect(await run(validArgs, deps)).toBe(3);
         const report = deps.log.mock.calls.flat().join('\n');
-        expect(report).toContain('DynamoDB scan: 1 pages, 2 items, 0.5 read units, 1000 ms elapsed');
+        expect(report).toContain('DynamoDB scan: 1 pages, 2 items, 0.5 read units; the scan, the export, decoding and preflight took 1000 ms');
         expect(report).toContain('memory: 1 decoded, 1 live, 0 expired skipped');
         expect(report).toContain('SEGMENT rows skipped (not exported): 1');
         expect(report).toContain('Derived rows (not migrated): tag=0, tagCounter=0, contactLookup=0, allowlistIndex=0');
@@ -590,7 +596,7 @@ describe('diagnostic migration CLI', () => {
     it('returns nonzero and names the exact preflight key even without rejects', async () => {
         const deps = fixture([resume('leftover')]);
         const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
-        expect(formatReport(result, '/work/new.sqlite', skipped)).toContain('unknown-session-role: FAIL — Unknown session-resume role\n  {"PK":"TASK_SESSION#leftover","SK":"TASK_SESSION#leftover"}');
+        expect(formatReport(result, paths, skipped)).toContain('unknown-session-role: FAIL — Unknown session-resume role\n  {"PK":"TASK_SESSION#leftover","SK":"TASK_SESSION#leftover"}');
         expect(await run(validArgs, fixture([resume('leftover')]))).toBe(1);
     });
 
@@ -607,7 +613,11 @@ describe('diagnostic migration CLI', () => {
         const deps = fixture([]);
         deps.sendPage.mockRejectedValue(new TypeError('secret request text'));
         expect(await run(validArgs, deps)).toBe(1);
-        expect(deps.log.mock.calls.flat()).toEqual(['Migration failed: scan or file operation failed', NOT_BUILT]);
+        expect(deps.log.mock.calls.flat()).toEqual([
+            'Migration failed: scan or file operation failed',
+            'Files this run may have left on disk (the tool deletes none of them): the export /work/export.jsonl, the rejects file /work/export.jsonl.rejects.jsonl',
+            NOT_BUILT,
+        ]);
         expect(deps.files.contents).toEqual(new Map([['/work/export.jsonl', ''], ['/work/export.jsonl.rejects.jsonl', '']]));
     });
 
@@ -615,6 +625,10 @@ describe('diagnostic migration CLI', () => {
         const deps = fixture([]);
         deps.sendPage.mockResolvedValue({ $metadata: {} });
         expect(await run(validArgs, deps)).toBe(1);
-        expect(deps.log.mock.calls.flat()).toEqual(['Migration failed: Scan page 1: missing or invalid consumed capacity', NOT_BUILT]);
+        expect(deps.log.mock.calls.flat()).toEqual([
+            'Migration failed: Scan page 1: missing or invalid consumed capacity',
+            'Files this run may have left on disk (the tool deletes none of them): the export /work/export.jsonl, the rejects file /work/export.jsonl.rejects.jsonl',
+            NOT_BUILT,
+        ]);
     });
 });

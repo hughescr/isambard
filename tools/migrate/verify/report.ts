@@ -32,12 +32,16 @@ interface DerivedRowCount {
 export interface VerifyResult {
     derivedRowCounts:     Partial<Record<DerivedStore, DerivedRowCount>>
     verified:             boolean
+    /** Every export line consumed, readable or not: the caller sets it against the number of lines the scan wrote. */
+    linesRead:            number
     counts:               Record<Store, Counts>
     differences:          Difference[]
     differenceCount:      number
     tagCaseChanges:       Keys[]
     accessNormalisations: { keys: Keys, reason: string }[]
     previewChanges:       Keys[]
+    /** Live memories whose legacy `GSI1PK`/`GSI1SK` are not the current-format values for their path and update time (legacy keys only). */
+    staleIndexKeys:       Keys[]
 }
 
 function counts(): Counts {
@@ -66,7 +70,9 @@ export function newReport(): VerifyResult {
         tagCaseChanges:       [],
         accessNormalisations: [],
         previewChanges:       [],
+        staleIndexKeys:       [],
         verified:             true,
+        linesRead:            0,
     };
 }
 
@@ -94,6 +100,8 @@ export function formatVerifyResult(result: VerifyResult): string[] {
         ...result.accessNormalisations.map(({ keys, reason }) => `${keyText(keys)}: ${reason}`),
         `Verifier memory stored previews that differ from the content preview: ${result.previewChanges.length}`,
         ...result.previewChanges.map(keyText),
+        `Verifier memory legacy time-index keys that are not the current format (migrated normally): ${result.staleIndexKeys.length}`,
+        ...result.staleIndexKeys.map(keyText),
     ];
 }
 

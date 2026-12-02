@@ -4,6 +4,8 @@ const REQUIRED = ['--table', '--region', '--out', '--export', '--read-units-per-
 type RequiredFlag = typeof REQUIRED[number];
 /** The files SQLite keeps beside a database in its rollback and WAL modes. */
 const SIDE_FILE_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
+const MIN_READ_UNITS_PER_SECOND = 0.1;
+const MAX_READ_UNITS_PER_SECOND = 10_000;
 
 export class ArgumentError extends Error {
     override readonly name = 'ArgumentError';
@@ -66,9 +68,9 @@ export function parseArgs(argv: readonly string[], exists: (path: string) => boo
     const outPath = path.resolve(rawOut);
     const exportPath = path.resolve(required('--export'));
     const readUnitsPerSecond = Number(required('--read-units-per-second'));
-    const delayMsPerUnit = 1000 / readUnitsPerSecond;
-    if(!Number.isFinite(delayMsPerUnit) || delayMsPerUnit <= 0) {
-        throw new ArgumentError('--read-units-per-second must be a finite positive rate with a representable delay');
+    // A page is at most 1 MB, about 256 read units, so at 0.1 units per second its delay is under 3 million ms, far inside what a timer holds; NaN fails both comparisons.
+    if(!(readUnitsPerSecond >= MIN_READ_UNITS_PER_SECOND && readUnitsPerSecond <= MAX_READ_UNITS_PER_SECOND)) {
+        throw new ArgumentError('--read-units-per-second must be a number from 0.1 to 10000 read units per second');
     }
     checkDestinations(outPath, exportPath, exists);
     return { table, region, outPath, exportPath, readUnitsPerSecond, consistent };

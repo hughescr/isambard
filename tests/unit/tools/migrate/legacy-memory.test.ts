@@ -93,6 +93,7 @@ describe('memory reader', () => {
             updatedAt:      LATER,
             contentPreview: 'cake',
             access:         { count: 0, lastAccessedAt: undefined, coerced: false, partial: undefined },
+            staleIndexKeys: false,
         });
     });
 
@@ -173,17 +174,38 @@ describe('memory reader', () => {
         }
     });
 
-    it('throws a row error when the time-index keys disagree with the path or the update time, as production never writes them', () => {
-        const wrong: Record<string, unknown>[] = [
-            { GSI1PK: 'LAYER#state' },
-            { GSI1PK: 'LAYER#events/2026' },
-            { GSI1SK: `UPDATED#${NOW}` },
-            { GSI1SK: LATER },
-        ];
-        for(const overrides of wrong) {
-            const error = failure(() => memory.read(memoryKeys, memoryBody(overrides)));
-            expect(error).toBeInstanceOf(LegacyRowError);
-            expect((error as LegacyRowError).message).toBe('memory time-index keys differ from its path or update time');
+    it('does not flag time-index keys that are the ones production derives from the path and the update time', () => {
+        expect(memory.read(memoryKeys, memoryBody()).staleIndexKeys).toBe(false);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+        ['the earlier PATH#/CREATED# format', { GSI1PK: 'PATH#/events/2026/party.md', GSI1SK: `CREATED#${NOW}` }],
+        ['a stale UPDATED# time', { GSI1SK: `UPDATED#${NOW}` }],
+        ['a stale LAYER# namespace', { GSI1PK: 'LAYER#state' }],
+        ['a LAYER# namespace that is the whole parent path', { GSI1PK: 'LAYER#events/2026' }],
+        ['a sort key without its prefix', { GSI1SK: LATER }],
+        ['empty strings', { GSI1PK: '', GSI1SK: '' }],
+    ])('migrates a row whose time-index keys are %s and flags it as stale, because they are a derived index, not data', (_name, overrides) => {
+        const decoded = memory.read(memoryKeys, memoryBody(overrides));
+        expect(decoded.staleIndexKeys).toBe(true);
+        expect<string>(decoded.path).toBe('/events/2026/party.md');
+        expect(decoded.updatedAt).toBe(LATER);
+    });
+
+    it('still checks the base keys strictly: a stale index never excuses a path that differs from PK and SK', () => {
+        const error = failure(() => memory.read(memoryKeys, memoryBody({ path: '/events/2026/other.md', GSI1SK: `CREATED#${NOW}` })));
+        expect(error).toBeInstanceOf(LegacyRowError);
+        expect((error as LegacyRowError).message).toBe('memory path differs from its keys');
+    });
+
+    it('treats an absent or non-string index key as an unreadable row, as the production reader does (it requires both strings and skips the row otherwise)', () => {
+        for(const field of ['GSI1PK', 'GSI1SK']) {
+            const body = memoryBody();
+            Reflect.deleteProperty(body, field);
+            expect(failure(() => memory.read(memoryKeys, body))).toBeInstanceOf(ZodError);
+            for(const value of [7, null, ['LAYER#events'], new Set(['LAYER#events'])]) {
+                expect(failure(() => memory.read(memoryKeys, memoryBody({ [field]: value })))).toBeInstanceOf(ZodError);
+            }
         }
     });
 

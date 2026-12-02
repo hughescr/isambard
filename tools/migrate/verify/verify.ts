@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { compareDatabase } from './compare';
 import { identify, projections } from './identify';
 import type { LocatedRow } from './journal-order';
-import type { Keys, Source } from './model';
+import type { Expectation, Keys, Source } from './model';
 import { rejectExportedOutbox } from './outbox';
 import { readExportLine } from './reader';
 import { differ, newReport, type VerifyResult } from './report';
@@ -30,6 +30,22 @@ function readMembership(source: Source): Set<string> {
     return z.set(z.string()).parse(value);
 }
 
+/** Like the other lists, only for memories that are migrated: an expired one is never read back. */
+function listNormalisations(report: VerifyResult, keys: Keys, expectation: Expectation): void {
+    if(expectation.previewChanged) {
+        report.previewChanges.push(keys);
+    }
+    if(expectation.staleIndexKeys) {
+        report.staleIndexKeys.push(keys);
+    }
+    if(expectation.tagsChanged) {
+        report.tagCaseChanges.push(keys);
+    }
+    if(expectation.accessChange) {
+        report.accessNormalisations.push({ keys, reason: expectation.accessChange });
+    }
+}
+
 function account(state: State, source: Source, store: Store, keys: Keys): void {
     const { report } = state;
     const identity = JSON.stringify([keys.PK, keys.SK]);
@@ -50,16 +66,7 @@ function account(state: State, source: Source, store: Store, keys: Keys): void {
             report.counts[store].expired++;
             return;
         }
-        // Like the other two lists, only memories that are migrated: an expired one is never read back.
-        if(expectation.previewChanged) {
-            report.previewChanges.push(keys);
-        }
-        if(expectation.tagsChanged) {
-            report.tagCaseChanges.push(keys);
-        }
-        if(expectation.accessChange) {
-            report.accessNormalisations.push({ keys, reason: expectation.accessChange });
-        }
+        listNormalisations(report, keys, expectation);
         for(const { table, values } of expectation.rows) {
             const batch = state.expected.get(table);
             if(batch) {
@@ -103,6 +110,7 @@ export async function verifyDatabase(db: Database, exportLines: Iterable<string>
     try {
         for await (const line of exportLines) {
             consumeLine(state, line, ++ordinal);
+            report.linesRead = ordinal;
         }
     } catch{
         differ(report, { store: 'unknown', table: 'export', keys: null, column: 'stream', line: ordinal + 1, expected: 'complete', found: undefined });

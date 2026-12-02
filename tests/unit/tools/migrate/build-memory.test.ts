@@ -52,7 +52,7 @@ describe('memory build', () => {
         expect(result.rows.memory_tags).toBe(2);
         // The memory expires, so its tags are not among the permanent memories' distinct tags.
         expect(result.distinctTags).toBe(0);
-        expect(result.normalizations).toEqual({ tagCaseChanges: [{ PK: 'DIR#/state/plans', SK: 'FILE#today' }], accessStats: [], previewChanges: [] });
+        expect(result.normalizations).toEqual({ tagCaseChanges: [{ PK: 'DIR#/state/plans', SK: 'FILE#today' }], accessStats: [], previewChanges: [], staleIndexKeys: [] });
     });
 
     it('writes absent tags, expiry, metadata and access stats as no tag rows, NULL, {} and the never-accessed columns', () => {
@@ -75,7 +75,29 @@ describe('memory build', () => {
         expect(rows(db, 'memory_tags')).toEqual([]);
         expect(result.rows.memory_tags).toBe(0);
         expect(result.distinctTags).toBe(0);
-        expect(result.normalizations).toEqual({ tagCaseChanges: [], accessStats: [], previewChanges: [] });
+        expect(result.normalizations).toEqual({ tagCaseChanges: [], accessStats: [], previewChanges: [], staleIndexKeys: [] });
+    });
+
+    it('migrates memories whose legacy time-index keys are old-format or stale like any other, and lists them in insert order by legacy keys only', () => {
+        const result = buildDatabase(db, live([
+            memory('/state/current', { createdAt: LATER }),
+            memory('/state/old-format', { createdAt: EARLY, GSI1PK: 'PATH#/state/old-format', GSI1SK: `CREATED#${EARLY}` }),
+            memory('/events/2026/stale-time', { GSI1SK: `UPDATED#${EARLY}` }),
+            memory('/state/stale-layer', { createdAt: LATER, GSI1PK: 'LAYER#events' }),
+        ]));
+        expect(result.normalizations.staleIndexKeys).toEqual([
+            { PK: 'DIR#/state', SK: 'FILE#old-format' },
+            { PK: 'DIR#/events/2026', SK: 'FILE#stale-time' },
+            { PK: 'DIR#/state', SK: 'FILE#stale-layer' },
+        ]);
+        expect(JSON.stringify(result.normalizations.staleIndexKeys)).not.toContain('CREATED');
+        // The new columns derive from the path, never from the stale index keys.
+        expect(db.query('SELECT id, path, dir, namespace, updated_at FROM memories ORDER BY id').all()).toEqual([
+            { id: 1, path: '/state/old-format', dir: '/state', namespace: 'state', updated_at: LATER },
+            { id: 2, path: '/events/2026/stale-time', dir: '/events/2026', namespace: 'events', updated_at: LATER },
+            { id: 3, path: '/state/current', dir: '/state', namespace: 'state', updated_at: LATER },
+            { id: 4, path: '/state/stale-layer', dir: '/state', namespace: 'state', updated_at: LATER },
+        ]);
     });
 
     it('stores invalid access values as the reader reads them and lists only the memories that read back differently, with their reasons', () => {

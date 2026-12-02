@@ -112,6 +112,7 @@ describe('buildDatabase', () => {
             tagCaseChanges: [{ PK: 'DIR#/state', SK: 'FILE#b' }],
             accessStats:    [{ keys: { PK: 'DIR#/', SK: 'FILE#identity' }, reason: 'invalid-stored-value' }],
             previewChanges: [],
+            staleIndexKeys: [],
         });
     });
 

@@ -124,6 +124,38 @@ describe('export accountability', () => {
         expect(result.differences).toEqual([]);
         expect(result.previewChanges).toEqual([...changes]);
     });
+    it('verifies a memory with old-format or stale time index keys and lists its legacy keys, live memories only', async () => {
+        using db = createTestDatabase();
+        populateMemory(db, 'hello');
+        const current = await verifyDatabase(db, [line(memoryKeys.PK, memoryKeys.SK, memoryFields)], cutoff);
+        expect(current.staleIndexKeys).toEqual([]);
+        for(const stale of [{ GSI1PK: { S: '/identity/note' }, GSI1SK: { S: `CREATED#${at}` } }, { GSI1SK: { S: 'UPDATED#2020-01-01T00:00:00.000Z' } }, { GSI1PK: { S: 'LAYER#state' } }]) {
+            // eslint-disable-next-line eslint/no-await-in-loop -- each case reads the same database in turn.
+            const result = await verifyDatabase(db, [line(memoryKeys.PK, memoryKeys.SK, { ...memoryFields, ...stale })], cutoff);
+            expect(result.verified).toBe(true);
+            expect(result.differences).toEqual([]);
+            expect(result.staleIndexKeys).toEqual([memoryKeys]);
+            expect(JSON.stringify(result.staleIndexKeys)).not.toContain('CREATED');
+        }
+        const expired = await verifyDatabase(db, [line(memoryKeys.PK, memoryKeys.SK, { ...memoryFields, TTL: { N: '1' }, GSI1PK: { S: 'LAYER#state' } })], cutoff);
+        expect(expired.staleIndexKeys).toEqual([]);
+    });
+    it.each([
+        ['GSI1PK', { N: '1' }],
+        ['GSI1SK', { BOOL: true }],
+        ['GSI1PK', { SS: ['LAYER#identity'] }],
+    ] as const)('reports a memory whose %s is not a string, or absent, as unreadable', async (attribute, invalid) => {
+        using db = createTestDatabase();
+        populateMemory(db, 'hello');
+        const { [attribute]: _removed, ...absent } = memoryFields;
+        for(const fields of [{ ...memoryFields, [attribute]: invalid }, absent]) {
+            // eslint-disable-next-line eslint/no-await-in-loop -- each case reads the same database in turn.
+            const result = await verifyDatabase(db, [line(memoryKeys.PK, memoryKeys.SK, fields)], cutoff);
+            expect(result.verified).toBe(false);
+            expect(result.differences[0]).toMatchObject({ store: 'memory', table: 'export', keys: memoryKeys, column: 'item' });
+            expect(result.staleIndexKeys).toEqual([]);
+        }
+    });
     it('rejects a non-string preview and does not report stale previews on expired memories, which are not migrated', async () => {
         using db = createTestDatabase();
         const expiresNow = { ...memoryFields, TTL: { N: '1' } };
@@ -279,6 +311,30 @@ describe('difference records are exact', () => {
         db.close();
         const closed = await verifyDatabase(db, [], cutoff);
         expect(closed.differences).toEqual([reported({ store: 'database', keys: null, table: 'database', column: 'read', expected: 'readable', found: undefined })]);
+    });
+
+    it('counts every line it consumed, readable or not, derived or expected, duplicate or SEGMENT', async () => {
+        using db = createTestDatabase();
+        const empty = await verifyDatabase(db, [], cutoff);
+        expect(empty.linesRead).toBe(0);
+        const counter = line('TAG#one', 'META_COUNT');
+        const result = await verifyDatabase(db, stream([counter, counter, 'garbage', line('CHANNEL#1', 'SEGMENT#22#33'), line('OTHER', 'x')]), cutoff);
+        expect(result.linesRead).toBe(5);
+    });
+
+    it('counts the lines consumed before a stream stopped, and none for a cutoff that is not finite', async () => {
+        using db = createTestDatabase();
+        const interrupted = {
+            * [Symbol.iterator](): Generator<string> {
+                yield line('TAG#one', 'META_COUNT');
+                yield line('TAG#two', 'META_COUNT');
+                throw new TypeError('private');
+            },
+        };
+        const partial = await verifyDatabase(db, interrupted, cutoff);
+        expect(partial.linesRead).toBe(2);
+        const unbounded = await verifyDatabase(db, [line('TAG#one', 'META_COUNT')], { cutoffMs: Number.NaN });
+        expect(unbounded.linesRead).toBe(0);
     });
 
     it('reports a table it cannot read, and integrity text only as a fingerprint', async () => {

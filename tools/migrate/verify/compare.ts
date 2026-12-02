@@ -15,6 +15,8 @@ const tableQueries: Partial<Record<Table, string>> = {
     // The LEFT JOIN keeps orphan tag rows visible, even if this connection does not enforce FKs.
     memory_tags:     'SELECT tag, path AS memory_id FROM memory_tags LEFT JOIN memories ON memories.id = memory_tags.memory_id',
     session_journal: 'SELECT * FROM session_journal ORDER BY id',
+    // Production pages memories with equal timestamps by id, so the order of the ids is part of the contract.
+    memories:        'SELECT * FROM memories ORDER BY id',
     // Any row is extra: only read identity columns, never the discarded payload.
     outbox:          'SELECT service, priority, dedupe_key FROM outbox',
 };
@@ -58,6 +60,41 @@ function compareFields(report: VerifyResult, table: Table, row: LocatedRow, actu
     }
 }
 
+/** Plain code-unit text order, as SQLite and DynamoDB compare text: never a locale order. */
+function compareText(left: string, right: string): number {
+    return Number(left > right) - Number(left < right);
+}
+
+function byCreationThenPath(left: LocatedRow, right: LocatedRow): number {
+    return compareText(String(left.values.created_at), String(right.values.created_at)) || compareText(String(left.values.path), String(right.values.path));
+}
+
+/**
+ * The id contract of the `memories` table, computed here from the export alone: every id is a
+ * positive integer, and the memories read back in id order are the expected memories sorted by
+ * (created_at, path). No particular or consecutive numbers are required. A missing or extra
+ * memory is reported by the row comparison; here only the memories present on both sides are
+ * ordered, and the first one out of place is named once.
+ */
+function compareMemoryIds(report: VerifyResult, expected: LocatedRow[], actual: Row[]): void {
+    const { store } = tables.memories;
+    const legacy = new Map(expected.map(row => [String(row.values.path), row]));
+    for(const row of actual) {
+        const id = row.id;
+        // Number.isInteger is false for anything that is not a number, so the cast is only reached with one.
+        if(!(Number.isInteger(id) && (id as number) > 0)) {
+            differ(report, { store, table: 'memories', keys: legacy.get(String(row.path))?.keys ?? null, column: 'id', expected: 'a positive integer', found: id });
+        }
+    }
+    const stored = actual.filter(row => legacy.has(String(row.path)));
+    const idOf = new Map(stored.map(row => [String(row.path), row.id]));
+    const wanted = expected.filter(row => idOf.has(String(row.values.path))).toSorted(byCreationThenPath);
+    const first = wanted.find((row, index) => String(row.values.path) !== String(stored[index].path));
+    if(first !== undefined) {
+        differ(report, { store, table: 'memories', keys: first.keys, column: 'id', expected: 'in legacy (created_at, path) order', found: idOf.get(String(first.values.path)) });
+    }
+}
+
 function compareTable(db: Database, report: VerifyResult, table: Table, expected: LocatedRow[]): void {
     const actual = readTable(db, table);
     const { store, keys } = tables[table];
@@ -77,6 +114,9 @@ function compareTable(db: Database, report: VerifyResult, table: Table, expected
             extra(row);
         }
         return;
+    }
+    if(table === 'memories') {
+        compareMemoryIds(report, expected, actual);
     }
     const index = Map.groupBy(actual, row => naturalKey(table, row));
     for(const row of expected) {

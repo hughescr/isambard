@@ -150,11 +150,36 @@ describe('verify people expectations', () => {
         expect(() => memory({ ...memorySource, fields: { ...memorySource.fields, ...fields } })).toThrow();
     });
 
-    test('reject memory partition, sort and time index keys disagreeing with the body', () => {
+    test('reject memory partition and sort keys disagreeing with the body, even with stale index keys', () => {
         expect(() => memory({ ...memorySource, PK: 'DIR#/other' })).toThrow('Invariant violated in verify.memory: partition key disagrees with path');
         expect(() => memory({ ...memorySource, SK: 'FILE#other' })).toThrow('Invariant violated in verify.memory: sort key disagrees with path');
-        expect(() => memory({ ...memorySource, fields: { ...memorySource.fields, GSI1PK: 'LAYER#other' } })).toThrow('Invariant violated in verify.memory: time index keys disagree with path or update time');
-        expect(() => memory({ ...memorySource, fields: { ...memorySource.fields, GSI1SK: `UPDATED#${createdAt}` } })).toThrow('Invariant violated in verify.memory: time index keys disagree with path or update time');
+        expect(() => memory({ ...memorySource, SK: 'FILE#other', fields: { ...memorySource.fields, GSI1SK: `CREATED#${createdAt}` } })).toThrow('sort key disagrees with path');
+    });
+
+    test('current-format time index keys are not flagged', () => {
+        expect(memory(memorySource)).not.toHaveProperty('staleIndexKeys');
+    });
+
+    test.each([
+        ['the earlier PATH#/CREATED# format', { GSI1PK: 'PATH#/root.txt', GSI1SK: `CREATED#${createdAt}` }],
+        ['a stale UPDATED# time', { GSI1SK: `UPDATED#${createdAt}` }],
+        ['a stale LAYER# namespace', { GSI1PK: 'LAYER#other' }],
+        ['a sort key without its prefix', { GSI1SK: updatedAt }],
+        ['empty strings', { GSI1PK: '', GSI1SK: '' }],
+    ])('flags stale time index keys, %s, and still expects the normal rows', (_name, fields) => {
+        const expectation = memory({ ...memorySource, fields: { ...memorySource.fields, ...fields } });
+        expect(expectation.staleIndexKeys).toBe(true);
+        expect(expectation.rows).toEqual(memory(memorySource).rows);
+    });
+
+    test.each([
+        ['absent GSI1PK', { GSI1PK: undefined }],
+        ['absent GSI1SK', { GSI1SK: undefined }],
+        ['numeric GSI1PK', { GSI1PK: 7 }],
+        ['null GSI1SK', { GSI1SK: null }],
+        ['set GSI1SK', { GSI1SK: new Set(['x']) }],
+    ])('rejects time index keys that are not both strings: %s', (_name, fields) => {
+        expect(() => memory({ ...memorySource, fields: { ...memorySource.fields, ...fields } })).toThrow();
     });
 
     test('contact preserves the difference between absent and empty _internal', () => {

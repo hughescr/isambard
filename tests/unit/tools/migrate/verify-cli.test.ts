@@ -3,11 +3,12 @@
  * file read-only and compare it with the export it wrote, through the injected runtime only.
  */
 import type { Database } from 'bun:sqlite';
-import { describe, expect, it, mock } from 'bun:test';
+import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import type { ScanCommandInput, ScanCommandOutput } from '@aws-sdk/client-dynamodb';
 import { EXIT_BUILT_NOT_VERIFIED, run, type MigrationDeps } from '../../../../tools/migrate/cli';
 import type { AttributeMap } from '../../../../tools/migrate/legacy/shared';
 import { NOT_BUILT, NOT_CLOSED, NOT_VERIFIED, VERIFIED_READ_BACK_PENDING } from '../../../../tools/migrate/report';
+import * as verifier from '../../../../tools/migrate/verify/verify';
 import {
     action, adminPing, allowlisted, calendar, channel, contact, ID_A, ID_B, ID_C, item, journal, LATER, memory, NOW,
     operationalState, rejection, resume, saga, server, SNOWFLAKE, SNOWFLAKE_B, TTL
@@ -20,6 +21,7 @@ const CUTOFF_SECONDS = TTL - 100_000_000;
 const EXPIRED = CUTOFF_SECONDS - 1;
 const OUT = '/work/new.sqlite';
 const EXPORT = '/work/export.jsonl';
+const ALL_FILES = 'Files this run may have left on disk (the tool deletes none of them): the export /work/export.jsonl, the rejects file /work/export.jsonl.rejects.jsonl, the database /work/new.sqlite and its side files /work/new.sqlite-wal and /work/new.sqlite-shm';
 
 /** Every store and every legacy shape the two halves must agree on. */
 function richTable(): AttributeMap[] {
@@ -88,6 +90,7 @@ interface Output {
 /** One scan page of `items` at the fixed cutoff, with every call that touches a database recorded in order. */
 function command(items: AttributeMap[], output: Output = inMemoryOutput()) {
     const events: string[] = [];
+    const closeArguments: (boolean | undefined)[] = [];
     const sendPage = mock<(input: ScanCommandInput) => Promise<ScanCommandOutput>>(async () => ({ $metadata: {}, Items: items, ConsumedCapacity: { CapacityUnits: 1 } }));
     const files = fakeFiles();
     const deps = {
@@ -106,6 +109,7 @@ function command(items: AttributeMap[], output: Output = inMemoryOutput()) {
             const close = db.close.bind(db);
             db.close = (throwOnError?: boolean) => {
                 events.push('close read-only');
+                closeArguments.push(throwOnError);
                 close(throwOnError);
             };
             return db;
@@ -115,7 +119,7 @@ function command(items: AttributeMap[], output: Output = inMemoryOutput()) {
         sleep: async () => {},
     } satisfies MigrationDeps;
     const lines = () => deps.log.mock.calls.flat().join('\n').split('\n');
-    return { deps, events, lines };
+    return { deps, events, lines, closeArguments };
 }
 
 describe('migration report verdicts', () => {
@@ -128,18 +132,23 @@ describe('migration report verdicts', () => {
 });
 
 describe('migration command: build, then independent verification', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
     it('builds and verifies every store of a rich table, with the scan cutoff, and exits 3 because the backend read-back is pending', async () => {
-        const { deps, events, lines } = command(richTable());
+        const { deps, events, lines, closeArguments } = command(richTable());
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
         expect(events).toEqual(['select library', `create ${OUT}`, `open read-only ${OUT}`, 'close read-only']);
+        expect(closeArguments).toEqual([true]);
         expect(deps.files.readLines.mock.calls).toEqual([[EXPORT]]);
         const report = lines();
         expect(report.at(-1)).toBe(VERIFIED_READ_BACK_PENDING);
-        expect(report.at(-2)).toBe('Normalisation lists, builder and verifier: both name the same memories in all three lists');
+        expect(report.at(-2)).toBe('Normalisation lists, builder and verifier: both name the same memories in all four lists');
         expect(report).toContain('SEGMENT rows skipped (not exported): 1');
         expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
-        const verifier = report.slice(report.indexOf('Independent comparison with the export, per store (exported items, expired skipped, expected SQL rows, found, matched):') + 1);
-        expect(verifier.slice(0, 19)).toEqual([
+        const verifierLines = report.slice(report.indexOf('Independent comparison with the export, per store (exported items, expired skipped, expected SQL rows, found, matched):') + 1);
+        expect(verifierLines.slice(0, 19)).toEqual([
             '  memory: exported 10, expired 2, expected 11, found 11, matched 11',
             '  contact: exported 3, expired 0, expected 7, found 7, matched 7',
             '  allowlistPerson: exported 2, expired 0, expected 2, found 2, matched 2',
@@ -160,7 +169,7 @@ describe('migration command: build, then independent verification', () => {
             '  unknown: exported 0, expired 0, expected 0, found 0, matched 0',
             '  database: exported 0, expired 0, expected 0, found 0, matched 0',
         ]);
-        expect(verifier.slice(20, 43)).toEqual([
+        expect(verifierLines.slice(20, 44)).toEqual([
             'Derived rows compared by the verifier (information only):',
             '  tagIndex: exported 1, rebuilt 3, difference 2',
             '  tagCounter: exported 2, rebuilt 2, difference 0',
@@ -174,7 +183,8 @@ describe('migration command: build, then independent verification', () => {
             '  {"PK":"DIR#/state","SK":"FILE#negative"}: accessCount -> 0',
             'Verifier memory stored previews that differ from the content preview: 1',
             '  {"PK":"DIR#/state","SK":"FILE#mixed"}',
-            'Normalisation lists, builder and verifier: both name the same memories in all three lists',
+            'Verifier memory legacy time-index keys that are not the current format (migrated normally): 0',
+            'Normalisation lists, builder and verifier: both name the same memories in all four lists',
             VERIFIED_READ_BACK_PENDING,
         ]);
     });
@@ -195,9 +205,10 @@ describe('migration command: build, then independent verification', () => {
         expect(report).toContain('  {"store":"operationalState","table":"operational_state","keys":{"PK":"OPERATIONAL_STATE#bsky","SK":"cursor"},"column":"content","expected":{"bytes":7,"sha256Prefix":"015abd7f5cc5"},"found":{"bytes":7,"sha256Prefix":"4aa009153649"}}');
         expect(report).toContain(`  {"store":"discordChannel","table":"discord_channels","keys":{"PK":"CHANNEL#${SNOWFLAKE_B}","SK":"METADATA"},"column":"is_muted","expected":1,"found":0}`);
         expect(report.join('\n')).not.toContain('altered');
-        expect(report.slice(-3)).toEqual([
-            'Normalisation lists, builder and verifier: both name the same memories in all three lists',
+        expect(report.slice(-4)).toEqual([
+            'Normalisation lists, builder and verifier: both name the same memories in all four lists',
             'Verification failed: the independent comparison found 3 differences',
+            ALL_FILES,
             NOT_VERIFIED,
         ]);
     });
@@ -218,8 +229,9 @@ describe('migration command: build, then independent verification', () => {
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
         const report = lines();
         expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
-        expect(report.slice(-11)).toEqual([
+        expect(report.slice(-13)).toEqual([
             'Verifier memory stored previews that differ from the content preview: 0',
+            'Verifier memory legacy time-index keys that are not the current format (migrated normally): 0',
             'Normalisation lists DISAGREE: the builder and the verifier name different memories:',
             '  tagCaseChanges / tagCaseChanges:',
             '    builder only: {"PK":"DIR#/state","SK":"FILE#mixed"}',
@@ -229,6 +241,119 @@ describe('migration command: build, then independent verification', () => {
             '  previewChanges / previewChanges:',
             '    builder only: {"PK":"DIR#/state","SK":"FILE#mixed"}',
             'Verification failed: the builder and the verifier disagree on a normalisation list',
+            ALL_FILES,
+            NOT_VERIFIED,
+        ]);
+    });
+
+    it('verifies a table with old-format and stale legacy time-index keys, and both halves list the same memories in their fourth list', async () => {
+        const { deps, lines } = command([
+            memory('/state/old-format', { GSI1PK: 'PATH#/state/old-format', GSI1SK: `CREATED#${NOW}` }),
+            memory('/state/stale-time', { GSI1SK: `UPDATED#${NOW}` }),
+            memory('/state/current'),
+        ]);
+        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        const report = lines();
+        expect(report.at(-1)).toBe(VERIFIED_READ_BACK_PENDING);
+        expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
+        const text = report.join('\n');
+        expect(text).toContain('Builder memory legacy time-index keys that are not the current format (migrated normally): 2\n  {"PK":"DIR#/state","SK":"FILE#old-format"}\n  {"PK":"DIR#/state","SK":"FILE#stale-time"}');
+        expect(text).toContain('Verifier memory legacy time-index keys that are not the current format (migrated normally): 2\n  {"PK":"DIR#/state","SK":"FILE#old-format"}\n  {"PK":"DIR#/state","SK":"FILE#stale-time"}');
+        expect(text).not.toContain('CREATED');
+    });
+
+    it('exits 3 NOT VERIFIED when the builder and the verifier disagree on the stale time-index keys, naming the memory and the half', async () => {
+        const { deps, lines } = command([memory('/state/old-format', { GSI1SK: `CREATED#${NOW}` }), memory('/state/current')]);
+        const written = deps.files.readLines.getMockImplementation();
+        deps.files.readLines.mockImplementation(async function* (path: string) {
+            for await (const line of written!(path)) {
+                // The verifier reads the current memory with a stale time index and the old-format one with a current index.
+                yield line.includes('"FILE#current"')
+                    ? line.replace(`"GSI1SK":{"S":"UPDATED#${LATER}"}`, '"GSI1SK":{"S":"UPDATED#2000-01-01T00:00:00.000Z"}')
+                    : line.replace(`"GSI1SK":{"S":"CREATED#${NOW}"}`, `"GSI1SK":{"S":"UPDATED#${LATER}"}`);
+            }
+        });
+        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        const report = lines();
+        expect(report).toContain('  staleIndexKeys / staleIndexKeys:');
+        expect(report).toContain('    builder only: {"PK":"DIR#/state","SK":"FILE#old-format"}');
+        expect(report).toContain('    verifier only: {"PK":"DIR#/state","SK":"FILE#current"}');
+        expect(report.slice(-3)).toEqual(['Verification failed: the builder and the verifier disagree on a normalisation list', ALL_FILES, NOT_VERIFIED]);
+    });
+
+    it('refuses the positive verdict when a complete derived line was removed from the export after the build, though no row differs', async () => {
+        const { deps, lines } = command(richTable());
+        const written = deps.files.readLines.getMockImplementation();
+        deps.files.readLines.mockImplementation(async function* (path: string) {
+            for await (const line of written!(path)) {
+                if(!line.includes('"TAG#car"')) {
+                    yield line;
+                }
+            }
+        });
+        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        const wrote = (deps.files.contents.get(EXPORT) ?? '').split('\n').length - 1;
+        const report = lines();
+        expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
+        expect(report.slice(-3)).toEqual([`Verification failed: the export has ${wrote - 1} lines but the scan wrote ${wrote}`, ALL_FILES, NOT_VERIFIED]);
+    });
+
+    it('refuses the positive verdict when a line was duplicated: the duplicate is a difference and the line count is wrong too', async () => {
+        const { deps, lines } = command(richTable());
+        const written = deps.files.readLines.getMockImplementation();
+        deps.files.readLines.mockImplementation(async function* (path: string) {
+            for await (const line of written!(path)) {
+                yield line;
+                if(line.includes('"TAG#car"')) {
+                    yield line;
+                }
+            }
+        });
+        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        const wrote = (deps.files.contents.get(EXPORT) ?? '').split('\n').length - 1;
+        const report = lines();
+        expect(report).toContain('Differences: 1 (1 listed; text values appear only as byte length and SHA-256 prefix)');
+        expect(report.slice(-4)).toEqual(['Verification failed: the independent comparison found 1 differences', `Verification failed: the export has ${wrote + 1} lines but the scan wrote ${wrote}`, ALL_FILES, NOT_VERIFIED]);
+    });
+
+    it('accepts an export with exactly as many lines as the scan wrote, SEGMENT rows (never written) not counted', async () => {
+        const { deps, lines } = command(richTable());
+        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        expect(lines().join('\n')).not.toContain('lines but the scan wrote');
+        expect(lines().at(-1)).toBe(VERIFIED_READ_BACK_PENDING);
+    });
+
+    it('closes the read-only connection once, with close(true), even when the comparison of the normalisation lists throws after the verifier succeeded', async () => {
+        const real = verifier.verifyDatabase;
+        spyOn(verifier, 'verifyDatabase').mockImplementation(async (...args) => ({ ...await real(...args), previewChanges: null as never }));
+        const { deps, events, lines, closeArguments } = command(smallTable);
+        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        expect(events).toEqual(['select library', `create ${OUT}`, `open read-only ${OUT}`, 'close read-only']);
+        expect(closeArguments).toEqual([true]);
+        expect(lines().slice(-3)).toEqual([
+            'Verification could not complete: the verifier stopped with an error (not printed, as it may hold exported values)',
+            ALL_FILES,
+            NOT_VERIFIED,
+        ]);
+    });
+
+    it('records a failed close of the read-only connection after a throwing comparison as well', async () => {
+        const real = verifier.verifyDatabase;
+        spyOn(verifier, 'verifyDatabase').mockImplementation(async (...args) => ({ ...await real(...args), previewChanges: null as never }));
+        const output = inMemoryOutput();
+        const { deps, lines } = command(smallTable, {
+            ...output,
+            openReadOnly: (path: string) => Object.assign(output.openReadOnly(path), {
+                close: () => {
+                    throw new TypeError('close failed');
+                },
+            }),
+        });
+        expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
+        expect(lines().slice(-4)).toEqual([
+            'Verification could not complete: the verifier stopped with an error (not printed, as it may hold exported values)',
+            'Closing the verification connection failed: TypeError: close failed',
+            ALL_FILES,
             NOT_VERIFIED,
         ]);
     });
@@ -240,8 +365,9 @@ describe('migration command: build, then independent verification', () => {
         });
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
         expect(events).toEqual(['select library', `create ${OUT}`, `open read-only ${OUT}`, 'close read-only']);
-        expect(lines().slice(-2)).toEqual([
+        expect(lines().slice(-3)).toEqual([
             'Verification could not complete: the verifier stopped with an error (not printed, as it may hold exported values)',
+            ALL_FILES,
             NOT_VERIFIED,
         ]);
         expect(lines().join('\n')).not.toContain('secret export text');
@@ -261,9 +387,10 @@ describe('migration command: build, then independent verification', () => {
             throw new TypeError('unreadable');
         });
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
-        expect(lines().slice(-3)).toEqual([
+        expect(lines().slice(-4)).toEqual([
             'Verification could not complete: the verifier stopped with an error (not printed, as it may hold exported values)',
             'Closing the verification connection failed: TypeError: close failed',
+            ALL_FILES,
             NOT_VERIFIED,
         ]);
     });
@@ -279,10 +406,11 @@ describe('migration command: build, then independent verification', () => {
             }),
         });
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
-        expect(lines().slice(-4)).toEqual([
-            '  {"PK":"DIR#/state","SK":"FILE#a"}',
-            'Normalisation lists, builder and verifier: both name the same memories in all three lists',
+        expect(lines().slice(-5)).toEqual([
+            'Verifier memory legacy time-index keys that are not the current format (migrated normally): 0',
+            'Normalisation lists, builder and verifier: both name the same memories in all four lists',
             'Closing the verification connection failed: TypeError: close failed',
+            ALL_FILES,
             NOT_VERIFIED,
         ]);
     });
@@ -298,7 +426,12 @@ describe('migration command: build, then independent verification', () => {
         expect(await run(validArgs, deps)).toBe(EXIT_BUILT_NOT_VERIFIED);
         expect(events).toEqual(['select library', `create ${OUT}`, `open read-only ${OUT}`]);
         expect(deps.files.readLines).not.toHaveBeenCalled();
-        expect(lines().slice(-2)).toEqual([`Verification could not open ${OUT} read-only: TypeError: unable to open database file`, NOT_VERIFIED]);
+        expect(lines().slice(-4)).toEqual([
+            `Verification could not open ${OUT} read-only: TypeError: unable to open database file`,
+            `  No comparison was made: ${OUT} may be missing or unreadable.`,
+            ALL_FILES,
+            NOT_VERIFIED,
+        ]);
     });
 
     it('exits 1 with nothing created or verified when no SQLite library can be selected', async () => {
@@ -308,9 +441,10 @@ describe('migration command: build, then independent verification', () => {
         });
         expect(await run(validArgs, deps)).toBe(1);
         expect(events).toEqual([]);
-        expect(lines().slice(-3)).toEqual([
+        expect(lines().slice(-4)).toEqual([
             'SQLite output could not be created: TypeError: dlopen failed',
-            `  Nothing was built. A file may exist at ${OUT} (it may have been there already, or been created empty before the failure); it is not a migrated database: inspect it and delete it before the next attempt`,
+            `  Nothing was built. If this run had reserved the file before the failure, an EMPTY file exists at ${OUT}; if the path existed before this run, this run did not touch it. Inspect it before removing anything, and use a fresh path for the next attempt.`,
+            'Files this run may have left on disk (the tool deletes none of them): the export /work/export.jsonl, the rejects file /work/export.jsonl.rejects.jsonl',
             NOT_BUILT,
         ]);
     });

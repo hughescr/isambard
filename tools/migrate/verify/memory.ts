@@ -93,9 +93,9 @@ export function memory(source: Source): Expectation {
     if(source.SK !== `FILE#${path.slice(lastSlash + 1)}`) {
         throw new InvariantViolationError('verify.memory', 'sort key disagrees with path');
     }
-    if(item.GSI1PK !== `LAYER#${namespace}` || item.GSI1SK !== `UPDATED#${item.updatedAt}`) {
-        throw new InvariantViolationError('verify.memory', 'time index keys disagree with path or update time');
-    }
+    // The two index attributes are a derived DynamoDB index, not data (the schema above required both to be strings):
+    // an older or stale value is reported, never refused.
+    const staleIndexKeys = item.GSI1PK !== `LAYER#${namespace}` || item.GSI1SK !== `UPDATED#${item.updatedAt}`;
 
     const { accessChange, ...metadataColumns } = normalizeMetadata(item.metadata ?? {});
     const rawTags = [...(item.tags ?? [])];
@@ -123,6 +123,7 @@ export function memory(source: Source): Expectation {
         ...(item.TTL === undefined ? {} : { expiresAt: item.TTL }),
         ...(tagsChanged ? { tagsChanged } : {}),
         ...(previewChanged ? { previewChanged } : {}),
+        ...(staleIndexKeys ? { staleIndexKeys } : {}),
         ...(accessChange.length === 0 ? {} : { accessChange }),
     };
 }

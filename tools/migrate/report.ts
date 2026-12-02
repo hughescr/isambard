@@ -1,3 +1,4 @@
+import { rejectedPath, type MigrationArgs } from './args';
 import type { BuildResult } from './builder/build';
 import { TABLES } from './builder/insert';
 import type { MemoryNormalizations } from './builder/memory';
@@ -5,6 +6,10 @@ import { MIGRATED_KINDS, type DerivedCounts } from './classify';
 import type { BuildOutcome, DiagnosticResult, NormalizationDisagreement, VerifyOutcome } from './cli';
 import { typedJsonItem } from './export';
 import { formatVerifyResult } from './verify/report';
+import { DatabaseOpenRefusedError } from '@/errors';
+
+/** The two paths of a run the report names. */
+export type ReportPaths = Pick<MigrationArgs, 'outPath' | 'exportPath'>;
 
 /** The last line of every run that did not build the file. */
 export const NOT_BUILT = 'NOT BUILT: this run produced no migrated SQLite file; do not deploy anything from it';
@@ -22,7 +27,21 @@ export const NOT_VERIFIED = 'BUILT BUT NOT VERIFIED (exit code 3): the file was 
 /** The last line of a run whose build committed but whose database did not close cleanly. */
 export const NOT_CLOSED = 'BUILT BUT NOT CLOSED CLEANLY AND NOT VERIFIED (exit code 1): do not deploy or use this file.';
 
-function normalizationLines({ tagCaseChanges, accessStats, previewChanges }: MemoryNormalizations): string[] {
+/**
+ * One line naming every file a run may have left on disk, none of which the tool deletes: the
+ * export and the rejects file, and, when `outPath` is given (a run that got as far as the
+ * database), the database and the side files SQLite keeps beside it.
+ */
+export function leftOnDiskLine(exportPath: string, outPath?: string): string {
+    const files = [
+        `the export ${exportPath}`,
+        `the rejects file ${rejectedPath(exportPath)}`,
+        ...outPath === undefined ? [] : [`the database ${outPath} and its side files ${outPath}-wal and ${outPath}-shm`],
+    ];
+    return `Files this run may have left on disk (the tool deletes none of them): ${files.join(', ')}`;
+}
+
+function normalizationLines({ tagCaseChanges, accessStats, previewChanges, staleIndexKeys }: MemoryNormalizations): string[] {
     return [
         `Builder memory tag case changes: ${tagCaseChanges.length}`,
         ...tagCaseChanges.map(keys => `  ${JSON.stringify(keys)}`),
@@ -30,6 +49,8 @@ function normalizationLines({ tagCaseChanges, accessStats, previewChanges }: Mem
         ...accessStats.map(({ keys, reason }) => `  ${JSON.stringify(keys)}: ${reason}`),
         `Builder memory stored previews that differ from the content preview (not migrated): ${previewChanges.length}`,
         ...previewChanges.map(keys => `  ${JSON.stringify(keys)}`),
+        `Builder memory legacy time-index keys that are not the current format (migrated normally): ${staleIndexKeys.length}`,
+        ...staleIndexKeys.map(keys => `  ${JSON.stringify(keys)}`),
     ];
 }
 
@@ -55,7 +76,7 @@ function closeLines(failure: { error: unknown } | undefined): string[] {
 /** The two halves' normalisation lists compared as sets of legacy keys. */
 function agreementLines(disagreements: readonly NormalizationDisagreement[]): string[] {
     if(disagreements.length === 0) {
-        return ['Normalisation lists, builder and verifier: both name the same memories in all three lists'];
+        return ['Normalisation lists, builder and verifier: both name the same memories in all four lists'];
     }
     return [
         'Normalisation lists DISAGREE: the builder and the verifier name different memories:',
@@ -68,54 +89,80 @@ function agreementLines(disagreements: readonly NormalizationDisagreement[]): st
 }
 
 /** The independent verification of a built and closed file, ending in the verdict. */
-function verificationLines(outPath: string, verification: VerifyOutcome): string[] {
+function verificationLines({ outPath, exportPath }: ReportPaths, verification: VerifyOutcome): string[] {
+    const unverified = [leftOnDiskLine(exportPath, outPath), NOT_VERIFIED];
     switch(verification.status) {
         case 'not-opened': {
-            return [`Verification could not open ${outPath} read-only: ${String(verification.error)}`, NOT_VERIFIED];
+            return [
+                `Verification could not open ${outPath} read-only: ${String(verification.error)}`,
+                `  No comparison was made: ${outPath} may be missing or unreadable.`,
+                ...unverified,
+            ];
         }
         case 'threw': {
             return [
                 'Verification could not complete: the verifier stopped with an error (not printed, as it may hold exported values)',
                 ...closeLines(verification.closeFailure),
-                NOT_VERIFIED,
+                ...unverified,
             ];
         }
         case 'compared': {
-            const { result, disagreements, closeFailure } = verification;
+            const { result, disagreements, linesWritten, closeFailure } = verification;
             const reasons = [
                 ...result.verified ? [] : [`Verification failed: the independent comparison found ${result.differenceCount} differences`],
+                ...result.linesRead === linesWritten ? [] : [`Verification failed: the export has ${result.linesRead} lines but the scan wrote ${linesWritten}`],
                 ...disagreements.length === 0 ? [] : ['Verification failed: the builder and the verifier disagree on a normalisation list'],
                 ...closeLines(closeFailure),
             ];
-            return [...formatVerifyResult(result), ...agreementLines(disagreements), ...reasons, reasons.length === 0 ? VERIFIED_READ_BACK_PENDING : NOT_VERIFIED];
+            return [...formatVerifyResult(result), ...agreementLines(disagreements), ...reasons, ...reasons.length === 0 ? [VERIFIED_READ_BACK_PENDING] : unverified];
         }
     }
 }
 
-function buildLines(outPath: string, derived: DerivedCounts, build: BuildOutcome): string[] {
+/** What the operator is told when the SQLite build failed, by how it failed (refused, rolled back, or the rollback failed too). */
+function failedLines(outPath: string, build: Extract<BuildOutcome, { status: 'failed' }>): string[] {
+    const consequence = {
+        refused:           `  The build was refused before it wrote anything: ${outPath} holds at most the empty schema and no migrated rows; it is not a migrated database`,
+        'rolled-back':     `  The build failed inside its transaction, which rolled back: ${outPath} holds at most the empty schema and no migrated rows; it is not a migrated database`,
+        'rollback-failed': `  The build failed and rolling its transaction back failed too: the state of ${outPath} is unknown; do not use it`,
+    }[build.kind];
+    return [
+        `SQLite build FAILED: ${String(build.error)}`,
+        `${consequence}; use a fresh path for the next attempt`,
+        ...build.closeFailure === undefined ? [] : [`  Closing the database also failed: ${String(build.closeFailure.error)}`],
+    ];
+}
+
+/** Printed under a failed create when the shared opener refused the directory or file for being open to other users. */
+const UNSAFE_PERMISSIONS_ADVICE = '  To fix it: create a private directory (mode 0700, for example with `mktemp -d`) and use fresh file names inside it for both --out and --export. The restore procedure the error above mentions is for the application\'s live database, not for a migration run.';
+
+function isUnsafePermissions(error: unknown): boolean {
+    return error instanceof DatabaseOpenRefusedError && error.context.reason === 'unsafe-permissions';
+}
+
+function buildLines(paths: ReportPaths, derived: DerivedCounts, build: BuildOutcome): string[] {
+    const { outPath, exportPath } = paths;
     switch(build.status) {
         case 'skipped': {
-            return [`SQLite build: not run, because of rejects or preflight failures; nothing was written to ${outPath}`, NOT_BUILT];
+            return [`SQLite build: not run, because of rejects or preflight failures; nothing was written to ${outPath}`, leftOnDiskLine(exportPath), NOT_BUILT];
         }
         case 'not-created': {
             return [
                 `SQLite output could not be created: ${String(build.error)}`,
-                `  Nothing was built. A file may exist at ${outPath} (it may have been there already, or been created empty before the failure); it is not a migrated database: inspect it and delete it before the next attempt`,
+                `  Nothing was built. If this run had reserved the file before the failure, an EMPTY file exists at ${outPath}; if the path existed before this run, this run did not touch it. Inspect it before removing anything, and use a fresh path for the next attempt.`,
+                ...isUnsafePermissions(build.error) ? [UNSAFE_PERMISSIONS_ADVICE] : [],
+                leftOnDiskLine(exportPath),
                 NOT_BUILT,
             ];
         }
         case 'failed': {
-            return [
-                `SQLite build FAILED: ${String(build.error)}`,
-                `  The build rolled back: ${outPath} holds at most the empty schema and no migrated rows; it is not a migrated database: delete it before the next attempt`,
-                ...build.closeFailure === undefined ? [] : [`  Closing the database also failed: ${String(build.closeFailure.error)}`],
-                NOT_BUILT,
-            ];
+            return [...failedLines(outPath, build), leftOnDiskLine(exportPath, outPath), NOT_BUILT];
         }
         case 'not-closed': {
             return [
                 `SQLite build COMMITTED, BUT CLOSING THE DATABASE FAILED: ${String(build.error)}`,
-                `  The build committed, so ${outPath} holds every migrated row, but it was not closed cleanly and was never verified: do not use it; delete it, with the export and rejects files, before the next attempt`,
+                `  The build committed, so ${outPath} holds every migrated row, but it was not closed cleanly and was never verified: do not use it; use fresh paths for the next attempt`,
+                leftOnDiskLine(exportPath, outPath),
                 NOT_CLOSED,
             ];
         }
@@ -125,17 +172,30 @@ function buildLines(outPath: string, derived: DerivedCounts, build: BuildOutcome
                 ...TABLES.map(table => `  ${table}: ${build.result.rows[table]} rows`),
                 ...derivedComparisonLines(derived, build.result),
                 ...normalizationLines(build.result.normalizations),
-                ...verificationLines(outPath, build.verification),
+                ...verificationLines(paths, build.verification),
             ];
         }
     }
 }
 
-export function formatReport(result: DiagnosticResult, outPath: string, build: BuildOutcome): string {
+/**
+ * What a run prints when the final report itself cannot be written: the verdict line the report
+ * would have ended with, the files the run may have left, and the exit code.
+ */
+export function formatReportWriteFailure(result: DiagnosticResult, paths: ReportPaths, build: BuildOutcome, exitCode: number): string {
+    const [verdict] = buildLines(paths, result.classification.derived, build).slice(-1);
+    return [
+        `The final report could not be written to the output; its verdict line follows, and the exit code is ${exitCode}`,
+        ...build.status === 'skipped' || build.status === 'not-created' ? [leftOnDiskLine(paths.exportPath)] : [leftOnDiskLine(paths.exportPath, paths.outPath)],
+        verdict,
+    ].join('\n');
+}
+
+export function formatReport(result: DiagnosticResult, paths: ReportPaths, build: BuildOutcome): string {
     const { scan, classification, cutoff, checks, elapsedMs } = result;
     const { derived, rejects } = classification;
     const lines = [
-        `DynamoDB scan: ${scan.pages} pages, ${scan.items} items, ${scan.units} read units, ${elapsedMs} ms elapsed`,
+        `DynamoDB scan: ${scan.pages} pages, ${scan.items} items, ${scan.units} read units; the scan, the export, decoding and preflight took ${elapsedMs} ms`,
         `Cutoff (T0): ${new Date(cutoff.cutoffMs).toISOString()}`,
         ...MIGRATED_KINDS.map(kind => `  ${kind}: ${classification.counts[kind]} decoded, ${cutoff.live[kind].length} live, ${cutoff.expired[kind]} expired skipped`),
         `SEGMENT rows skipped (not exported): ${classification.segmentCount}`,
@@ -151,6 +211,6 @@ export function formatReport(result: DiagnosticResult, outPath: string, build: B
             lines.push(`${id}: FAIL — ${message}`, ...details.map(detail => `  ${detail}`), ...rows.map(keys => `  ${JSON.stringify(keys)}`));
         }
     }
-    lines.push(...buildLines(outPath, derived, build));
+    lines.push(...buildLines(paths, derived, build));
     return lines.join('\n');
 }

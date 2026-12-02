@@ -50,6 +50,11 @@ export interface MemoryNormalizations {
     readonly accessStats:    readonly AccessNormalization[]
     /** Memories whose present stored `contentPreview` differs from the preview now generated from the content. */
     readonly previewChanges: readonly LegacyKeys[]
+    /**
+     * Memories whose legacy `GSI1PK`/`GSI1SK` are not what production writes today for the path and update time (the earlier
+     * `PATH#`/`CREATED#` format, or stale values). They are a derived index the new store does not carry; the row migrates normally.
+     */
+    readonly staleIndexKeys: readonly LegacyKeys[]
 }
 
 /** Why a memory's access stats will read back differently: `invalid-stored-value` plus the named partial reason. */
@@ -113,5 +118,6 @@ export function writeMemories(context: BuildContext, rows: LiveRows['memory']): 
         previewChanges: ordered
             .filter(({ value }) => value.contentPreview !== undefined && value.contentPreview !== generateContentPreview(value.content))
             .map(row => row.keys),
+        staleIndexKeys: ordered.filter(row => row.value.staleIndexKeys).map(row => row.keys),
     };
 }
