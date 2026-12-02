@@ -7,20 +7,16 @@ installed, Bun prints `warn: ... no longer applies` and installs it unpatched
 (exit code 0). Retire or recreate the patch, and update its key, when that
 warning appears.
 
-## TypeScript checker grouping
+## TypeScript checker grouping (no patch)
 
-`@stryker-mutator/typescript-checker@10.1.1.patch` memoizes each
-`TSFileNode`'s complete parent-reference set for one `createGroups` call. The
-checker revisits those sets for every candidate mutant, so this removes repeated
-graph traversals without changing greedy group order or sharing graph state
-between calls. The map is deliberately local to `createGroups`: TypeScript file
-graphs can change between calls, and cached sets must not live on nodes.
-
-Checker 10.1.1 still calls `getAllParentReferencesIncludingSelf()` uncached
-from `createGroups`. When upgrading the checker, remove this patch only after confirming upstream contains an equivalent
-call-local cache and rerunning the grouping fixture plus a fresh
-`bun install --frozen-lockfile --ignore-scripts`. If upstream lacks the fix,
-recreate and review the patch against that exact version.
+Grouping in the classic (non-native) TypeScript checker is very slow on this
+project: about 4 h 21 min for 53,298 mutants on Stryker 10.1.1. We do not hit
+it because `experimentalNativePreview` in `stryker.conf.mjs` makes the checker
+skip grouping. If the native preview is ever turned off before upstream PR
+#6321 (https://github.com/stryker-mutator/stryker-js/pull/6321) is released,
+restore the patch from git history at
+`patches/@stryker-mutator%2Ftypescript-checker@10.1.1.patch`; it was removed
+after commit c1bd58bb.
 
 ## Core checker IPC batching
 

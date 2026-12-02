@@ -101,7 +101,6 @@
     "bun": ">=1.3.12"
   },
   "patchedDependencies": {
-    "@stryker-mutator/core@10.1.1": "patches/@stryker-mutator%2Fcore@10.1.1.patch",
-    "@stryker-mutator/typescript-checker@10.1.1": "patches/@stryker-mutator%2Ftypescript-checker@10.1.1.patch"
+    "@stryker-mutator/core@10.1.1": "patches/@stryker-mutator%2Fcore@10.1.1.patch"
   }
 }
