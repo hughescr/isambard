@@ -5,8 +5,8 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { Resource } from 'sst';
-import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type BrowserHostPolicy, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createStorageLayer, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
+import { createBrowserIntegration, createStorageLayer, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, loadDynamoDBConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import {
@@ -912,29 +912,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
     const contextLayer = createContextLayer(storage.memoryBackend, emailService, bskyDMService, calendarService, bskySetup?.rejectionBackend, healthRegistry);
 
-    function createBrowserIntegration(): { browserAdapter: ReturnType<typeof createWebViewAdapter> | undefined, browserPolicy: BrowserHostPolicy | undefined } {
-        // Construct browser adapter — macOS only (Bun.WebView requires darwin), and only when browser config is present
-        let browserAdapter: ReturnType<typeof createWebViewAdapter> | undefined;
-        let browserPolicy: BrowserHostPolicy | undefined;
-        if(process.platform === 'darwin' && config.browser) {
-            browserAdapter = createWebViewAdapter({
-                backend:             config.browser.backend,
-                viewportWidth:       config.browser.viewportWidth,
-                viewportHeight:      config.browser.viewportHeight,
-                navigationTimeoutMs: config.browser.navigationTimeoutMs,
-                actionTimeoutMs:     config.browser.actionTimeoutMs,
-                // maxScreenshotBytes and maxTextBytes are NOT adapter config — enforced at MCP layer
-                dataStorePath:       config.browser.dataStorePath,
-                chromePath:          config.browser.chromePath,
-            });
-            browserPolicy = { allowlist: config.browser.allowlist };
-        } else if(config.browser) {
-            logger.warn('Browser config present but Bun.WebView is only supported on macOS — browser tools will be unavailable');
-        }
-
-        return { browserAdapter, browserPolicy };
-    }
-    const { browserAdapter, browserPolicy } = createBrowserIntegration();
+    // Browser adapter: macOS only (Bun.WebView requires darwin). The host policy is built on every platform.
+    const { browserAdapter, browserPolicy } = createBrowserIntegration(config.browser, process.platform, createWebViewAdapter);
     registerCleanup({ name: 'browser adapter', run: () => browserAdapter?.close() });
 
     const zoteroDeps = buildZoteroDeps(config);

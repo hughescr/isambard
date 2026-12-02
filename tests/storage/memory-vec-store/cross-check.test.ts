@@ -261,6 +261,10 @@ describe('weekly vector cross-check', () => {
         expect(logger.info.mock.calls[0]?.[0]).toMatchObject({ checked: 3, deleted: 0, requeued: 0, rcu: 3, completed: true });
     });
 
+    // Not slow in steady state (0.4-0.7 ms over six seeded runs; the 5.5 ms in #194 was one run). It runs the real
+    // path end to end: an in-memory SQLite index and the real async crypto.subtle SHA-256 (sha256Hex) twice, once
+    // per phase, so a run that pays cold-start cost for those can take a few ms. Faking either would stop testing
+    // that a failed requeue is detected by re-hashing after drain, so the occasional slow run is accepted.
     it('leaves failed indexer requeues uncheckpointed after drain', async () => {
         db = new Database(':memory:');
         index = VectorIndex.openWithDb(db);
@@ -870,6 +874,9 @@ describe('weekly vector cross-check', () => {
         expect(error).toMatchObject(crossCheckFields(RETRIES_EXHAUSTED, 'unprocessed_keys_exhausted'));
     });
 
+    // Takes ~10 ms, accepted: the behaviour under test is the hundred-row page and the requeue budget, so it seeds
+    // 101 rows into a real SQLite index and hashes each through the real crypto.subtle SHA-256. Shrinking the fixture
+    // would stop testing that limit. It runs only for mutants in the cross-check module.
     it('keeps going past a page just under both the RCU and requeue budgets', async () => {
         openIndex();
         const fresh = await Promise.all([100, 101].map(async n => identityHash(n)));
@@ -884,6 +891,9 @@ describe('weekly vector cross-check', () => {
         expect(logger.error).not.toHaveBeenCalled();
     });
 
+    // Takes ~8 ms, accepted: the behaviour under test is the hundred-row page reaching the requeue budget, so it
+    // seeds 101 rows into a real SQLite index and requeues 100 of them. Shrinking the fixture would stop testing that
+    // limit. It runs only for mutants in the cross-check module.
     it('stops after a hundred-row page that reaches the requeue budget and checkpoints its last row', async () => {
         openIndex();
         for(let n = 1; n <= 100; n++) {

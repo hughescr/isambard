@@ -319,6 +319,11 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
      * held-lock one and never takes that key again. `signal` (the amend's budget) bounds the
      * delete; once it has run out the delete fails at once and the old UID is marked instead, under
      * the supersede write's own deadlines.
+     *
+     * Accepted limit (#211, closed as WONTFIX): the supersede write is not counted against
+     * {@link AMEND_DEADLINE_MS}, so an amend can outlast it by that write's request deadlines while
+     * still holding the key. It fails closed, and the acquire wait is covered at `withDraftLock` in
+     * email-mcp-server.ts.
      */
     async function removeReplacedDraft(oldUid: number, newUid: number, signal: AbortSignal): Promise<string> {
         try {

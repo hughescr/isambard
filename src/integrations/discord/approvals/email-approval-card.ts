@@ -11,13 +11,13 @@ export const DRAFT_GONE_GREY = 0x99_AA_B5;
 const PENDING_TITLE = 'Outbound Email Approval Required';
 const DELETED_TITLE = 'Draft deleted — nothing will be sent';
 const GONE_TITLE = 'Draft no longer exists — nothing was sent';
+const SUPERSEDED_TITLE = 'Superseded by a newer card';
+const SUPERSEDED_TEXT = 'This draft was amended. Use the newer approval card below; nothing on this one acts any more.';
 
 /** Discord's limits: one field value, and the whole embed. (The 25-field cap never binds first: 20 full recipient fields already exceed 6000 characters.) */
 const FIELD_VALUE_MAX = 1024;
 const EMBED_TOTAL_MAX = 6000;
 
-const OMITTED = '(omitted to fit — see preview)';
-const BODY_OMITTED = '(body omitted to fit — see preview)';
 const TOO_MANY = '(too many to display)';
 
 /** The customId prefixes whose id is the draft uid a card's live controls act on. */
@@ -80,19 +80,35 @@ function recipientFields(label: string, list: Address[], always: boolean): Field
     return chunks.map((value, index) => ({ name: index === 0 ? name : `${name} (cont.)`, value }));
 }
 
-function more(count: number): string {
-    return `… and ${count} more (see preview)`;
+/**
+ * The words a card uses for what it left out. They point at the preview only when the card
+ * carries a link to one, so a card without a preview never sends the admin to a page that is
+ * not there.
+ */
+interface Omissions {
+    /** The attachment field when it is left out whole. */
+    omitted:     string
+    /** The description when the body snippet is left out. */
+    bodyOmitted: string
+    /** The last attachment line, counting the lines left out. */
+    more:        (count: number) => string
+}
+
+function omissionsFor(previewUrl: string | undefined): Omissions {
+    return previewUrl === undefined
+        ? { omitted: '(omitted to fit)', bodyOmitted: '(body omitted to fit)', more: count => `… and ${count} more` }
+        : { omitted: '(omitted to fit — see preview)', bodyOmitted: '(body omitted to fit — see preview)', more: count => `… and ${count} more (see preview)` };
 }
 
 /** One line per attachment, cut to fit a field with an exact count of those left out. */
-function attachmentLines(summary: DraftSummary): string {
+function attachmentLines(summary: DraftSummary, omissions: Omissions): string {
     const lines = summary.attachments.map(a => `${escapeMarkdown(a.filename)} — ${escapeMarkdown(a.contentType)}, ${formatAttachmentSize(a.sizeBytes)}`);
     let value = '';
     for(const [index, line] of lines.entries()) {
         const next = value === '' ? line : `${value}\n${line}`;
         const rest = lines.length - index - 1;
-        if((rest > 0 ? `${next}\n${more(rest)}` : next).length > FIELD_VALUE_MAX) {
-            return value === '' ? more(lines.length) : `${value}\n${more(lines.length - index)}`;
+        if((rest > 0 ? `${next}\n${omissions.more(rest)}` : next).length > FIELD_VALUE_MAX) {
+            return value === '' ? omissions.more(lines.length) : `${value}\n${omissions.more(lines.length - index)}`;
         }
         value = next;
     }
@@ -155,15 +171,20 @@ function approvalButtons(uid: number, rejectOnly: boolean, previewUrl: string | 
  * attachment lines go first, and if the recipients still do not fit the card shows only their
  * counts and a warning — and, while pending, only the Reject button. A pending card's buttons
  * act on `uid`, followed by an "Open full preview" link when `previewUrl` is given; a deleted
- * card has none.
+ * card has none. A `retired` or `superseded` card is a bare grey notice with no controls (the
+ * latter says a newer card replaced an amended draft's).
  */
-export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 'retired' }): EmailApprovalCard {
+export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 'retired' } | { state: 'superseded' }): EmailApprovalCard {
     if(input.state === 'retired') {
         return { embeds: [new EmbedBuilder().setTitle('Approval no longer active').setColor(DRAFT_GONE_GREY)], components: [] };
+    }
+    if(input.state === 'superseded') {
+        return { embeds: [new EmbedBuilder().setTitle(SUPERSEDED_TITLE).setDescription(SUPERSEDED_TEXT).setColor(DRAFT_GONE_GREY)], components: [] };
     }
     const { uid, summary, edits, state } = input;
     const pending = state === 'pending';
     const previewUrl = pending ? input.previewUrl : undefined;
+    const omissions = omissionsFor(previewUrl);
     const title = pending ? pendingTitle(edits) : DELETED_TITLE;
     const attachmentCount = summary.attachments.length;
     const recipientLists: [string, Address[], boolean][] = [['To', summary.to, true], ['Cc', summary.cc, false], ['Bcc', summary.bcc, false]];
@@ -182,8 +203,8 @@ export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 
     const candidates: { description: string, fields: Field[] }[] = recipients === undefined
         ? []
         : [
-            { description: summary.snippet === '' ? '(empty body)' : escapeMarkdown(summary.snippet), fields: fieldsWith(recipients, attachmentLines(summary)) },
-            { description: BODY_OMITTED, fields: fieldsWith(recipients, OMITTED) },
+            { description: summary.snippet === '' ? '(empty body)' : escapeMarkdown(summary.snippet), fields: fieldsWith(recipients, attachmentLines(summary, omissions)) },
+            { description: omissions.bodyOmitted, fields: fieldsWith(recipients, omissions.omitted) },
         ];
     const fitting = candidates.find(candidate => embedLength(title, candidate.description, candidate.fields) <= EMBED_TOTAL_MAX);
     const overflow = fitting === undefined;
@@ -191,7 +212,7 @@ export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 
         description: pending ? 'Too many recipients to display — approve disabled' : 'Too many recipients to display',
         fields:      fieldsWith(
             recipientLists.filter(([, list, always]) => always || list.length > 0).map(([label, list]) => ({ name: `${label} (${list.length})`, value: TOO_MANY })),
-            OMITTED
+            omissions.omitted
         ),
     };
 

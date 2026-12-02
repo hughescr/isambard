@@ -409,20 +409,49 @@ describe('startDraftPreview', () => {
                 expect(mockLogger.warn.mock.calls).toEqual([[{ reason, msg: DISABLED }]]);
             });
 
-            test('when tailscale serve fails, stopping the server it bound', async () => {
-                const h = harness({ ...happyScript(), [SERVE]: [{ exitCode: 1, stderr: 'already serving TCP' }] });
+            test('when tailscale serve fails and no mount appeared, leaving the mount alone and stopping the server it bound', async () => {
+                const h = harness({ ...happyScript(), [STATUS_CMD]: [json(null), json(null)], [SERVE]: [{ exitCode: 1, stderr: 'already serving TCP' }] });
 
                 const preview = startDraftPreview(AUTO, h.deps);
 
                 expect(await preview?.ready).toBe(false);
                 expect(preview?.urlFor(42, TOKEN)).toBeUndefined();
-                expect(h.events).toEqual(['status --json', 'serve status --json', 'bind 127.0.0.1:8787', SERVE, 'stop server']);
+                expect(h.events).toEqual(['status --json', STATUS_CMD, 'bind 127.0.0.1:8787', SERVE, STATUS_CMD, 'stop server']);
                 expect(mockLogger.warn.mock.calls).toEqual([[{ reason: `\`tailscale ${SERVE}\` failed (exit 1): already serving TCP`, msg: DISABLED }]]);
+            });
+
+            test('when tailscale serve times out after applying the mount, removing it, stopping the server and surfacing the timeout', async () => {
+                const h = harness({ ...happyScript(), [SERVE]: [TIMED_OUT] });
+
+                expect(await startDraftPreview(AUTO, h.deps)?.ready).toBe(false);
+
+                expect(h.events).toEqual(['status --json', STATUS_CMD, 'bind 127.0.0.1:8787', SERVE, STATUS_CMD, UNSERVE, 'stop server']);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ reason: `\`tailscale ${SERVE}\` did not finish: timed out after 5000 ms and was killed`, msg: DISABLED }]]);
+            });
+
+            test('when tailscale serve times out and the mount now points elsewhere, leaving it in place', async () => {
+                const h = harness({ ...happyScript(), [STATUS_CMD]: [json(null), json(FOREIGN)], [SERVE]: [TIMED_OUT] });
+
+                expect(await startDraftPreview(AUTO, h.deps)?.ready).toBe(false);
+
+                expect(h.events).toEqual(['status --json', STATUS_CMD, 'bind 127.0.0.1:8787', SERVE, STATUS_CMD, 'stop server']);
+            });
+
+            test('when the removal after a failed tailscale serve fails too, still stopping the server and surfacing the serve error', async () => {
+                const h = harness({ ...happyScript(), [SERVE]: [TIMED_OUT], [UNSERVE]: [{ exitCode: 1, stderr: 'handler does not exist' }] });
+
+                expect(await startDraftPreview(AUTO, h.deps)?.ready).toBe(false);
+
+                expect(h.events.slice(3)).toEqual([SERVE, STATUS_CMD, UNSERVE, 'stop server']);
+                expect(mockLogger.warn.mock.calls).toEqual([
+                    [{ error: `\`tailscale ${UNSERVE}\` failed (exit 1): handler does not exist`, msg: UNMOUNT_FAILED }],
+                    [{ reason: `\`tailscale ${SERVE}\` did not finish: timed out after 5000 ms and was killed`, msg: DISABLED }],
+                ]);
             });
 
             test('awaits the bound server stopping before disabling the preview, after tailscale serve fails', async () => {
                 const stopGate = Promise.withResolvers<void>();
-                const h = harness({ ...happyScript(), [SERVE]: [{ exitCode: 1, stderr: 'already serving TCP' }] });
+                const h = harness({ ...happyScript(), [STATUS_CMD]: [json(null), json(null)], [SERVE]: [{ exitCode: 1, stderr: 'already serving TCP' }] });
                 h.stop.mockImplementation(async () => stopGate.promise);
 
                 const preview = startDraftPreview(AUTO, h.deps);
@@ -432,7 +461,8 @@ describe('startDraftPreview', () => {
                     return ready;
                 });
 
-                await flush();
+                // The failed serve's mount check runs first, taking more microtask turns than the default drain.
+                await flush(200);
                 expect(settled).toBe(false);
                 expect(mockLogger.warn).not.toHaveBeenCalled();
 

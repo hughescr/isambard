@@ -5,8 +5,8 @@
  * The Claude Agent SDK's `createSdkMcpServer()` hands each tool's raw zod shape to its bundled MCP
  * server, which wraps it in the object schema of the zod copy bundled inside the SDK. That object
  * schema is what `tools/call` validates arguments against, while `tools/list` advertises a JSON
- * schema generated from the same shape. The SDK is pinned to an exact version and the zod it bundles
- * can differ from the project's. If the two disagree about a field's optionality or a schema type,
+ * schema generated from the same shape. The zod the SDK bundles can differ from the project's, and
+ * a new SDK release can change which one it bundles. If the two disagree about a field's optionality or a schema type,
  * the model is told one thing and rejected for another: a `.default()` field is advertised as
  * optional yet fails with "expected nonoptional, received undefined" when omitted, or `tools/list`
  * itself fails on a `z.record` field. Handler-level unit tests call the handler directly and never

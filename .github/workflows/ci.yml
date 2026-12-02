@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version-file: .bun-version
+          bun-version: latest
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version-file: .bun-version
+          bun-version: latest
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -95,7 +95,8 @@ jobs:
   #     slice, the fingerprint it is inherited from and its refresh date. A slice on the
   #     current fingerprint is never overdue, however old. The gate only reads the meta
   #     file; only a slice refresh writes it. A pull request that changes the toolchain
-  #     itself (bun.lock, .bun-version) sees every slice as inherited, so it is overdue
+  #     itself (bun.lock) sees every slice as inherited, and so does every run after a new
+  #     Bun release (Bun is whatever is latest when the job runs), so it is overdue
   #     only if some slice is also more than 10 days old, i.e. only when develop's
   #     rotation has stalled.
   #   - A SECOND TOOLCHAIN CHANGE DURING A CATCH-UP restarts nothing. The rotation is a
@@ -149,9 +150,9 @@ jobs:
   #     runs during the seed go red with BASELINE INCOMPLETE; re-run them once it ends.
   #     A slot that fails leaves its slice unstamped; dispatch again with -f slots=<n>
   #     and the stalest slices are picked first.)
-  #   Bun bump: edit .bun-version (every job in both workflows reads it). The fingerprint
-  #     changes; gate runs inherit the newest baseline and the nightly refresh re-earns
-  #     it within ≈1 week. A bun.lock change works the same way.
+  #   Bun release: every job in both workflows installs the latest Bun, so a new release
+  #     changes the fingerprint by itself; gate runs inherit the newest baseline and the
+  #     nightly refresh re-earns it within ≈1 week. A bun.lock change works the same way.
   #   Stuck-red triage:
   #     1. Real survivor? Every CI Survived is fresh, not cached. Reproduce under CI
   #        config without touching the local baseline:
@@ -205,9 +206,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          # Same pinned bun as every other job and mutation-baseline.yml; the
-          # fingerprint below records it.
-          bun-version-file: .bun-version
+          # Latest bun, like every other job and mutation-baseline.yml; the
+          # fingerprint below records the version this job resolved.
+          bun-version: latest
 
       # Fingerprint and baseline check run BEFORE the ~3 min install so a cold start
       # fails in seconds. bun --version needs only setup-bun; hashFiles needs checkout.

@@ -9,6 +9,8 @@ import {
 } from '@/integrations/discord/approvals/email-approval-card';
 import type { DraftSummary } from '@/integrations/email';
 
+const PREVIEW = 'https://mac.ts.net/d/42/tok';
+
 function summary(overrides: Partial<DraftSummary> = {}): DraftSummary {
     return {
         from:        { address: 'izzy@example.com', name: 'Izzy' },
@@ -132,61 +134,95 @@ describe('buildEmailApprovalCard — pending', () => {
         expect(fieldValue(embed, 'Attachments (2)')).toBe('a.pdf — application/pdf, 12.3 KB\nb.txt — text/plain, 5 B');
     });
 
-    test('cuts a long attachment list with an exact count of the rest', () => {
+    describe('cutting a long attachment list with an exact count of the rest', () => {
         const attachments = Array.from({ length: 40 }, (_, i) => ({ filename: `file-${String(i).padStart(2, '0')}.bin`, contentType: 'application/octet-stream', sizeBytes: 1024 }));
-        const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ attachments }) })), 'Attachments (40)')!;
+        const line = (i: number): string => `file-${String(i).padStart(2, '0')}.bin — application/octet-stream, 1.0 KB`;
 
-        const lines = value.split('\n');
-        const shown = lines.length - 1;
-        expect(value.length).toBeLessThanOrEqual(1024);
-        expect(lines.at(-1)).toBe(`… and ${40 - shown} more (see preview)`);
-        expect(lines[0]).toBe('file-00.bin — application/octet-stream, 1.0 KB');
-        expect(lines[shown - 1]).toBe(`file-${String(shown - 1).padStart(2, '0')}.bin — application/octet-stream, 1.0 KB`);
-        // One more line would not have fitted with its own suffix.
-        const oneMore = [...lines.slice(0, shown), `file-${String(shown).padStart(2, '0')}.bin — application/octet-stream, 1.0 KB`, `… and ${40 - shown - 1} more (see preview)`].join('\n');
-        expect(oneMore.length).toBeGreaterThan(1024);
+        test('points the last line at the preview when the card links one', () => {
+            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ attachments }), previewUrl: PREVIEW })), 'Attachments (40)')!;
+
+            const lines = value.split('\n');
+            const shown = lines.length - 1;
+            expect(value.length).toBeLessThanOrEqual(1024);
+            expect(lines.at(-1)).toBe(`… and ${40 - shown} more (see preview)`);
+            expect(lines[0]).toBe(line(0));
+            expect(lines[shown - 1]).toBe(line(shown - 1));
+            // One more line would not have fitted with its own suffix.
+            const oneMore = [...lines.slice(0, shown), line(shown), `… and ${40 - shown - 1} more (see preview)`].join('\n');
+            expect(oneMore.length).toBeGreaterThan(1024);
+        });
+
+        test('does not mention the preview when the card has no preview link', () => {
+            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ attachments }) })), 'Attachments (40)')!;
+
+            const lines = value.split('\n');
+            const shown = lines.length - 1;
+            expect(value.length).toBeLessThanOrEqual(1024);
+            expect(lines.at(-1)).toBe(`… and ${40 - shown} more`);
+            expect(lines[0]).toBe(line(0));
+            expect(lines[shown - 1]).toBe(line(shown - 1));
+            // One more line would not have fitted with its own (shorter) note.
+            const oneMore = [...lines.slice(0, shown), line(shown), `… and ${40 - shown - 1} more`].join('\n');
+            expect(oneMore.length).toBeGreaterThan(1024);
+        });
+
+        test('does not mention the preview on a deleted card, even when given a preview URL', () => {
+            const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'deleted', summary: summary({ attachments }), previewUrl: PREVIEW })), 'Attachments (40)')!;
+
+            expect(value.split('\n').at(-1)).toMatch(/^… and \d+ more$/);
+        });
     });
 
     test('shows only the count when even the first attachment line cannot fit', () => {
-        const value = fieldValue(embedOf(buildEmailApprovalCard({
+        const valueFor = (previewUrl?: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
             uid:     1,
             edits:   0,
             state:   'pending',
             summary: summary({ attachments: [{ filename: 'n'.repeat(1100), contentType: 'x/y', sizeBytes: 1 }] }),
+            previewUrl,
         })), 'Attachments (1)');
 
-        expect(value).toBe('… and 1 more (see preview)');
+        expect(valueFor(PREVIEW)).toBe('… and 1 more (see preview)');
+        expect(valueFor()).toBe('… and 1 more');
     });
 
     test('keeps a last attachment line that exactly fills the field, and cuts one a character longer', () => {
-        const valueFor = (filename: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
+        const valueFor = (filename: string, previewUrl?: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
             uid:     1,
             edits:   0,
             state:   'pending',
             summary: summary({ attachments: [{ filename, contentType: 'x/y', sizeBytes: 1 }] }),
+            previewUrl,
         })), 'Attachments (1)');
 
+        expect(valueFor('n'.repeat(1013), PREVIEW)).toBe(`${'n'.repeat(1013)} — x/y, 1 B`);
+        expect(valueFor('n'.repeat(1013), PREVIEW)?.length).toBe(1024);
+        expect(valueFor('n'.repeat(1014), PREVIEW)).toBe('… and 1 more (see preview)');
         expect(valueFor('n'.repeat(1013))).toBe(`${'n'.repeat(1013)} — x/y, 1 B`);
-        expect(valueFor('n'.repeat(1013))?.length).toBe(1024);
-        expect(valueFor('n'.repeat(1014))).toBe('… and 1 more (see preview)');
+        expect(valueFor('n'.repeat(1014))).toBe('… and 1 more');
     });
 
     describe('cutting two attachment lines at the field boundary', () => {
-        const valueFor = (first: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
+        const valueFor = (first: string, previewUrl?: string): string | undefined => fieldValue(embedOf(buildEmailApprovalCard({
             uid:     1,
             edits:   0,
             state:   'pending',
             summary: summary({ attachments: [{ filename: first, contentType: 'x/y', sizeBytes: 1 }, { filename: 'b', contentType: 'x/y', sizeBytes: 1 }] }),
+            previewUrl,
         })), 'Attachments (2)');
 
         test('keeps a first line that exactly fills the field with its "1 more" note, and then the last line with no note', () => {
             // 997-character first line + "\n… and 1 more (see preview)" (27) = 1024; both lines together are 1010.
-            expect(valueFor('n'.repeat(986))).toBe(`${'n'.repeat(986)} — x/y, 1 B\nb — x/y, 1 B`);
+            expect(valueFor('n'.repeat(986), PREVIEW)).toBe(`${'n'.repeat(986)} — x/y, 1 B\nb — x/y, 1 B`);
+            // Without a preview link the note is "\n… and 1 more" (13): a 1011-character first line fills the field with it; both lines together are 1024.
+            expect(valueFor('n'.repeat(1000))).toBe(`${'n'.repeat(1000)} — x/y, 1 B\nb — x/y, 1 B`);
         });
 
         test('cuts before a first line that fits alone but not with its "1 more" note', () => {
             // 998-character first line + its 27-character note = 1025, although both lines together (1011) would fit.
-            expect(valueFor('n'.repeat(987))).toBe('… and 2 more (see preview)');
+            expect(valueFor('n'.repeat(987), PREVIEW)).toBe('… and 2 more (see preview)');
+            // 1012-character first line + its 13-character note = 1025, although the line alone (1012) fits.
+            expect(valueFor('n'.repeat(1001))).toBe('… and 2 more');
         });
     });
 
@@ -262,11 +298,36 @@ describe('buildEmailApprovalCard — pending', () => {
         const card = buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, attachments, snippet: 'x'.repeat(400) }) });
         const embed = embedOf(card);
 
-        expect(embed.description).toBe('(body omitted to fit — see preview)');
-        expect(fieldValue(embed, 'Attachments (1)')).toBe('(omitted to fit — see preview)');
+        expect(embed.description).toBe('(body omitted to fit)');
+        expect(fieldValue(embed, 'Attachments (1)')).toBe('(omitted to fit)');
         expect(embed.fields!.filter(field => field.name.startsWith('To (136)')).flatMap(field => field.value.split(', '))).toEqual(to.map(a => a.address));
         expect(embedLength(embed)).toBeLessThanOrEqual(6000);
         expect(buttonsOf(card)).toHaveLength(3);
+    });
+
+    test('points the omitted body and attachments at the preview when the card links one', () => {
+        const to = addresses(136);
+        const attachments = [{ filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1 }];
+        const card = buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to, attachments, snippet: 'x'.repeat(400) }), previewUrl: PREVIEW });
+        const embed = embedOf(card);
+
+        expect(embed.description).toBe('(body omitted to fit — see preview)');
+        expect(fieldValue(embed, 'Attachments (1)')).toBe('(omitted to fit — see preview)');
+        expect(embedLength(embed)).toBeLessThanOrEqual(6000);
+        expect(buttonsOf(card)).toHaveLength(4);
+    });
+
+    test('fits the omission text it actually renders: shorter without a preview link, so a card can fit that would not with one', () => {
+        const to = addresses(137);
+        const input = { uid: 1, edits: 0, state: 'pending', summary: summary({ to, subject: 'x'.repeat(20), snippet: 'x'.repeat(400), attachments: [{ filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1 }] }) } as const;
+
+        const without = embedOf(buildEmailApprovalCard(input));
+        const withLink = embedOf(buildEmailApprovalCard({ ...input, previewUrl: PREVIEW }));
+
+        expect(without.description).toBe('(body omitted to fit)');
+        expect(fieldValue(without, 'Attachments (1)')).toBe('(omitted to fit)');
+        expect(embedLength(without)).toBeLessThanOrEqual(6000);
+        expect(withLink.description).toBe('Too many recipients to display — approve disabled');
     });
 
     test('keeps the snippet while the whole card is at most 6000 characters, and drops it one character later', () => {
@@ -281,7 +342,7 @@ describe('buildEmailApprovalCard — pending', () => {
 
         expect(exact.description).toBe('x'.repeat(room));
         expect(embedLength(exact)).toBe(6000);
-        expect(over.description).toBe('(body omitted to fit — see preview)');
+        expect(over.description).toBe('(body omitted to fit)');
     });
 
     test('shows counts, a warning and only Reject when the recipients cannot fit', () => {
@@ -296,15 +357,25 @@ describe('buildEmailApprovalCard — pending', () => {
             { name: 'To (160)', value: '(too many to display)' },
             { name: 'Cc (1)', value: '(too many to display)' },
             { name: 'Subject', value: 'Hello' },
-            { name: 'Attachments (1)', value: '(omitted to fit — see preview)' },
+            { name: 'Attachments (1)', value: '(omitted to fit)' },
             { name: 'Draft', value: 'Drafts:9' },
         ]);
         expect(buttonsOf(card).map(b => b.custom_id)).toEqual(['email-send-reject:9']);
     });
 
-    describe('the HTML version', () => {
-        const PREVIEW = 'https://mac.ts.net/d/42/tok';
+    test('points the omitted attachments at the preview when the card links one and the recipients cannot fit', () => {
+        const card = buildEmailApprovalCard({
+            uid:        9,
+            edits:      0,
+            state:      'pending',
+            summary:    summary({ to: addresses(160), attachments: [{ filename: 'a', contentType: 'b', sizeBytes: 1 }] }),
+            previewUrl: PREVIEW,
+        });
 
+        expect(fieldValue(embedOf(card), 'Attachments (1)')).toBe('(omitted to fit — see preview)');
+    });
+
+    describe('the HTML version', () => {
         test.each([
             ['a verified HTML version with a preview link', 'verified', PREVIEW, 'Has an HTML version — open the preview to see it'],
             ['a verified HTML version without a preview link', 'verified', undefined, 'Has an HTML version (not shown here)'],
@@ -372,6 +443,16 @@ describe('buildEmailApprovalCard — deleted', () => {
         expect(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary(), previewUrl: 'https://mac.ts.net/d/42/tok' }).components).toEqual([]);
     });
 
+    test('never points at a preview, even when given a preview URL, for what it leaves out', () => {
+        const attachments = [{ filename: 'a', contentType: 'b', sizeBytes: 1 }];
+        const overflow = embedOf(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary({ to: addresses(160), attachments }), previewUrl: PREVIEW }));
+        const bodyOmitted = embedOf(buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary({ to: addresses(136), attachments, snippet: 'x'.repeat(400) }), previewUrl: PREVIEW }));
+
+        expect(fieldValue(overflow, 'Attachments (1)')).toBe('(omitted to fit)');
+        expect(bodyOmitted.description).toBe('(body omitted to fit)');
+        expect(fieldValue(bodyOmitted, 'Attachments (1)')).toBe('(omitted to fit)');
+    });
+
     test('shows the plain warning, no buttons, when the recipients cannot fit', () => {
         const card = buildEmailApprovalCard({ uid: 42, edits: 0, state: 'deleted', summary: summary({ to: addresses(160) }) });
 
@@ -385,6 +466,19 @@ describe('buildEmailApprovalCard — retired', () => {
         const card = buildEmailApprovalCard({ state: 'retired' });
 
         expect(embedOf(card)).toEqual({ title: 'Approval no longer active', color: DRAFT_GONE_GREY });
+        expect(card.components).toEqual([]);
+    });
+});
+
+describe('buildEmailApprovalCard — superseded', () => {
+    test('shows a grey card saying a newer card replaces it, with no controls', () => {
+        const card = buildEmailApprovalCard({ state: 'superseded' });
+
+        expect(embedOf(card)).toEqual({
+            title:       'Superseded by a newer card',
+            description: 'This draft was amended. Use the newer approval card below; nothing on this one acts any more.',
+            color:       DRAFT_GONE_GREY,
+        });
         expect(card.components).toEqual([]);
     });
 });

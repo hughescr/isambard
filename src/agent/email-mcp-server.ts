@@ -443,6 +443,14 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
      * Run `fn` holding draft `uid`'s key when a gate is configured (released on every path), else
      * directly, with one signal that aborts `budgetMs` after the key is taken, for every WildDuck
      * call `fn` makes under it. The budget stands down when `fn` settles.
+     *
+     * Accepted limits (#211, closed as WONTFIX): the wait to acquire the key has no time limit of
+     * its own, and the budget only starts once the key is taken. A waiter is bounded in practice by
+     * the holder's budget (AMEND_DEADLINE_MS 120 s for an amend, DELETE_DRAFT_DEADLINE_MS 45 s for
+     * a delete), so several queued waiters add up, and nothing tells the caller why it waits. An
+     * amend's supersede write (`removeReplacedDraft` in email-amend.ts) runs outside the 120 s
+     * budget, under its own request deadlines. Both fail closed: a waiting amend or delete has
+     * sent nothing.
      */
     async function withDraftLock<T>(uid: number, budgetMs: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
         const release = await options.draftLocks?.acquire(draftLockKey(uid));

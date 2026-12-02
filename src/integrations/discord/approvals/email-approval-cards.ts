@@ -87,7 +87,12 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
 
     /**
      * Show draft `uid` to the admin: edit the linked card in place when the draft replaces
-     * `previousUid` and that card still acts on it, otherwise post (and link) a new card.
+     * `previousUid` and that card still acts on it, otherwise post (and link) a new card. When
+     * the in-place edit failed and its re-read found neither a deleted card nor one already
+     * showing `uid`, and the new card was posted and its link stored, the old card is then marked
+     * superseded (`supersedeCard`) before this returns, so the caller waits for one key
+     * acquisition, one fetch and at most one edit; the new card is already posted and linked by
+     * then. The returned presentation does not depend on that marking.
      */
     async present(uid: number, previousUid?: number): Promise<ApprovalCardPresentation> {
         const draft = await this.deps.wildDuckClient.getMessage(EmailFolder.Drafts, uid);
@@ -98,16 +103,23 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
         const { card: link, previewToken } = readDraftApprovalMeta(draft.metaData);
         const previewUrl = this.previewUrl(uid, previewToken);
 
+        let stranded: { link: DraftApprovalCardLink, previousUid: number } | undefined;
         if(previousUid !== undefined && link !== undefined) {
             const card = buildEmailApprovalCard({ uid, summary, edits: link.edits, state: 'pending', previewUrl });
-            if(await this.editInPlace(link, previousUid, uid, card)) {
+            const edit = await this.editInPlace(link, previousUid, uid, card);
+            if(edit === 'edited') {
                 await this.replyEdited(link, uid);
                 return 'updated';
             }
+            stranded = edit === 'unlanded' ? { link, previousUid } : undefined;
         }
 
         const edits = previousUid === undefined ? link?.edits ?? 0 : 0;
-        return this.post(uid, buildEmailApprovalCard({ uid, summary, edits, state: 'pending', previewUrl }), edits);
+        const { presentation, linked } = await this.post(uid, buildEmailApprovalCard({ uid, summary, edits, state: 'pending', previewUrl }), edits);
+        if(linked && stranded !== undefined) {
+            await this.supersedeCard(stranded.link, stranded.previousUid, uid);
+        }
+        return presentation;
     }
 
     /**
@@ -213,23 +225,58 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
     /**
      * Under the card's key: edit it to `card` if its live controls act on `previousUid`. After
      * a failed edit (whose response may have been lost after Discord applied it), the card is
-     * read again and the edit counts as done if it already acts on `uid`.
+     * read again and the edit counts as `edited` if it already acts on `uid`. `unusable` means
+     * there was no live card for `previousUid` to edit (gone, unreadable, decided or foreign);
+     * `unlanded` means the card was live but the edit failed and the re-read neither found it
+     * deleted nor showed it acting on `uid` (the re-read failed, or the card still acts on
+     * `previousUid`, shows a decision or acts on another uid), so it may still show buttons for
+     * `previousUid`.
      */
-    private async editInPlace(link: DraftApprovalCardLink, previousUid: number, uid: number, card: EmailApprovalCard): Promise<boolean> {
+    private async editInPlace(link: DraftApprovalCardLink, previousUid: number, uid: number, card: EmailApprovalCard): Promise<'edited' | 'unusable' | 'unlanded'> {
         const release = await this.cardEdits.acquire(link.messageId);
         try {
             const message = await this.fetchCard(link);
             if(!message || currentCardDraftUid(message) !== previousUid) {
-                return false;
+                return 'unusable';
             }
             try {
                 await withDiscordRetry(() => message.edit(card));
-                return true;
+                return 'edited';
             } catch (err: unknown) {
                 logger.warn({ err, uid, previousUid, ...link, msg: 'Editing the approval card in place failed — checking whether it landed' });
                 const fresh = await this.fetchCard(link);
-                return Boolean(fresh && currentCardDraftUid(fresh) === uid);
+                if(fresh && currentCardDraftUid(fresh) === uid) {
+                    return 'edited';
+                }
+                return fresh === null ? 'unusable' : 'unlanded';
             }
+        } finally {
+            release();
+        }
+    }
+
+    /**
+     * Best effort, once, only after the replacement card is posted and its link to the draft was
+     * stored: edit the old card (which an amend left showing buttons for `previousUid`, or for
+     * `uid` if the failed edit did land) to the superseded notice with no buttons and no message
+     * content. Under the card's key, and only while its live controls still act on one of those
+     * two uids, so a card that visibly shows a decision, is deleted or acts on another uid is left
+     * alone. It cannot see a decision that was stored but whose card repaint failed: that card
+     * still shows live controls, so it is painted superseded and the newer card refuses the click
+     * as already decided (an accepted limit). No retry (not even for a transient network error),
+     * and every failure is logged and swallowed: the new card is already live, and a click on the
+     * old one is refused as superseded or decided anyway.
+     */
+    private async supersedeCard(link: DraftApprovalCardLink, previousUid: number, uid: number): Promise<void> {
+        const release = await this.cardEdits.acquire(link.messageId);
+        try {
+            const message = await this.fetchCard(link);
+            const live = message ? currentCardDraftUid(message) : undefined;
+            if(message && (live === previousUid || live === uid)) {
+                await message.edit({ ...buildEmailApprovalCard({ state: 'superseded' }), content: '' });
+            }
+        } catch (err: unknown) {
+            logger.warn({ err, uid, previousUid, ...link, msg: 'Could not mark the superseded approval card' });
         } finally {
             release();
         }
@@ -262,24 +309,26 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
         }
     }
 
-    /** Post and link a new card, or persist the intent for replay to link it when delivered. */
-    private async post(uid: number, card: EmailApprovalCard, edits: number): Promise<ApprovalCardPresentation> {
+    /**
+     * Post and link a new card, or persist the intent for replay to link it when delivered.
+     * `linked` is true only when the card was posted, identified, and its link to the draft was
+     * stored, which is what makes the draft's stored link point at it.
+     */
+    private async post(uid: number, card: EmailApprovalCard, edits: number): Promise<{ presentation: ApprovalCardPresentation, linked: boolean }> {
         let result: SendResult;
         try {
             result = await this.deps.postCard(card, { kind: 'email_approval_card', draftUid: uid, edits });
         } catch (err: unknown) {
             logger.warn({ err, uid, msg: 'Failed to post the outbound email approval card' });
-            return 'failed';
+            return { presentation: 'failed', linked: false };
         }
         if(result.status === 'queued') {
-            return 'queued';
+            return { presentation: 'queued', linked: false };
         }
         if(result.status === 'unavailable') {
-            return 'failed';
+            return { presentation: 'failed', linked: false };
         }
-        if(result.message !== undefined) {
-            await this.deps.draftMeta.linkCard(uid, { channelId: result.message.channelId, messageId: result.message.id, edits });
-        }
-        return 'posted';
+        const linked = result.message !== undefined && await this.deps.draftMeta.linkCard(uid, { channelId: result.message.channelId, messageId: result.message.id, edits });
+        return { presentation: 'posted', linked };
     }
 }

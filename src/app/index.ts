@@ -3,6 +3,7 @@
 export { createQuotaPoller, DEFAULT_QUOTA_POLL_INTERVAL_MS, DEFAULT_QUOTA_RESULT_DEBOUNCE_MS, DEFAULT_QUOTA_REQUEST_TIMEOUT_MS, type CreateQuotaPollerParams, type QuotaPoller } from './quota-poller';
 export { createStorageLayer } from './storage-layer';
 export { createContextLayer } from './context-layer';
+export { createBrowserIntegration, type BrowserIntegration } from './browser-integration';
 export { createDiscordInfrastructure } from './discord-infrastructure';
 export { createMcpSharedDeps, createMcpServerInstances } from './mcp-servers';
 export type { McpSharedDeps, CreateMcpServerInstancesOptions } from './mcp-servers';

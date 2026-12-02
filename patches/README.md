@@ -1,7 +1,11 @@
 # Dependency patches
 
 `package.json` and `bun.lock` declare the patches in this directory. Bun applies
-them during a locked install.
+them during a locked install. A patch is keyed to one exact package version: the
+`@stryker-mutator/*` dependencies use caret ranges, so when a newer release is
+installed, Bun prints `warn: ... no longer applies` and installs it unpatched
+(exit code 0). Retire or recreate the patch, and update its key, when that
+warning appears.
 
 ## TypeScript checker grouping
 

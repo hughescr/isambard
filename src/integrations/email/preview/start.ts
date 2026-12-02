@@ -74,8 +74,9 @@ async function removeMount(remove: () => Promise<void>): Promise<void> {
 /**
  * Auto mode: check Tailscale, bind the server, and publish it at `previewMountPath(port)` on the
  * Mac's tailnet host, in the background. Until that finishes, and for good if any step fails, cards
- * get no preview link; a failure is one log line and never stops Izzy. A failure after `tailscale
- * serve` succeeded removes the mount again, so a failed start never leaves one behind.
+ * get no preview link; a failure is one log line and never stops Izzy. A failure of or after
+ * `tailscale serve` removes the mount again (when `serve` itself failed, only if status shows it is
+ * ours), so a failed start never leaves one behind.
  */
 function startAuto(config: EmailPreviewConfig, deps: StartDraftPreviewDeps): DraftPreview {
     const port = config.port;
@@ -104,9 +105,12 @@ function startAuto(config: EmailPreviewConfig, deps: StartDraftPreviewDeps): Dra
             served = true;
             await tailscale.verify(self.dnsName, port);
         } catch (err: unknown) {
-            if(served) {
-                await removeMount(async () => tailscale.unmount(port));
-            }
+            // A serve that failed or timed out may still have applied the mount, so only remove one status
+            // shows pointing at this port. After a serve that succeeded the mount is known to be ours, so it
+            // goes unconditionally, even when the failure was verify being unable to read status.
+            await removeMount(async () => {
+                await (served ? tailscale.unmount(port) : tailscale.unmountIfOurs(self.dnsName, port));
+            });
             await server.stop();
             throw err;
         }

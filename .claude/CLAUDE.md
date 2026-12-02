@@ -87,5 +87,5 @@ bun run check:ast-grep # ast-grep syntax bans (.ast-grep/ plus the shared packag
 bun run typecheck    # TypeScript validation (root tsconfig.json, then src/tsconfig.json)
 ```
 
-- Oxlint runs under Node (`node node_modules/oxlint/bin/oxlint`), never Bun (Bun truncates large piped output; #188 tracks the return). `bun run lint` runs from the repo root; the boundaries rules resolve against the `root` in `boundaries.config.mjs`, so their findings do not depend on the working directory.
+- Oxlint runs under Node (`node node_modules/oxlint/bin/oxlint`), never Bun (Bun through 1.4.5 still truncates piped output at 65,536 bytes; #188 tracks the return). `bun run lint` runs from the repo root; the boundaries rules resolve against the `root` in `boundaries.config.mjs`, so their findings do not depend on the working directory.
 - Type-aware rules (tsrs) use the nearest `tsconfig.json` to each file: `src/` against `src/tsconfig.json`, everything else against the root one.

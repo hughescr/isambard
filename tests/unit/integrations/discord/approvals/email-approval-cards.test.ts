@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { RESTJSONErrorCodes } from 'discord-api-types/v10';
 import type { APIButtonComponentWithCustomId, Message, TextChannel } from 'discord.js';
-import { mockLogger } from '../../../../setup';
+import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import { createChannelId } from '@/agent/types';
 import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
@@ -24,12 +24,12 @@ function draft(uid: number, metaData: Record<string, unknown> = {}): WildDuckMes
 }
 
 /** A posted card whose live controls act on `uid` (none when undefined). */
-function cardMessage(uid: number | undefined, authorId = 'our-bot', botId: string | null = 'our-bot'): ApprovalCardMessage & { edit: ReturnType<typeof mock<(payload: EmailApprovalCard) => Promise<unknown>>> } {
+function cardMessage(uid: number | undefined, authorId = 'our-bot', botId: string | null = 'our-bot'): ApprovalCardMessage & { edit: ReturnType<typeof mock<(payload: EmailApprovalCard & { content?: string }) => Promise<unknown>>> } {
     return {
         author:     { id: authorId },
         client:     { user: botId === null ? null : { id: botId } },
         components: uid === undefined ? [] : [{ components: [{ customId: `email-send-approve:${uid}` }, { customId: `email-send-reject:${uid}` }] }],
-        edit:       mock(async (_payload: EmailApprovalCard): Promise<unknown> => ({})),
+        edit:       mock(async (_payload: EmailApprovalCard & { content?: string }): Promise<unknown> => ({})),
     };
 }
 
@@ -680,6 +680,7 @@ describe('EmailApprovalCardPresenter', () => {
             expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
 
             expect(card.edit).not.toHaveBeenCalled();
+            expect(h.fetchMessage).toHaveBeenCalledTimes(1); // a card with nothing live to supersede is not read again
             expect(titleOf(h.postCard.mock.calls[0][0])).toBe('Outbound Email Approval Required');
             expect(h.linkCard.mock.calls).toEqual([[NEW_UID, { channelId: 'admin-ch', messageId: 'card-new', edits: 0 }]]);
             expect(h.reply).not.toHaveBeenCalled();
@@ -691,6 +692,7 @@ describe('EmailApprovalCardPresenter', () => {
 
             expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
             expect(mockLogger.warn).toHaveBeenCalledWith({ ...LINK, msg: 'Approval card channel unavailable' });
+            expect(h.fetchChannel).toHaveBeenCalledTimes(1);
         });
 
         test('posts a new card when the card cannot be read', async () => {
@@ -702,6 +704,7 @@ describe('EmailApprovalCardPresenter', () => {
 
             expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, ...LINK, msg: 'Could not read the approval card' });
+            expect(h.fetchMessage).toHaveBeenCalledTimes(1);
         });
 
         test('an edit whose response was lost but which landed counts as updated, with no second card', async () => {
@@ -730,7 +733,7 @@ describe('EmailApprovalCardPresenter', () => {
             const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
 
             expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
-            expect(h.fetchMessage).toHaveBeenCalledTimes(2);
+            expect(h.fetchMessage).toHaveBeenCalledTimes(3); // the card, the re-read after the failed edit, and the read before marking the old card superseded
             expect(h.reply).not.toHaveBeenCalled();
         });
 
@@ -794,6 +797,223 @@ describe('EmailApprovalCardPresenter', () => {
 
             releaseClick();
             expect(await presenting).toBe('updated');
+        });
+    });
+
+    describe('present — marking the old card superseded when an amended draft gets a new card', () => {
+        const SUPERSEDED = { title: 'Superseded by a newer card', description: 'This draft was amended. Use the newer approval card below; nothing on this one acts any more.', color: 0x99_AA_B5 };
+        const FAILED_EDIT = 'Editing the approval card in place failed — checking whether it landed';
+
+        afterEach(() => {
+            mockWithDiscordRetry.mockReset();
+            mockWithDiscordRetry.mockImplementation(async <T>(operation: () => Promise<T>) => operation());
+        });
+
+        /** A card whose first edit (the in-place repaint) is refused and whose later edits succeed. */
+        function refusingCard(failure: Error = new Error('edit refused')): ReturnType<typeof cardMessage> {
+            const card = cardMessage(OLD_UID);
+            card.edit.mockRejectedValueOnce(failure);
+            return card;
+        }
+
+        test('after posting and linking the new card, edits the old one to the superseded notice with no buttons', async () => {
+            const failure = new Error('edit refused');
+            const card = refusingCard(failure);
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(h.events).toEqual(['fetch', 'fetch', 'post:card-free', 'link', 'fetch']);
+            expect(h.fetchMessage.mock.calls).toEqual([[{ message: 'card-1', force: true }], [{ message: 'card-1', force: true }], [{ message: 'card-1', force: true }]]);
+            expect(card.edit.mock.calls.map(([payload]) => titleOf(payload))).toEqual(['Outbound Email Approval Required · Edited (2)', 'Superseded by a newer card']);
+            const [, [superseded]] = card.edit.mock.calls;
+            expect(superseded.embeds.map(embed => embed.toJSON())).toEqual([SUPERSEDED]);
+            expect(superseded.components).toEqual([]);
+            expect(superseded.content).toBe(''); // clears the "Select recipients" prompt an Approve + Allowlist click may have left
+            expect(h.linkCard.mock.calls).toEqual([[NEW_UID, { channelId: 'admin-ch', messageId: 'card-new', edits: 0 }]]);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, uid: NEW_UID, previousUid: OLD_UID, ...LINK, msg: FAILED_EDIT }]]);
+            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+        });
+
+        test('also marks the old card when the edit may have landed (lost response, re-read failed) and it now acts on the new uid', async () => {
+            const card = refusingCard();
+            const landed = cardMessage(NEW_UID);
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.fetchMessage
+                .mockImplementationOnce(async () => card)
+                .mockImplementationOnce(async () => {
+                    throw new Error('read failed');
+                })
+                .mockImplementationOnce(async () => landed);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(landed.edit.mock.calls.map(([payload]) => payload.embeds.map(embed => embed.toJSON()))).toEqual([[SUPERSEDED]]);
+            expect(landed.edit.mock.calls[0][0].components).toEqual([]);
+        });
+
+        test('also marks the old card when it is still live on the old uid after an unreadable re-read', async () => {
+            const card = refusingCard();
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.fetchMessage
+                .mockImplementationOnce(async () => card)
+                .mockImplementationOnce(async () => {
+                    throw new Error('read failed');
+                });
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(card.edit.mock.calls.map(([payload]) => titleOf(payload))).toEqual(['Outbound Email Approval Required · Edited (2)', 'Superseded by a newer card']);
+        });
+
+        test.each([
+            ['has been decided or deleted meanwhile', cardMessage(undefined)],
+            ['acts on another uid', cardMessage(7)],
+        ])('leaves a card that %s by the time it is read for marking', async (_label, later) => {
+            const card = refusingCard();
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.fetchMessage.mockImplementationOnce(async () => card).mockImplementationOnce(async () => card).mockImplementationOnce(async () => later);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(later.edit).not.toHaveBeenCalled();
+            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+        });
+
+        test('does not mark a card whose re-read after the failed edit found it deleted', async () => {
+            const card = refusingCard();
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.fetchMessage.mockImplementationOnce(async () => card).mockRejectedValueOnce(unknownMessage());
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(h.fetchMessage).toHaveBeenCalledTimes(2);
+            expect(card.edit).toHaveBeenCalledTimes(1);
+        });
+
+        test('says nothing when the old card is found deleted by the time it is read for marking', async () => {
+            const failure = new Error('edit refused');
+            const card = refusingCard(failure);
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.fetchMessage.mockImplementationOnce(async () => card).mockImplementationOnce(async () => card).mockRejectedValueOnce(unknownMessage());
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, uid: NEW_UID, previousUid: OLD_UID, ...LINK, msg: FAILED_EDIT }]]);
+            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+        });
+
+        test('a failed read of the old card is logged and leaves the new card posted and linked', async () => {
+            const card = refusingCard();
+            const failure = new Error('read failed');
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.fetchMessage.mockImplementationOnce(async () => card).mockImplementationOnce(async () => card).mockRejectedValueOnce(failure);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(h.linkCard).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn).toHaveBeenLastCalledWith({ err: failure, ...LINK, msg: 'Could not read the approval card' });
+            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+        });
+
+        test('a refused marking edit is logged once, never retried, and changes nothing about the posted card', async () => {
+            // The setup module stubs withDiscordRetry to a pass-through; use the real retry (instant sleep) so a transient error would be retried if the edit were wrapped.
+            mockWithDiscordRetry.mockImplementation(async <T>(operation: () => Promise<T>, options?: unknown): Promise<T> => originalWithDiscordRetry(operation, { ...(options as object), deps: { sleep: async () => undefined } }));
+            const markFailure = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+            const card = refusingCard();
+            card.edit.mockRejectedValueOnce(markFailure);
+            // refusingCard queued one rejection for the in-place edit; this is the second, for the marking edit.
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(card.edit).toHaveBeenCalledTimes(2);
+            expect(h.linkCard.mock.calls).toEqual([[NEW_UID, { channelId: 'admin-ch', messageId: 'card-new', edits: 0 }]]);
+            expect(mockLogger.warn).toHaveBeenLastCalledWith({ err: markFailure, uid: NEW_UID, previousUid: OLD_UID, ...LINK, msg: 'Could not mark the superseded approval card' });
+            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+        });
+
+        test('leaves the old card alone when the replacement was posted but its link could not be stored', async () => {
+            const card = refusingCard();
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.linkCard.mockImplementation(async () => false);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(h.linkCard).toHaveBeenCalledTimes(1);
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(h.fetchMessage).toHaveBeenCalledTimes(2); // the card and the re-read after the failed edit, never a third read for marking
+        });
+
+        test('leaves the old card alone when the replacement was posted but Discord returned no message to link', async () => {
+            const card = refusingCard();
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.postCard.mockImplementation(async () => ({ status: 'sent' }));
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(h.linkCard).not.toHaveBeenCalled();
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(h.fetchMessage).toHaveBeenCalledTimes(2);
+        });
+
+        test.each([
+            ['queued', async (): Promise<SendResult> => ({ status: 'queued', outboxId: 'o1' }), 'queued'],
+            ['unavailable', async (): Promise<SendResult> => ({ status: 'unavailable' }), 'failed'],
+            ['refused', async (): Promise<SendResult> => {
+                throw new Error('channel gone');
+            }, 'failed'],
+        ] as const)('leaves the old card alone when the new card is %s, since no live card exists yet', async (_label, post, presentation) => {
+            const card = refusingCard();
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            h.postCard.mockImplementation(post);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe(presentation);
+
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(h.fetchMessage).toHaveBeenCalledTimes(2);
+        });
+
+        test('waits for a click holding the old card before marking it, and releases it afterwards', async () => {
+            const card = refusingCard();
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+            let releaseClick = (): void => undefined;
+            h.postCard.mockImplementation(async () => {
+                releaseClick = h.gate.hold('card-1');
+                return { status: 'sent', message: { channelId: 'admin-ch', id: 'card-new' } as unknown as Message };
+            });
+
+            const presenting = h.presenter.present(NEW_UID, OLD_UID);
+            await drainMicrotasks();
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(h.fetchMessage).toHaveBeenCalledTimes(2);
+
+            releaseClick();
+            expect(await presenting).toBe('posted');
+            expect(card.edit).toHaveBeenCalledTimes(2);
+            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+        });
+
+        test('does not touch the old card after a successful in-place edit', async () => {
+            const card = cardMessage(OLD_UID);
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('updated');
+
+            expect(card.edit).toHaveBeenCalledTimes(1);
+            expect(h.fetchMessage).toHaveBeenCalledTimes(1);
+        });
+
+        test('does not touch a card it replaced because the draft was never linked to one', async () => {
+            const h = makeHarness(draft(NEW_UID));
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('posted');
+
+            expect(h.fetchChannel).not.toHaveBeenCalled();
         });
     });
 

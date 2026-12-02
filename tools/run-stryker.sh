@@ -1,6 +1,8 @@
 #!/usr/bin/env sh
 # Run Stryker mutation testing with OS-appropriate low-priority scheduling and a file lock
 # to prevent concurrent runs from corrupting the incremental cache.
+# Locally, CLAUDE_CODE_OAUTH_TOKEN is used from the environment when set and non-empty;
+# otherwise it is read from 1Password (`op read`).
 set -e
 
 # CI path (GITHUB_SHA is set — the same isCI signal stryker.conf.mjs uses): run stryker directly.
@@ -14,7 +16,9 @@ if [ -n "${GITHUB_SHA:-}" ]; then
 fi
 
 LOCKFILE="reports/.stryker.lock"
-CLAUDE_CODE_OAUTH_TOKEN=$(op read "op://Private/Anthropic/Isambard API Key")
+if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  CLAUDE_CODE_OAUTH_TOKEN=$(op read "op://Private/Anthropic/Isambard API Key")
+fi
 export CLAUDE_CODE_OAUTH_TOKEN
 
 # Parse optional --wait flag (must be first arg).
