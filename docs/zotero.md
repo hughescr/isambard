@@ -8,7 +8,7 @@ The integration is off until the `ZOTERO_API_KEY` environment variable is set. I
 
 Then restart Izzy. Both the conversation and perch sessions get the `zotero` MCP server and `mcp__zotero__*` in their allowed tools. Startup makes no Zotero call, so a Zotero outage never blocks startup.
 
-To turn Zotero off, remove the `ZOTERO_API_KEY` reference from `isambard.op.env` in that checkout, unset the variable in the launching shell, and restart. Keep this edit out of commits. The loader treats an empty or unset variable as off; removing the reference avoids relying on `op run` to resolve an empty field.
+To turn Zotero off, leave the `zotero-api-key` field of the 1Password item `Isambard` empty, then restart. The field must still exist, because `op run` fails on a reference to a missing field. The loader treats an empty value as not configured. Whether `op run` accepts a reference to a field that exists but is empty is unverified. If `op run` refuses to start, remove the `ZOTERO_API_KEY` line from `isambard.op.env` in this checkout, then restart. That is a local edit of a tracked file. It blocks the fast-forward deploy when that file changes upstream, so it must never be committed.
 
 The key never appears in logs, error messages or tool output, and it is only ever sent to `api.zotero.org`. Uploads to and downloads from Zotero's storage host carry no Zotero header.
 
