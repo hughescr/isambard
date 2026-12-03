@@ -83,6 +83,28 @@ Use fresh paths in a private directory (mode `0700`). The export and rejects fil
 
 The export and rejects files hold raw rows, including calendar passwords. The report prints no stored text value, but it does print legacy keys, which can include contact email addresses (`CONTACT_LOOKUP#email#…`) and other identifiers, numeric and boolean values (in differences), schema object names, and the text of build, open and close errors. Text values in differences appear only as a length and a hash prefix. Keep the report, the export and the rejects file private.
 
+## Dry run of the new build
+
+```sh
+bun --no-env-file tools/dry-run.ts /path/to/rehearsal.sqlite [--model-timeout-minutes <n>]
+bun --no-env-file tools/dry-run.ts /path/to/staged.sqlite --inventory-only
+```
+
+Use a closed, checkpointed SQLite file outside the protected live directories. Both modes run in a macOS network-denied child with no service credentials or `.env` loading. They refuse protected paths, the configured live database path, multiply linked files, and nonempty `-wal` or `-journal` files. Only the database is copied, into a private temporary directory. The tool prints the directory and keeps it for inspection; keep the copy and report private. Never install the copy.
+
+Both modes refuse any outbox rows or `approved`/`sending` actions before expiry can remove evidence. They then run one production expiry pass on the copy and preview outbound candidates and session recovery. Candidates are not predictions of sends; groups may overlap. Discord, sessions and the application lifecycle do not start in this dry run; integration tests and the cutover smoke test cover them. A successful rehearsal is neither migration verification nor evidence of a successful live resume or delivery.
+
+Run the full rehearsal with vectors on. It checks production reads and context assembly, waits for the configured local model to finish embedding live memories, checks orphan vectors, exercises one vector query, and runs `storage-check` on the closed copy. No downloads are allowed. The embedding timeout defaults to 30 minutes. At cutover, run `--inventory-only` on a copy of the staged file before Izzy starts: pass the original staged file to the command and let it make the copy. Inventory skips the exhaustive read probes, context and vectors; it does not test vector cleanup.
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | `DRY RUN PASSED` | Full offline rehearsal succeeded, including vectors and a `CLEAN` storage check after close. |
+| 0 | `DRY RUN PASSED (vectors not tested)` | Full offline rehearsal succeeded with `VECTOR_INDEX_ENABLED=false`. |
+| 0 | `INVENTORY CLEAR` | Quick inventory succeeded and found no outbound candidates requiring review. |
+| 1 | `DRY RUN FAILED` / `INVENTORY FAILED` | Hard failure; the verdict names the stage and reason. |
+| 2 | Usage | Invalid arguments. |
+| 3 | `OPERATOR REVIEW` | Inspect the named candidates in the retained copy and make an explicit decision on each before starting Izzy. Not a hard failure, but not permission to proceed unattended. |
+
 ## Check a SQLite file without the export
 
 `bun tools/storage-check.ts <database-file> [--model <name>]` opens an **existing** file read-only and reports its schema version, `integrity_check`, `foreign_key_check` and ordinary table row counts. It selects the SQLite library as the application and the migration command do, before opening the file. This matters: a database closed by Homebrew's library has no `-wal` or `-shm` side files, and Apple's default library then cannot read it read-only (`unable to open database file` on the first query); Homebrew's library can, and creates the two side files.
