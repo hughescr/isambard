@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock, jest } from 'bun:test';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
-import { mockLogger, resetMockSstResource } from '../setup';
+import { mockLogger } from '../setup';
 // Static (file-scope) imports used throughout this file's tests instead of per-test
 // `await import(...)`. spyOn() still intercepts these exports before createApp() calls
 // them, since ESM re-exports are live bindings — a per-test dynamic import is not required
@@ -138,8 +138,8 @@ const defaultPerchConfig = {
  * `typesafeEnabled` (default false) additionally configures `config.typesafe.apiKey`, so tests
  * can prove the Jev outbox classifier receives it. `jevClassifierSpy` is always returned (spying,
  * not mocking — the real factory has no side effects) so every test can assert its call args.
- * `zoteroEnabled` (default false) additionally configures `config.zotero`, as a set `ZoteroApiKey`
- * secret would.
+ * `zoteroEnabled` (default false) additionally configures `config.zotero`, as a set `ZOTERO_API_KEY`
+ * would.
  */
 function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Partial<SessionConfig> = {}, perchOverrides: Partial<typeof defaultPerchConfig> = {}, bskyEnabled = false, emailEnabled = true, typesafeEnabled = false, zoteroEnabled = false): {
     createBotSpy:       ReturnType<typeof spyOn>
@@ -338,7 +338,6 @@ describe('createApp', () => {
         }
         spies.length = 0;
         jest.useRealTimers();
-        resetMockSstResource();
         if(originalDbPath === undefined) {
             delete process.env.ISAMBARD_DB_PATH;
         } else {

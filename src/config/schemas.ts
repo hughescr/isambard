@@ -42,8 +42,7 @@ export const agentGatewayConfigSchema = z.object({
 export const agentConfigSchema = z.object({
     oauthToken:    z.string().min(1),
     mainModel:     z.string().min(1).default('opus'),
-    // Default 'sonnet' must stay in sync with the sst.Secret('IsambardFallbackModel', 'sonnet')
-    // placeholder default in sst/secrets.ts.
+    // The loader leaves ISAMBARD_FALLBACK_MODEL unset when it is empty, so this default applies.
     fallbackModel: z.string().min(1).default('sonnet'),
     quota:         quotaConfigSchema.default(quotaConfigSchema.parse({})),
     // Optional in the structural Config type so existing programmatic test/config producers

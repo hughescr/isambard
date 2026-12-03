@@ -191,7 +191,7 @@ export interface MCPServersOptions {
     personAllowlist?: PersonAllowlist
 
     /**
-     * Optional Zotero dependencies (built once by `createZoteroDeps` when the `ZoteroApiKey` secret
+     * Optional Zotero dependencies (built once by `createZoteroDeps` when `ZOTERO_API_KEY`
      * is set). When present, the Zotero MCP server is built for every role, using the browser host
      * policy and the browser byte caps for URL fetches.
      */

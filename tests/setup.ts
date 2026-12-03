@@ -26,48 +26,6 @@ export function textContent(item: ContentItem): string {
     return item.text;
 }
 
-// Mock SST Resource - MUST be mutable so tests can customize values
-export const mockSstResource: Record<string, { value?: unknown, name?: string }> = {
-    App:                   { value: 'test-app' },
-    DiscordToken:          { value: 'test-discord-token' },
-    ClaudeApiKey:          { value: 'test-claude-api-key' },
-    ClaudeCodeOAuthToken:  { value: 'test-oauth-token' },
-    DiscordHomeGuildId:    { value: '111222333444555666' },
-    DiscordApplicationId:  { value: 'test-app-id' },
-    IsambardMainModel:     { value: 'sonnet' },
-    IsambardFallbackModel: { value: 'sonnet' },
-    // Planned integrations (commented out - not yet implemented):
-    // CaldavUrl:                     { value: 'https://caldav.icloud.com' },
-    // CaldavUsername:                { value: 'test@icloud.com' },
-    // SmtpHost:                      { value: 'mail.example.com' },
-    // SmtpPort:                      { value: '587' },
-    // EmailUser:                     { value: 'test@example.com' },
-    // BoxClientId:                   { value: 'test-box-client-id' },
-};
-
-// Helper to reset SST Resource to defaults
-export function resetMockSstResource(): void {
-    mockSstResource.App = { value: 'test-app' };
-    mockSstResource.DiscordToken = { value: 'test-discord-token' };
-    mockSstResource.ClaudeApiKey = { value: 'test-claude-api-key' };
-    mockSstResource.ClaudeCodeOAuthToken = { value: 'test-oauth-token' };
-    mockSstResource.DiscordHomeGuildId = { value: '111222333444555666' };
-    mockSstResource.DiscordApplicationId = { value: 'test-app-id' };
-    mockSstResource.IsambardMainModel = { value: 'sonnet' };
-    mockSstResource.IsambardFallbackModel = { value: 'sonnet' };
-    // Planned integrations (commented out - not yet implemented):
-    // mockSstResource.CaldavUrl = { value: 'https://caldav.icloud.com' };
-    // mockSstResource.CaldavUsername = { value: 'test@icloud.com' };
-    // mockSstResource.SmtpHost = { value: 'mail.example.com' };
-    // mockSstResource.SmtpPort = { value: '587' };
-    // mockSstResource.EmailUser = { value: 'test@example.com' };
-    // mockSstResource.BoxClientId = { value: 'test-box-client-id' };
-}
-
-void mock.module('sst', () => ({
-    Resource: mockSstResource,
-}));
-
 // Mock Anthropic SDK to avoid import cold-start cost (~5ms)
 class MockAnthropic {
     apiKey: string;

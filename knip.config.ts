@@ -23,10 +23,12 @@ const config: KnipConfig = {
         // The lint scripts run it by path (`bun node_modules/eslint/bin/eslint.js`, faster than the node shebang) on package.json only.
         'eslint',
     ],
-    tags:    ['internal'],
-    bun:     true,
+    // The start script runs the 1Password CLI, which is installed on the machine, not a dependency.
+    ignoreBinaries: ['op'],
+    tags:           ['internal'],
+    bun:            true,
     // Parse the config as an entry point, but don't execute its credential-dependent LLM setup.
-    stryker: false,
+    stryker:        false,
 };
 
 export default config;

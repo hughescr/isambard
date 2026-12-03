@@ -166,11 +166,8 @@ interface PerchTestModeConfig {
 
 **To enable:**
 ```bash
-# Set in environment
+# Set in the environment of the shell that runs `bun run start`
 PERCH_ENABLED=true
-
-# Or in SST secrets
-sst secret set PerchEnabled true
 ```
 
 ## Integration Points

@@ -90,27 +90,21 @@ describe('Vector feature wiring', () => {
     });
 
     it('loadConfig enables vector search by default on the explicitly configured database', () => {
-        const resources = {
-            NodeEnv:               { value: 'test' },
-            LogLevel:              { value: 'info' },
-            Port:                  { value: '3000' },
-            ClaudeCodeOAuthToken:  { value: 'tok' },
-            IsambardMainModel:     { value: 'sonnet' },
-            IsambardFallbackModel: { value: 'sonnet' },
-            DiscordBotToken:       { value: appConfig.discord.botToken },
-            DiscordApplicationId:  { value: appConfig.discord.applicationId },
-            DiscordHomeGuildId:    { value: appConfig.discord.homeGuildId },
-            AdminDiscordUserId:    { value: appConfig.adminDiscordUserId },
-            AdminDiscordChannelId: { value: appConfig.adminDiscordChannelId },
-            EmailUser:             { value: undefined },
-            EmailPassword:         { value: undefined },
-            WildDuckApiUrl:        { value: undefined },
-            BskyHandle:            { value: undefined },
-            BskyAppPassword:       { value: undefined },
-            TypesafeApiKey:        { value: undefined },
-            ZoteroApiKey:          { value: undefined },
+        const environment = {
+            NODE_ENV:                 'test',
+            LOG_LEVEL:                'info',
+            PORT:                     '3000',
+            CLAUDE_CODE_OAUTH_TOKEN:  'tok',
+            ISAMBARD_MAIN_MODEL:      'sonnet',
+            ISAMBARD_FALLBACK_MODEL:  'sonnet',
+            DISCORD_BOT_TOKEN:        appConfig.discord.botToken,
+            DISCORD_APPLICATION_ID:   appConfig.discord.applicationId,
+            DISCORD_HOME_GUILD_ID:    appConfig.discord.homeGuildId,
+            ADMIN_DISCORD_USER_ID:    appConfig.adminDiscordUserId,
+            ADMIN_DISCORD_CHANNEL_ID: appConfig.adminDiscordChannelId,
+            ISAMBARD_DB_PATH:         TEST_APP_DB_PATH,
         };
-        const config = realLoadConfig(resources);
+        const config = realLoadConfig(environment);
         expect(config.vectorIndex).toEqual({ enabled: true, modelSlug: '0.6b', modelQuant: 'Q8_0' });
         expect(config.storage.dbPath).toBe(TEST_APP_DB_PATH);
     });

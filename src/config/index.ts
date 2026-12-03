@@ -29,7 +29,9 @@ export { channelIdSchema, discordSnowflakeSchema, userIdSchema, type ChannelId, 
 
 export {
     loadConfig,
-    loadStorageDbPath
+    loadStorageDbPath,
+    SECRET_ENV_VAR_NAMES,
+    type EnvSource
 } from './loader';
 
 export {

@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
 import type { Client } from 'discord.js';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
-import '../setup'; // SST mock is applied via side effects
+import '../setup'; // the shared test mocks are applied via side effects
 import type { CompactionTelemetry, Conductor, ContextPolicy, LedgerStore } from '@/agent';
 import * as agentIndexModule from '@/agent';
 import * as contextBuilder from '@/agent/context-builder';
@@ -211,7 +211,7 @@ describe('Bot Lifecycle Integration', () => {
             expect(typeof app.stop).toBe('function');
         });
 
-        it('should load config from Resource provider', async () => {
+        it('should load the config once', async () => {
             const loadConfigSpy = spyOn(configLoader, 'loadConfig').mockReturnValue({
                 discord: mockDiscordConfig,
                 agent:   mockAgentConfig,

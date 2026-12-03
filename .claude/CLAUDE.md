@@ -77,7 +77,7 @@ See [../docs/architecture.md](../docs/architecture.md) for the subsystem map and
 
 ## Commands
 ```bash
-bun run dev:sst      # Development with SST shell and hot reload
+bun run start        # Start Izzy under `op run` (env from isambard.op.env) with hot reload
 bun run test         # Run tests
 bun mutate           # Mutation testing (incremental; see Quality Gates)
 bun run lint         # Oxlint (node, type-aware, --deny-warnings) + ESLint on package.json + ast-grep scan + Stryker directive check

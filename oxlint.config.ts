@@ -152,7 +152,6 @@ export default defineConfig({
                 '@hughescr/test-hygiene/require-mock-reset': ['error', {
                     mocks: {
                         mockFsPromises:  ['resetMockFs', 'resetMockFsPrefix'],
-                        mockSstResource: ['resetMockSstResource'],
                         mockHeicConvert: ['resetHeicConvertImpl'],
                     },
                 }],

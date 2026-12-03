@@ -4,7 +4,6 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { Resource } from 'sst';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
 import { createBrowserIntegration, createStorageLayer, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
@@ -183,7 +182,7 @@ async function createAppLifecycle(): Promise<App> {
 
 /**
  * Zotero (#157): built once so both sessions share one client (its Backoff deadline and template
- * memo) and one addPapers lock. No network call; undefined when the ZoteroApiKey secret is unset.
+ * memo) and one addPapers lock. No network call; undefined when ZOTERO_API_KEY is unset.
  */
 function buildZoteroDeps(config: Config): ZoteroDeps | undefined {
     return config.zotero ? createZoteroDeps(config.zotero) : undefined;
@@ -194,7 +193,7 @@ const noop = (): void => undefined;
 async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void): Promise<App> {
     // Load configuration (required)
 
-    const config = loadConfig(Resource);
+    const config = loadConfig();
     const gateway = configureAgentGateway(config);
     // Create health registry for service lifecycle tracking
     const healthRegistry = new ServiceHealthRegistryImpl({ logger });
@@ -619,7 +618,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         registry:          healthRegistry,
         // notify tells Izzy when a queued reply is dropped because the message it answered was deleted.
         deliverFn:         createDiscordOutboxDelivery(),
-        // Jev classifies known Discord send rejections as retry/abandon when Resource.TypesafeApiKey
+        // Jev classifies known Discord send rejections as retry/abandon when TYPESAFE_API_KEY
         // is configured; an absent/empty key leaves the classifier on the deterministic retry fallback.
         failureClassifier: createJevOutboxFailureClassifier({ apiKey: config.typesafe?.apiKey }),
         // Tells Izzy about every other discard of one of their queued messages (#141).

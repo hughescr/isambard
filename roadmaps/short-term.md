@@ -11,7 +11,7 @@
 - ✅ Safety rails: fail-closed guard, DID resolution, self-reply bypass
 - ✅ Grapheme-based text validation (`validatePostText`, `validateDMText`)
 - ✅ 14 MCP tools: `getFeed`, `getNotifications`, `searchPosts`, `getPost`, `getProfile`, `getAuthorFeed`, `likePost`, `follow`, `unfollow`, `sendPost`, `replyToPost`, `listConversations`, `getDirectMessages`, `sendDirectMessage`
-- ✅ Config via SST secrets (`BskyHandle`, `BskyAppPassword`)
+- ✅ Config via environment variables (`BSKY_HANDLE`, `BSKY_APP_PASSWORD`)
 - ✅ 100% mutation score
 
 ## Completed: Calendar Access (Read-Only)

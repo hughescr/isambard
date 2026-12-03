@@ -32,7 +32,7 @@ A core goal of Isambard is to use available model capacity economically. Izzy ca
 
 Isambard uses OAuth authentication via Claude Max subscription:
 - Set up token: `claude setup-token`
-- Configure: `bunx sst secret set ClaudeCodeOAuthToken <token>`
+- Configure: store it in the `claude-code-oauth-token` field of the 1Password item `Isambard` (see Setup)
 - Token valid for 1 year, renewable
 - Claude routes use Max subscription quota; DeepSeek routes debit the configured API balance
 
@@ -68,7 +68,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - **Runtime**: Bun + TypeScript
 - **LLM**: Claude Agent SDK (OAuth via Max subscription)
-- **Secrets**: SST supplies the secrets and the stage configuration (there is no run-time DynamoDB); Izzy starts under `sst shell` (`bun run start`)
+- **Secrets**: environment variables, supplied at start by the 1Password CLI from the item `Isambard` (`bun run start` runs `op run --env-file=isambard.op.env`); the committed `isambard.op.env` holds only references, never values
 - **Database**: one local SQLite file (`bun:sqlite`) holding all of Izzy's storage, with sqlite-vec for the vector index; see [docs/storage-operations.md](docs/storage-operations.md)
 - **Interface**: Discord.js
 
@@ -77,8 +77,8 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 ### Prerequisites
 
 - [Bun](https://bun.sh/) >= 1.0
-- [1Password CLI](https://developer.1password.com/docs/cli/) (for secrets)
-- AWS account (for the SST secrets and stage configuration; the one-time migration from DynamoDB also reads the old table, see [docs/storage-operations.md](docs/storage-operations.md))
+- [1Password CLI](https://developer.1password.com/docs/cli/) (`op`), signed in, for the secrets and settings
+- AWS credentials only for the one-time migration from DynamoDB, which reads the old table; see [docs/storage-operations.md](docs/storage-operations.md)
 - Homebrew's SQLite (`brew install sqlite`), which lets the vector index load the sqlite-vec extension; without it everything but semantic search still works
 
 ### Setup
@@ -90,41 +90,31 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    bun install
    ```
 
-2. **Configure AWS credentials**
+2. **Create the 1Password item `Isambard`**
 
-   Ensure AWS credentials are available (via 1Password or environment):
-   ```bash
-   # Option A: Use 1Password (needs a 1Password env file you manage yourself;
-   # replace the placeholder path with yours, it is not part of this repository)
-   op run --env-file=/path/to/your-1password.env -- <command>
+   Izzy reads its secrets and settings from environment variables. `bun run start` runs `op run --env-file=isambard.op.env`, which fills each variable from the field of the 1Password item `Isambard` (vault `Private`) that the committed [isambard.op.env](isambard.op.env) names. That file holds only references, never values. Create the item once, with one field per line of the file; the field name is the variable name in lower-case with hyphens (`DISCORD_BOT_TOKEN` is `discord-bot-token`). A reference to a field that does not exist makes `op run` fail before Izzy starts. The loader treats an empty value as not configured.
 
-   # Option B: Set environment variables directly
-   export AWS_ACCESS_KEY_ID=...
-   export AWS_SECRET_ACCESS_KEY=...
-   export AWS_REGION=us-west-2
-   ```
+   | Field | Variable | Needed for |
+   |-------|----------|------------|
+   | `claude-code-oauth-token` | `CLAUDE_CODE_OAUTH_TOKEN` | Required. Claude Agent SDK OAuth token from `claude setup-token` |
+   | `discord-bot-token` | `DISCORD_BOT_TOKEN` | Required. Discord bot |
+   | `discord-home-guild-id` | `DISCORD_HOME_GUILD_ID` | Required. Discord bot |
+   | `discord-application-id` | `DISCORD_APPLICATION_ID` | Required. Discord bot |
+   | `admin-discord-user-id` | `ADMIN_DISCORD_USER_ID` | Required. The admin review channel receives every outbound approval (email sends, Bluesky replies/DMs, contact changes), whichever integrations are enabled |
+   | `admin-discord-channel-id` | `ADMIN_DISCORD_CHANNEL_ID` | Required. The admin review channel |
+   | `isambard-main-model` | `ISAMBARD_MAIN_MODEL` | Main model; empty means `opus` |
+   | `isambard-fallback-model` | `ISAMBARD_FALLBACK_MODEL` | Fallback model; empty means `sonnet` |
+   | `email-user` | `EMAIL_USER` | Email integration: on when set; then `email-password` and `wildduck-api-url` are required too. Approvals post to the admin review channel |
+   | `email-password` | `EMAIL_PASSWORD` | Email integration |
+   | `wildduck-api-url` | `WILDDUCK_API_URL` | Email integration |
+   | `bsky-handle` | `BSKY_HANDLE` | Bluesky integration: needs both the handle and the app password. Approvals post to the admin review channel |
+   | `bsky-app-password` | `BSKY_APP_PASSWORD` | Bluesky integration |
+   | `typesafe-api-key` | `TYPESAFE_API_KEY` | Optional. When set, Jev classifies known Discord send rejections from the outbox drainer as retry or abandon; without it the drainer always retries (the deterministic fallback) |
+   | `zotero-api-key` | `ZOTERO_API_KEY` | Optional. When set, both sessions get the `zotero` MCP server for the shared group library; empty means no Zotero client or tool. See [docs/zotero.md](docs/zotero.md) |
 
-3. **Set SST secrets**
+   `NODE_ENV`, `LOG_LEVEL` and `PORT` are not in the file: unset, they are `development`, `debug` and `3000`.
 
-   **Required:**
-   ```bash
-   # Claude Agent SDK (OAuth token from `claude setup-token`)
-   bunx sst secret set ClaudeCodeOAuthToken <token>
-
-   # Discord bot
-   bunx sst secret set DiscordBotToken <bot-token>
-   bunx sst secret set DiscordHomeGuildId <guild-id>
-   bunx sst secret set DiscordApplicationId <application-id>
-   ```
-
-   **Discord admin secrets (required):** the admin review channel receives every outbound
-   approval (email sends, Bluesky replies/DMs, contact changes), whichever integrations are enabled.
-   ```bash
-   bunx sst secret set AdminDiscordUserId <admin-discord-user-id>
-   bunx sst secret set AdminDiscordChannelId <admin-review-channel-id>
-   ```
-
-   **Optional environment variables (in `.env`):**
+   **Other optional environment variables** (export them in the shell that runs `bun run start`; `bun --no-env-file` does not read `.env`):
    ```bash
    # Logger timezone (IANA format, defaults to system timezone)
    LOG_TIMEZONE=America/Los_Angeles
@@ -135,39 +125,12 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    PERCH_TEST_MODE_TRIGGER_ON_STARTUP=false
    ```
 
-   **Email integration secrets (active):** approvals post to the Discord admin review channel (see Discord admin secrets).
-   ```bash
-   bunx sst secret set EmailUser <email-user>
-   bunx sst secret set EmailPassword <email-password>
-   bunx sst secret set WildDuckApiUrl <wildduck-api-url>
-   ```
+   **CalDAV calendar** credentials are managed per-user via Discord `/calendar` slash commands (stored in the SQLite database's calendar tables, in plain text), not in the 1Password item.
 
-   **Bluesky integration secrets (active):** approvals post to the Discord admin review channel (see Discord admin secrets).
-   ```bash
-   bunx sst secret set BskyHandle <handle>
-   bunx sst secret set BskyAppPassword <app-password>
-   ```
+   **Planned integrations (not yet implemented):**
+   - Box Documents
 
-   **TypeSafe (Jev outbox-failure classifier) secret (optional):** when set, Jev classifies known
-   Discord send rejections from the outbox drainer as retry or abandon; without it, the drainer
-   always retries (the deterministic fallback).
-   ```bash
-   bunx sst secret set TypesafeApiKey <api-key>
-   ```
-
-   **Zotero secret (optional):** when set, both sessions get the `zotero` MCP server for the shared
-   group library; unset (its placeholder is empty), there is no Zotero client or tool. Pipe the key
-   on stdin so it stays out of the process list. See [docs/zotero.md](docs/zotero.md).
-   ```bash
-   op read 'op://Private/z3okqvyyusudopgkwoezdfkn24/API Key for user 21862647' | bunx sst secret set ZoteroApiKey
-   ```
-
-   **CalDAV calendar** credentials are managed per-user via Discord `/calendar` slash commands (stored in the SQLite database's calendar tables, in plain text), not SST secrets.
-
-   **Planned integrations (not yet implemented - secrets commented out in `sst/secrets.ts`):**
-   - Box Documents: `BoxClientId`, `BoxClientSecret`
-
-4. **Create the database**
+3. **Create the database**
 
    Izzy never creates its database: a missing file stops the start with a message. Create the empty database once, naming the file Izzy will use (the default below, or the absolute path you set in `ISAMBARD_DB_PATH` for Izzy):
    ```bash
@@ -175,9 +138,9 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    ```
    It refuses to touch a file that already exists. At start, Izzy's log line `Memory system initialized with SQLite: <path>` names the file it opened. [docs/storage-operations.md](docs/storage-operations.md) covers everything after that: backups, restore, resetting Izzy to a blank state and the vector index.
 
-5. **Start Izzy**
+4. **Start Izzy**
    ```bash
-   bun run start   # runs dev:sst: sst shell -- bun --no-env-file --hot src/index.ts
+   bun run start   # op run --env-file=isambard.op.env -- bun --no-env-file --hot src/index.ts
    ```
 
 ## Development
@@ -187,7 +150,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 | Command | Description |
 |---------|-------------|
 | `bun run deploy:running` | Fast-forward the running worktree to local develop, install, and clear any stale llama.cpp source build (not a rollback command) |
-| `bun run dev:sst` | Start Izzy under `sst shell` with hot reload (`bun run start` runs the same) |
+| `bun run start` | Start Izzy under `op run` (secrets and settings from the 1Password item `Isambard`) with hot reload |
 | `bun test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |
@@ -239,7 +202,7 @@ echo "SCRATCH_DIR=../scratch" > .env.local
 
 **Running Izzy (production):**
 ```bash
-cd running && bun run dev:sst
+cd running && bun run start
 ```
 
 **Deploying updates:**
@@ -343,7 +306,7 @@ src/
 │   ├── bsky-mcp-server.ts              # MCP server: Bluesky operations
 │   ├── browser-mcp-server.ts           # MCP server: browser automation (conversation role only, when configured)
 │   ├── caldav-mcp-server.ts            # MCP server: CalDAV calendar operations
-│   ├── zotero-mcp-server.ts            # MCP server: the shared Zotero group library (when ZoteroApiKey is set)
+│   ├── zotero-mcp-server.ts            # MCP server: the shared Zotero group library (when ZOTERO_API_KEY is set)
 │   ├── zotero/                         # Zotero tool helpers: pinned URL fetch, addPapers, file upload/download, output shaping
 │   ├── claude-retry.ts                 # Retry logic for Claude API calls
 │   ├── contacts-mcp-server.ts          # MCP server: contacts/address book operations
@@ -649,7 +612,7 @@ src/
 ├── config/                          # Zod-validated configuration
 │   ├── .gitkeep                    # Git placeholder file
 │   ├── schemas.ts                   # Configuration schemas (including quota thresholds, task board, inbox)
-│   ├── loader.ts                    # Configuration loader from SST Resource / env-var
+│   ├── loader.ts                    # Configuration loader from environment variables (env-var)
 │   ├── retry-config.ts              # Claude retry policy config (imports retryPolicySchema from @/utils)
 │   ├── discord-ids.ts               # Branded ChannelId/GuildId/UserId Zod schemas shared by config/services/agent/Discord
 │   ├── interaction-routes.ts        # Closed prefix vocabularies for the Discord interaction-route grammar
