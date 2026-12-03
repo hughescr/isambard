@@ -56,11 +56,6 @@ export default defineConfig({
         '.serena/',
 
         '.claude/',
-
-        '.sst/',
-        'sst/',
-        'sst.config.ts',
-        'sst-env.d.ts',
     ],
     rules: {
         // The generic config's Node resolver cannot follow Bun's extensionless TS imports and aliases.

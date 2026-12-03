@@ -11,7 +11,7 @@
     "url": "https://github.com/hughescr/isambard.git"
   },
   "scripts": {
-    "check:ast-grep": "ast-grep scan --report-style short --globs '!sst-env.d.ts' --error=unused-suppression",
+    "check:ast-grep": "ast-grep scan --report-style short --error=unused-suppression",
     "clones": "jscpd src/",
     "dead-code": "knip",
     "dead-code:fix": "knip --fix",
@@ -23,10 +23,6 @@
     "mutate:discover": "MUTATE_DISCOVER=1 tools/run-stryker.sh",
     "mutate:discover:wait": "MUTATE_DISCOVER=1 tools/run-stryker.sh --wait",
     "mutate:wait": "tools/run-stryker.sh --wait",
-    "sst-deploy": "sst deploy",
-    "sst-dev": "sst dev",
-    "sst-diagnostics": "sst diagnostic --print-logs \"$@\"",
-    "sst-remove": "sst remove",
     "start": "scripts/start.sh",
     "test": "bun test ${CI:+--timeout 60000}",
     "test:full": "bun run lint && bun run typecheck && bun run mutate",
@@ -56,7 +52,6 @@
     "remove-markdown": "^0.8.3",
     "semver": "^7.8.6",
     "sqlite-vec": "^0.1.9",
-    "sst": "^4.17.2",
     "tsdav": "^2.5.2",
     "xstate": "^5.33.4",
     "zod": "^4.6.7"

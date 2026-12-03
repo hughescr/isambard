@@ -52,9 +52,6 @@ neo4j_db/
 .claude/agent-memory/
 .serena
 
-# SST
-.sst/
-
 # Izzy scratch space
 scratch/
 

@@ -78,7 +78,6 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - [Bun](https://bun.sh/) >= 1.0
 - [1Password CLI](https://developer.1password.com/docs/cli/) (`op`), signed in, for the secrets
-- AWS credentials only for the one-time migration from DynamoDB, which reads the old table; see [docs/storage-operations.md](docs/storage-operations.md)
 - Homebrew's SQLite (`brew install sqlite`), which lets the vector index load the sqlite-vec extension; without it everything but semantic search still works
 
 ### Setup
@@ -172,8 +171,6 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 | `bun run lint` | Lint gate: Oxlint (under Node, type-aware via `tsrs`, with `@hughescr/oxlint-config-default`) plus ESLint on `package.json` only, plus the ast-grep scan (`check:ast-grep`), plus the Stryker directive checker. Always runs `node` for Oxlint ([#188](https://github.com/hughescr/isambard/issues/188) tracks the launcher) |
 | `bun run check:ast-grep` | ast-grep syntax bans, also run by `bun run lint` (Isambard's project-specific rules in `.ast-grep/*.yml`, plus the shared package's rules including the generic `no-test-*` and `no-silent-catch-undefined` bans, via `sgconfig.yml`) |
 | `bun run typecheck` | TypeScript validation (root `tsconfig.json`, then `src/tsconfig.json`) |
-| `bun run sst-dev` | SST development mode |
-| `bun run sst-deploy` | Deploy to AWS |
 
 Operating the database (where it is, a new instance or a reset, checking it, backup and restore, restoring one memory, the vector index, shutdown): see [docs/storage-operations.md](docs/storage-operations.md).
 

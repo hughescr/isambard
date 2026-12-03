@@ -367,9 +367,9 @@ Run the full dry run on every rehearsal file with vector indexing on. At cutover
 
 ## Migration from DynamoDB
 
-> **This whole section, `tools/migrate-dynamodb-to-sqlite.ts`, `tools/migrate/` and `tools/dry-run*` are deleted together in the release after the DynamoDB table is deleted.** When that release lands, remove this section too, and reword the `missing-file` refusal detail in `src/storage/sqlite/open.ts`, which names the migration tool. The tool's own reference is [tools/migrate/README.md](../tools/migrate/README.md); this section is the operator's procedure around it.
+> **This whole section, `tools/migrate-dynamodb-to-sqlite.ts`, `tools/migrate/` and `tools/dry-run*` are deleted together in a follow-up release. The table was deleted on 2026-12-03, so the procedure below can no longer be run.** When that release lands, remove this section too, and reword the `missing-file` refusal detail in `src/storage/sqlite/open.ts`, which names the migration tool. The tool's own reference is [tools/migrate/README.md](../tools/migrate/README.md); this section is the operator's procedure around it.
 
-The migration reads the old DynamoDB table and builds the SQLite file. It only reads DynamoDB: nothing in the table changes, so the old build stays a working fallback for as long as the table exists. The table is not frozen, though: DynamoDB's own expiry (TTL) keeps deleting aged rows during the trial period, as it always has.
+The migration reads the old DynamoDB table and builds the SQLite file. It only reads DynamoDB and changes nothing in the table.
 
 Prerequisites: the repository root checkout is on `develop` at the SQLite release, after `bun install` (the migration's AWS SDK is a development dependency, so the checkout needs development dependencies). The migration runs from this checkout, never from `running/`.
 
@@ -420,9 +420,9 @@ A rehearsal runs the whole tool into a fresh private directory while Izzy runs. 
 
 ### Cutover
 
-Izzy is offline for roughly the scan (about a minute), the checks and the deploy. Preconditions: a rehearsal with `VERIFIED` and a dry run whose last line is exactly `DRY RUN PASSED` (not `DRY RUN PASSED (vectors not tested)`) with exit code 0 on this release; no file at `$DB` (the migration refuses an existing output, and a first cutover has none); you know the exact command, working directory and SST stage you use to start Izzy today (write them down: you need them to go back).
+Izzy is offline for roughly the scan (about a minute), the checks and the deploy. Preconditions: a rehearsal with `VERIFIED` and a dry run whose last line is exactly `DRY RUN PASSED` (not `DRY RUN PASSED (vectors not tested)`) with exit code 0 on this release; no file at `$DB` (the migration refuses an existing output, and a first cutover has none); you know the exact command and working directory you use to start Izzy today (write them down).
 
-What changes when: nothing irreversible happens before step 16. From the first start of the new build (step 17), Izzy writes only to SQLite; going back to DynamoDB from then on discards those writes (see "Going back").
+What changes when: nothing irreversible happens before step 16. From the first start of the new build (step 17), Izzy writes only to SQLite.
 
 1. Check that the target is free: `[ ! -e "$DB" ] && [ ! -e "$DB-wal" ] && [ ! -e "$DB-shm" ] && [ ! -e "$DB-journal" ] && echo target-free`. Success: prints `target-free`. Nothing printed: something exists at `$DB`; stop and find out what it is (do not delete it).
 2. Check that `running/` is a clean checkout: `git -C running status --porcelain`. Success: no output. Any output: stop; the running tree has local changes.
@@ -435,7 +435,7 @@ What changes when: nothing irreversible happens before step 16. From the first s
 
    Proceed when both print `0`. Not `0`: wait for the old build to deliver and settle, and check again; an action stuck in `sending` needs reconciling against its destination before you go on. An error: stop, nothing has changed. These live counts are not a fence: something can be queued after you look. The migration's preflight (step 9) is the final check.
 7. Stop Izzy: Ctrl-C in its terminal. Success: the process exits without `Shutdown exceeded its deadline; forcing exit` or `Shutdown failed`. A forced stop: work in flight may not have recorded its outcome; start the old build again, let it settle, and return to step 6.
-8. Make sure nothing writes to the table any more: `pgrep -lf 'src/index.ts'; echo "exit code: $?"` must list nothing (`exit code: 1`); nothing restarts Izzy (do not press a key in its zellij pane, which restarts it); nobody runs `scripts/mark-well-known-channels.ts`, `sst dev` or another checkout against the table. Then run the two counts of step 6 again; both must print `0`.
+8. Make sure nothing writes to the table any more: `pgrep -lf 'src/index.ts'; echo "exit code: $?"` must list nothing (`exit code: 1`); nothing restarts Izzy (do not press a key in its zellij pane, which restarts it); nobody runs `scripts/mark-well-known-channels.ts` or another checkout against the table. Then run the two counts of step 6 again; both must print `0`.
 9. Export, build and verify with consistent reads into the staging directory:
    ```sh
    bun --no-env-file tools/migrate-dynamodb-to-sqlite.ts --table "$T" --region "$REGION" --consistent --out "$STAGE/isambard.sqlite" --export "$STAGE/dynamodb-export.jsonl" --read-units-per-second 225 > "$STAGE/report.txt" 2>&1; echo "exit code: $?"
@@ -460,7 +460,7 @@ What changes when: nothing irreversible happens before step 16. From the first s
 
     What `VERIFIED` covers: a complete scan and decoding, the preflight, the committed build, an independent SQL comparison of every store against the export, and a read-back through the application's own backends of every live memory, contact and contact identifier and operational-state key. What it cannot cover: a consistent Scan is not a snapshot, so a write made to DynamoDB during or after the scan is not in the file (step 8 is what rules that out); and rows whose TTL had passed at the end of the scan are skipped on purpose.
 16. **Deploy gate.** Deploy only if: before the scan, every old process (including any stacked instance) had exited, all other DynamoDB writers were stopped and nothing could restart Izzy; the `--consistent` run of step 9 exited 0 and its complete report ends in a line beginning `VERIFIED (exit code 0).`; step 11 cleared (or every review item was decided); `storage-check` exited 0 and ended `CLEAN`; and the independent counts agree with the report, with the outbox at zero. If any check is unavailable, fails, or disagrees, do not deploy: abort.
-17. Deploy: `bun run deploy:running` (it fast-forwards `running/` to your local `develop`, runs `bun install` and clears node-llama-cpp's source build; it is not a rollback command). Success: git reports the fast-forward and the command exits 0; `git -C running log -1 --oneline` shows the SQLite release. If it fails, do not start Izzy: follow 'Going back to DynamoDB' from its step 6 through step 8 (step 7 is the switch to `pre-sqlite`), and stop before its step 9, which starts Izzy. A retry needs `$DB` free, so set it aside first ('Abort, before step 17', step 1).
+17. Deploy: `bun run deploy:running` (it fast-forwards `running/` to your local `develop`, runs `bun install` and clears node-llama-cpp's source build; it is not a rollback command). Success: git reports the fast-forward and the command exits 0; `git -C running log -1 --oneline` shows the SQLite release. If it fails, do not start Izzy: fix the cause and deploy again. A retry needs `$DB` free, so set it aside first ('Abort, before step 17', step 1).
 18. Start Izzy the way you recorded. **From now on Izzy writes only to SQLite.** Success: the log shows `Memory system initialized with SQLite: <path>` with exactly the path of `$DB`, then `Expiry pass complete` with an empty `failed` list. A `Refusing to open the database … (missing-file)` naming another path: the launch environment sets `ISAMBARD_DB_PATH` differently; stop Izzy and fix it (do not run `storage-init`). Any other refusal: see "When Izzy refuses to start".
 19. Check that exactly one instance runs: `pgrep -lf 'src/index.ts'` lists one process, and its log shows `Isambard starting...` once.
 20. Five-minute smoke test, in Discord and the log:
@@ -482,60 +482,8 @@ DynamoDB has not changed (the tool only reads), and `running/` still holds the o
 3. Lower the read capacity.
 4. Start Izzy on the old build, the way you recorded.
 
-### The trial period: checking and going back
+### The old DynamoDB table
 
-Between cutover and table deletion, the old build still starts with the old command, the table still holds the pre-cutover data (minus what its TTL deletes), and the SST stage and its table still exist (the new build has no run-time DynamoDB, takes its secrets from the 1Password item `Isambard`, and takes its plain settings from `isambard.local.env` in the checkout it starts from). The trial ends when the checklist below is ticked, not after a number of days.
+The DynamoDB table `isambard-craig-IsambardMemoryTable-daavwkno` and the SST stage `craig` were deleted on 2026-12-03, together with the table's two indexes and the stage's secrets. AWS keeps one automatic system backup of the table, `isambard-craig-IsambardMemoryTable-daavwkno$DeletedTableBackup`, until 2027-01-07; nothing else of the table survives.
 
-**Fixing forward** is the normal answer for a small defect: fix, deploy, continue on SQLite. Going back is for a defect that damages data or cannot be fixed quickly.
-
-**Going back to DynamoDB.** What it means, before you start:
-
-- Everything Izzy wrote to SQLite since cutover is discarded (set aside, not merged): memories, journal, contacts, approvals.
-- To the old build it looks as if Izzy had been offline since the cutover. Its saved reading positions (Discord inbox, Bluesky notifications, DMs and feeds) are from that moment, so Izzy reads those messages again and may answer some of them a second time on Discord.
-- Nothing sent can be unsent, and going back does not guarantee exactly-once: an action that failed with a temporary error can be retried and sent under SQLite and still be retryable in the old table. If there was any outbound work during the SQLite period, step 5 reconciles it before the old sender starts.
-
-```sh
-cd ~/code/hughescr/isambard
-DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's ISAMBARD_DB_PATH
-T=isambard-craig-IsambardMemoryTable-daavwkno
-REGION=us-west-2
-A=/opt/homebrew/bin/aws
-export AWS_PROFILE=sdk
-S=/opt/homebrew/opt/sqlite3/bin/sqlite3
-```
-
-1. Stop Izzy (Ctrl-C) and confirm with `pgrep -lf 'src/index.ts'` (nothing listed, exit code 1).
-2. `Q=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$Q"`.
-3. Set the SQLite files aside: `mv "$DB" "$Q/"`, then one command each `[ ! -e "$DB-wal" ] || mv "$DB-wal" "$Q/"` and the same for `"$DB-shm"` and `"$DB-journal"`; stop at the first error.
-4. List the SQLite period's outbound actions: `"$S" -readonly "$Q/isambard.sqlite" "SELECT id, type, state, failure_kind, updated_at FROM approved_actions ORDER BY updated_at;"`.
-5. List the old table's actions: `"$A" dynamodb query --region "$REGION" --table-name "$T" --consistent-read --key-condition-expression '#pk = :pk' --expression-attribute-names '{"#pk":"PK","#id":"id","#state":"state","#fk":"failureKind"}' --expression-attribute-values '{":pk":{"S":"APPROVAL#SAGA"}}' --projection-expression '#id, #state, #fk' --query 'Items[].[id.S, state.S, failureKind.S]' --output text`. It prints one line per action (id, state, failure kind; `None` where there is no failure kind). Any id that is `executed` (or `unverified`, or `sending`) in step 4 but `approved`, or `failed` with `transient`, here would be sent again by the old build. If there is one, do not start the old build until you have decided how to prevent that resend; this guide has no tool that edits DynamoDB rows.
-6. Check that `running/` is clean: `git -C running status --porcelain` prints nothing.
-7. Put the old build back: `git -C running switch --detach pre-sqlite`. Success: `HEAD is now at …`. (The `running` branch is left where it is; to come forward again later, `git -C running switch running` and then `bun run deploy:running`.)
-8. Install its dependencies: `(cd running && bun install && bunx node-llama-cpp source clear); echo "exit code: $?"`. Success: `exit code: 0`.
-9. Start Izzy the way you recorded for the old build.
-
-**Trying again** after a fix is a fresh cutover from DynamoDB with a fresh staging directory; `$DB` is free because step 3 set it aside. No merge of the discarded SQLite data is attempted.
-
-### Ready-to-delete checklist
-
-Tick every line before you delete the table:
-
-1. Each store has been used for real on SQLite at least once: store, update, delete and search a memory by tag, time and meaning; add and look up a contact; run one allowlist request to the end; approve and send one outbound action; reject one Bluesky draft; add and remove a calendar; mute and unmute a channel; one perch session; one message through the outbox.
-2. Izzy has been restarted and has resumed both sessions (no `Resuming the stored session failed` warning).
-3. The hourly expiry job has run and removed something (the activity log gives it work within a day), and the outbox expiry log line has been seen or the path tested.
-4. The embedding worker reports nothing pending: `bun --no-env-file tools/storage-check.ts "$DB" --model "$MODEL"` shows `Pending embeddings …: 0`.
-5. `bun --no-env-file tools/storage-check.ts "$DB"` ends with `CLEAN`.
-6. No storage error in Izzy's log since the last deploy.
-7. The Time Machine restore rehearsal has passed, after the first Time Machine backup that follows cutover: `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX")`; in Time Machine restore `isambard.sqlite` and, if present, `isambard.sqlite-wal` from that one backup to `$R` ("Restore to…", never into the live directory); `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"` ends `CLEAN`; `"$S" -readonly "$R/isambard.sqlite" "SELECT path, updated_at FROM memories WHERE path = '$MEM';"` shows a memory you stored after cutover; then `rm -r "$R"`.
-8. The table's read capacity is back at 5 (`describe-table` prints `ACTIVE	5	2`).
-9. The secrets change (moving the secrets off SST) is deployed and verified: Izzy has started and run without SST.
-
-### Deleting the table
-
-Only after the checklist is ticked, including item 9: deleting the stage also deletes the SST secrets that the current release still reads at start, so the secrets change must be deployed and verified first. Then, from the repository root:
-
-```sh
-AWS_PROFILE=sdk bunx sst remove --stage craig
-```
-
-This deletes what the stage declares: the table, its two indexes and its point-in-time recovery. Stage `craig` has removal policy `remove`, so the deletion is real and immediate; there is no purge step. Afterwards check what SST may have left (the stage's stored secrets with `AWS_PROFILE=sdk bunx sst secret list --stage craig`, SST's own shared bootstrap resources in the account, and a system backup that AWS can keep for a while after deleting a table that had point-in-time recovery).
+Going back to the build that ran on DynamoDB is no longer possible: that build reads the table and the secrets, and both are gone. The only path is to fix forward on SQLite, with Time Machine as the backup of the file ("Backup and restore").

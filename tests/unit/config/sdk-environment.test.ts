@@ -18,8 +18,8 @@ function contentLines(lines: readonly string[]): string[] {
 }
 
 test('session filtering only removes prefixes at the start and never edits the source', () => {
-    const source = Object.freeze({ OP_TEST: 'remove', MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep', MY_SST_TEST: 'keep too' });
-    expect(buildSdkEnvironment('session', source)).toStrictEqual({ MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep', MY_SST_TEST: 'keep too' });
+    const source = Object.freeze({ OP_TEST: 'remove', AWS_TEST: 'remove', MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep' });
+    expect(buildSdkEnvironment('session', source)).toStrictEqual({ MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep' });
 });
 
 test('child filtering removes every listed secret, the gateway headers and the credential-tool prefixes', () => {
@@ -29,7 +29,6 @@ test('child filtering removes every listed secret, the gateway headers and the c
         ANTHROPIC_CUSTOM_HEADERS: 'X-Utraque-Token: marker',
         OP_SERVICE_ACCOUNT_TOKEN: 'op-marker',
         AWS_PROFILE:              'aws-marker',
-        SST_STAGE:                'sst-marker',
         PATH:                     '/test/bin',
         ANTHROPIC_BASE_URL:       'http://127.0.0.1:1',
         ARBITRARY_NAME:           'ordinary',
@@ -43,10 +42,17 @@ test.each(SECRET_ENV_VAR_NAMES)('child filtering removes %s on its own', (name) 
 });
 
 test('child filtering only removes prefixes at the start and never edits the source', () => {
-    const source = Object.freeze({ OP_TEST: 'remove', AWS_TEST: 'remove', SST_TEST: 'remove', MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep', MY_SST_TEST: 'keep too' });
+    const source = Object.freeze({ OP_TEST: 'remove', AWS_TEST: 'remove', MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep' });
 
-    expect(buildChildEnvironment(source)).toStrictEqual({ MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep', MY_SST_TEST: 'keep too' });
-    expect(Object.keys(source)).toHaveLength(6);
+    expect(buildChildEnvironment(source)).toStrictEqual({ MY_OP_TEST: 'keep', MY_AWS_TEST: 'also keep' });
+    expect(Object.keys(source)).toHaveLength(4);
+});
+
+test('only the 1Password and AWS prefixes are credential prefixes: an SST_ name is an ordinary variable', () => {
+    const source = { SST_STAGE: 'ordinary' };
+
+    expect(buildChildEnvironment(source)).toStrictEqual({ SST_STAGE: 'ordinary' });
+    expect(buildSdkEnvironment('session', source)).toStrictEqual({ SST_STAGE: 'ordinary' });
 });
 
 test('child filtering keeps an unset value as it is', () => {

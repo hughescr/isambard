@@ -23,7 +23,6 @@ export function sdkEnvMarkers() {
         HOME:                    '/test/home',
         OP_MARKER:               'op',
         AWS_MARKER:              'aws',
-        SST_MARKER:              'sst',
         SHELL_MARKER:            'ordinary',
     };
 }

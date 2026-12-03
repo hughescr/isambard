@@ -1,7 +1,7 @@
 import { SECRET_ENV_VAR_NAMES, type EnvSource } from './loader';
 
-/** Variable-name prefixes of the credential tooling (1Password, AWS, SST): never passed to a child process. */
-const CREDENTIAL_PREFIXES = ['OP_', 'AWS_', 'SST_'] as const;
+/** Variable-name prefixes of the credential tooling (1Password, AWS): never passed to a child process. */
+const CREDENTIAL_PREFIXES = ['OP_', 'AWS_'] as const;
 
 /** The variable that carries the SDK's gateway token: not for children that are not the SDK. */
 const GATEWAY_HEADER_VARIABLE = 'ANTHROPIC_CUSTOM_HEADERS';
@@ -34,8 +34,8 @@ export function buildSdkEnvironment(kind: 'session' | 'text', source: EnvSource 
 /**
  * The environment for a child process that is not the SDK (ffmpeg, yt-dlp, the Tailscale CLI, ...):
  * everything in `source` except every name in `SECRET_ENV_VAR_NAMES` (the OAuth token included),
- * `ANTHROPIC_CUSTOM_HEADERS` (it can carry the gateway token) and every name starting with `OP_`,
- * `AWS_` or `SST_`. The application process holds the integration secrets, and a child inherits
+ * `ANTHROPIC_CUSTOM_HEADERS` (it can carry the gateway token) and every name starting with `OP_`
+ * or `AWS_`. The application process holds the integration secrets, and a child inherits
  * whatever it is given, so every place that starts one passes this as its `env`.
  */
 export function buildChildEnvironment(source: EnvSource = process.env): Record<string, string | undefined> {

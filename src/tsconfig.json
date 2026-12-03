@@ -6,5 +6,5 @@
   "compilerOptions": {
     "noUncheckedIndexedAccess": true
   },
-  "include": ["**/*", "../sst-env.d.ts"]
+  "include": ["**/*"]
 }
