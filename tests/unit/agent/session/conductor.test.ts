@@ -287,7 +287,7 @@ describe('createConductor', () => {
         it('a resume that opens a live handle but whose finishOpen rejects discards that handle before falling back to a fresh session — no leaked concurrent session', async () => {
             const h = build();
             await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('DynamoDB throttled'));
+            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
 
             const openPromise = h.conductor.open();
             await flush();
@@ -505,7 +505,7 @@ describe('createConductor', () => {
         it('a submit() arriving in the gap after a failed resume\'s finishOpen discarded its handle, before the fresh fallback settles, trips the beginTurn invariant', async () => {
             const h = build();
             await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('DynamoDB throttled'));
+            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
 
             const openPromise = h.conductor.open();
             await flush();
@@ -530,7 +530,7 @@ describe('createConductor', () => {
         it('a result frame arriving on the discarded handle during the resume-fallback gap surfaces "Conductor has no active session" from getContextUsage via the compaction guard', async () => {
             const h = build();
             await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('DynamoDB throttled'));
+            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
 
             const openPromise = h.conductor.open();
             await flush();
@@ -2704,7 +2704,7 @@ describe('createConductor', () => {
         it('a resume that opens successfully but whose finishOpen rejects discards that handle before falling back to a fresh session — no leaked concurrent session', async () => {
             const h = build();
             await openWith(h, 'sess-1');
-            h.resumeStore.scriptSaveRejection(new Error('DynamoDB throttled'));
+            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
             void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
             await flush();
 
@@ -3182,7 +3182,7 @@ describe('createConductor', () => {
         it('lifecycle: a failed resume whose handle was discarded is opening (not open) while the fresh fallback is in flight, and failed once that fallback fails too', async () => {
             const h = build();
             await h.resumeStore.save('conversation', 'sess-old');
-            h.resumeStore.scriptSaveRejection(new Error('DynamoDB throttled'));
+            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
             const openPromise = h.conductor.open();
             await flush();
             h.instances[0].emit(frames.init('sess-old'));
@@ -3201,11 +3201,11 @@ describe('createConductor', () => {
 
         it('lifecycle: a fresh open whose handle stayed live is open even though open() rejected on its resume-store save', async () => {
             const h = build();
-            h.resumeStore.scriptSaveRejection(new Error('DynamoDB throttled'));
+            h.resumeStore.scriptSaveRejection(new Error('database throttled'));
             const openPromise = h.conductor.open();
             await flush();
             h.instances[0].emit(frames.init('sess-fresh'));
-            await expect(openPromise).rejects.toThrow('DynamoDB throttled');
+            await expect(openPromise).rejects.toThrow('database throttled');
 
             expect(h.instances[0].closeCalls).toBe(0);
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'open' });
@@ -3834,7 +3834,7 @@ describe('createConductor', () => {
 
         it('a readSince() rejection is logged and degrades to an empty-seeded delivery guard rather than rejecting open()', async () => {
             const h = build();
-            const recoveryError = new Error('DynamoDB throttled');
+            const recoveryError = new Error('database throttled');
             h.journal.scriptReadSinceRejection(recoveryError);
 
             await expect(openWith(h)).resolves.toEqual({ sessionId: 'sess-1', resumed: false });
@@ -3851,7 +3851,7 @@ describe('createConductor', () => {
         it('a readSince() rejection hands the bundle builder empty recovery lists', async () => {
             const buildBootBundle = jest.fn((_request: BootBundleRequest) => '');
             const h = build({ buildBootBundle });
-            h.journal.scriptReadSinceRejection(new Error('DynamoDB throttled'));
+            h.journal.scriptReadSinceRejection(new Error('database throttled'));
 
             await openWith(h);
 

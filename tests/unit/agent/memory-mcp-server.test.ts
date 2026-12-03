@@ -779,7 +779,7 @@ describe('createMemoryMCPServer', () => {
 
         test('should return error when backend.create throws Error', async () => {
             mockBackend.create = mock(async () => {
-                throw new Error('DynamoDB write failed');
+                throw new Error('database write failed');
             });
 
             const server = createMemoryMCPServer(mockBackend);
@@ -787,7 +787,7 @@ describe('createMemoryMCPServer', () => {
 
             const result = await handler({ eventType: 'test', summary: 'Test' });
 
-            expect(textContent(result.content[0])).toBe('Error logging event: DynamoDB write failed');
+            expect(textContent(result.content[0])).toBe('Error logging event: database write failed');
             expect(result.isError).toBe(true);
         });
 
@@ -1018,7 +1018,7 @@ describe('createMemoryMCPServer', () => {
 
         test('should return error when backend.delete throws Error', async () => {
             mockBackend.delete = mock(async () => {
-                throw new Error('DynamoDB delete failed');
+                throw new Error('database delete failed');
             });
 
             const server = createMemoryMCPServer(mockBackend);
@@ -1026,7 +1026,7 @@ describe('createMemoryMCPServer', () => {
 
             const result = await handler({ path: '/state/test' });
 
-            expect(textContent(result.content[0])).toBe('Error deleting memory: DynamoDB delete failed');
+            expect(textContent(result.content[0])).toBe('Error deleting memory: database delete failed');
             expect(result.isError).toBe(true);
         });
 

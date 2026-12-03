@@ -156,7 +156,7 @@ describe('ChannelRegistryManager — self-healing hydration via ReconnectionLoop
             const backend = createMockBackend(() => {
                 callCount += 1;
                 if(callCount === 1) {
-                    throw new Error('DynamoDB hiccup');
+                    throw new Error('database hiccup');
                 }
                 return Promise.resolve([]);
             });
@@ -573,12 +573,12 @@ describe('ChannelRegistryManager — self-healing hydration via ReconnectionLoop
 
         it('should throw on failure (existing behaviour preserved)', async () => {
             const backend = createMockBackend(() => {
-                throw new Error('DynamoDB down');
+                throw new Error('database down');
             });
             const client = createMockClient();
             const manager = new ChannelRegistryManager({ backend, homeGuildId, client });
 
-            await expect(manager.warmCache()).rejects.toThrow('DynamoDB down');
+            await expect(manager.warmCache()).rejects.toThrow('database down');
             expect(manager.isReady()).toBe(false);
         });
     });

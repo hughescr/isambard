@@ -44,9 +44,8 @@ describe('independent DynamoDB wire reader', () => {
     ])('reads the number %s exactly', (raw, expected) => {
         expect(number(raw)).toBe(expected);
     });
-    it('keeps the sign of a negative zero', () => {
-        expect(Object.is(number('-0'), -0)).toBe(true);
-        expect(Object.is(number('-0.0e3'), -0)).toBe(true);
+    it.each(['-0', '-0.0', '-0.0e3', '0'])('decodes %s as positive zero', (raw) => {
+        expect(Object.is(number(raw), 0)).toBe(true);
     });
     it.each([
         ' 1', '1 ', '+1', 'x1', '1x', '0x10', '.5', '1.', '1e', '1e+', '1e5.5', '--1', '1e1000', '-1e1000', '1e-400', '0.1000000000000000055511151231257827', '123456789012345678901', '1.5e+x', 'Infinity', 'NaN',

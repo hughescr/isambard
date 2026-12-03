@@ -37,7 +37,7 @@ describe('FakeResumeStore', () => {
 
     it('scriptSaveRejection() makes the next save() reject and leaves the store unchanged', async () => {
         const store = new FakeResumeStore();
-        const failure = new Error('DynamoDB throttled');
+        const failure = new Error('database throttled');
         store.scriptSaveRejection(failure);
 
         await expect(store.save('conversation', 'sess-1')).rejects.toBe(failure);

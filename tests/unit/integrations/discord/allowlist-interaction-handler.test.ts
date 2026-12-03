@@ -204,7 +204,7 @@ describe('AllowlistInteractionHandler', () => {
         test('logs error and renders error embed when submitName throws', async () => {
             const { interaction, editReply } = makeModalInteraction(`allowlist-name:${SAGA_ID}`);
             deps.executor.submitName = mock(async (): Promise<SagaInteractionResult> => {
-                throw new Error('DynamoDB failure');
+                throw new Error('database failure');
             });
 
             await handler.handleModalSubmit(interaction);

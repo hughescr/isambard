@@ -94,8 +94,9 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
    Ensure AWS credentials are available (via 1Password or environment):
    ```bash
-   # Option A: Use 1Password
-   op run --env-file=.env.op -- <command>
+   # Option A: Use 1Password (needs a 1Password env file you manage yourself;
+   # replace the placeholder path with yours, it is not part of this repository)
+   op run --env-file=/path/to/your-1password.env -- <command>
 
    # Option B: Set environment variables directly
    export AWS_ACCESS_KEY_ID=...
@@ -452,12 +453,11 @@ src/
 │   │   │   ├── status-generator-active.ts  # Static status labels for active phases
 │   │   │   └── status-generator-idle.ts    # LLM-powered idle status text
 │   │   ├── task-board/              # Live-edited Discord embed showing sub-agents, workflows and background shell commands
-│   │   │   ├── types.ts                    # Ledger-shaped inputs, view types, and render output types
 │   │   │   ├── compose.ts                  # composeTaskBoards: ledgers -> one TaskBoardView per (channel, turn)
 │   │   │   ├── render.ts                   # renderTaskBoardEmbed: pure TaskBoardView -> Discord embed renderer
 │   │   │   ├── manager.ts                  # TaskBoardManager: posts/edits one embed per board on a trailing throttle
 │   │   │   ├── setup.ts                    # Subscribes to the session ledgers and wires the manager
-│   │   │   └── index.ts                    # Public exports
+│   │   │   └── types.ts                    # Ledger-shaped inputs, view types, and render output types
 │   │   ├── message-history/         # Message search and caching for context
 │   │   │   ├── types.ts             # Search types (DiscordSearchResult, SearchParams)
 │   │   │   ├── snowflake.ts         # Discord snowflake ID utilities

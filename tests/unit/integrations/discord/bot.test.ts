@@ -1573,7 +1573,7 @@ describe('createDiscordBot', () => {
             const registry = makeHydrationRegistry(Promise.resolve());
 
             spies.push(
-                spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('DynamoDB connection failed')),
+                spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('database connection failed')),
                 spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
             );
 
@@ -3118,7 +3118,7 @@ describe('createDiscordBot', () => {
 
                 const channelRegistryRejecting = {
                     ...mockChannelRegistry,
-                    getWellKnownChannel: mock(() => Promise.reject(new Error('DynamoDB throttled'))),
+                    getWellKnownChannel: mock(() => Promise.reject(new Error('database throttled'))),
                 } as unknown as ChannelRegistryManager;
 
                 const perchConductor = makeFakeConductor();
@@ -3143,7 +3143,7 @@ describe('createDiscordBot', () => {
                 const call = setupInboxAndCatchUpSpy.mock.calls[0]?.[0] as { excludeChannelIds?: ReadonlySet<string> } | undefined;
                 expect(call?.excludeChannelIds).toBeUndefined();
                 expect(errorSpy).toHaveBeenCalledWith({
-                    err: expect.objectContaining({ message: 'DynamoDB throttled' }),
+                    err: expect.objectContaining({ message: 'database throttled' }),
                     msg: 'Failed to resolve the well-known perch-time channel for replay exclusion — continuing without it',
                 });
             });
@@ -4751,7 +4751,7 @@ describe('createDiscordBot', () => {
             spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(mockClient));
 
             const muteChannelMock = mock(async () => {
-                throw new Error('DynamoDB unreachable');
+                throw new Error('database unreachable');
             });
             const channelRegistryWithMute = {
                 ...mockChannelRegistry,
@@ -4777,7 +4777,7 @@ describe('createDiscordBot', () => {
             await bot.stop();
             expect(mockClient.destroy).toHaveBeenCalledTimes(1);
             expect(warnSpy).toHaveBeenCalledWith({
-                error: 'DynamoDB unreachable',
+                error: 'database unreachable',
                 msg:   'Failed to mute admin review channel — messages there may reach Izzy',
             });
         });

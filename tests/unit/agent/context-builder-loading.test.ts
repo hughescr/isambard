@@ -892,7 +892,7 @@ describe('createContextBuilder loading methods', () => {
 
         test('returns [] and logs a warning when registry.getAllCalendars throws', async () => {
             mockCalendarRegistry.getAllCalendars = mock(async () => {
-                throw new Error('DynamoDB timeout');
+                throw new Error('database timeout');
             });
             const calendarService: CalendarService = { client: mockCalDAVClient, registry: mockCalendarRegistry };
 
@@ -3341,7 +3341,7 @@ describe('createContextBuilder loading methods', () => {
             backend.listByLayer = mock(async () => ({ items: [] }));
 
             const mockRejectionBackend = {
-                listRejections: mock(async () => { throw new Error('DynamoDB timeout'); }),
+                listRejections: mock(async () => { throw new Error('database timeout'); }),
             } as unknown as BskyRejectionBackend;
 
             const builder = createContextBuilder({

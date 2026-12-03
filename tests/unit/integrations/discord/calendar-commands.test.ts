@@ -1144,7 +1144,7 @@ describe('CalendarCommandHandler - /calendar list', () => {
     });
 
     test('handles list error gracefully', async () => {
-        mockRegistry.getUserRecord.mockRejectedValue(new Error('DynamoDB timeout'));
+        mockRegistry.getUserRecord.mockRejectedValue(new Error('database timeout'));
 
         const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'list');
         await handler.handle(asChatInput);

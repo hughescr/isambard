@@ -452,7 +452,7 @@ describe('AllowlistCommandHandler - list', () => {
 
     test('replies with error message when list() throws', async () => {
         const allowlist = createMockPersonAllowlist({
-            list: mock(async () => { throw new Error('DynamoDB failure'); }),
+            list: mock(async () => { throw new Error('database failure'); }),
         });
         const { backend } = createMockContactBackend();
         const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
@@ -974,7 +974,7 @@ describe('AllowlistCommandHandler - add', () => {
     test('replies with error message when addPerson throws', async () => {
         const contact   = makeContact();
         const allowlist = createMockPersonAllowlist({ isPersonAllowed: false });
-        (allowlist.addPerson as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB failure'));
+        (allowlist.addPerson as ReturnType<typeof mock>).mockRejectedValue(new Error('database failure'));
         const { backend } = createMockContactBackend(contact);
         const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'add', { person: 'alice' });
@@ -1084,7 +1084,7 @@ describe('AllowlistCommandHandler - remove', () => {
 
     test('replies with error message when removePerson throws', async () => {
         const allowlist = createMockPersonAllowlist({ isPersonAllowed: true });
-        (allowlist.removePerson as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB failure'));
+        (allowlist.removePerson as ReturnType<typeof mock>).mockRejectedValue(new Error('database failure'));
         const { backend } = createMockContactBackend();
         const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'remove', { person: 'alice' });

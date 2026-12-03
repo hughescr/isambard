@@ -78,7 +78,7 @@ describe('createSessionJournal', () => {
         const journal = createSessionJournal({ backend, role: 'conversation', clock: new FakeClock(), logger: { error: errorLog } });
         journal.append({ type: 'shutdown', at: new Date(0) });
 
-        const failure = new Error('DynamoDB throttled');
+        const failure = new Error('database throttled');
         backend.rejectAll(failure);
         await journal.flush();
 

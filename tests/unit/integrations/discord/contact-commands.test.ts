@@ -1025,7 +1025,7 @@ describe('ContactCommandHandler - list subcommand', () => {
 
     test('replies with error message when listContacts throws', async () => {
         backend.listContacts.mockImplementation(async () => {
-            throw new Error('DynamoDB error');
+            throw new Error('database error');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'list');
 
@@ -1940,7 +1940,7 @@ describe('ContactApprovalHandler - delete confirmation', () => {
         const uuid = 'delete-error-uuid';
         handler.storePendingDeletion(uuid, SAMPLE_CONTACT.personId);
         backend.deleteContact.mockImplementation(async () => {
-            throw new Error('DynamoDB failure');
+            throw new Error('database failure');
         });
 
         const { interaction, editReply } = makeButtonInteraction(`contact-delete-confirm:${uuid}`);
@@ -2125,7 +2125,7 @@ describe('ContactCommandHandler - edit subcommand', () => {
     test('replies with error on putContact failure', async () => {
         backend.getContact.mockImplementation(async () => SAMPLE_CONTACT);
         backend.putContact.mockImplementation(async () => {
-            throw new Error('DynamoDB failure');
+            throw new Error('database failure');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'edit', {
             person: 'alice-wonderland',

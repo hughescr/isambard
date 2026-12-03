@@ -35,7 +35,7 @@ describe('migration scan', () => {
             deps.advance(100);
         });
 
-        expect(await scanTable(options, deps)).toEqual({ pages: 2, items: 2, units: 6.5, cutoffMs: 5580 });
+        expect(await scanTable(options, deps)).toEqual({ pages: 2, items: 2, units: 6.5, cutoffMs: 5580, consistent: true });
         expect(deps.sendPage.mock.calls).toEqual([[baseInput], [{ ...baseInput, ExclusiveStartKey: first }]]);
         expect(deps.sleep.mock.calls).toEqual([[400]]);
         expect(deps.onPage.mock.calls).toEqual([[[first]], [[last]]]);
@@ -45,7 +45,7 @@ describe('migration scan', () => {
     it('walks an empty intermediate page without sleeping when no units were used', async () => {
         const deps = fixture();
         deps.sendPage.mockResolvedValueOnce({ ...emptyPage, LastEvaluatedKey: first }).mockResolvedValueOnce(emptyPage);
-        expect(await scanTable({ ...options, consistent: false }, deps)).toEqual({ pages: 2, items: 0, units: 0, cutoffMs: 5000 });
+        expect(await scanTable({ ...options, consistent: false }, deps)).toEqual({ pages: 2, items: 0, units: 0, cutoffMs: 5000, consistent: false });
         expect(deps.sendPage.mock.calls).toEqual([
             [{ ...baseInput, ConsistentRead: false }], [{ ...baseInput, ConsistentRead: false, ExclusiveStartKey: first }],
         ]);
@@ -70,7 +70,7 @@ describe('migration scan', () => {
             .mockRejectedValueOnce({ name: 'ThrottlingException' })
             .mockRejectedValueOnce({ name: 'RequestLimitExceeded' })
             .mockResolvedValueOnce(emptyPage);
-        expect(await scanTable(options, deps)).toEqual({ pages: 1, items: 0, units: 0, cutoffMs: 5700 });
+        expect(await scanTable(options, deps)).toEqual({ pages: 1, items: 0, units: 0, cutoffMs: 5700, consistent: true });
         expect(deps.sendPage.mock.calls).toEqual([[baseInput], [baseInput], [baseInput], [baseInput]]);
         expect(deps.sleep.mock.calls).toEqual([[100], [200], [400]]);
     });
@@ -82,7 +82,7 @@ describe('migration scan', () => {
             .mockRejectedValueOnce({ name: 'ThrottlingException' })
             .mockRejectedValueOnce({ name: 'ProvisionedThroughputExceededException' })
             .mockResolvedValueOnce({ ...emptyPage, Items: [last] });
-        expect(await scanTable(options, deps)).toEqual({ pages: 2, items: 2, units: 0, cutoffMs: 5300 });
+        expect(await scanTable(options, deps)).toEqual({ pages: 2, items: 2, units: 0, cutoffMs: 5300, consistent: true });
         const resumed = { ...baseInput, ExclusiveStartKey: first };
         expect(deps.sendPage.mock.calls).toEqual([[baseInput], [resumed], [resumed], [resumed]]);
         expect(deps.sendPage.mock.calls[2]?.[0]).toBe(deps.sendPage.mock.calls[1]?.[0]);
@@ -121,7 +121,7 @@ describe('migration scan', () => {
             events.push('page done');
         });
 
-        expect(await scanTable(options, deps)).toEqual({ pages: 2, items: 2, units: 5, cutoffMs: 6100 });
+        expect(await scanTable(options, deps)).toEqual({ pages: 2, items: 2, units: 5, cutoffMs: 6100, consistent: true });
         expect(events).toEqual(['send@5000', 'slept 100', 'send@5100', 'page done', 'slept 1000', 'send@6100', 'page done']);
     });
 

@@ -514,7 +514,7 @@ describe('initializeChannelRegistry', () => {
         );
 
         // Make warmCache throw (simulating a storage failure)
-        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB offline'));
+        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('database offline'));
 
         initializeChannelRegistry(client, registry, makeResponseRouter(), undefined, healthRegistry);
 
@@ -546,7 +546,7 @@ describe('initializeChannelRegistry', () => {
         const healthRegistry = makeHealthRegistry();
 
         // warmCache always throws
-        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB down'));
+        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('database down'));
 
         spies.push(
             spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 0, updated: 0, errors: [] }),
@@ -663,7 +663,7 @@ describe('initializeChannelRegistry', () => {
         const healthRegistry = makeHealthRegistry();
 
         // A plain Error — NOT a TypeError — so `err instanceof Error` is the only branch that reads .message.
-        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB down'));
+        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('database down'));
         // Pin the backoff jitter so the retry delays are exactly 1000 / 2000 / 4000ms.
         spies.push(
             spyOn(Math, 'random').mockReturnValue(0.5),
@@ -690,8 +690,8 @@ describe('initializeChannelRegistry', () => {
         const routeToFallbackMock = responseRouter.routeToFallback as ReturnType<typeof mock>;
         expect(routeToFallbackMock).toHaveBeenCalledTimes(1);
         const calledContent: string = routeToFallbackMock.mock.calls[0]?.[0] ?? '';
-        // String(err) would append the class name, yielding `Error: Error: DynamoDB down`.
-        expect(/resolved\. Error: (.*)$/.exec(calledContent)?.[1]).toBe('DynamoDB down');
+        // String(err) would append the class name, yielding `Error: Error: database down`.
+        expect(/resolved\. Error: (.*)$/.exec(calledContent)?.[1]).toBe('database down');
 
         (receivedLoop.stop as () => void)();
     });

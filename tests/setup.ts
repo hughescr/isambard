@@ -36,7 +36,6 @@ export const mockSstResource: Record<string, { value?: unknown, name?: string }>
     DiscordApplicationId:  { value: 'test-app-id' },
     IsambardMainModel:     { value: 'sonnet' },
     IsambardFallbackModel: { value: 'sonnet' },
-    IsambardMemory:        { name: 'IsambardMemory' },
     // Planned integrations (commented out - not yet implemented):
     // CaldavUrl:                     { value: 'https://caldav.icloud.com' },
     // CaldavUsername:                { value: 'test@icloud.com' },
@@ -56,7 +55,6 @@ export function resetMockSstResource(): void {
     mockSstResource.DiscordApplicationId = { value: 'test-app-id' };
     mockSstResource.IsambardMainModel = { value: 'sonnet' };
     mockSstResource.IsambardFallbackModel = { value: 'sonnet' };
-    mockSstResource.IsambardMemory = { name: 'IsambardMemory' };
     // Planned integrations (commented out - not yet implemented):
     // mockSstResource.CaldavUrl = { value: 'https://caldav.icloud.com' };
     // mockSstResource.CaldavUsername = { value: 'test@icloud.com' };

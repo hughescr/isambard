@@ -303,7 +303,7 @@ Changing `VECTOR_INDEX_MODEL_SLUG` or `VECTOR_INDEX_MODEL_QUANT` re-embeds every
    | 1 | `Refusing to open the database …` | See "When Izzy refuses to start". |
    | 1 | `Unexpected error: <error>.` followed by `Nothing was changed.`, or `The vector tables were dropped and not created again; the next start with vector indexing enabled creates them.`, or (a failed rollback) a request to run `storage-check` before starting Izzy | Read the error; the sentence after it says what state the tables are in. |
    | 2 | `Usage: bun --no-env-file scripts/rebuild-vectors.ts <database-file>` or the plain-path refusal | Bad arguments; nothing was opened. |
-3. Start Izzy with vector indexing enabled. The worker re-embeds every memory in the background; watch the pending count fall with `storage-check --model "$MODEL"`. Search returns only re-embedded memories meanwhile.
+3. Start Izzy with vector indexing enabled. The worker re-embeds every memory in the background; watch the pending count fall with `bun --no-env-file tools/storage-check.ts "$DB" --model "$MODEL"`. Search returns only re-embedded memories meanwhile.
 
 ## Expiry
 

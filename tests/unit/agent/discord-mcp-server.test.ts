@@ -3952,7 +3952,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('should return error when muteChannel registry call throws', async () => {
             mockChannelRegistry.muteChannel = mock(async () => {
-                throw new Error('DynamoDB unavailable');
+                throw new Error('database unavailable');
             });
 
             const server = createServer();
@@ -3961,7 +3961,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             const result = await handler({ channelId: '1451694737026449581' });
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error: DynamoDB unavailable');
+            expect(textContent(result.content[0])).toBe('Error: database unavailable');
         });
     });
 
@@ -4010,7 +4010,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('should return error when unmuteChannel registry call throws', async () => {
             mockChannelRegistry.unmuteChannel = mock(async () => {
-                throw new Error('DynamoDB unavailable');
+                throw new Error('database unavailable');
             });
 
             const server = createServer();
@@ -4019,7 +4019,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             const result = await handler({ channelId: '1451694737026449581' });
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error: DynamoDB unavailable');
+            expect(textContent(result.content[0])).toBe('Error: database unavailable');
         });
     });
 

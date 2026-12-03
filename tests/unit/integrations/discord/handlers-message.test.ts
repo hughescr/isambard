@@ -178,7 +178,7 @@ describe('Discord Event Handlers', () => {
 
         it('should log warning and continue processing when DM tracking fails', async () => {
             const mockDmTracker = {
-                trackFromMessage: mock(() => Promise.reject(new Error('DynamoDB write failed'))),
+                trackFromMessage: mock(() => Promise.reject(new Error('database write failed'))),
             };
 
             const mockCoordinator = createMockCoordinator();
@@ -1992,7 +1992,7 @@ describe('Discord Event Handlers', () => {
 
             it('swallows a recordHandled rejection for a perch-channel message and logs a warning, rather than throwing out of the handler', async () => {
                 const mockInboxManager = createMockInboxManager();
-                mockInboxManager.recordHandled.mockRejectedValueOnce(new Error('DynamoDB unavailable'));
+                mockInboxManager.recordHandled.mockRejectedValueOnce(new Error('database unavailable'));
                 const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
                 const perchConductor = createFakePerchConductor({ response: null });
                 const ingressGate = createMockIngressGate(() => 'pass');
@@ -2054,7 +2054,7 @@ describe('Discord Event Handlers', () => {
                     shouldProcess:       mock(() => true),
                     getChannel:          mock(() => null),
                     warmCache:           mock(() => Promise.resolve()),
-                    getWellKnownChannel: mock(() => Promise.reject(new Error('DynamoDB throttled'))),
+                    getWellKnownChannel: mock(() => Promise.reject(new Error('database throttled'))),
                 } as unknown as ChannelRegistryManager;
 
                 const handler = createMessageHandler({

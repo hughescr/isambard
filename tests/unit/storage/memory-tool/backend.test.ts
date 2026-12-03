@@ -116,6 +116,21 @@ describe('MemoryToolBackend', () => {
         return observed;
     }
 
+    /**
+     * A clock that returns `at` and records whether a transaction was open on each read, so a test can
+     * assert the writer samples time only after it holds the write lock.
+     */
+    function clockSeenInTransaction(at: string): { now: () => Date, seen: boolean[] } {
+        const seen: boolean[] = [];
+        return {
+            now: () => {
+                seen.push(db.inTransaction);
+                return new Date(at);
+            },
+            seen,
+        };
+    }
+
     beforeEach(() => {
         db = createTestDatabase();
         clock = new Date(T0);
@@ -473,6 +488,27 @@ describe('MemoryToolBackend', () => {
             expect(tagRows(STATE)).toEqual(['keep']);
         });
 
+        test('reads the clock once, inside the transaction, and uses that time for liveness and updatedAt', async () => {
+            await backend.create({ path: STATE, content: 'old', contentType: TEXT, ttl: seconds(T0_SECONDS + 86_400) });
+            const { now, seen } = clockSeenInTransaction(T1);
+
+            const item = await build({ now }).update(STATE, { content: 'new' });
+
+            expect(seen).toEqual([true]);
+            expect(item.updatedAt).toBe(T1);
+            expect(raw(STATE)?.updated_at).toBe(T1);
+        });
+
+        test('judges liveness at the time read inside the transaction', async () => {
+            await backend.create({ path: STATE, content: 'old', contentType: TEXT, ttl: seconds(T0_SECONDS + 1800) });
+            const { now, seen } = clockSeenInTransaction(T1);
+
+            await expect(build({ now }).update(STATE, { content: 'new' })).rejects.toThrow(new ItemNotFoundError(STATE));
+
+            expect(seen).toEqual([true]);
+            expect(raw(STATE)?.content).toBe('old');
+        });
+
         test('a failing tag write rolls the content change back', async () => {
             await backend.create({ path: STATE, content: 'old', contentType: TEXT });
             failTagInserts();
@@ -485,6 +521,26 @@ describe('MemoryToolBackend', () => {
     });
 
     describe('delete', () => {
+        test('reads the clock once, inside the transaction, and returns a live prior item', async () => {
+            const created = await backend.create({ path: STATE, content: 'x', contentType: TEXT, ttl: seconds(T0_SECONDS + 86_400) });
+            const { now, seen } = clockSeenInTransaction(T1);
+
+            expect(await build({ now }).delete(STATE)).toStrictEqual(created);
+
+            expect(seen).toEqual([true]);
+            expect(raw(STATE)).toBeNull();
+        });
+
+        test('judges liveness at the time read inside the transaction: an expired row is removed but not returned', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, ttl: seconds(T0_SECONDS + 1800) });
+            const { now, seen } = clockSeenInTransaction(T1);
+
+            expect(await build({ now }).delete(STATE)).toBeUndefined();
+
+            expect(seen).toEqual([true]);
+            expect(raw(STATE)).toBeNull();
+        });
+
         test('returns the prior item and removes the row and its tags', async () => {
             const created = await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a', 'b']) });
 
@@ -668,6 +724,20 @@ describe('MemoryToolBackend', () => {
             const result = await backend.updateTags(STATE, { addTags: ['both'], removeTags: ['Both'] });
 
             expect(result).toEqual({ before: new Set(), after: new Set() });
+        });
+
+        test('reads the clock once, inside the transaction, and judges liveness at that time', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a']), ttl: seconds(T0_SECONDS + 86_400) });
+            await backend.create({ path: IDENTITY, content: 'y', contentType: TEXT, tags: new Set(['b']), ttl: seconds(T0_SECONDS + 1800) });
+            const live = clockSeenInTransaction(T1);
+
+            const result = await build({ now: live.now }).updateTags(STATE, { addTags: ['c'] });
+            const expired = await build({ now: live.now }).updateTags(IDENTITY, { addTags: ['c'] });
+
+            expect(live.seen).toEqual([true, true]);
+            expect(result).toEqual({ before: new Set(['a']), after: new Set(['a', 'c']) });
+            expect(expired).toBeUndefined();
+            expect(tagRows(IDENTITY)).toEqual(['b']);
         });
 
         test('returns undefined for an absent or expired memory and writes nothing', async () => {

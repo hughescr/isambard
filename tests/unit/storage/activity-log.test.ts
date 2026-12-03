@@ -234,14 +234,14 @@ describe('createActivityLogger', () => {
 
     describe('error propagation', () => {
         test('should propagate error from backend.create()', async () => {
-            const error = new Error('DynamoDB failure');
+            const error = new Error('database failure');
             (mockBackend.create as ReturnType<typeof mock>).mockImplementation(async () => {
                 throw error;
             });
             const logger = createActivityLogger(mockBackend);
             const entry: ActivityLogEntry<ActivityType> = { type: 'email-sent', summary: 'Test' };
 
-            await expect(logger.log(entry)).rejects.toThrow('DynamoDB failure');
+            await expect(logger.log(entry)).rejects.toThrow('database failure');
         });
     });
 

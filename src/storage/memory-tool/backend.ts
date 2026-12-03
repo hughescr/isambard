@@ -357,8 +357,9 @@ export class MemoryToolBackend {
      * counters are kept.
      */
     async update(path: MemoryPath, input: UpdateMemoryToolItemInput): Promise<MemoryToolItemData> {
-        const now = this.now();
         const { item, contentChanged } = immediateTransaction(this.db, () => {
+            // Sampled once the write lock is held, so liveness is judged at the time the write applies.
+            const now = this.now();
             const live = this.readLive(path, now);
             if(live?.item === undefined) {
                 throw new ItemNotFoundError(path);
@@ -407,8 +408,9 @@ export class MemoryToolBackend {
      * prior item, or undefined when absent, expired or unreadable.
      */
     async delete(path: MemoryPath): Promise<MemoryToolItemData | undefined> {
-        const nowSeconds = epochSecondsOf(this.now());
         const deleted = immediateTransaction(this.db, () => {
+            // Sampled once the write lock is held, so liveness is judged at the time the delete applies.
+            const nowSeconds = epochSecondsOf(this.now());
             const row = this.db.query<MemoryRow & { live: number }, { path: string, nowSeconds: number }>(
                 `SELECT ${MEMORY_ROW_COLUMNS}, ${NOT_EXPIRED_SQL} AS live FROM memories WHERE path = $path`
             ).get({ path, nowSeconds });
@@ -447,9 +449,9 @@ export class MemoryToolBackend {
      * its updatedAt; returns the tags before and after, or undefined when absent or expired.
      */
     async updateTags(path: MemoryPath, change: UpdateTagsInput): Promise<UpdateTagsResult | undefined> {
-        const now = this.now();
         const result = immediateTransaction(this.db, () => {
-            const current = this.readLive(path, now)?.item;
+            // Sampled once the write lock is held, so liveness is judged at the time the change applies.
+            const current = this.readLive(path, this.now())?.item;
             if(current === undefined) {
                 return undefined;
             }

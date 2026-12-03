@@ -144,9 +144,22 @@ describe('migration command: build, then independent verification', () => {
         jest.restoreAllMocks();
     });
 
+    it.each([
+        ['no', [], [VERIFIED, 'NOT A CUTOVER CANDIDATE: the scan did not use --consistent; a cutover run must.']],
+        ['yes', ['--consistent'], [VERIFIED]],
+    ] as const)('exits 0 with consistent reads: %s and the corresponding verdict lines', async (consistent, flags, verdict) => {
+        const { deps, lines } = command(smallTable);
+        expect(await run([...validArgs, ...flags], deps)).toBe(0);
+        const report = lines();
+        expect(report.find(line => line.startsWith('DynamoDB scan:'))).toBe(
+            `DynamoDB scan: 1 pages, 1 items, 1 read units; the scan, the export, decoding and preflight took 0 ms; consistent reads: ${consistent}`
+        );
+        expect(report.slice(report.indexOf(VERIFIED))).toEqual([...verdict]);
+    });
+
     it('builds and verifies every store of a rich table, including backend reads at the scan cutoff', async () => {
         const { deps, events, lines, closeArguments } = command(richTable());
-        expect(await run(validArgs, deps)).toBe(0);
+        expect(await run([...validArgs, '--consistent'], deps)).toBe(0);
         expect(events).toEqual(['select library', `create ${OUT}`, `open read-only ${OUT}`, 'close read-only']);
         expect(closeArguments).toEqual([true]);
         expect(deps.files.readLines.mock.calls).toEqual([[EXPORT]]);
@@ -444,7 +457,7 @@ describe('migration command: build, then independent verification', () => {
             memory('/state/stale-time', { GSI1SK: `UPDATED#${NOW}` }),
             memory('/state/current'),
         ]);
-        expect(await run(validArgs, deps)).toBe(0);
+        expect(await run([...validArgs, '--consistent'], deps)).toBe(0);
         const report = lines();
         expect(report.at(-1)).toBe(VERIFIED);
         expect(report).toContain('Differences: 0 (0 listed; text values appear only as byte length and SHA-256 prefix)');
@@ -512,7 +525,7 @@ describe('migration command: build, then independent verification', () => {
 
     it('accepts an export with exactly as many lines as the scan wrote, SEGMENT rows (never written) not counted', async () => {
         const { deps, lines } = command([...smallTable, item(`CHANNEL#${SNOWFLAKE}`, 'SEGMENT#1#2', { message: 'obsolete cache' })]);
-        expect(await run(validArgs, deps)).toBe(0);
+        expect(await run([...validArgs, '--consistent'], deps)).toBe(0);
         const report = lines();
         expect(report).toContain('SEGMENT rows skipped (not exported): 1');
         expect(report.join('\n')).not.toContain('lines but the scan wrote');

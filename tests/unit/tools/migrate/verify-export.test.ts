@@ -78,6 +78,15 @@ describe('export accountability', () => {
             expect(result.counts[store]).toEqual({ exported: 1, expected: 0, found: 0, matched: 0, expired: 0 });
         }
     });
+    it('verifies memory metadata with a legacy negative zero against SQLite JSON zero', async () => {
+        using db = createTestDatabase();
+        populateMemory(db, 'hello');
+        db.run('UPDATE memories SET metadata = ? WHERE id = 71', ['{"score":0}']);
+        const exported = line(memoryKeys.PK, memoryKeys.SK, { ...memoryFields, metadata: { M: { score: { N: '-0' } } } });
+        const result = await verifyDatabase(db, [exported], cutoff);
+        expect(result.verified).toBe(true);
+        expect(result.differences).toEqual([]);
+    });
     it('reports a source-of-truth index membership mismatch even with no allowlist person rows', async () => {
         using db = createTestDatabase();
         const result = await verifyDatabase(db, [line('PERSON#ALLOWLIST', 'INDEX', { personIds: { SS: ['missing'] } })], cutoff);

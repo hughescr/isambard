@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { ZodError } from 'zod';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
-import { ContactLastIdentifierError, ContactNoIdentifiersError, ContactNotFoundError } from '@/errors';
+import { ContactLastIdentifierError, ContactNoIdentifiersError, ContactNotFoundError, InvariantViolationError } from '@/errors';
 import { ContactBackend } from '@/storage/contacts/backend';
 import { type Contact, type PersonId, createPersonId } from '@/storage/contacts/types';
 
@@ -216,6 +216,17 @@ describe('ContactBackend', () => {
             db.run("INSERT INTO allowlist (person_id, added_at, added_by) VALUES ('alice-smith', 'x', 'a'), ('bob-jones', 'x', 'a')");
             await backend.deleteContact(ALICE_ID);
             expect(db.query<{ person_id: string }, []>('SELECT person_id FROM allowlist').all()).toEqual([{ person_id: 'bob-jones' }]);
+        });
+
+        test('is refused inside an open transaction and deletes nothing', async () => {
+            await backend.putContact(ALICE);
+            db.run('BEGIN');
+
+            await expect(backend.deleteContact(ALICE_ID)).rejects.toBeInstanceOf(InvariantViolationError);
+
+            expect(db.inTransaction).toBe(true);
+            db.run('ROLLBACK');
+            expect(await backend.getContact(ALICE_ID)).toEqual(ALICE);
         });
 
         test('throws ContactNotFoundError for an unknown person', async () => {

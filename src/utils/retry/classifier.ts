@@ -125,7 +125,7 @@ export function classifyNetworkError(error: unknown, fallbackMessage = 'Unknown 
     // POSIX codes: ETIMEDOUT, ECONNRESET, ECONNREFUSED
     // FailedToOpenSocket: Bun's `fetch` (transient socket failure)
     // TimeoutError: the abort/DOMException convention (throwOnRequestTimeout)
-    // NetworkingError: the general network-failure name used by the AWS SDK's HTTP handlers
+    // NetworkingError: a general network-failure name some HTTP clients use
     // NOTE: NetworkingError covers DNS NXDOMAIN and other permanent failures; those exhaust the retry budget before surfacing.
     const networkErrorCodes = new Set<string>(['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'FailedToOpenSocket', 'TimeoutError', 'NetworkingError']);
 

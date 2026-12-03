@@ -136,7 +136,7 @@ describe('createContactsMCPServer', () => {
 
         test('should return error result when backend throws', async () => {
             mockBackend.fuzzyLookup.mockImplementation(async () => {
-                throw new Error('DynamoDB error');
+                throw new Error('database error');
             });
             const server  = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
             const handler = getToolHandler(server, 'lookupContact');
@@ -144,7 +144,7 @@ describe('createContactsMCPServer', () => {
             const result = await handler({ query: 'alice' });
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toContain('DynamoDB error');
+            expect(textContent(result.content[0])).toContain('database error');
         });
     });
 
@@ -240,7 +240,7 @@ describe('createContactsMCPServer', () => {
 
         test('should return error result when backend throws', async () => {
             mockBackend.getContact.mockImplementation(async () => {
-                throw new Error('DynamoDB error');
+                throw new Error('database error');
             });
             const server  = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
             const handler = getToolHandler(server, 'lookupContactId');
@@ -248,7 +248,7 @@ describe('createContactsMCPServer', () => {
             const result = await handler({ personId: 'alice-wonderland', platform: 'email' });
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toContain('DynamoDB error');
+            expect(textContent(result.content[0])).toContain('database error');
         });
     });
 
@@ -433,7 +433,7 @@ describe('createContactsMCPServer', () => {
 
         test('should return error result when backend throws', async () => {
             mockBackend.getContact.mockImplementation(async () => {
-                throw new Error('DynamoDB error');
+                throw new Error('database error');
             });
             const server  = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
             const handler = getToolHandler(server, 'requestContactUpdate');
@@ -441,7 +441,7 @@ describe('createContactsMCPServer', () => {
             const result = await handler({ personId: 'alice-wonderland', notes: 'test' });
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toContain('DynamoDB error');
+            expect(textContent(result.content[0])).toContain('database error');
         });
 
         test('should return error result when approval callback throws', async () => {
@@ -486,7 +486,7 @@ describe('createContactsMCPServer', () => {
 
         test('should return error result when backend throws', async () => {
             mockBackend.listContacts.mockImplementation(async () => {
-                throw new Error('DynamoDB error');
+                throw new Error('database error');
             });
             const server  = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
             const handler = getToolHandler(server, 'listContacts');
@@ -494,7 +494,7 @@ describe('createContactsMCPServer', () => {
             const result = await handler({});
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toContain('DynamoDB error');
+            expect(textContent(result.content[0])).toContain('database error');
         });
 
         test('should return multiple contacts with _internal stripped from all', async () => {

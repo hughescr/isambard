@@ -192,12 +192,12 @@ describe('ChannelRegistryManager', () => {
                 const record = createMockStorageRecord({ channelId: createChannelId('channel-1'), guildId: homeGuildId });
                 backend.getChannelsByScope = mock(async (guildId: string) => {
                     if(guildId === failingGuildId) {
-                        throw new Error('DynamoDB channel query failed');
+                        throw new Error('database channel query failed');
                     }
                     return [record];
                 });
 
-                await expect(manager.warmCache()).rejects.toThrow('DynamoDB channel query failed');
+                await expect(manager.warmCache()).rejects.toThrow('database channel query failed');
                 expect(client.channels.fetch).not.toHaveBeenCalled();
                 expect(manager.isReady()).toBe(false);
             }
@@ -328,7 +328,7 @@ describe('ChannelRegistryManager', () => {
         it('should leave the ready promise pending when warmCache throws', async () => {
             // When warmCache fails, ready stays pending (never rejects) — callers use isReady() to detect failure.
             backend.getChannelsByScope = mock(async () => {
-                throw new Error('DynamoDB timeout');
+                throw new Error('database timeout');
             });
             await manager.warmCache().catch(() => undefined); // swallow rethrow
             // ready is still pending — race against an immediate resolve to verify
@@ -338,7 +338,7 @@ describe('ChannelRegistryManager', () => {
 
         it('should return false from isReady() when warmCache throws', async () => {
             backend.getChannelsByScope = mock(async () => {
-                throw new Error('DynamoDB timeout');
+                throw new Error('database timeout');
             });
             await manager.warmCache().catch(() => undefined);
             expect(manager.isReady()).toBe(false);
@@ -1171,11 +1171,11 @@ describe('ChannelRegistryManager', () => {
             await manager.upsertChannel(channel);
 
             // Make backend fail
-            const error = new Error('DynamoDB timeout');
+            const error = new Error('database timeout');
             backend.muteChannel = mock(() => Promise.reject(error));
 
             // Error should be re-thrown
-            await expect(manager.muteChannel(channel.channelId)).rejects.toThrow('DynamoDB timeout');
+            await expect(manager.muteChannel(channel.channelId)).rejects.toThrow('database timeout');
         });
 
         it('should ensure next getChannel() fetches fresh data after error', async () => {
@@ -1255,11 +1255,11 @@ describe('ChannelRegistryManager', () => {
             await manager.upsertChannel(channel);
 
             // Make backend fail
-            const error = new Error('DynamoDB timeout');
+            const error = new Error('database timeout');
             backend.unmuteChannel = mock(() => Promise.reject(error));
 
             // Error should be re-thrown
-            await expect(manager.unmuteChannel(channel.channelId)).rejects.toThrow('DynamoDB timeout');
+            await expect(manager.unmuteChannel(channel.channelId)).rejects.toThrow('database timeout');
         });
 
         it('should ensure next getChannel() fetches fresh data after error', async () => {
@@ -1401,11 +1401,11 @@ describe('ChannelRegistryManager', () => {
             await manager.markAsWellKnown(channel.channelId, 'general');
 
             // Make backend fail
-            const error = new Error('DynamoDB timeout');
+            const error = new Error('database timeout');
             backend.unmarkAsWellKnown = mock(() => Promise.reject(error));
 
             // Error should be re-thrown
-            await expect(manager.unmarkAsWellKnown(channel.channelId)).rejects.toThrow('DynamoDB timeout');
+            await expect(manager.unmarkAsWellKnown(channel.channelId)).rejects.toThrow('database timeout');
         });
     });
 

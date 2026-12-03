@@ -2524,7 +2524,7 @@ describe('createBskyMCPServer', () => {
 
         test('should return error result when backend throws', async () => {
             const throwingBackend = {
-                listRejections:  mock(async (): Promise<BskyRejectionItem[]> => { throw new Error('DynamoDB unavailable'); }),
+                listRejections:  mock(async (): Promise<BskyRejectionItem[]> => { throw new Error('database unavailable'); }),
                 deleteRejection: mock(async (): Promise<void> => { /* intentionally empty */ }),
                 clearAll:        mock(async (): Promise<number> => 0),
                 recordRejection: mock(async (): Promise<void> => { /* intentionally empty */ }),
@@ -2535,7 +2535,7 @@ describe('createBskyMCPServer', () => {
             const result = await handler({});
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error: DynamoDB unavailable');
+            expect(textContent(result.content[0])).toBe('Error: database unavailable');
         });
     });
 
@@ -2575,7 +2575,7 @@ describe('createBskyMCPServer', () => {
         test('should return error result when backend throws', async () => {
             const throwingBackend = {
                 listRejections:  mock(async (): Promise<BskyRejectionItem[]> => []),
-                deleteRejection: mock(async (): Promise<void> => { throw new Error('DynamoDB unavailable'); }),
+                deleteRejection: mock(async (): Promise<void> => { throw new Error('database unavailable'); }),
                 clearAll:        mock(async (): Promise<number> => 0),
                 recordRejection: mock(async (): Promise<void> => { /* intentionally empty */ }),
             } as unknown as BskyRejectionBackend;
@@ -2585,7 +2585,7 @@ describe('createBskyMCPServer', () => {
             const result = await handler({ uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error: DynamoDB unavailable');
+            expect(textContent(result.content[0])).toBe('Error: database unavailable');
         });
     });
 
@@ -2630,7 +2630,7 @@ describe('createBskyMCPServer', () => {
             const throwingBackend = {
                 listRejections:  mock(async (): Promise<BskyRejectionItem[]> => []),
                 deleteRejection: mock(async (): Promise<void> => { /* intentionally empty */ }),
-                clearAll:        mock(async (): Promise<number> => { throw new Error('DynamoDB unavailable'); }),
+                clearAll:        mock(async (): Promise<number> => { throw new Error('database unavailable'); }),
                 recordRejection: mock(async (): Promise<void> => { /* intentionally empty */ }),
             } as unknown as BskyRejectionBackend;
             const server  = createBskyMCPServer({ client: mockClient, rejectionBackend: throwingBackend });
@@ -2639,7 +2639,7 @@ describe('createBskyMCPServer', () => {
             const result = await handler({});
 
             expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error: DynamoDB unavailable');
+            expect(textContent(result.content[0])).toBe('Error: database unavailable');
         });
     });
 });

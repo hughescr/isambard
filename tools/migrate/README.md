@@ -11,18 +11,20 @@ bun tools/migrate-dynamodb-to-sqlite.ts --table "$TABLE" --region "$REGION" \
 
 `--read-units-per-second` must be a number from 0.1 to 10000 inclusive (anything else is refused with that range in the error), so the pause after a page of up to about 256 read units is always a finite delay a timer can hold.
 
-Use the AWS SDK's normal credential chain with permission to scan the named table. Omit `--consistent` for eventual reads. Even a strongly consistent Scan is not a point-in-time snapshot. The cutoff for expiry (T0) is the completion time of the last page, not the scan's start time; the build and the verifier both use it.
+Use the AWS SDK's normal credential chain with permission to scan the named table. Omit `--consistent` for eventual reads during rehearsal; a cutover run must use it. Even a strongly consistent Scan is not a point-in-time snapshot. The cutoff for expiry (T0) is the completion time of the last page, not the scan's start time; the build and the verifier both use it.
 
 `--out` and `--export` are resolved to absolute paths before anything is checked or opened. `--out` must be a plain filesystem path: `:memory:` and any `file:` URI are refused, because SQLite would open them in memory or by URI and the report would name a file that was never written. The export path must not be `<out>-wal`, `<out>-shm` or `<out>-journal`, and the run refuses to start when any of those three files already exists beside `--out`.
 
 ## Exit codes and verdicts
 
-| Exit code | Last line of the report | Meaning |
+| Exit code | Verdict line | Meaning |
 |---|---|---|
 | 0 | `VERIFIED (exit code 0)` | Both verification passes passed and the verification connection closed cleanly. Deploy only if this was the cutover run with `--consistent` after Izzy was stopped. |
 | 1 | `NOT BUILT: …` | Failure before or during the build: invalid arguments (the report starts `Migration failed:` and names the problem), a scan or file error, rejects, a failed preflight check, no SQLite library could be selected, or the output could not be created or failed to build. Nothing usable was written to `--out`. |
 | 1 | `BUILT BUT NOT CLOSED CLEANLY AND NOT VERIFIED (exit code 1)` | The build committed but closing the database failed; the file holds every row but is unverified. Do not use it. |
 | 3 | `BUILT BUT NOT VERIFIED (exit code 3)` | The file was built and closed, but verification did not pass; the lines above the verdict say why. Do not deploy the file. |
+
+Without `--consistent`, a verified run still exits 0, but the report prints `NOT A CUTOVER CANDIDATE: the scan did not use --consistent; a cutover run must.` immediately after the `VERIFIED` line.
 
 There is no separate usage exit code: invalid arguments exit 1.
 
@@ -64,7 +66,7 @@ The backend read-back runs only when that comparison, the line count, and the no
 After the scan counts, rejects and preflight lines, a built run's report has:
 
 - **Builder**: rows inserted per table; the derived legacy rows compared with the rows that replace them (information only; the legacy tag-row and tag-counter counts are of the whole scan, expired rows included, and the new distinct-tag count is of permanent memories only, as the production tag counts are); and the builder's four normalisation lists by legacy keys: memories whose tags change case; memories whose access stats read back differently, with the reason (`invalid-stored-value`, `only-last-accessed` or `zero-count-without-last-accessed`; a valid positive count with no timestamp reads back as stored and is not listed); and memories whose legacy `contentPreview` was absent or differs from the first 100 characters of the content, which is what the new store derives (no preview is migrated); and memories whose legacy `GSI1PK`/`GSI1SK` are not the current format (`staleIndexKeys`).
-- **Scan line**: `DynamoDB scan: … read units; the scan, the export, decoding and preflight took N ms`: the time covers all four, not the scan alone.
+- **Scan line**: `DynamoDB scan: … read units; the scan, the export, decoding and preflight took N ms; consistent reads: yes` (or `no`); the time covers all four, not the scan alone.
 - **Verifier**: per store, exported items, expired items skipped, and expected, found and matched **SQL rows** (a calendar registration with two servers is one exported item but at least three expected rows); `differenceCount` (uncapped) and up to 100 differences, each naming the store, table, legacy keys and column, with text and composite values shown only as byte length and a SHA-256 prefix and a schema difference naming the object, not its SQL; the verifier's own derived-row comparison (information only); and the verifier's four normalisation lists (`tagCaseChanges`, `accessNormalisations` with the verifier's reasons, `previewChanges`, `staleIndexKeys`). All four lists cover migrated (unexpired) memories only, as the builder's do.
 - **Agreement**: the builder's and the verifier's lists compared as sets of legacy keys.
 - **Backend read-back**: reads and matches per store (contact identifiers counted separately), the total number of differences, and up to 100 redacted differences. Then the report gives any failure reasons and its verdict.

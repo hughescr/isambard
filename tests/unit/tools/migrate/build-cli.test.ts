@@ -65,7 +65,7 @@ describe('migration command build', () => {
             item('TAG#trip', 'META_COUNT', { count: 1 }),
             item('CONTACT_LOOKUP#name#person sam', 'CONTACT#sam', { personId: 'sam' }),
         ], () => db, () => Database.deserialize(db.serialize(), { readonly: true, strict: true }));
-        expect(await run(validArgs, deps)).toBe(0);
+        expect(await run([...validArgs, '--consistent'], deps)).toBe(0);
         expect(deps.createDatabase.mock.calls).toEqual([['/work/new.sqlite']]);
         expect(close.mock.calls).toEqual([[true]]);
         expect(rows(db, 'allowlist')).toHaveLength(1);
@@ -301,6 +301,7 @@ describe('migration command build', () => {
                 'The final report could not be written to the output; its verdict line follows, and the exit code is 0',
                 ALL_FILES,
                 VERIFIED,
+                'NOT A CUTOVER CANDIDATE: the scan did not use --consistent; a cutover run must.',
             ].join('\n'));
             expect(written.join('\n')).not.toContain(NOT_BUILT);
             expect(written.join('\n')).not.toContain('Migration failed');

@@ -538,10 +538,10 @@ describe('createDeliveryVerification', () => {
 
         test('a listing failure after a match rejects the pass', async () => {
             listAll.mockImplementation(async () => {
-                throw new Error('DynamoDB unavailable');
+                throw new Error('database unavailable');
             });
 
-            await expect(build().verify([unverified()])).rejects.toThrow('DynamoDB unavailable');
+            await expect(build().verify([unverified()])).rejects.toThrow('database unavailable');
             expect(checks.bsky_dm).toHaveBeenCalledTimes(1);
             expect(resolveUnverified).not.toHaveBeenCalled();
         });

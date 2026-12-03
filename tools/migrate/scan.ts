@@ -28,10 +28,11 @@ export interface ScanDeps {
 }
 
 export interface ScanSummary {
-    pages:    number
-    items:    number
-    units:    number
-    cutoffMs: number
+    pages:      number
+    items:      number
+    units:      number
+    cutoffMs:   number
+    consistent: boolean
 }
 
 function isThrottle(error: unknown): boolean {
@@ -83,7 +84,7 @@ export async function scanTable(options: ScanOptions, deps: ScanDeps): Promise<S
         units += pageUnits;
         deps.log(`Scan: ${pages} pages, ${items} items, ${units} read units`);
         if(cursor === undefined || Object.keys(cursor).length === 0) {
-            return { pages, items, units, cutoffMs: completedAtMs };
+            return { pages, items, units, cutoffMs: completedAtMs, consistent: options.consistent };
         }
         const nextReadAtMs = reserveReadUnits(completedAtMs, pageUnits, options.readUnitsPerSecond);
         // eslint-disable-next-line eslint/no-await-in-loop -- pay this page's capacity debt before the next request.

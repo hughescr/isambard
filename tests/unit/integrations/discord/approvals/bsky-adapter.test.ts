@@ -919,7 +919,7 @@ describe('BskyApprovalInteractionAdapter', () => {
         describe('error handling', () => {
             test('shows only the retry error, never the pending card, when sagaBackend.create fails', async () => {
                 const deps = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB error'));
+                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database error'));
                 const handler = makeAdapter(deps);
                 const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
 
@@ -1005,7 +1005,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
             test('should call editReply with embeds and components cleared on error', async () => {
                 const deps = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB failed'));
+                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database failed'));
                 const handler = makeAdapter(deps);
                 const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
 
@@ -1019,7 +1019,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
             test('should log error if editReply fails after error', async () => {
                 const deps = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB failed'));
+                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database failed'));
                 const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
                 editReply.mockRejectedValue(new Error('Discord error'));
                 const handler = makeAdapter(deps);
@@ -1473,9 +1473,9 @@ describe('BskyApprovalInteractionAdapter', () => {
             expect(recorded.reply.root.cid).toBe(ROOT_CID);
         });
 
-        test('should show error embed with original buttons when DynamoDB persist fails — NOT update to Rejected', async () => {
+        test('should show error embed with original buttons when persist fails — NOT update to Rejected', async () => {
             const deps = makeDeps();
-            (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mockRejectedValueOnce(new Error('DynamoDB timeout'));
+            (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mockRejectedValueOnce(new Error('database timeout'));
             const handler = makeAdapter(deps);
             const originalEmbed = { description: POST_TEXT, fields: makeEmbedFields() };
             const originalComponents = [{ type: 1, components: [] }];
@@ -1579,9 +1579,9 @@ describe('BskyApprovalInteractionAdapter', () => {
             expect(mockLogger.error).not.toHaveBeenCalled();
         });
 
-        test('should log error twice when both DynamoDB fails and error editReply fails', async () => {
+        test('should log error twice when both persist fails and error editReply fails', async () => {
             const deps = makeDeps();
-            (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mockRejectedValueOnce(new Error('DynamoDB timeout'));
+            (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mockRejectedValueOnce(new Error('database timeout'));
             const handler = makeAdapter(deps);
             const deferUpdate = mock(async () => ({}));
             const editReply   = mock(async (): Promise<unknown> => {

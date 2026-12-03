@@ -646,7 +646,7 @@ describe('createConductorProcessor', () => {
     });
 
     it('does not drop a completed turn\'s response when markStateTopSetSeen rejects; logs a warning and still marks the memory injection instead', async () => {
-        const markStateTopSetSeenError = new Error('DynamoDB throttled');
+        const markStateTopSetSeenError = new Error('database throttled');
         contextPolicy = makeContextPolicy({ markStateTopSetSeen: jest.fn(() => Promise.reject(markStateTopSetSeenError)) });
         const flakyProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,

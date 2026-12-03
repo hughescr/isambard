@@ -184,10 +184,12 @@ export class ContactBackend {
      * @throws {ContactNotFoundError} if the contact does not exist
      */
     async deleteContact(personId: PersonId): Promise<void> {
-        const { changes } = this.db.query('DELETE FROM contacts WHERE person_id = $personId').run({ personId });
-        if(changes < 1) {
-            throw new ContactNotFoundError(personId);
-        }
+        immediateTransaction(this.db, () => {
+            const { changes } = this.db.query('DELETE FROM contacts WHERE person_id = $personId').run({ personId });
+            if(changes < 1) {
+                throw new ContactNotFoundError(personId);
+            }
+        });
     }
 
     /**

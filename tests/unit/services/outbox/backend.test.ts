@@ -1,7 +1,8 @@
 import { SQLiteError, type Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { channelIdSchema } from '@/config';
+import { InvariantViolationError } from '@/errors';
 import { OutboxBackend } from '@/services/outbox/backend';
 import { outboxItemSchema, type OutboxItem } from '@/services/outbox/types';
 import { createEpochSeconds, type DeleteExpiredOutbox } from '@/storage';
@@ -86,8 +87,29 @@ describe('OutboxBackend', () => {
     });
 
     afterEach(() => {
+        jest.restoreAllMocks();
         db.close();
     });
+
+    /**
+     * Makes the terminal markFailed delete end as SQLite's own rollback does (the transaction is gone),
+     * then runs `afterRollback` in autocommit mode, as another writer would, before the delete fails.
+     */
+    function rollBackTerminalDeleteThen(afterRollback: () => void): void {
+        const realQuery = db.query.bind(db);
+        spyOn(db, 'query').mockImplementation(((sql: string) => {
+            if(!sql.includes('DELETE FROM outbox WHERE service')) {
+                return realQuery(sql);
+            }
+            return {
+                run: () => {
+                    db.run('ROLLBACK');
+                    afterRollback();
+                    throw new Error('delete rolled back');
+                },
+            };
+        }) as typeof db.query);
+    }
 
     function rows(): Row[] {
         return db.query<Row, []>('SELECT * FROM outbox ORDER BY seq').all();
@@ -376,14 +398,76 @@ describe('OutboxBackend', () => {
         await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('marker refused'));
         expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
         expect(logger.warn.mock.calls).toEqual([]);
+        expect(logger.error).toHaveBeenCalledTimes(1);
     });
 
-    test('terminal markFailed does not run a fallback write after SQLite rolls back the transaction itself', async () => {
-        const queued = item();
+    test('terminal markFailed does not run a fallback write inside a transaction SQLite rolled back itself, and commits the marker afterwards', async () => {
+        const queued = item({ ttl: EXPLICIT_TTL, progress: { ...REPLAY_PROGRESS, attemptCount: 9 } });
         await backend.enqueue(queued);
         db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ROLLBACK, 'delete rolled back'); END");
         await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('delete rolled back'));
+        const { nextAttemptAt: _previousDeadline, ...progress } = queued.progress;
+        expect(rows()).toEqual([expectedRow({
+            ...queued,
+            progress: { ...progress, attemptCount: 10, lastError: 'permanent', lastAttemptAt: NOW_ISO },
+        }, EXPLICIT_TTL)]);
+        expect(logger.warn.mock.calls).toEqual([]);
+        expect(logger.error.mock.calls).toEqual([]);
+        expect(db.inTransaction).toBe(false);
+    });
+
+    test('terminal markFailed does not recreate a row another writer deleted after the rollback', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        rollBackTerminalDeleteThen(() => {
+            db.run('DELETE FROM outbox');
+        });
+        await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toThrow('delete rolled back');
+        expect(rows()).toEqual([]);
+        expect(logger.error.mock.calls).toEqual([]);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
+
+    test('terminal markFailed leaves a replacement row (a new queue position) alone after the rollback', async () => {
+        const queued = item();
+        const replacement = item({ id: OTHER_ITEM_ID, payload: { text: 'replaced' } });
+        await backend.enqueue(queued);
+        rollBackTerminalDeleteThen(() => {
+            db.run('DELETE FROM outbox');
+            db.run('INSERT INTO outbox(service, priority, dedupe_key, next_attempt_at, item, expires_at) VALUES (?, ?, ?, NULL, ?, ?)', [
+                replacement.service, 1, replacement.dedupeKey, JSON.stringify(outboxItemSchema.parse(replacement)), NOW_SECONDS + DAY_SECONDS,
+            ]);
+        });
+        await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toThrow('delete rolled back');
+        expect(rows()).toEqual([expectedRow(replacement, NOW_SECONDS + DAY_SECONDS, 2)]);
+        expect(logger.error.mock.calls).toEqual([]);
+    });
+
+    test('terminal markFailed rethrows the original delete error and logs when the exhausted marker write also fails', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ROLLBACK, 'delete rolled back'); END");
+        db.run("CREATE TEMP TRIGGER fail_update BEFORE UPDATE ON outbox BEGIN SELECT RAISE(ABORT, 'marker refused'); END");
+        await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('delete rolled back'));
         expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
+        expect(logger.error.mock.calls).toEqual([[
+            { service: 'discord', itemId: ITEM_ID, error: expect.objectContaining(sqliteFailure('marker refused')) },
+            'Failed to record the exhausted outbox marker after a failed delete',
+        ]]);
+        expect(logger.warn.mock.calls).toEqual([]);
+        expect(db.inTransaction).toBe(false);
+    });
+
+    test('terminal markFailed inside an open transaction is refused without a marker attempt', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        db.run('BEGIN');
+        await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toBeInstanceOf(InvariantViolationError);
+        expect(db.inTransaction).toBe(true);
+        db.run('ROLLBACK');
+        expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
+        expect(logger.error.mock.calls).toEqual([]);
+        expect(logger.warn.mock.calls).toEqual([]);
     });
 
     test('acknowledgeDelivered deletes only the matching key and missing rows are a no-op', async () => {

@@ -62,7 +62,7 @@ describe('FakeJournal', () => {
 
     it('scriptReadSinceRejection() makes the next readSince() reject', async () => {
         const journal = new FakeJournal();
-        const failure = new Error('DynamoDB throttled');
+        const failure = new Error('database throttled');
         journal.scriptReadSinceRejection(failure);
 
         await expect(journal.readSince(0)).rejects.toBe(failure);

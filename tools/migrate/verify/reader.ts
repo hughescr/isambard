@@ -37,7 +37,8 @@ function decimal(value: unknown): number {
     if(!Number.isFinite(n) || decimalParts(raw) !== decimalParts(String(n))) {
         throw new InvalidSource();
     }
-    return n;
+    // The stored SQLite values and serialized JSON metadata represent negative zero as zero.
+    return n === 0 ? 0 : n;
 }
 
 function bytes(value: unknown): Uint8Array {

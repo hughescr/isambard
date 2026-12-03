@@ -8,6 +8,7 @@ import {
 } from './contacts/backend';
 import { type Contact, type ContactIdentifierKey, type PersonId, type PlatformType, contactIdentifierKey, createPersonId } from './contacts/types';
 import { type PersonAllowlistEntry } from './person-allowlist-types';
+import { immediateTransaction } from './sqlite';
 import { ContactNotFoundError } from '@/errors';
 
 /** The allowlisted contacts with their identifiers: one join of `allowlist`, `contacts` and `contact_identifiers`. */
@@ -130,15 +131,17 @@ export class PersonAllowlist {
      * @throws {ContactNotFoundError} if no contact has this person id
      */
     async addPerson(personId: PersonId, opts: { notes?: string, addedBy: string }): Promise<void> {
-        const { changes } = this.db.query(ADD_MEMBER).run({
-            personId,
-            addedAt: new Date().toISOString(),
-            addedBy: opts.addedBy,
-            notes:   opts.notes ?? null,
+        immediateTransaction(this.db, () => {
+            const { changes } = this.db.query(ADD_MEMBER).run({
+                personId,
+                addedAt: new Date().toISOString(),
+                addedBy: opts.addedBy,
+                notes:   opts.notes ?? null,
+            });
+            if(changes < 1) {
+                throw new ContactNotFoundError(personId);
+            }
         });
-        if(changes < 1) {
-            throw new ContactNotFoundError(personId);
-        }
 
         // No await between the commit above and the cache update below: a removePerson cannot run in the gap.
         this.syncMember(personId);
@@ -150,7 +153,9 @@ export class PersonAllowlist {
      * Remove a person from the allowlist (one row), then purge in-memory state.
      */
     async removePerson(personId: PersonId): Promise<void> {
-        this.db.query('DELETE FROM allowlist WHERE person_id = $personId').run({ personId });
+        immediateTransaction(this.db, () => {
+            this.db.query('DELETE FROM allowlist WHERE person_id = $personId').run({ personId });
+        });
 
         // Update in-memory state
         this.personIds.delete(personId);

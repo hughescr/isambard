@@ -69,7 +69,7 @@ describe('migration runtime boundary', () => {
         const createClient = mock<ScanClientFactory>(() => ({ send, destroy }));
         const log = mock<(line: string) => void>();
         const { createDatabase, openReadOnly } = inMemoryOutput();
-        expect(await runWithClient(validArgs, { files: fakeFiles(), log, sleep: async () => {}, now: () => 0, createClient, createDatabase, selectSqliteLibrary: () => {}, openReadOnly })).toBe(0);
+        expect(await runWithClient([...validArgs, '--consistent'], { files: fakeFiles(), log, sleep: async () => {}, now: () => 0, createClient, createDatabase, selectSqliteLibrary: () => {}, openReadOnly })).toBe(0);
         expect(createDatabase.mock.calls).toEqual([['/work/new.sqlite']]);
         expect(openReadOnly.mock.calls).toEqual([['/work/new.sqlite']]);
         expect(log.mock.calls.flat().join('\n')).toContain('SQLite build: /work/new.sqlite\n  memories: 1 rows');

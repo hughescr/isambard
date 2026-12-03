@@ -448,7 +448,7 @@ describe('diagnostic migration CLI', () => {
         const example = memory('sample', 30);
         const deps = fixture([example, segment]);
         const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
-        expect(result.scan).toEqual({ cutoffMs, pages: 1, items: 2, units: 0.5 });
+        expect(result.scan).toEqual({ cutoffMs, pages: 1, items: 2, units: 0.5, consistent: false });
         expect(result.cutoff.live.memory).toEqual([]);
         expect(result.cutoff.expired.memory).toBe(1);
         expect(result.classification.segmentCount).toBe(1);
@@ -488,7 +488,7 @@ describe('diagnostic migration CLI', () => {
         ]);
         const result = await diagnoseScan(parseArgs(validArgs, deps.files.exists), deps);
         expect(formatReport(result, paths, skipped).split('\n')).toEqual([
-            'DynamoDB scan: 1 pages, 8 items, 0.5 read units; the scan, the export, decoding and preflight took 1000 ms',
+            'DynamoDB scan: 1 pages, 8 items, 0.5 read units; the scan, the export, decoding and preflight took 1000 ms; consistent reads: no',
             'Cutoff (T0): 1970-01-01T00:00:30.000Z',
             '  memory: 4 decoded, 3 live, 1 expired skipped',
             '  contact: 0 decoded, 0 live, 0 expired skipped',
@@ -529,9 +529,9 @@ describe('diagnostic migration CLI', () => {
 
     it('returns 0 for a clean diagnostic, build, SQL comparison and backend read-back', async () => {
         const deps = fixture([memory('sample'), segment]);
-        expect(await run(validArgs, deps)).toBe(0);
+        expect(await run([...validArgs, '--consistent'], deps)).toBe(0);
         const report = deps.log.mock.calls.flat().join('\n');
-        expect(report).toContain('DynamoDB scan: 1 pages, 2 items, 0.5 read units; the scan, the export, decoding and preflight took 1000 ms');
+        expect(report.split('\n')).toContain('DynamoDB scan: 1 pages, 2 items, 0.5 read units; the scan, the export, decoding and preflight took 1000 ms; consistent reads: yes');
         expect(report).toContain('memory: 1 decoded, 1 live, 0 expired skipped');
         expect(report).toContain('SEGMENT rows skipped (not exported): 1');
         expect(report).toContain('Derived rows (not migrated): tag=0, tagCounter=0, contactLookup=0, allowlistIndex=0');
@@ -564,7 +564,7 @@ describe('diagnostic migration CLI', () => {
             ['FILE#bad-both', 0, undefined, undefined],
         ]);
         const deps = fixture(items);
-        expect(await run(validArgs, deps)).toBe(0);
+        expect(await run([...validArgs, '--consistent'], deps)).toBe(0);
         const report = deps.log.mock.calls.flat().join('\n');
         expect(report).toContain([
             'Builder memory access stats normalization: 3',

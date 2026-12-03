@@ -15,7 +15,7 @@ export type ReportPaths = Pick<MigrationArgs, 'outPath' | 'exportPath'>;
 /** The last line of every run that did not build the file. */
 export const NOT_BUILT = 'NOT BUILT: this run produced no migrated SQLite file; do not deploy anything from it';
 
-/** The last line only when the independent comparison and the application reads both passed. */
+/** The verdict line only when the independent comparison and the application reads both passed. */
 export const VERIFIED = 'VERIFIED (exit code 0). Checked: complete scan and decoding; preflight; committed build and clean closes; independent SQL comparison of the export, schema, integrity_check and foreign_key_check; agreement on every normalisation list; and application backend read-back of every live memory path, contact, contact identifier and operational-state key at T0. Deploy this file only if this was the cutover run with --consistent after Izzy was stopped.';
 
 /** The last line of a run that built and closed the file but did not verify it; the lines before it say why. */
@@ -196,24 +196,31 @@ function buildLines(paths: ReportPaths, derived: DerivedCounts, build: BuildOutc
     }
 }
 
+function finishReport(lines: string[], consistent: boolean): string {
+    if(!consistent && lines.at(-1) === VERIFIED) {
+        lines.push('NOT A CUTOVER CANDIDATE: the scan did not use --consistent; a cutover run must.');
+    }
+    return lines.join('\n');
+}
+
 /**
- * What a run prints when the final report itself cannot be written: the verdict line the report
- * would have ended with, the files the run may have left, and the exit code.
+ * What a run prints when the final report itself cannot be written: the verdict and any cutover
+ * advisory, the files the run may have left, and the exit code.
  */
 export function formatReportWriteFailure(result: DiagnosticResult, paths: ReportPaths, build: BuildOutcome, exitCode: number): string {
     const [verdict] = buildLines(paths, result.classification.derived, build).slice(-1);
-    return [
+    return finishReport([
         `The final report could not be written to the output; its verdict line follows, and the exit code is ${exitCode}`,
         ...build.status === 'skipped' || build.status === 'not-created' ? [leftOnDiskLine(paths.exportPath)] : [leftOnDiskLine(paths.exportPath, paths.outPath)],
         verdict,
-    ].join('\n');
+    ], result.scan.consistent);
 }
 
 export function formatReport(result: DiagnosticResult, paths: ReportPaths, build: BuildOutcome): string {
     const { scan, classification, cutoff, checks, elapsedMs } = result;
     const { derived, rejects } = classification;
     const lines = [
-        `DynamoDB scan: ${scan.pages} pages, ${scan.items} items, ${scan.units} read units; the scan, the export, decoding and preflight took ${elapsedMs} ms`,
+        `DynamoDB scan: ${scan.pages} pages, ${scan.items} items, ${scan.units} read units; the scan, the export, decoding and preflight took ${elapsedMs} ms; consistent reads: ${scan.consistent ? 'yes' : 'no'}`,
         `Cutoff (T0): ${new Date(cutoff.cutoffMs).toISOString()}`,
         ...MIGRATED_KINDS.map(kind => `  ${kind}: ${classification.counts[kind]} decoded, ${cutoff.live[kind].length} live, ${cutoff.expired[kind]} expired skipped`),
         `SEGMENT rows skipped (not exported): ${classification.segmentCount}`,
@@ -230,5 +237,5 @@ export function formatReport(result: DiagnosticResult, paths: ReportPaths, build
         }
     }
     lines.push(...buildLines(paths, derived, build));
-    return lines.join('\n');
+    return finishReport(lines, scan.consistent);
 }

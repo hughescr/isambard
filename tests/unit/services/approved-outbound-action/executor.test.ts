@@ -477,10 +477,10 @@ describe('createApprovedOutboundActionExecutor', () => {
 
         test('a listing failure rejects the pass', async () => {
             listOpen.mockImplementation(async () => {
-                throw new Error('DynamoDB unavailable');
+                throw new Error('database unavailable');
             });
 
-            await expect(build().executeOnce()).rejects.toThrow('DynamoDB unavailable');
+            await expect(build().executeOnce()).rejects.toThrow('database unavailable');
         });
 
         test('warns when a settled sent activity log fails without changing the successful outcome', async () => {
@@ -1543,7 +1543,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             listOpen.mockImplementation(async () => {
                 callCount += 1;
                 if(callCount <= 2) {
-                    throw new Error('DynamoDB unavailable');
+                    throw new Error('database unavailable');
                 }
                 return [];
             });
@@ -1554,7 +1554,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(2);
             expect(logger.debug).toHaveBeenCalledWith(
-                { error: 'DynamoDB unavailable' },
+                { error: 'database unavailable' },
                 'Approved outbound action bsky lane poll tick threw unexpectedly; rescheduling'
             );
 

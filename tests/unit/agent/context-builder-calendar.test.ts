@@ -165,7 +165,7 @@ describe('createContextBuilder calendar context injection', () => {
             setupBackendMocks();
 
             mockCalendarRegistry.listRegisteredUserIds = mock(async () => {
-                throw new Error('DynamoDB scan error');
+                throw new Error('database scan error');
             });
 
             const calendarService: CalendarService = {
@@ -178,7 +178,7 @@ describe('createContextBuilder calendar context injection', () => {
             // Should not throw
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toContain('[Calendar unavailable: DynamoDB scan error]');
+            expect(result).toContain('[Calendar unavailable: database scan error]');
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({ error: expect.any(Error) }),
                 'Failed to load perch calendar context'
@@ -642,7 +642,7 @@ describe('createContextBuilder calendar context injection', () => {
             setupBackendMocks();
 
             mockCalendarRegistry.getAllCalendars = mock(async () => {
-                throw new Error('DynamoDB timeout');
+                throw new Error('database timeout');
             });
 
             const calendarService: CalendarService = {
@@ -655,7 +655,7 @@ describe('createContextBuilder calendar context injection', () => {
             // Should not throw
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain('[Calendar unavailable: DynamoDB timeout]');
+            expect(result).toContain('[Calendar unavailable: database timeout]');
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({
                     userId: 'user123',

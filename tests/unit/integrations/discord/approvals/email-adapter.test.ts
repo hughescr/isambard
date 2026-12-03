@@ -586,7 +586,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             test('approve releases the card on the edit gate when recording the approval fails', async () => {
                 const cardEdits = new ApprovalCardEditGate();
                 const deps    = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB write failed'));
+                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database write failed'));
                 const handler = makeAdapter(deps, cardEdits);
                 const { interaction } = makeButtonInteraction('email-send-approve:42');
 
@@ -944,7 +944,7 @@ describe('EmailApprovalInteractionAdapter', () => {
         describe('error handling', () => {
             test('a failed row write is explained privately, never shows the pending card, and leaves the card for a retry', async () => {
                 const deps = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB write failed'));
+                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database write failed'));
                 const cardEdits = new ApprovalCardEditGate();
                 const handler = makeAdapter(deps, cardEdits);
                 const { interaction, editReply, followUp } = makeButtonInteraction('email-send-approve:42');
@@ -953,7 +953,7 @@ describe('EmailApprovalInteractionAdapter', () => {
 
                 expect(editReply).not.toHaveBeenCalled();
                 expect(followUp.mock.calls).toEqual([[{
-                    content: 'Couldn\'t record the approval (DynamoDB write failed) — nothing will be sent until it is; try again.',
+                    content: 'Couldn\'t record the approval (database write failed) — nothing will be sent until it is; try again.',
                     flags:   MessageFlags.Ephemeral,
                 }]]);
                 expect(deps.notify).not.toHaveBeenCalled();
@@ -1537,7 +1537,7 @@ describe('EmailApprovalInteractionAdapter', () => {
 
         test('a failed row write is explained privately, and nothing is allowlisted or announced', async () => {
             const deps = makeDeps();
-            (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB failed'));
+            (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database failed'));
             const handler = makeAdapter(deps);
             const { interaction, editReply, followUp } = makeSelectMenuInteraction('email-allowlist-select:42', ['a@example.com']);
 
@@ -1547,7 +1547,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             expect(deps.notify).not.toHaveBeenCalled();
             expect(followUp.mock.calls).toEqual([[{
-                content: 'Couldn\'t record the approval (DynamoDB failed) — nothing will be sent until it is; try again.',
+                content: 'Couldn\'t record the approval (database failed) — nothing will be sent until it is; try again.',
                 flags:   MessageFlags.Ephemeral,
             }]]);
         });

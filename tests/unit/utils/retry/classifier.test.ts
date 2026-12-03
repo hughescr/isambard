@@ -100,12 +100,12 @@ describe('classifyNetworkError', () => {
         });
     });
 
-    describe('Smithy/AWS-SDK error codes', () => {
+    describe('Synthetic network-error codes', () => {
         it.each([
             ['FailedToOpenSocket', 'Failed to open socket'],
             ['TimeoutError', 'Request timed out'],
             ['NetworkingError', 'Networking error'],
-        ])('should classify %s as transient (Smithy error code)', (code, message) => {
+        ])('should classify %s as transient (synthetic error code)', (code, message) => {
             const result = classifyNetworkError({ code, message });
 
             expect(result).toBeDefined();
@@ -130,16 +130,16 @@ describe('classifyNetworkError', () => {
         });
     });
 
-    describe('Real Smithy error instances (Object.assign shapes from @smithy/node-http-handler)', () => {
-        // These use the actual construction pattern from @smithy/node-http-handler source:
+    describe('Synthetic network-error shapes (Object.assign onto an Error)', () => {
+        // These build the shape some HTTP clients produce:
         //   Object.assign(new Error(msg), { name: 'TimeoutError' })
-        // This is the "real" shape that future Smithy upgrades may alter — if they change
-        // the shape, these tests will break loudly rather than silently passing with plain objects.
-        it('should classify real TimeoutError (setConnectionTimeout shape) as transient', () => {
-            // Real shape from set-connection-timeout.js:
+        // They use real Error instances, so a change in how the classifier reads
+        // name/code on an Error breaks them rather than passing silently with plain objects.
+        it('should classify synthetic TimeoutError (connection timeout shape) as transient', () => {
+            // Shape:
             //   Object.assign(new Error('did not establish a connection...'), { name: 'TimeoutError' })
             const err = Object.assign(
-                new Error('@smithy/node-http-handler - the request socket did not establish a connection with the server within the configured timeout of 3000 ms.'),
+                new Error('the request socket did not establish a connection with the server within the configured timeout of 3000 ms.'),
                 { name: 'TimeoutError' }
             );
             const result = classifyNetworkError(err);
@@ -148,11 +148,11 @@ describe('classifyNetworkError', () => {
             expect(result?.message).toContain('did not establish a connection');
         });
 
-        it('should classify real TimeoutError (setSocketTimeout shape) as transient', () => {
-            // Real shape from set-socket-timeout.js:
+        it('should classify synthetic TimeoutError (socket timeout shape) as transient', () => {
+            // Shape:
             //   Object.assign(new Error('...timed out after N ms...'), { name: 'TimeoutError' })
             const err = Object.assign(
-                new Error('@smithy/node-http-handler - the request socket timed out after 5000 ms of inactivity (configured by client requestHandler).'),
+                new Error('the request socket timed out after 5000 ms of inactivity (configured by client requestHandler).'),
                 { name: 'TimeoutError' }
             );
             const result = classifyNetworkError(err);
@@ -161,11 +161,11 @@ describe('classifyNetworkError', () => {
             expect(result?.message).toContain('timed out after 5000 ms');
         });
 
-        it('should classify real TimeoutError (setRequestTimeout + throwOnRequestTimeout shape) as transient', () => {
-            // Real shape from set-request-timeout.js when throwOnRequestTimeout=true:
+        it('should classify synthetic TimeoutError (request timeout shape) as transient', () => {
+            // Shape of a request timeout that throws:
             //   Object.assign(new Error(msg), { name: 'TimeoutError', code: 'ETIMEDOUT' })
             const err = Object.assign(
-                new Error('@smithy/node-http-handler - [ERROR] a request has exceeded the configured 10000 ms requestTimeout.'),
+                new Error('[ERROR] a request has exceeded the configured 10000 ms requestTimeout.'),
                 { name: 'TimeoutError', code: 'ETIMEDOUT' }
             );
             const result = classifyNetworkError(err);
@@ -174,8 +174,8 @@ describe('classifyNetworkError', () => {
             expect(result?.message).toContain('exceeded the configured 10000 ms requestTimeout');
         });
 
-        it('should classify real node-http-handler socket timeout (name via Object.assign) as transient', () => {
-            // Real shape from node-http-handler.js error timeout branch:
+        it('should classify a synthetic socket timeout (name via Object.assign) as transient', () => {
+            // Shape of a socket-error timeout branch:
             //   reject(Object.assign(err, { name: 'TimeoutError' })) where err is a Node.js socket error
             const socketErr = new Error('socket hang up');
             Object.assign(socketErr, { name: 'TimeoutError', code: 'ECONNRESET' });
@@ -194,9 +194,9 @@ describe('classifyNetworkError', () => {
         });
     });
 
-    describe('Name-only Smithy errors (no code property)', () => {
+    describe('Name-only network errors (no code property)', () => {
         it('should classify TimeoutError by name when no code property', () => {
-            // @smithy/fetch-http-handler sets only name="TimeoutError", no code
+            // Some fetch-based HTTP clients set only name="TimeoutError", no code
             const error = new Error('Request did not complete within 15000 ms');
             (error as Error & { name: string }).name = 'TimeoutError';
             const result = classifyNetworkError(error);

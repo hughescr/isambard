@@ -518,7 +518,7 @@ describe('createCaldavMCPServer', () => {
 
         test('should handle errors gracefully', async () => {
             (mockRegistry.getAllCalendars as ReturnType<typeof mock>).mockImplementation(async () => {
-                throw new Error('DynamoDB timeout');
+                throw new Error('database timeout');
             });
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'listUserCalendars');
@@ -527,7 +527,7 @@ describe('createCaldavMCPServer', () => {
 
             expect(result.isError).toBe(true);
             const text = textContent(result.content[0]);
-            expect(text).toContain('DynamoDB timeout');
+            expect(text).toContain('database timeout');
         });
     });
 

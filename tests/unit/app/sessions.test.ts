@@ -356,7 +356,7 @@ describe('createConversationConductor', () => {
         await openPromise;
         await flush();
 
-        h.identityGet.mockRejectedValue(new Error('DynamoDB throttled'));
+        h.identityGet.mockRejectedValue(new Error('database throttled'));
         h.fireIdentityChange();
         await flush();
         await flush();
@@ -652,7 +652,7 @@ describe('createConversationConductor', () => {
     it('R1: degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        h.journal.scriptReadSinceRejection(new Error('DynamoDB unavailable'));
+        h.journal.scriptReadSinceRejection(new Error('database unavailable'));
 
         const { conductor, bootLostTasks } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
@@ -1513,7 +1513,7 @@ describe('createPerchConductor', () => {
         await openPromise;
         await flush();
 
-        h.identityGet.mockRejectedValue(new Error('DynamoDB throttled'));
+        h.identityGet.mockRejectedValue(new Error('database throttled'));
         h.fireIdentityChange();
         await flush();
         await flush();
@@ -1946,7 +1946,7 @@ describe('createPerchConductor', () => {
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
-        h.journal.scriptReadSinceRejection(new Error('DynamoDB unavailable'));
+        h.journal.scriptReadSinceRejection(new Error('database unavailable'));
         const compactContext = await bootContextOf(h.instances[0], 'compact');
 
         expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
@@ -1992,7 +1992,7 @@ describe('createPerchConductor', () => {
     it('degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        h.journal.scriptReadSinceRejection(new Error('DynamoDB unavailable'));
+        h.journal.scriptReadSinceRejection(new Error('database unavailable'));
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
@@ -2097,7 +2097,7 @@ describe('createPerchConductor', () => {
             const h = buildPerch();
             const { readSinceSpy } = await openPerchWithOrphan(h, false);
             h.logger.warn.mockClear();
-            readSinceSpy.mockRejectedValue(new Error('DynamoDB unavailable'));
+            readSinceSpy.mockRejectedValue(new Error('database unavailable'));
 
             const compactContext = await bootContextOf(h.instances[0], 'compact');
 

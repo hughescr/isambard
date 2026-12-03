@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import { ZodError } from 'zod';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
-import { ContactNotFoundError } from '@/errors';
+import { ContactNotFoundError, InvariantViolationError } from '@/errors';
 import { ContactBackend } from '@/storage/contacts/backend';
 import { type Contact, type PersonId, contactIdentifierKey, createPersonId } from '@/storage/contacts/types';
 import { PersonAllowlist } from '@/storage/person-allowlist';
@@ -341,6 +341,21 @@ describe('PersonAllowlist', () => {
             expect(db.inTransaction).toBe(false);
         });
 
+        test('is refused inside an open transaction, writing nothing and leaving the cache and log untouched', async () => {
+            await contacts.putContact(ALICE);
+            mockLogger.info.mockClear();
+            db.run('BEGIN');
+
+            await expect(allowlist.addPerson(ALICE_ID, { addedBy: 'x' })).rejects.toBeInstanceOf(InvariantViolationError);
+
+            expect(db.inTransaction).toBe(true);
+            db.run('ROLLBACK');
+            expect(rows()).toEqual([]);
+            expect(allowlist.isPersonAllowed(ALICE_ID)).toBe(false);
+            expect(allowlist.isAllowed('email', 'alice@example.com')).toBe(false);
+            expect(mockLogger.info).not.toHaveBeenCalled();
+        });
+
         test('adding a member again replaces its row and keeps one row', async () => {
             jest.useFakeTimers();
             jest.setSystemTime(new Date('2026-04-04T04:04:04.000Z'));
@@ -476,6 +491,22 @@ describe('PersonAllowlist', () => {
             await allowlist.addPerson(ALICE_ID, { addedBy: 'x' });
             await allowlist.removePerson(ALICE_ID);
             expect(allowlist.isAllowed('discord', '999')).toBe(false);
+        });
+
+        test('is refused inside an open transaction, deleting nothing and leaving the cache and log untouched', async () => {
+            await contacts.putContact(ALICE);
+            await allowlist.addPerson(ALICE_ID, { addedBy: 'x' });
+            mockLogger.info.mockClear();
+            db.run('BEGIN');
+
+            await expect(allowlist.removePerson(ALICE_ID)).rejects.toBeInstanceOf(InvariantViolationError);
+
+            expect(db.inTransaction).toBe(true);
+            db.run('ROLLBACK');
+            expect(rows()).toHaveLength(1);
+            expect(allowlist.isPersonAllowed(ALICE_ID)).toBe(true);
+            expect(allowlist.isAllowed('email', 'alice@example.com')).toBe(true);
+            expect(mockLogger.info).not.toHaveBeenCalled();
         });
 
         test('logs the removal and does not fail for a person that is not a member', async () => {

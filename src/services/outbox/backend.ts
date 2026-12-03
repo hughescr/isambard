@@ -184,22 +184,55 @@ export class OutboxBackend {
             this.persist(updated);
             return;
         }
-        const failedDelete = immediateTransaction(this.db, () => {
-            try {
-                this.remove(updated);
-            } catch (deleteError: unknown) {
-                if(!this.db.inTransaction) {
-                    throw deleteError;
+        // The queue position of the row this call is about to delete, read under the write lock.
+        const queued: { seq: number | undefined } = { seq: undefined };
+        let failedDelete: { error: unknown } | undefined;
+        try {
+            failedDelete = immediateTransaction(this.db, () => {
+                queued.seq = this.db.query<{ seq: number }, ReturnType<typeof itemKey>>(`
+                    SELECT seq FROM outbox WHERE service = $service AND priority = $priority AND dedupe_key = $dedupeKey
+                `).get(itemKey(updated))?.seq;
+                try {
+                    this.remove(updated);
+                } catch (deleteError: unknown) {
+                    if(!this.db.inTransaction) {
+                        throw deleteError;
+                    }
+                    // Commit the exhausted marker before rethrowing the original delete failure.
+                    this.upsert(updated);
+                    return { error: deleteError };
                 }
-                // Commit the exhausted marker before rethrowing the original delete failure.
-                this.upsert(updated);
-                return { error: deleteError };
-            }
-        });
+            });
+        } catch (transactionError: unknown) {
+            // The whole transaction was rolled back, so the exhausted marker was not written: try once more.
+            this.recordExhaustedMarker(updated, queued.seq);
+            throw transactionError;
+        }
         if(failedDelete !== undefined) {
             throw failedDelete.error;
         }
         this.logDiscard(updated, 'permanent_error');
+    }
+
+    /**
+     * After a rolled-back terminal delete, keeps the item from staying eligible as it was: writes its
+     * exhausted progress in a new transaction, only while a row still holds the queue position `seq`
+     * (a deleted or replaced row is left alone). A failure here is logged, never thrown, so the
+     * caller's original error is the one that surfaces.
+     */
+    private recordExhaustedMarker(updated: OutboxItem, seq: number | undefined): void {
+        if(seq === undefined) {
+            return;
+        }
+        try {
+            immediateTransaction(this.db, () => {
+                if(this.db.query<{ seq: number }, { seq: number }>('SELECT seq FROM outbox WHERE seq = $seq').get({ seq }) !== null) {
+                    this.upsert(updated);
+                }
+            });
+        } catch (markerError: unknown) {
+            this.logger.error({ service: updated.service, itemId: updated.id, error: markerError }, 'Failed to record the exhausted outbox marker after a failed delete');
+        }
     }
 
     /** Postpone without spending a delivery attempt or losing replay progress. */
