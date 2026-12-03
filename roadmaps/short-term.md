@@ -20,8 +20,8 @@
 - ✅ Calendar context injected into user message prefix and perch context via `context-builder.ts`
 
 ## Completed: Contacts System
-- ✅ DynamoDB-backed contact storage with cross-platform identity resolution
-- ✅ Contact key generator with CONTACT_LOOKUP GSI for identifier-based lookups
+- ✅ SQLite-backed contact storage with cross-platform identity resolution
+- ✅ Indexed identifier lookups (`contact_identifiers` by platform and normalized value)
 - ✅ Discord slash commands: `/contact add`, `/contact list`, `/contact delete` with confirmation buttons
 - ✅ Contacts MCP server for agent access (lookupContact, searchContacts, createContact, updateContact, deleteContact)
 - ✅ Fuzzy name matching and multi-platform identifier support (Discord, Email, Bluesky)
@@ -45,14 +45,14 @@
 - ✅ Health registry for service status monitoring
 - ✅ Reconnection loop with exponential backoff for external service resilience
 - ✅ Lifecycle orchestrator for startup sequencing and graceful shutdown
-- ✅ Outbox pattern for reliable message delivery (DynamoDB-backed with drainer)
+- ✅ Outbox pattern for reliable message delivery (SQLite-backed with drainer)
 - ✅ Approval saga for distributed multi-step approval workflows
 - ✅ 100% mutation score
 
 ## Current Focus: RSS Feed Aggregation
 
 ### RSS Feed Reader
-- Configurable feed list (stored in DynamoDB)
+- Configurable feed list (stored in the SQLite database)
 - Periodic polling with change detection
 - MCP tools: `getFeeds`, `searchArticles`
 
@@ -66,7 +66,7 @@
 - Enable `noUncheckedIndexedAccess` in `tsconfig.json` to get compile-time safety for array/object index access. Will require fixing all sites where TypeScript infers `T | undefined` for array element access.
 
 ## Completed: Person-Based Allowlists
-- ✅ `PersonAllowlist` in `src/storage/person-allowlist.ts` with DynamoDB-backed person-ID-based allowlist storage
+- ✅ `PersonAllowlist` in `src/storage/person-allowlist.ts` with SQLite-backed person-ID-based allowlist storage
 - ✅ `AllowlistSaga` in `src/services/allowlist-saga/` for multi-step Discord interaction flow
 - ✅ Discord `/allowlist` slash commands (add/remove/list) accepting person IDs
 - ✅ `AllowlistInteractionHandler` for saga UI flow

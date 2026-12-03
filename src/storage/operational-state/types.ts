@@ -59,8 +59,8 @@ interface OperationalStateInvalid {
 }
 
 /**
- * Durable key/value store for operational (non-memory) state. Reads are strongly consistent: a
- * `read` or `listByPrefix` issued after a completed `put` observes that put, which the per-channel
+ * Durable key/value store for operational (non-memory) state. A
+ * `read` or `listByPrefix` issued after a completed `put` always observes that put, which the per-channel
  * read-modify-write in the Discord checkpoint manager depends on.
  */
 export interface OperationalStateStore {

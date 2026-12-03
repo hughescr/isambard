@@ -25,8 +25,8 @@ import type { Clock, JournalEntry } from './types';
  * `isPaused()`/`snapshot()` call, so a snapshot older than ~48h can never survive `restore()`
  * regardless of how far back `load()` looked for it — a wider window (this used to be a 30-day
  * window, then a 7-day compromise) only adds cost for zero behavioural benefit.
- * `SessionJournalBackend.readSince` pages the whole window with no `Limit` (see `conductor.ts`'s
- * own `RECOVERY_WINDOW_MS` doc for why that matters against a free-tier-provisioned table), so
+ * `SessionJournalBackend.readSince` reads the whole window with no `Limit` (see `conductor.ts`'s
+ * own `RECOVERY_WINDOW_MS` doc for why that matters), so
  * this stays a small multiple of the longest possible local day (25h, DST fall-back) rather than
  * a multi-day margin that buys nothing.
  */

@@ -19,20 +19,13 @@ classDiagram
 
     StorageError <|-- ItemNotFoundError
     StorageError <|-- ValidationError
-    StorageError <|-- DynamoTimeoutError
     StorageError <|-- ContactNotFoundError
     StorageError <|-- ContactLastIdentifierError
     StorageError <|-- ContactNoIdentifiersError
-    StorageError <|-- BatchWriteExhaustedError
-    StorageError <|-- ConsumedCapacityMissingError
-    StorageError <|-- MemoryAccessRepairConflictError
     StorageError <|-- DatabaseOpenRefusedError
     StorageError <|-- SchemaCopyExistsError
     StorageError <|-- TransactionRollbackFailedError
     StorageError <|-- VectorIndexError
-
-    VectorIndexError <|-- VectorCrossCheckError
-
 
     DiscordError <|-- ChannelNotFoundByIdError
     DiscordError <|-- ChannelNotAccessibleError
@@ -166,10 +159,10 @@ classDiagram
         +validationErrors: Array
     }
 
-    class BatchWriteExhaustedError {
-        +remainingCount: number
-        +maxRetries: number
-        +operation: string
+    class DatabaseOpenRefusedError {
+        +path: string
+        +reason: DatabaseOpenRefusalReason
+        +detail: string
     }
 ```
 
@@ -198,7 +191,7 @@ classDiagram
    - CalDAV operations → extend `CaldavError`
    - Zotero library, file and metadata operations → extend `ZoteroError`
    - Browser automation → extend `BrowserError`
-   - Vector index operations (SQLite-backed semantic search) → extend `VectorIndexError`
+   - Vector index operations (sqlite-vec semantic search in the SQLite database) → extend `VectorIndexError`
    - Media processing (video, audio, image conversion) → extend `MediaProcessingError` (extends `IsambardError` directly — media is cross-cutting, not a domain service)
    - Configuration validation → extend `ConfigValidationError` (extends `IsambardError` directly — fatal startup errors)
    - Embedding-library operations (memory-vec) → extend `MemoryVecError` (extends `IsambardError` directly — the bundled embedding library is a cross-cutting ML runtime concern, not a storage operation)
@@ -340,7 +333,7 @@ try {
 
 ### Retry on Specific Errors
 ```typescript
-if (error instanceof DynamoTimeoutError) {
+if (error instanceof WildDuckError) {
     // Retry with backoff
     await retryWithBackoff(operation);
 } else {

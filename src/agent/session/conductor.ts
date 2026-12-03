@@ -75,11 +75,10 @@ type ResultFrame = Extract<SDKMessage, { type: 'result' }>;
 
 /**
  * How far back {@link createConductor}'s boot-time recovery reads the journal (P8). Deliberately
- * much shorter than the journal's 30-day TTL retention: `readSince` pages the whole
- * `SESSION_JOURNAL#<role>` partition with no `Limit`, and the base table is provisioned at the
- * AWS-free-tier floor (5 RCU) — a 30-day window on a long-lived conductor session (several rows
- * per turn) would mean tens of thousands of rows read on every boot, saturating that capacity on
- * every restart. Recovery only actually needs facts from the crashed session's own lifetime (the
+ * much shorter than the journal's 30-day retention: `readSince` reads and validates every row of
+ * the role's window with no `Limit`, so a 30-day window on a long-lived conductor session
+ * (several rows per turn) would mean tens of thousands of rows read on every boot. Recovery only
+ * actually needs facts from the crashed session's own lifetime (the
  * one journaled `session_opened` right before the crash) — 24 hours comfortably covers that for
  * any realistic outage, while an outage longer than 24 hours degrades to an empty-seeded recovery
  * (logged) rather than never starting the conductor at all (see {@link runBootRecovery}'s

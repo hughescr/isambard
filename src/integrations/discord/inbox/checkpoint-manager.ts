@@ -49,7 +49,7 @@ export class CheckpointManager {
      * that the next write for that channel is appended to, so a receipt write (updateLastSeen)
      * and a handled write (updateHandled) for the same channel can never interleave their
      * read/put cycles — each write's full read-modify-write completes before the next starts.
-     * The store's reads are strongly consistent, so each cycle sees the previous cycle's put.
+     * A store read always sees every completed put, so each cycle sees the previous cycle's put.
      */
     private readonly channelWriteChains = new Map<ChannelId, Promise<unknown>>();
 

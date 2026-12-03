@@ -513,7 +513,7 @@ describe('initializeChannelRegistry', () => {
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
-        // Make warmCache throw (simulating DynamoDB failure)
+        // Make warmCache throw (simulating a storage failure)
         (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('DynamoDB offline'));
 
         initializeChannelRegistry(client, registry, makeResponseRouter(), undefined, healthRegistry);

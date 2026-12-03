@@ -1567,7 +1567,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
             await handler.handleModalSubmit(interaction);
 
-            // DynamoDB persisted, Discord update failed — warn about Discord failure
+            // Rejection persisted, Discord update failed — warn about Discord failure
             expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
                 msg: 'Failed to update Discord embed after Bluesky rejection',
             }));

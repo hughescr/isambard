@@ -23,7 +23,7 @@ export const adminDiscordChannelId = new sst.Secret('AdminDiscordChannelId');
 // PERCH_TEST_MODE_FORCE_SLOT (default: undefined)
 // PERCH_TEST_MODE_TRIGGER_ON_STARTUP (default: 'false')
 
-// CalDAV uses per-user credentials via Discord /calendar commands (stored in DynamoDB calendar-registry), not SST secrets:
+// CalDAV uses per-user credentials via Discord /calendar commands (stored in the SQLite database's calendar registry), not SST secrets:
 // // Apple Calendar (CalDAV)
 // export const caldavUrl = new sst.Secret('CaldavUrl');
 // export const caldavUsername = new sst.Secret('CaldavUsername');

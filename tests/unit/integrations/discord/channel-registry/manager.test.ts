@@ -1189,11 +1189,11 @@ describe('ChannelRegistryManager', () => {
             await expect(manager.muteChannel(channel.channelId)).rejects.toThrow('Timeout');
 
             // Next getChannel should fetch from backend (cache invalidated)
-            const freshChannelRecord = createMockStorageRecord({ channelId: channel.channelId, guildId: channel.guildId, isMuted: false }); // Still unmuted in DynamoDB
+            const freshChannelRecord = createMockStorageRecord({ channelId: channel.channelId, guildId: channel.guildId, isMuted: false }); // Still unmuted in storage
             backend.getChannel = mock(() => Promise.resolve(freshChannelRecord));
             const result = await manager.getChannel(channel.channelId);
 
-            expect(result?.isMuted).toBe(false); // Fresh data from DynamoDB
+            expect(result?.isMuted).toBe(false); // Fresh data from storage
             expect(backend.getChannel).toHaveBeenCalledTimes(1);
         });
     });
@@ -1273,11 +1273,11 @@ describe('ChannelRegistryManager', () => {
             await expect(manager.unmuteChannel(channel.channelId)).rejects.toThrow('Timeout');
 
             // Next getChannel should fetch from backend (cache invalidated)
-            const freshChannelRecord = createMockStorageRecord({ channelId: channel.channelId, guildId: channel.guildId, isMuted: true }); // Still muted in DynamoDB
+            const freshChannelRecord = createMockStorageRecord({ channelId: channel.channelId, guildId: channel.guildId, isMuted: true }); // Still muted in storage
             backend.getChannel = mock(() => Promise.resolve(freshChannelRecord));
             const result = await manager.getChannel(channel.channelId);
 
-            expect(result?.isMuted).toBe(true); // Fresh data from DynamoDB
+            expect(result?.isMuted).toBe(true); // Fresh data from storage
             expect(backend.getChannel).toHaveBeenCalledTimes(1);
         });
     });

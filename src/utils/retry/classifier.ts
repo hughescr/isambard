@@ -125,12 +125,12 @@ export function classifyNetworkError(error: unknown, fallbackMessage = 'Unknown 
     // POSIX codes: ETIMEDOUT, ECONNRESET, ECONNREFUSED
     // FailedToOpenSocket: Bun's `fetch` (transient socket failure)
     // TimeoutError: the abort/DOMException convention (throwOnRequestTimeout)
-    // NetworkingError: Smithy/AWS-SDK (general)
+    // NetworkingError: the general network-failure name used by the AWS SDK's HTTP handlers
     // NOTE: NetworkingError covers DNS NXDOMAIN and other permanent failures; those exhaust the retry budget before surfacing.
     const networkErrorCodes = new Set<string>(['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'FailedToOpenSocket', 'TimeoutError', 'NetworkingError']);
 
-    // Check both error.code (POSIX/Smithy) AND error.name (Smithy fetch-http-handler sets name only,
-    // e.g. TimeoutError from @smithy/fetch-http-handler has name="TimeoutError" but no code property).
+    // Check both error.code (POSIX) AND error.name (some HTTP handlers set the name only,
+    // e.g. an error with name="TimeoutError" but no code property).
     const errorRecord = error as Record<string, unknown>;
     const code = typeof errorRecord.code === 'string' ? errorRecord.code : undefined;
     const name = typeof errorRecord.name === 'string' ? errorRecord.name : undefined;

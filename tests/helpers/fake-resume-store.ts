@@ -1,6 +1,6 @@
 /**
  * In-memory double for the {@link ResumeStore} port (src/agent/session/ports.ts): a role-keyed
- * `Map` standing in for the real DynamoDB-backed store (P8).
+ * `Map` standing in for the real SQLite-backed store (P8).
  *
  * @module tests/helpers/fake-resume-store
  */

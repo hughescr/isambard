@@ -13,7 +13,7 @@ A core goal of Isambard is to use available model capacity economically. Izzy ca
 ## Features
 
 - **Discord Interface** - Communicate via Discord with dynamic presence status updates
-- **Persistent Memory** - DynamoDB-backed three-layer memory system (identity/state/events)
+- **Persistent Memory** - SQLite-backed three-layer memory system (identity/state/events), with semantic search over the memories
 - **Message History** - Search and cache Discord message history for context
 - **Time Awareness** - Temporal context injection and relative time formatting
 - **Email Integration** - Inbox reading and outbound email via WildDuck HTTP API with SSE push notifications and admin approval workflow
@@ -68,8 +68,8 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - **Runtime**: Bun + TypeScript
 - **LLM**: Claude Agent SDK (OAuth via Max subscription)
-- **Infrastructure**: SST (AWS CDK)
-- **Database**: DynamoDB (single-table design)
+- **Secrets**: SST supplies them; Izzy starts under `sst shell`
+- **Database**: one local SQLite file (`bun:sqlite`) holding all of Izzy's storage, with sqlite-vec for the vector index; see [docs/storage-operations.md](docs/storage-operations.md)
 - **Interface**: Discord.js
 
 ## Quick Start
@@ -78,7 +78,8 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - [Bun](https://bun.sh/) >= 1.0
 - [1Password CLI](https://developer.1password.com/docs/cli/) (for secrets)
-- AWS account (for SST deployment)
+- AWS account (for the SST secrets)
+- Homebrew's SQLite (`brew install sqlite`), which lets the vector index load the sqlite-vec extension; without it everything but semantic search still works
 
 ### Setup
 
@@ -160,12 +161,20 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    op read 'op://Private/z3okqvyyusudopgkwoezdfkn24/API Key for user 21862647' | bunx sst secret set ZoteroApiKey
    ```
 
-   **CalDAV calendar** credentials are managed per-user via Discord `/calendar` slash commands (stored in DynamoDB calendar-registry), not SST secrets.
+   **CalDAV calendar** credentials are managed per-user via Discord `/calendar` slash commands (stored in the SQLite database's calendar tables, in plain text), not SST secrets.
 
    **Planned integrations (not yet implemented - secrets commented out in `sst/secrets.ts`):**
    - Box Documents: `BoxClientId`, `BoxClientSecret`
 
-4. **Start development**
+4. **Create the database**
+
+   Izzy never creates its database: a missing file stops the start with a message. Create the empty database once:
+   ```bash
+   bun tools/storage-init.ts
+   ```
+   It writes `~/Library/Application Support/Isambard/isambard.sqlite` (override with `ISAMBARD_DB_PATH`, an absolute path) and refuses to touch a file that already exists. [docs/storage-operations.md](docs/storage-operations.md) covers everything after that: backups, restore, resetting Izzy to a blank state and the vector index.
+
+5. **Start development**
    ```bash
    # Full stack with SST
    bun run sst-dev
@@ -188,7 +197,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 | `bun run sst-dev` | SST development mode |
 | `bun run sst-deploy` | Deploy to AWS |
 
-Vector-index maintenance (backfill, the weekly orphan cross-check, backups; safe while Izzy runs): see [docs/vector-index-operations.md](docs/vector-index-operations.md).
+Operating the database (where it is, a new instance or a reset, checking it, backup and restore, restoring one memory, the vector index, shutdown): see [docs/storage-operations.md](docs/storage-operations.md).
 
 ### Lint-directive policy
 
@@ -277,7 +286,7 @@ src/
 │   │   ├── conductor.ts             # Conductor: the only writer into a session's ledger/journal
 │   │   ├── session.ts               # Session handle wrapping one SDK query() call for its whole life
 │   │   ├── ledger.ts                # Pure, clock-free reducer over raw SDK frames into Ledger state
-│   │   ├── journal.ts               # SessionJournal port implementation over the DynamoDB backend
+│   │   ├── journal.ts               # SessionJournal port implementation over the SQLite journal backend
 │   │   ├── recovery.ts              # Crash-recovery computation over a journal read (lost tasks, undelivered turns)
 │   │   ├── delivery-guard.ts        # In-memory guard against re-delivering an already-delivered envelope
 │   │   ├── envelope.ts              # Pure envelope builders for the session core
@@ -456,16 +465,15 @@ src/
 │   │   │   ├── fetcher.ts           # Discord API message fetcher
 │   │   │   ├── search.ts            # Message search service
 │   │   │   └── summarizer.ts        # Overflow message summarization
-│   │   ├── channel-registry/        # DynamoDB-backed channel registry with in-memory cache
+│   │   ├── channel-registry/        # SQLite-backed channel registry with in-memory cache
 │   │   │   ├── types.ts             # ChannelStorageRecord, ChannelMetadata, WellKnownChannel types
-│   │   │   ├── backend.ts           # ChannelRegistryBackend: DynamoDB CRUD with GSI1/GSI2 lookup
+│   │   │   ├── backend.ts           # ChannelRegistryBackend: SQLite CRUD over the discord_channels table (one holder per well-known role)
 │   │   │   ├── manager.ts           # ChannelRegistryManager: write-through cache + shouldProcess filtering
 │   │   │   ├── discovery.ts         # Guild channel discovery + channelCreate/Update/Delete handlers
 │   │   │   ├── dm-tracker.ts        # DMTracker: on-demand DM channel creation by user ID/username
 │   │   │   ├── resolve.ts           # Resolves a channel identifier to a numeric channel ID
 │   │   │   ├── response-router.ts   # Maps conductor-mode EnvelopeKinds to their well-known channel targets
 │   │   │   ├── sentinel.ts          # @@NO_RESPONSE@@ sentinel detection and stripping
-│   │   │   ├── key-generator.ts     # ChannelRegistryKeyGenerator for DynamoDB key construction
 │   │   │   └── index.ts             # Public channel-registry exports
 │   │   ├── inbox/                   # Unread message tracking with checkpoint persistence
 │   │   │   ├── types.ts              # DiscordChannelCheckpoint, UnreadMessage, UnreadOverview schemas
@@ -497,7 +505,7 @@ src/
 │   │   ├── classifier.ts                # Error classifier for Bluesky client errors
 │   │   ├── embeds.ts                    # Embed types, normalization, and facet support
 │   │   ├── history-provider.ts          # Bluesky history provider for cross-platform context
-│   │   ├── rejection-backend.ts         # DynamoDB backend for admin-rejected posts/DMs
+│   │   ├── rejection-backend.ts         # SQLite backend for admin-rejected posts/DMs
 │   │   ├── outbound-approvals.ts        # BskyOutboundApprovals: approve/reject reply and DM operations (no Discord)
 │   │   ├── dm-poller.ts                 # Health-gated poller raising an accumulate notification for new Bluesky DMs (moved from discord/setup, #41)
 │   │   ├── index.ts                     # Public exports (error hierarchy lives in src/errors/bsky.ts)
@@ -512,9 +520,8 @@ src/
 │   │   ├── formatter.ts                 # Calendar event formatting with timezone support
 │   │   ├── time-range.ts                # The one display-zone policy for CalendarTimeRange (formatter, agenda, change list)
 │   │   ├── index.ts                     # Public exports (error hierarchy lives in src/errors/caldav.ts)
-│   │   └── calendar-registry/           # Per-user/shared calendar DynamoDB registry
-│   │       ├── backend.ts               # DynamoDB CRUD for calendar credentials
-│   │       ├── key-generator.ts         # DynamoDB key construction
+│   │   └── calendar-registry/           # Per-user/shared calendar registry in SQLite
+│   │       ├── backend.ts               # SQLite CRUD for calendar credentials (three calendar tables)
 │   │       ├── resolve.ts               # Resolves a server identifier to a CalendarServerEntry
 │   │       ├── types.ts                 # CalendarRegistryScope and registry record types
 │   │       └── index.ts                 # Public exports
@@ -525,36 +532,29 @@ src/
 │   └── anthropic/                     # Direct Anthropic OAuth usage fallback; a declared boundary element
 │       ├── usage-fallback.ts            # Parses the direct OAuth usage endpoint, separate from SDK rate-limit frames; never receives utraque headers
 │       └── index.ts                     # Public exports
-├── storage/                         # DynamoDB data access layer
-│   ├── client.ts                    # DynamoDB client factory
-│   ├── client-holder.ts             # Swappable DynamoDB client holder for reconnect
-│   ├── dynamo-retry.ts              # Retry/timeout logic for DynamoDB operations; module-level health notifier (the one DI exception, installed/cleared by src/index.ts)
-│   ├── dynamo-probe-callback.ts     # Self-contained event-sender interface for the DynamoDB startup probe
+├── storage/                         # Izzy's storage: one local SQLite file (docs/storage-operations.md)
+│   ├── expiry.ts                    # EpochSeconds branded type and the expiry arithmetic for the expires_at columns
 │   ├── activity-log.ts              # Generic ActivityLogger persistence for cross-platform auto-logging
-│   ├── person-allowlist.ts          # Person-ID-keyed allowlist gating outbound writes
-│   ├── repositories/                # Shared DynamoDB access primitives
-│   │   ├── .gitkeep                # Git placeholder file
-│   │   ├── base.ts                  # DynamoTableAccess: abstract base wrapping common get/put/query/scan primitives
-│   │   └── types.ts                 # EpochSeconds branded type and shared repository types
-│   ├── utils/                       # Storage utilities
-│   │   ├── key-builder.ts           # Generic DynamoDB prefixed-key helpers
-│   │   ├── strip-dynamo-keys.ts     # Strips DynamoDB internal keys (PK/SK/GSI*) from items
+│   ├── person-allowlist.ts          # Person-ID-keyed allowlist gating outbound writes (allowlist table joined to contacts)
+│   ├── person-allowlist-types.ts    # Types for the person allowlist
+│   ├── sqlite/                      # The shared SQLite module: every store receives the one open Database
+│   │   ├── library.ts               # selectSqliteLibrary: Homebrew's libsqlite3 when installed, once per process
+│   │   ├── open.ts                  # openDatabase / openExistingDatabase / openDatabaseReadOnly; pragmas, permission and start checks
+│   │   ├── schema.ts                # The schema (SCHEMA_V1_SQL), PRAGMA user_version steps and the pre-change VACUUM INTO copy
+│   │   ├── transaction.ts           # immediateTransaction: BEGIN IMMEDIATE, COMMIT, ROLLBACK on any failure
+│   │   ├── expiry-job.ts            # createExpiryJob: deletes expired rows at start and hourly, then wakes the embedding worker
+│   │   ├── content-hash.ts          # contentHash: sha256 of path + newline + content, shared by memories and vector bookkeeping
 │   │   └── index.ts                 # Public exports
-│   ├── contacts/                    # Cross-platform contacts/address book
-│   │   ├── backend.ts               # DynamoDB CRUD for contacts, including resolveIdentifier's primary-key lookup query
-│   │   ├── key-generator.ts         # Contact DynamoDB key construction (CONTACT_LOOKUP PK, GSI2 CONTACTS/CONTACT_LOOKUPS)
-│   │   ├── find-or-create.ts        # Resolves an identifier to an existing contact or creates one
+│   ├── contacts/                    # Cross-platform contacts/address book (contacts, contact_identifiers tables)
+│   │   ├── backend.ts               # ContactBackend: SQLite CRUD, resolveIdentifier, findOrCreateContact in one transaction
 │   │   ├── utils.ts                 # Kebab-case PersonId generation from a display name
 │   │   ├── types.ts                 # Contact types, schemas, and identifier-equivalence helpers
 │   │   └── index.ts                 # Public exports
-│   ├── memory-tool/                 # Three-layer memory system (identity/state/events)
+│   ├── memory-tool/                 # Three-layer memory system (identity/state/events; memories, memory_tags tables)
 │   │   ├── types.ts                 # Zod schemas, branded types, type guards, factory functions
-│   │   ├── key-generator.ts         # DynamoDB key structure (PK/SK/GSI1) and tag index keys
-│   │   ├── backend.ts               # Main backend facade
-│   │   ├── backend-core.ts          # Core CRUD operations
-│   │   ├── backend-query.ts         # Query operations (list, search, getAutoLoadItems)
-│   │   ├── backend-tag-index.ts     # Tag index CRUD with BatchWriteItem + atomic counters (GSI2 TAG_COUNTS partition)
-│   │   ├── decode-stored-item.ts    # Tolerant decode of one raw DynamoDB record into MemoryToolItemData
+│   │   ├── backend.ts               # MemoryToolBackend: create/get/update/delete/recordMemoryAccess, one transaction per write
+│   │   ├── queries.ts               # list, listByLayer, time-range, tag and scored-state queries
+│   │   ├── tags.ts                  # Content preview and tag normalization (lower-case, de-duplicated)
 │   │   ├── sigmoid.ts               # sigmoidScore(): frequency × recency decay for state prioritization
 │   │   └── index.ts                 # Public exports
 │   ├── memory-vec/                  # Production embedding library (node-llama-cpp)
@@ -564,31 +564,29 @@ src/
 │   │   ├── version-check.ts         # Loaded llama.cpp release validation (upstream, ≥ b8950 / v0.1.0)
 │   │   ├── types.ts                 # Types for the memory-vec embedding library
 │   │   └── index.ts                 # Public exports
-│   ├── memory-vec-store/            # SQLite-backed vector index for semantic memory search
-│   │   ├── backend.ts               # VectorIndex: SQLite-backed vector index (TTL expiry, source-version-guarded writes, guarded deletes)
-│   │   ├── connection.ts            # Per-connection busy_timeout + WAL pragmas
-│   │   ├── indexer.ts               # AsyncIndexer: non-blocking vector index worker
-│   │   ├── prune-scheduler.ts       # Startup + hourly local prune of expired rows
-│   │   ├── schema.ts                # SQLite DDL for the memory vector index (idempotent ttl/source_updated_at migration)
-│   │   ├── hash.ts                  # SHA-256 hex digest utility
-│   │   ├── types.ts                 # Types for the memory-vec-store module
+│   ├── memory-vec-store/            # The vector index inside the main database (memory_vec, memory_embeddings)
+│   │   ├── vec-tables.ts            # Loads sqlite-vec, creates/drops the two vector tables, the vector-delete hooks
+│   │   ├── search.ts                # searchMemoryVectors: exact nearest-neighbour search with expiry, model and layer enforced
+│   │   ├── worker.ts                # createEmbeddingWorker: embeds pending memories in finite passes; pending-count helpers
+│   │   ├── types.ts                 # Packed-embedding size and the embedder interface the worker needs
 │   │   └── index.ts                 # Public exports
-│   ├── session-journal/             # Write-through session-lifecycle journal (SESSION_JOURNAL#<role> partition)
-│   │   ├── backend.ts               # Write-through backend: append/readSince over the journal partition
-│   │   ├── types.ts                 # DynamoDB item shape and validation schema for journal entries
+│   ├── models/                      # Empty placeholder directory (.gitkeep)
+│   ├── session-journal/             # Session-lifecycle journal (session_journal table)
+│   │   ├── backend.ts               # SessionJournalBackend: append/readSince
+│   │   ├── types.ts                 # Validation schema for journal entries
 │   │   └── index.ts                 # Public exports
-│   ├── session-resume/              # Claude Agent SDK session ID persistence (role-keyed)
+│   ├── session-resume/              # Claude Agent SDK session ID persistence (session_resume table, role-keyed)
 │   │   ├── backend.ts               # SessionResumeBackend: role-keyed store for storing/retrieving session ID
-│   │   ├── types.ts                 # SessionId branded type and SessionResumeItem DynamoDB record
+│   │   ├── types.ts                 # SessionId branded type
 │   │   └── index.ts                 # Public exports
-│   ├── operational-state/           # Integration replay cursors (OPERATIONAL_STATE#<owner> partition; Discord inbox + Bluesky feed/notification/DM checkpoints, #57)
-│   │   ├── backend.ts               # OperationalStateBackend: strongly-consistent get/put/listByPrefix over the owner partition
-│   │   ├── decode.ts                # Tolerant decode of one raw DynamoDB record
-│   │   ├── types.ts                 # Operational-state record types
+│   ├── operational-state/           # Integration replay cursors (operational_state table; Discord inbox + Bluesky feed/notification/DM checkpoints, #57)
+│   │   ├── backend.ts               # OperationalStateBackend: read/put/listByPrefix over (owner, name)
+│   │   ├── decode.ts                # Tolerant decode of one stored content value
+│   │   ├── types.ts                 # Operational-state types
 │   │   └── index.ts                 # Public exports
 │   └── index.ts                     # Public exports
 ├── app/                             # Application composition root
-│   ├── storage-layer.ts             # createStorageLayer: DynamoDB client, memory backend, contacts backend
+│   ├── storage-layer.ts             # createStorageLayer: opens the SQLite database, builds every store on it, the expiry job and the vector worker
 │   ├── discord-infrastructure.ts    # createDiscordInfrastructure: client, registry, history, inbox
 │   ├── context-layer.ts             # createContextLayer: context builder for memory-aware agent operation
 │   ├── mcp-servers.ts               # createMcpSharedDeps + createMcpServerInstances: builds every MCP server set
@@ -603,7 +601,7 @@ src/
 ├── errors/                          # Centralized error hierarchy
 │   ├── base.ts                      # IsambardError base class with ErrorCode and typed context
 │   ├── codes.ts                     # ErrorCode enum (storage, memory, Discord, presence, email, ...)
-│   ├── storage.ts                   # StorageError subtree (ItemNotFound, Validation, DynamoTimeout, contacts, ...)
+│   ├── storage.ts                   # StorageError subtree (ItemNotFound, Validation, DatabaseOpenRefused, TransactionRollbackFailed, SchemaCopyExists, contacts)
 │   ├── discord.ts                   # DiscordError subtree (InvalidToken, Permission, RateLimit, ...)
 │   ├── email.ts                     # EmailError subtree (WildDuck, classifier, processing errors)
 │   ├── bsky.ts                      # BskyError subtree (AT Protocol auth, rate limit, validation errors)
@@ -624,15 +622,14 @@ src/
 │   ├── types.ts                        # Service types (ServiceName, HealthState, minimal logger interface)
 │   ├── index.ts                        # Public exports
 │   ├── outbox/                         # Reliable message delivery (outbox pattern)
-│   │   ├── backend.ts                  # DynamoDB outbox storage; paginated priority-ordered dequeue conditionally cleans malformed rows
+│   │   ├── backend.ts                  # SQLite outbox storage; priority-then-queue-order dequeue that deletes malformed rows in the same transaction
 │   │   ├── drainer.ts                  # Outbox message drainer
 │   │   ├── health-listener.ts          # Triggers an outbox drain when Discord reconnects
 │   │   ├── discord-payload.ts          # Discord-api-types-typed outbox payload schemas
-│   │   ├── key-generator.ts            # Outbox DynamoDB key construction
 │   │   ├── types.ts                    # Outbox types
 │   │   └── index.ts                    # Public exports
 │   ├── approved-outbound-action/       # Durable records of admin-approved outbound actions
-│   │   ├── backend.ts                  # Row storage, assertTransition, conditional state moves
+│   │   ├── backend.ts                  # Row storage, assertTransition, guarded state moves (an UPDATE that names the expected state)
 │   │   ├── executor.ts                 # Polling executor; transient/permanent failure classification
 │   │   ├── outcome-reporter.ts         # Polling reporter that delivers each durable action outcome to Izzy and its approval card
 │   │   ├── outcome.ts                  # Builds the approval-card and Izzy notification copy for action outcomes
@@ -643,7 +640,7 @@ src/
 │   │   ├── types.ts                    # approved/executed/failed schema and writer interface
 │   │   └── index.ts                    # Public exports
 │   ├── allowlist-saga/                 # Multi-step Discord UI flow for adding a contact to the person allowlist
-│   │   ├── backend.ts                  # Strongly-consistent read/conditional-put saga row storage
+│   │   ├── backend.ts                  # Saga row storage; each transition is an UPDATE guarded by the expected state
 │   │   ├── executor.ts                 # Saga step executor and typed transitions
 │   │   ├── types.ts                    # Zod discriminated union of saga states
 │   │   └── index.ts                    # Public exports

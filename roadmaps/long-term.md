@@ -2,7 +2,7 @@
 
 ## Production Infrastructure
 - Lambda + Step Functions migration (or equivalent production deployment)
-- Production DynamoDB setup with proper capacity planning
+- Production storage is one local SQLite file (#155); revisit it only if Izzy moves off a single machine
 - Monitoring, alerting, and observability
 - Automated deployment pipeline
 

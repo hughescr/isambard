@@ -19,9 +19,9 @@ import type {
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 
 /**
- * Two executors sharing one store stand in for two bot processes sharing the DynamoDB table.
+ * Two executors sharing one store stand in for two bot processes sharing the database file.
  * The store applies each claim and settle atomically under the same conditions the real
- * backend's conditional puts use: a claim needs the row still `approved` at the listed
+ * backend's guarded updates use: a claim needs the row still `approved` at the listed
  * revision, a settle needs the row still `sending` under the settling claim's `claimId`.
  */
 

@@ -207,7 +207,7 @@ interface PendingSettle {
  *
  * Each lane pass:
  * 1. retries any outcome write that failed on an earlier pass — the write, never the send;
- * 2. lists the open rows (one strongly consistent query) and settles its service's `sending`
+ * 2. lists the open rows (one query) and settles its service's `sending`
  *    rows whose claim is older than the lease as `unverified`, outcome unknown;
  * 3. while the service is available, checks its due `unverified` rows at their destination
  *    (see {@link createDeliveryVerification}): found is recorded as sent, definitely absent is

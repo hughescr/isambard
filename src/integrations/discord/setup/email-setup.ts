@@ -78,7 +78,7 @@ export interface EmailSetupOptions {
     discordCapability?:          DiscordCapability
     /** Records admin-approved outbound actions for the services executor (and wakes it) */
     approvedActions:             ApprovedOutboundActionWriter
-    /** Reads an approved action (strongly consistent), to tell a complete approval from one whose row was never written */
+    /** Reads an approved action, to tell a complete approval from one whose row was never written */
     approvedActionReader:        Pick<ApprovedOutboundActionBackend, 'get'>
     /** Pre-loaded PersonAllowlist for gating outbound email recipients */
     personAllowlist:             PersonAllowlist
