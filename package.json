@@ -27,7 +27,7 @@
     "sst-dev": "sst dev",
     "sst-diagnostics": "sst diagnostic --print-logs \"$@\"",
     "sst-remove": "sst remove",
-    "start": "op run --env-file=isambard.op.env -- bun --no-env-file --hot src/index.ts",
+    "start": "op run --env-file=isambard.op.env --env-file=isambard.local.env -- bun --no-env-file --hot src/index.ts",
     "test": "bun test ${CI:+--timeout 60000}",
     "test:full": "bun run lint && bun run typecheck && bun run mutate",
     "test:watch": "bun test --watch",

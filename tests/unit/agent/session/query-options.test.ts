@@ -1,5 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import type { HookEvent, HookCallbackMatcher, Options } from '@anthropic-ai/claude-agent-sdk';
+import { InputQueue } from '../../../../src/agent/session/input-queue';
+import { createInterruptFlag } from '../../../../src/agent/session/interrupt-flag';
 import {
     buildSessionQueryOptions,
     buildSubagentAgents,
@@ -13,7 +15,10 @@ import {
     SESSION_PEER_NAMES,
     type SessionMcpServers
 } from '../../../../src/agent/session/query-options';
+import { openSession } from '../../../../src/agent/session/session';
 import type { SessionRole } from '../../../../src/agent/session/types';
+import { fakeQueryFn } from '../../../helpers/fake-query';
+import { sdkEnvMarkers, sdkRoutes } from '../../../helpers/sdk-environment';
 import { mockLogger } from '../../../setup';
 
 const mockMcpServer = { command: 'node', args: ['server.js'] };
@@ -26,6 +31,7 @@ function baseParams(overrides: Partial<Parameters<typeof buildSessionQueryOption
         mcpServers:           {} as SessionMcpServers,
         hooks:                {} as Partial<Record<HookEvent, HookCallbackMatcher[]>>,
         mainModel:            'sonnet',
+        envSource:            {},
         isInterrupting:       () => false,
         ...overrides,
     };
@@ -329,22 +335,38 @@ describe('buildSessionQueryOptions', () => {
         expect(opts.env.ENABLE_TOOL_SEARCH).toBe('auto');
     });
 
-    test('inherits the parent environment while preserving Izzy session overrides', () => {
-        const key = 'ISAMBARD_QUERY_OPTIONS_ENV_SENTINEL';
-        const previous = process.env[key];
-        process.env[key] = 'inherited-by-child';
-        try {
-            const opts = buildSessionQueryOptions(baseParams({ role: 'perch' }));
-            expect((opts.env as NodeJS.ProcessEnv)[key]).toBe('inherited-by-child');
-            expect(opts.env.CLAUDE_CODE_SESSION_NAME).toBe('Izzy-perch');
-            expect(opts.env.ENABLE_TOOL_SEARCH).toBe('auto');
-        } finally {
-            if(previous === undefined) {
-                delete process.env[key];
-            } else {
-                process.env[key] = previous;
-            }
-        }
+    test.each(sdkRoutes)('passes a filtered shell environment to query on the $route route', async ({ route, routing }) => {
+        const envSource = { ...sdkEnvMarkers(), ...routing, UTRAQUE_ENABLED: String(route === 'gateway'), CLAUDE_CODE_SESSION_NAME: 'parent' };
+        const options = buildSessionQueryOptions(baseParams({ role: 'perch', envSource }));
+        const { queryFn, instances } = fakeQueryFn();
+        const closed = Promise.withResolvers<void>();
+        const session = openSession({
+            role:         'perch',
+            queue:        new InputQueue(),
+            interrupting: createInterruptFlag(),
+            onFrame:      () => undefined,
+            onClosed:     () => closed.resolve(),
+            queryFn,
+            options,
+        });
+        session.close();
+        instances[0].end();
+        await closed.promise;
+        const env = instances[0].receivedParams?.options.env;
+        // Check this marker first: never print the parent environment in a failure diagnostic.
+        expect(env?.SHELL_MARKER).toBe('ordinary');
+        expect(env).toStrictEqual({
+            ...routing,
+            UTRAQUE_ENABLED:                 String(route === 'gateway'),
+            CLAUDE_CODE_OAUTH_TOKEN:         'sdk-marker',
+            PATH:                            '/test/bin',
+            HOME:                            '/test/home',
+            SHELL_MARKER:                    'ordinary',
+            CLAUDE_CODE_SESSION_NAME:        'Izzy-perch',
+            ENABLE_TOOL_SEARCH:              'auto',
+            CLAUDE_CODE_DISABLE_CLAUDE_MDS:  '1',
+            CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+        });
     });
 
     test('has no abortController key', () => {

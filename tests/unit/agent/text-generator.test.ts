@@ -1,7 +1,9 @@
 import { describe, test, expect, beforeEach, afterEach, jest, spyOn } from 'bun:test';
 import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from '@anthropic-ai/claude-agent-sdk';
 import { generateText, generateTextWithSystemPrompt } from '../../../src/agent/text-generator';
+import * as config from '../../../src/config';
 import * as deadlineModule from '../../../src/utils/deadline';
+import { sdkEnvMarkers, sdkRoutes } from '../../helpers/sdk-environment';
 // Import the shared mocks from setup.ts (already registered via mock.module in preload)
 import {
     mockQuery,
@@ -68,6 +70,15 @@ function makeAbortAwareMockQuery() {
     };
 }
 
+// Even the no-options tests must not record the owner's real credentials in mockQuery.calls.
+const realBuildSdkEnvironment = config.buildSdkEnvironment;
+beforeEach(() => {
+    spyOn(config, 'buildSdkEnvironment').mockImplementation((kind, source = {}) => realBuildSdkEnvironment(kind, source));
+});
+afterEach(() => {
+    jest.restoreAllMocks();
+});
+
 describe('generateText', () => {
     beforeEach(() => {
         // Reset text-generator mocks to call through to real implementations
@@ -96,6 +107,16 @@ describe('generateText', () => {
         mockGenerateText.mockImplementation(originalGenerateText);
         mockGenerateTextWithSystemPrompt.mockReset();
         mockGenerateTextWithSystemPrompt.mockImplementation(originalGenerateTextWithSystemPrompt);
+    });
+
+    test.each(sdkRoutes)('passes only SDK startup and routing variables to query on the $route route', async ({ route, routing }) => {
+        const envSource = { ...sdkEnvMarkers(), ...routing, UTRAQUE_ENABLED: String(route === 'gateway') };
+        await generateText('Test prompt', { envSource, timeoutMs: 0 });
+        const args = mockQuery.mock.calls[0][0] as { options: { env?: Record<string, string> } };
+        expect(args.options.env?.CLAUDE_CODE_OAUTH_TOKEN === 'sdk-marker').toBe(true);
+        expect(args.options.env).toStrictEqual({
+            ...routing, CLAUDE_CODE_OAUTH_TOKEN: 'sdk-marker', PATH: '/test/bin', HOME: '/test/home',
+        });
     });
 
     describe('successful text generation', () => {

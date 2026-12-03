@@ -13,6 +13,7 @@
 import type { AgentDefinition, HookCallbackMatcher, HookEvent, McpServerConfig, Options, SdkPluginConfig, SettingSource } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { SessionRole } from './types';
+import { buildSdkEnvironment, type EnvSource } from '@/config';
 
 /**
  * Names of the MCP servers a session may attach, keyed the same way as the resulting
@@ -292,6 +293,8 @@ export interface BuildSessionQueryOptionsParams {
     isInterrupting:       () => boolean
     /** Whether utraque model-pinned agent definitions should be registered. */
     crossVendorRoutes?:   boolean
+    /** Environment after startup has configured SDK routing; defaults to the host environment. */
+    envSource?:           EnvSource
 }
 
 /**
@@ -336,7 +339,7 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         hooks,
         ...(resume && { resume }),
         env:                    {
-            ...process.env,
+            ...buildSdkEnvironment('session', params.envSource),
             // The peer-registry identity: the name `ListAgents` shows and `SendMessage({ to })`
             // addresses. `Options.title` does NOT set it (block-0 probe P1) — this env var is the
             // only knob that does, so unlike the rest of this block it is behaviour, not config,

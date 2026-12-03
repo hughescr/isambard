@@ -5,6 +5,7 @@ import { query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, type SDKMessage } from '@anthrop
 import { logger } from '@hughescr/logger';
 import removeMarkdown from 'remove-markdown';
 import type { TextBlock } from './stream-extractors';
+import { buildSdkEnvironment, type EnvSource } from '@/config';
 import { createDeadline, type Deadline } from '@/utils';
 
 /**
@@ -86,6 +87,8 @@ interface TextGeneratorOptions {
      * generation produces no text. Purely diagnostic — never sent to the model.
      */
     label?:           string
+    /** Environment after startup has configured SDK routing; defaults to the host environment. */
+    envSource?:       EnvSource
 }
 /**
  * Extracts accumulated text from a query assistant event.
@@ -204,6 +207,7 @@ async function executePrompt(
                 model:           options?.model ?? 'haiku',
                 fallbackModel:   options?.fallbackModel,
                 executable:      'bun',
+                env:             buildSdkEnvironment('text', options?.envSource),
                 cwd:             tmpDir,
                 persistSession:  false,
                 // The SDK loads every settings source when this is omitted; [] skips the user, project and local settings files (and the CLAUDE.md files they gate), so their plugins, hooks, MCP servers and instructions stay out of these one-turn calls. Managed (admin) policy settings still apply. `tools: []` alone does not keep out MCP tools from user settings.

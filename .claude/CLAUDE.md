@@ -77,7 +77,7 @@ See [../docs/architecture.md](../docs/architecture.md) for the subsystem map and
 
 ## Commands
 ```bash
-bun run start        # Start Izzy under `op run` (env from isambard.op.env) with hot reload
+bun run start        # Start Izzy under `op run` (env from isambard.op.env and isambard.local.env) with hot reload
 bun run test         # Run tests
 bun mutate           # Mutation testing (incremental; see Quality Gates)
 bun run lint         # Oxlint (node, type-aware, --deny-warnings) + ESLint on package.json + ast-grep scan + Stryker directive check
@@ -89,3 +89,4 @@ bun run typecheck    # TypeScript validation (root tsconfig.json, then src/tscon
 
 - Oxlint runs under Node (`node node_modules/oxlint/bin/oxlint`), never Bun (Bun through 1.4.5 still truncates piped output at 65,536 bytes; #188 tracks the return). `bun run lint` runs from the repo root; the boundaries rules resolve against the `root` in `boundaries.config.mjs`, so their findings do not depend on the working directory.
 - Type-aware rules (tsrs) use the nearest `tsconfig.json` to each file: `src/` against `src/tsconfig.json`, everything else against the root one.
+- `isambard.local.env` (plain, non-secret settings) is untracked and per checkout: copy `isambard.local.env.example` into each checkout that starts Izzy. `bun run start` needs it beside `isambard.op.env`. Never commit it.

@@ -68,7 +68,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - **Runtime**: Bun + TypeScript
 - **LLM**: Claude Agent SDK (OAuth via Max subscription)
-- **Secrets**: environment variables, supplied at start by the 1Password CLI from the item `Isambard` (`bun run start` runs `op run --env-file=isambard.op.env`); the committed `isambard.op.env` holds only references, never values
+- **Secrets and settings**: environment variables, supplied at start by `op run` (`bun run start`) from two files: the committed `isambard.op.env`, which holds six 1Password references to the item `Isambard` and never values, and `isambard.local.env`, which holds the plain (non-secret) settings, is never committed, and exists once per checkout
 - **Database**: one local SQLite file (`bun:sqlite`) holding all of Izzy's storage, with sqlite-vec for the vector index; see [docs/storage-operations.md](docs/storage-operations.md)
 - **Interface**: Discord.js
 
@@ -77,7 +77,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 ### Prerequisites
 
 - [Bun](https://bun.sh/) >= 1.0
-- [1Password CLI](https://developer.1password.com/docs/cli/) (`op`), signed in, for the secrets and settings
+- [1Password CLI](https://developer.1password.com/docs/cli/) (`op`), signed in, for the secrets
 - AWS credentials only for the one-time migration from DynamoDB, which reads the old table; see [docs/storage-operations.md](docs/storage-operations.md)
 - Homebrew's SQLite (`brew install sqlite`), which lets the vector index load the sqlite-vec extension; without it everything but semantic search still works
 
@@ -92,27 +92,18 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 2. **Create the 1Password item `Isambard`**
 
-   Izzy reads its secrets and settings from environment variables. `bun run start` runs `op run --env-file=isambard.op.env`, which fills each variable from the field of the 1Password item `Isambard` (vault `Private`) that the committed [isambard.op.env](isambard.op.env) names. That file holds only references, never values. Create the item once, with one field per line of the file; the field name is the variable name in lower-case with hyphens (`DISCORD_BOT_TOKEN` is `discord-bot-token`). A reference to a field that does not exist makes `op run` fail before Izzy starts. The loader treats an empty value as not configured.
+   Izzy reads its secrets from environment variables. `bun run start` runs `op run --env-file=isambard.op.env --env-file=isambard.local.env`, which fills each secret variable from the field of the 1Password item `Isambard` (vault `Private`) that the committed [isambard.op.env](isambard.op.env) names. That file holds six references, one per secret, and never values. Create the item once, with one field per secret; the field name is the variable name in lower-case with hyphens (`DISCORD_BOT_TOKEN` is `discord-bot-token`). A reference to a field that does not exist makes `op run` fail before Izzy starts.
 
    | Field | Variable | Needed for |
    |-------|----------|------------|
    | `claude-code-oauth-token` | `CLAUDE_CODE_OAUTH_TOKEN` | Required. Claude Agent SDK OAuth token from `claude setup-token` |
    | `discord-bot-token` | `DISCORD_BOT_TOKEN` | Required. Discord bot |
-   | `discord-home-guild-id` | `DISCORD_HOME_GUILD_ID` | Required. Discord bot |
-   | `discord-application-id` | `DISCORD_APPLICATION_ID` | Required. Discord bot |
-   | `admin-discord-user-id` | `ADMIN_DISCORD_USER_ID` | Required. The admin review channel receives every outbound approval (email sends, Bluesky replies/DMs, contact changes), whichever integrations are enabled |
-   | `admin-discord-channel-id` | `ADMIN_DISCORD_CHANNEL_ID` | Required. The admin review channel |
-   | `isambard-main-model` | `ISAMBARD_MAIN_MODEL` | Main model; empty means `opus` |
-   | `isambard-fallback-model` | `ISAMBARD_FALLBACK_MODEL` | Fallback model; empty means `sonnet` |
-   | `email-user` | `EMAIL_USER` | Email integration: on when set; then `email-password` and `wildduck-api-url` are required too. Approvals post to the admin review channel |
-   | `email-password` | `EMAIL_PASSWORD` | Email integration |
-   | `wildduck-api-url` | `WILDDUCK_API_URL` | Email integration |
-   | `bsky-handle` | `BSKY_HANDLE` | Bluesky integration: needs both the handle and the app password. Approvals post to the admin review channel |
-   | `bsky-app-password` | `BSKY_APP_PASSWORD` | Bluesky integration |
+   | `email-password` | `EMAIL_PASSWORD` | Email integration, needed when `EMAIL_USER` is set (otherwise see the note below the table) |
+   | `bsky-app-password` | `BSKY_APP_PASSWORD` | Bluesky integration, needed with `BSKY_HANDLE` (otherwise see the note below the table) |
    | `typesafe-api-key` | `TYPESAFE_API_KEY` | Optional. When set, Jev classifies known Discord send rejections from the outbox drainer as retry or abandon; without it the drainer always retries (the deterministic fallback) |
-   | `zotero-api-key` | `ZOTERO_API_KEY` | Optional. When set, both sessions get the `zotero` MCP server for the shared group library; empty means no Zotero client or tool. See [docs/zotero.md](docs/zotero.md) |
+   | `zotero-api-key` | `ZOTERO_API_KEY` | Optional. When set, both sessions get the `zotero` MCP server for the shared group library. See [docs/zotero.md](docs/zotero.md) |
 
-   `NODE_ENV`, `LOG_LEVEL` and `PORT` are not in the file: unset, they are `development`, `debug` and `3000`.
+   For an unused integration, remove its secret reference from `isambard.op.env` in that checkout and unset the variable in the launching shell. Do not commit that local edit. This avoids asking `op run` to resolve an empty or missing field. `NODE_ENV`, `LOG_LEVEL` and `PORT` are in neither file: unset, they are `development`, `debug` and `3000`.
 
    **Other optional environment variables** (export them in the shell that runs `bun run start`; `bun --no-env-file` does not read `.env`):
    ```bash
@@ -130,7 +121,23 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    **Planned integrations (not yet implemented):**
    - Box Documents
 
-3. **Create the database**
+3. **Create `isambard.local.env` in this checkout**
+
+   Run `cp isambard.local.env.example isambard.local.env` and fill in the required values. The [template](isambard.local.env.example) has no values; the filled-in file is git-ignored. Repeat this in every checkout that starts Izzy, including the deployed `running/` worktree. Remove any optional lines you do not use.
+
+   | Variable | Needed for |
+   |----------|------------|
+   | `DISCORD_HOME_GUILD_ID` | Required. The Discord home guild (server) ID |
+   | `DISCORD_APPLICATION_ID` | Required. The Discord application ID of the bot |
+   | `ADMIN_DISCORD_USER_ID` | Required, whichever integrations are enabled. The admin's Discord user ID |
+   | `ADMIN_DISCORD_CHANNEL_ID` | Required, whichever integrations are enabled. The admin review channel, which receives every outbound approval (email sends, Bluesky replies and DMs, contact changes) |
+   | `ISAMBARD_MAIN_MODEL` | Main model; unset means `opus` |
+   | `ISAMBARD_FALLBACK_MODEL` | Fallback model; unset means `sonnet` |
+   | `EMAIL_USER` | Email integration: on when set; then `EMAIL_PASSWORD` and `WILDDUCK_API_URL` are required too |
+   | `WILDDUCK_API_URL` | Email integration: the WildDuck API URL, required when `EMAIL_USER` is set |
+   | `BSKY_HANDLE` | Bluesky integration: on only with `BSKY_APP_PASSWORD` too |
+
+4. **Create the database**
 
    Izzy never creates its database: a missing file stops the start with a message. Create the empty database once, naming the file Izzy will use (the default below, or the absolute path you set in `ISAMBARD_DB_PATH` for Izzy):
    ```bash
@@ -138,9 +145,11 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    ```
    It refuses to touch a file that already exists. At start, Izzy's log line `Memory system initialized with SQLite: <path>` names the file it opened. [docs/storage-operations.md](docs/storage-operations.md) covers everything after that: backups, restore, resetting Izzy to a blank state and the vector index.
 
-4. **Start Izzy**
+5. **Start Izzy**
+
+   Both env files must exist in the checkout you start from (step 3 creates the second).
    ```bash
-   bun run start   # op run --env-file=isambard.op.env -- bun --no-env-file --hot src/index.ts
+   bun run start   # op run --env-file=isambard.op.env --env-file=isambard.local.env -- bun --no-env-file --hot src/index.ts
    ```
 
 ## Development
@@ -150,7 +159,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 | Command | Description |
 |---------|-------------|
 | `bun run deploy:running` | Fast-forward the running worktree to local develop, install, and clear any stale llama.cpp source build (not a rollback command) |
-| `bun run start` | Start Izzy under `op run` (secrets and settings from the 1Password item `Isambard`) with hot reload |
+| `bun run start` | Start Izzy under `op run` (secrets from the 1Password item `Isambard`, plain settings from `isambard.local.env`) with hot reload |
 | `bun test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |
@@ -175,8 +184,7 @@ The project uses git worktrees to separate development from production execution
 ```
 isambard/                      # Main development (develop branch)
 ├── running/                   # Production worktree (running branch)
-│   ├── .env -> ../.env        # Symlink to parent's 1Password env
-│   └── .env.local             # SCRATCH_DIR=../scratch
+│   └── isambard.local.env     # this checkout's plain settings (not committed)
 ├── scratch/                   # Shared runtime directory
 │   └── izzy-codebase/         # Izzy's self-modification worktree
 └── src/...                    # Source code
@@ -196,8 +204,7 @@ This separation allows editing code in the main directory without triggering hot
 git branch running develop
 git worktree add running running
 cd running && bun install
-ln -s ../.env .env           # Symlink 1Password credentials
-echo "SCRATCH_DIR=../scratch" > .env.local
+cp isambard.local.env.example isambard.local.env   # then fill it in, as in Setup step 3
 ```
 
 **Running Izzy (production):**

@@ -7,7 +7,7 @@ Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, 
 - Commands run from the repository root (`~/code/hughescr/isambard`) in zsh or bash. Each procedure starts with a block that sets the shell variables it uses; set them once, in the terminal where you run the procedure.
 - One step is one action. After each command the step says what success looks like (an exact output prefix or exit code) and what to do otherwise. Where the exit code matters, the command ends in `; echo "exit code: $?"`.
 - No command hides a failure, and none continues after a failed move. The commands are safe under `set -euo pipefail` (except the `pgrep` checks, whose success is exit code 1), but do not type `set -e` into your interactive shell: a failing command would then close the terminal.
-- You start and stop Izzy yourself, in its terminal: Ctrl-C stops it. "Start Izzy" means your usual start command, the `start` script (`bun run start`, which runs `op run --env-file=isambard.op.env -- bun --no-env-file --hot src/index.ts`) run the way you run it today. You deploy to `running/` yourself with `bun run deploy:running`.
+- You start and stop Izzy yourself, in its terminal: Ctrl-C stops it. "Start Izzy" means your usual start command, the `start` script (`bun run start`, which runs `op run --env-file=isambard.op.env --env-file=isambard.local.env -- bun --no-env-file --hot src/index.ts`) run the way you run it today. You deploy to `running/` yourself with `bun run deploy:running`.
 - `sqlite3` means Homebrew's build, `/opt/homebrew/opt/sqlite3/bin/sqlite3`, set as `S` in each block. Always pass `-readonly` when you only look: the plain `sqlite3` shell creates an empty file (mode `0644`) when the path is wrong.
 - `DB` is the database file **as Izzy's launch environment names it**: the value of `ISAMBARD_DB_PATH` if the environment Izzy starts in sets it, otherwise the default `$HOME/Library/Application Support/Isambard/isambard.sqlite`. The authority is Izzy's own log line at start, `Memory system initialized with SQLite: <path>`: that path must be exactly `$DB`. The tools below get the path as an argument or as `ISAMBARD_DB_PATH="$DB"`, and run with `bun --no-env-file`, so no `.env` file can point them at another file.
 
@@ -484,7 +484,7 @@ DynamoDB has not changed (the tool only reads), and `running/` still holds the o
 
 ### The trial period: checking and going back
 
-Between cutover and table deletion, the old build still starts with the old command, the table still holds the pre-cutover data (minus what its TTL deletes), and the SST stage and its table still exist (the new build has no run-time DynamoDB and takes its secrets and settings from the 1Password item `Isambard`). The trial ends when the checklist below is ticked, not after a number of days.
+Between cutover and table deletion, the old build still starts with the old command, the table still holds the pre-cutover data (minus what its TTL deletes), and the SST stage and its table still exist (the new build has no run-time DynamoDB, takes its secrets from the 1Password item `Isambard`, and takes its plain settings from `isambard.local.env` in the checkout it starts from). The trial ends when the checklist below is ticked, not after a number of days.
 
 **Fixing forward** is the normal answer for a small defect: fix, deploy, continue on SQLite. Going back is for a defect that damages data or cannot be fixed quickly.
 

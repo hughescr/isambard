@@ -18,6 +18,7 @@ reports/
 .env
 .env.local
 .env.*.local
+isambard.local.env
 
 # IDE
 .vscode/
