@@ -103,7 +103,7 @@ export class BskyCheckpointManager {
     }
 
     /**
-     * Processes a batch of feed items in a single DynamoDB round-trip.
+     * Processes a batch of feed items with one checkpoint read and one write.
      * Loads the checkpoint once, filters new items, updates processedUris, and saves.
      *
      * @param feedName - Feed name or AT URI (used as checkpoint key)
@@ -141,7 +141,7 @@ export class BskyCheckpointManager {
     }
 
     /**
-     * Processes a batch of notifications in a single DynamoDB round-trip.
+     * Processes a batch of notifications with one checkpoint read and one write.
      * Loads the checkpoint once, filters new notifications, updates processedUris, and saves.
      * Does NOT call updateNotificationsSeen — that is a client operation left to the caller.
      *
@@ -197,7 +197,7 @@ export class BskyCheckpointManager {
     }
 
     /**
-     * Processes a batch of fetched conversations in a single DynamoDB round-trip.
+     * Processes a batch of fetched conversations with one checkpoint read and one write.
      * Loads the checkpoint once, filters conversations whose lastMessage is new, updates
      * processedMessageIds, and saves. Does NOT call any Bluesky API — that is left to the caller.
      *
@@ -207,9 +207,9 @@ export class BskyCheckpointManager {
      * no `lastMessage` is never a new event and never touches the checkpoint.
      *
      * Skips the save entirely when nothing would change (`newConvos` empty and `lastSeenSentAt`
-     * unchanged) — a tick with zero unread activity must not write to DynamoDB (review finding:
-     * an unconditional write here turns the poller's fixed cadence into a perpetual no-op write
-     * against a free-tier table).
+     * unchanged) — a tick with zero unread activity must not write to the database (review
+     * finding: an unconditional write here turns the poller's fixed cadence into a perpetual
+     * no-op write).
      *
      * @param convos - All fetched conversations
      * @returns newConvos (unread, not-yet-processed by lastMessage.id — each entry is guaranteed

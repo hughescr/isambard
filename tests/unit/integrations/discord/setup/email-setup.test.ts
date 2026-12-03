@@ -9,7 +9,6 @@
  * The `_deps.sleep` override eliminates retryAsync backoff delays in tests.
  */
 import { describe, it, expect, mock, beforeEach, spyOn } from 'bun:test';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { ButtonInteraction, Client } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
@@ -68,11 +67,6 @@ function makeVerdict(
     return { verdict, ...fields };
 }
 
-/** Build a mock DynamoDB document client whose send() always returns {} (empty item). */
-function makeMockDocClient(): DynamoDBDocumentClient {
-    return { send: mock(async () => ({})) } as unknown as DynamoDBDocumentClient;
-}
-
 /** No-op sleep for instant retry in tests. */
 async function noopSleep(_ms: number): Promise<void> {
     // no-op: eliminates retryAsync backoff delays in tests
@@ -118,8 +112,6 @@ describe('setupEmail — isSendableChannel type guard', () => {
         mockLogger.info.mockClear();
         options = {
             emailConfig:           MINIMAL_EMAIL_CONFIG,
-            docClient:             makeMockDocClient(),
-            tableName:             'test-table',
             client:                {} as unknown as Client,
             adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
@@ -468,8 +460,6 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
     beforeEach(() => {
         options = {
             emailConfig:           MINIMAL_EMAIL_CONFIG,
-            docClient:             makeMockDocClient(),
-            tableName:             'test-table',
             client:                { channels: { fetch: mock(async () => ({ send: mock(async () => undefined) })) } } as unknown as Client,
             adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,

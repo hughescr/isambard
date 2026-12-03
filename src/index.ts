@@ -7,7 +7,7 @@ import env from 'env-var';
 import { Resource } from 'sst';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
 import { createBrowserIntegration, createStorageLayer, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
-import { loadConfig, loadDynamoDBConfig, type Config } from '@/config';
+import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import {
     BlueskyClient,
@@ -25,8 +25,8 @@ import { createDiscordBot, setupEmail, setupBsky, CalendarCommandHandler, buildC
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, checkEmailSendDelivery, createBoundedRunner, startDraftPreview, submitApprovedDraft } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
-import { ServiceHealthRegistryImpl, createReconnectionLoop, OutboxBackend, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createApprovedActionRetryListener, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
-import { PersonAllowlist, probeDynamoDB, createDynamoDBClient, setDynamoHealthNotifier, runDynamoDBProbe, loadEmbedder, type ContactChangeRequest, type EmbedderLike } from '@/storage';
+import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createApprovedActionRetryListener, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
+import { PersonAllowlist, loadEmbedder, type ContactChangeRequest, type Embedder } from '@/storage';
 import { resolveTimezone } from '@/utils';
 
 export interface App {
@@ -76,7 +76,7 @@ function configureAgentGateway(config: Config): NonNullable<Config['agent']['gat
     return gateway;
 }
 
-async function loadConfiguredEmbedder(config: Config): Promise<EmbedderLike | undefined> {
+async function loadConfiguredEmbedder(config: Config): Promise<Embedder | undefined> {
     if(!config.vectorIndex?.enabled) {
         return undefined;
     }
@@ -91,102 +91,6 @@ async function loadConfiguredEmbedder(config: Config): Promise<EmbedderLike | un
         });
         return undefined;
     }
-}
-
-async function wireDynamoDBHealth(
-    storage: Awaited<ReturnType<typeof createStorageLayer>>,
-    dynamoDBConfig: ReturnType<typeof loadDynamoDBConfig>,
-    healthRegistry: ServiceHealthRegistryImpl,
-    registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void
-) {
-    // Wire DynamoDB health monitoring.
-    // DynamoDB is a required dependency — we probe it with DescribeTable to detect
-    // persistent failures (e.g. FailedToOpenSocket after a transient outage).
-    //
-    // Reconnect strategy: probe the LIVE client (via holder.getClient()) first.
-    // On persistent failure, build a fresh DynamoDBClient pair and call holder.swap()
-    // so all backends immediately start using the new connection pool without restart.
-    healthRegistry.sendEvent('dynamodb', { type: 'CONFIGURE' });
-
-    const dynamoDBReconnectionLoop = createReconnectionLoop({
-        service:   'dynamodb',
-        registry:  healthRegistry,
-        connectFn: async () => {
-            // First, try probing the LIVE client — if it succeeds, no swap needed.
-            // If it fails, build a fresh client pair and swap into the holder so all
-            // backends pick up the new connection pool on their next operation.
-            let probeClient = storage.holder.getClient();
-            let freshPair: ReturnType<typeof createDynamoDBClient> | undefined;
-            try {
-                await probeDynamoDB(probeClient, dynamoDBConfig.tableName);
-            } catch{
-                // Live client failed — build fresh pair and probe it
-                freshPair = createDynamoDBClient(dynamoDBConfig);
-                probeClient = freshPair.client;
-                let swapped = false;
-                try {
-                    await probeDynamoDB(probeClient, dynamoDBConfig.tableName);
-                    // Fresh probe succeeded — atomically swap so all backends use new client
-                    storage.holder.swap(freshPair.client, freshPair.docClient);
-                    swapped = true;
-                } finally {
-                    // Destroy fresh client if swap did not happen (probe failed or threw)
-                    if(!swapped) {
-                        freshPair.client.destroy();
-                    }
-                }
-            }
-        },
-    });
-    registerCleanup({ name: 'DynamoDB reconnection loop', run: () => dynamoDBReconnectionLoop.stop() });
-
-    // Subscribe to health changes: auto-start reconnection loop when DynamoDB goes offline
-    const unsubscribeDynamoDBReconnect = healthRegistry.subscribe((change) => {
-        if(change.service === 'dynamodb' && change.newState === 'offline' && !dynamoDBReconnectionLoop.isRunning()) {
-            dynamoDBReconnectionLoop.start();
-        }
-    });
-    registerCleanup({ name: 'DynamoDB reconnect subscription', run: unsubscribeDynamoDBReconnect });
-
-    // Wire the DynamoDB health notifier so any network-classified errors thrown by
-    // withDynamoTimeout (in DynamoTableAccess) also signal CONNECTION_LOST to the
-    // health registry — triggering the reconnection loop without waiting for the
-    // next periodic probe.
-    setDynamoHealthNotifier((err) => {
-        healthRegistry.sendEvent('dynamodb', {
-            type:  'CONNECTION_LOST',
-            error: err instanceof Error ? err.message : String(err),
-        });
-    });
-    registerCleanup({ name: 'DynamoDB health notifier', run: () => setDynamoHealthNotifier(undefined) });
-
-    // Perform initial DynamoDB health probe against the live client.
-    // On success: mark online. On failure: CONNECT_FAIL moves the lifecycle to offline, and the
-    // subscriber above starts the reconnection loop (exactly once — #182).
-    try {
-        logger.info('Probing DynamoDB connectivity...');
-        await probeDynamoDB(storage.holder.getClient(), dynamoDBConfig.tableName);
-        healthRegistry.sendEvent('dynamodb', { type: 'CONNECT_SUCCESS' });
-        logger.info('DynamoDB connectivity verified');
-    } catch (err) {
-        healthRegistry.sendEvent('dynamodb', { type: 'CONNECT_FAIL', error: err instanceof Error ? err.message : String(err) });
-        logger.error({
-            error: err instanceof Error ? err.message : String(err),
-            msg:   'DynamoDB probe failed at startup, starting reconnection loop',
-        });
-    }
-
-    // Periodic DynamoDB background probe — detects post-startup connection failures
-    // that would otherwise go unnoticed until the next operation fails.
-    // Interval: 60s. Sends CONNECTION_LOST on failure, which the lifecycle state machine
-    // handles by transitioning online → offline, triggering the reconnection loop.
-    const dynamoDBProbeIntervalMs = 60_000;
-    const dynamoDBProbeInterval = setInterval(() => {
-        void runDynamoDBProbe(storage.holder.getClient(), dynamoDBConfig.tableName, healthRegistry, logger);
-    }, dynamoDBProbeIntervalMs);
-    registerCleanup({ name: 'DynamoDB probe', run: () => clearInterval(dynamoDBProbeInterval) });
-
-    return { dynamoDBReconnectionLoop, unsubscribeDynamoDBReconnect, dynamoDBProbeInterval };
 }
 
 type ShutdownStep = {
@@ -245,7 +149,7 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
  * Initialization flow:
  * 1. Load configuration (Discord, Agent OAuth token)
  * 2. Set CLAUDE_CODE_OAUTH_TOKEN for Agent SDK
- * 3. Create memory system (context builder + MCP server) if DynamoDB is available
+ * 3. Open the SQLite database (fails closed) and create the memory system (context builder + MCP server)
  * 4. Create Claude agent with hybrid memory support
  * 5. Create Discord bot with agent as message handler
  *
@@ -299,14 +203,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // Create question registry for interactive questions (shared between MCP and bot)
     const questionRegistry = new QuestionRegistry();
 
-    // Create DynamoDB client (REQUIRED)
-
-    const dynamoDBConfig = loadDynamoDBConfig(Resource);
-
-    // Load embedder for vector indexing (if enabled)
+    // Load embedder for vector indexing (if enabled). The embedding worker closes it when the
+    // worker exists; otherwise (no worker, or the worker never got it) the 'embedder' step does.
     const embedder = await loadConfiguredEmbedder(config);
-    let embedderCloseAttemptedByIndexer = false;
-    registerCleanup({ name: 'embedder', run: () => (embedderCloseAttemptedByIndexer ? undefined : embedder?.close()) });
+    let embedderCloseAttemptedByWorker = false;
+    const closeEmbedderUnlessWorkerDid = (): Promise<void> | undefined => (embedderCloseAttemptedByWorker ? undefined : embedder?.close());
+    registerCleanup({ name: 'embedder', run: closeEmbedderUnlessWorkerDid });
 
     // Create a stable callback slot for identity-write invalidation.
     // The identityCache is created below after identityContext is loaded, but
@@ -317,27 +219,23 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         identityCacheSlot.cache?.invalidate();
     };
 
-    // Create infrastructure layers
-    const storage = await createStorageLayer(
-        dynamoDBConfig,
-        config.vectorIndex,
+    // Create infrastructure layers: the SQLite database (fails closed) and every store on it.
+    const storage = await createStorageLayer({
+        storageConfig:                config.storage,
+        vectorIndexConfig:            config.vectorIndex,
         embedder,
         onIdentityWrite,
-        () => { embedderCloseAttemptedByIndexer = true; }
-    );
-    registerCleanup({ name: 'DynamoDB client holder', run: () => storage.holder.destroy() });
-    registerCleanup({ name: 'vector index', run: () => storage.vectorIndex?.close() });
-    registerCleanup({ name: 'async indexer', run: () => storage.asyncIndexer?.close() });
-    registerCleanup({ name: 'vector prune scheduler', run: () => storage.vectorPruneScheduler?.stop() });
-    registerCleanup({ name: 'vector cross-check scheduler', run: () => storage.vectorCrossCheckScheduler?.stop() });
-
-    const { dynamoDBReconnectionLoop, unsubscribeDynamoDBReconnect, dynamoDBProbeInterval } = await wireDynamoDBHealth(storage, dynamoDBConfig, healthRegistry, registerCleanup);
+        onWorkerEmbedderCloseAttempt: () => { embedderCloseAttemptedByWorker = true; },
+    });
+    // Cleanup runs in reverse registration order: every producer registered below stops first,
+    // then journal writes settle, then the store closes (expiry job, embedding worker, database).
+    registerCleanup({ name: 'storage', run: () => storage.close() });
+    registerCleanup({ name: 'session journal writes', run: () => storage.flushJournals() });
 
     const botForConstructionCleanup: { bot: DiscordBot | undefined } = { bot: undefined };
     const discordInfra = createDiscordInfrastructure({
         discordConfig:         config.discord,
-        docClient:             storage.holder,
-        tableName:             storage.tableName,
+        db:                    storage.db,
         operationalStateStore: storage.operationalStateStore,
         onClientCreated:       client => registerCleanup({
             name: 'Discord bot/client',
@@ -345,9 +243,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         }),
     });
 
-    // Outbox and approved-outbound-action backends (always available — DynamoDB is required)
-    const outboxBackend                 = new OutboxBackend(storage.holder, storage.tableName);
-    const approvedOutboundActionBackend = new ApprovedOutboundActionBackend(storage.holder, storage.tableName);
+    // Outbox and approved-outbound-action backends (always available — the database is required)
+    const { outboxBackend } = storage;
+    const approvedOutboundActionBackend = new ApprovedOutboundActionBackend(storage.db);
 
     // Approval rows wake the executor as soon as they are durably written, so an approved send
     // goes out within seconds rather than on the next (up to 5-minute) poll. The executor is
@@ -379,14 +277,14 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const activityLogger = createActivityLogger(storage.memoryBackend);
 
     // Create unified PersonAllowlist singleton (always available — shared by email + bsky)
-    const personAllowlist = new PersonAllowlist(storage.holder, storage.tableName, storage.contactBackend);
+    const personAllowlist = new PersonAllowlist(storage.db);
     logger.info('Loading person allowlist...');
     await personAllowlist.load();
     logger.info('Person allowlist loaded');
 
     // Create AllowlistSagaBackend, AllowlistSagaExecutor, and AllowlistInteractionHandler.
     // These are shared between email and bsky approval flows to start the allowlist saga.
-    const allowlistSagaBackend = new AllowlistSagaBackend(storage.holder, storage.tableName);
+    const allowlistSagaBackend = new AllowlistSagaBackend(storage.db);
     const allowlistSagaExecutor = new AllowlistSagaExecutor({
         contactBackend: storage.contactBackend,
         personAllowlist,
@@ -540,8 +438,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             try {
                 emailSetup = await setupEmail({
                     emailConfig:           config.email,
-                    docClient:             storage.holder,
-                    tableName:             storage.tableName,
                     client:                discordInfra.discordClient,
                     adminDiscordUserId:    config.adminDiscordUserId,
                     adminDiscordChannelId: config.adminDiscordChannelId,
@@ -560,7 +456,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 // Construction rollback remains fatal; only graceful shutdown is best-effort.
                 registerCleanup({ name: 'email listener', run: () => emailSetup?.listener.stop() });
             } catch (err) {
-                // Non-WildDuck setup failure (e.g. allowlist DynamoDB load) — log and skip email.
+                // Non-WildDuck setup failure — log and skip email.
                 logger.error({
                     error: err instanceof Error ? err.message : String(err),
                     msg:   'Email integration setup failed (non-WildDuck), email unavailable for this session',
@@ -652,8 +548,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 logger.info('Setting up Bluesky safety rails...');
                 bskySetup = await setupBsky({
                     bskyClient,
-                    docClient:             storage.holder,
-                    tableName:             storage.tableName,
+                    db:                    storage.db,
                     client:                discordInfra.discordClient,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
@@ -882,11 +777,11 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // Build bsky DM service from bskyClient (if available and safety rails active)
     const bskyDMService = bskyClient ? { client: bskyClient } : undefined;
 
-    // Create CalDAV components (always available — DynamoDB is required)
+    // Create CalDAV components (always available — the database is required)
     const caldavClient = new CalDAVClient({ healthRegistry });
     healthRegistry.sendEvent('caldav', { type: 'CONFIGURE' });
     healthRegistry.sendEvent('caldav', { type: 'CONNECT_SUCCESS' });
-    const caldavRegistry = new CalendarRegistryBackend(storage.holder, storage.tableName);
+    const caldavRegistry = new CalendarRegistryBackend(storage.db);
     const calendarService = { client: caldavClient, registry: caldavRegistry };
     const calendarHandler = new CalendarCommandHandler(
         caldavClient,
@@ -894,7 +789,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         config.adminDiscordUserId
     );
 
-    // Set up Contacts approval handler (always available — DynamoDB is required)
+    // Set up Contacts approval handler (always available — the database is required)
     const contactApprovalHandler = new ContactApprovalHandler(storage.contactBackend, personAllowlist);
 
     // Build sendContactApprovalRequest callback — posts approval embed to the admin review channel.
@@ -951,7 +846,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             browserPolicy,
             browserMaxScreenshotBytes: config.browser?.maxScreenshotBytes,
             browserMaxTextBytes:       config.browser?.maxTextBytes,
-            vectorIndex:               storage.vectorIndex,
+            vectors:                   storage.vectors,
             embedder,
             personAllowlist,
             zotero:                    zoteroDeps,
@@ -1316,6 +1211,14 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         start: async () => {
             logger.info('Starting Isambard application...');
 
+            // Delete expired rows now and hourly. The first pass runs synchronously here, before
+            // anything below can drain the outbox or send an approved action (a Discord online
+            // transition, the session chain, the executor and reporter loops), so nothing expired
+            // is ever delivered at start. Each pass ends by waking the embedding worker, so this
+            // first pass also starts embedding whatever is pending.
+            storage.expiryJob.start();
+            logger.info('Expiry job started');
+
             // Mark Discord as starting
             healthRegistry.sendEvent('discord', { type: 'CONFIGURE' });
 
@@ -1378,13 +1281,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             }
 
             // These start regardless of Discord availability
-            // #129: prune expired vector-index rows now and hourly (local only, no DynamoDB reads)
-            if(storage.vectorPruneScheduler) {
-                storage.vectorPruneScheduler.start();
-                logger.info('Vector index prune scheduler started');
-            }
-            storage.vectorCrossCheckScheduler?.start();
-
             // Start the approved-outbound-action executor and outcome reporter polling loops
             approvedActionExecutor.start();
             approvedActionOutcomeReporter.start();
@@ -1412,7 +1308,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             emailStopping = true;
             const steps: ShutdownStep[] = [
                 { name: 'session startup chain', run: () => sessionStartup.stop(), onFailure: 'propagate' },
-                { name: 'DynamoDB reconnection loop', run: () => dynamoDBReconnectionLoop.stop(), onFailure: 'propagate' },
                 { name: 'Discord reconnection loop', run: () => discordReconnectionLoop.stop(), onFailure: 'propagate' },
                 { name: 'email reconnection loop', run: () => emailReconnectionLoop?.stop(), onFailure: 'propagate' },
                 { name: 'Bluesky reconnection loop', run: () => bskyReconnectionLoop?.stop(), onFailure: 'propagate' },
@@ -1429,7 +1324,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'health outage coalescer', run: () => healthOutageCoalescer.stop(), onFailure: 'propagate' },
                 { name: 'notification bridge', run: () => notificationBridge.detach(), onFailure: 'propagate' },
                 { name: 'Discord recovery subscription', run: () => unsubscribeDiscordRecovery?.(), onFailure: 'propagate' },
-                { name: 'DynamoDB reconnect subscription', run: unsubscribeDynamoDBReconnect, onFailure: 'propagate' },
                 { name: 'Discord reconnect subscription', run: unsubscribeDiscordReconnect, onFailure: 'propagate' },
                 { name: 'email reconnect subscription', run: () => unsubscribeEmailReconnect?.(), onFailure: 'propagate' },
                 { name: 'Bluesky reconnect subscription', run: () => unsubscribeBskyReconnect?.(), onFailure: 'propagate' },
@@ -1437,15 +1331,15 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'email listener', run: () => emailSetup?.listener.stop(), onFailure: 'log-and-continue' },
                 { name: 'WildDuck client', run: shutdownEmailClient, onFailure: 'log-and-continue' },
                 { name: 'Discord bot and session shutdown', run: () => stopSessions({ startup: sessionStartup, host: bot, supervisor: sessionSupervisor }), onFailure: 'propagate' },
-                // Each step settles before the next starts, including after a rejection.
-                // This keeps indexer writes (and the last expiry prune) ahead of vector-index closure.
-                { name: 'vector prune scheduler', run: () => storage.vectorPruneScheduler?.stop(), onFailure: 'propagate' },
-                { name: 'vector cross-check scheduler', run: () => storage.vectorCrossCheckScheduler?.stop(), onFailure: 'propagate' },
-                { name: 'async indexer', run: () => storage.asyncIndexer?.close(), onFailure: 'propagate' },
-                { name: 'vector index', run: () => storage.vectorIndex?.close(), onFailure: 'propagate' },
-                { name: 'DynamoDB probe', run: () => clearInterval(dynamoDBProbeInterval), onFailure: 'propagate' },
-                { name: 'DynamoDB health notifier', run: () => setDynamoHealthNotifier(undefined), onFailure: 'propagate' },
-                { name: 'DynamoDB client holder', run: () => storage.holder.destroy(), onFailure: 'propagate' },
+                // Each step settles before the next starts, including after a rejection. Every
+                // producer above has stopped, and the outbox drainer, approval executor, outcome
+                // reporter and email listener have finished the item in hand (outcome written);
+                // journal writes settle, then the store closes: the
+                // expiry job stops, the embedding worker finishes its batch and closes the embedder,
+                // and the database closes last.
+                { name: 'session journal writes', run: () => storage.flushJournals(), onFailure: 'propagate' },
+                { name: 'storage', run: () => storage.close(), onFailure: 'propagate' },
+                { name: 'embedder', run: closeEmbedderUnlessWorkerDid, onFailure: 'propagate' },
                 { name: 'health registry', run: () => healthRegistry.stop(), onFailure: 'propagate' },
             ];
             stopPromise = runShutdownSteps(steps).then(() => {

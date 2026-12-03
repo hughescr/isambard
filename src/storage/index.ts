@@ -1,16 +1,4 @@
-// Client
-export { createDynamoDBClient, probeDynamoDB } from './client';
-
-// Client Holder
-export { DynamoDBClientHolder } from './client-holder';
-
-// Storage utilities
-export { createPrefixedKey, parsePrefixedKey, stripDynamoKeys } from './utils';
-
-// Base repository
-export { DynamoTableAccess, type DeleteItemOptions } from './repositories/base';
-
-// Row expiry in epoch seconds (one definition; repositories/types re-exports it)
+// Row expiry in epoch seconds
 export { epochSecondsSchema, createEpochSeconds, isEpochSeconds, expiresAt, type EpochSeconds } from './expiry';
 
 // Shared SQLite module (#155)
@@ -20,7 +8,7 @@ export * from './sqlite';
 export { SessionResumeBackend, createSessionId, type SessionId } from './session-resume';
 
 // Session Journal
-export { SessionJournalBackend, journalEntrySchema, type SessionJournalItem } from './session-journal';
+export { SessionJournalBackend, journalEntrySchema } from './session-journal';
 
 // Operational State
 export {
@@ -33,12 +21,6 @@ export {
 
 // Memory Tool
 export * from './memory-tool';
-
-// DynamoDB Timeout and Health Notifier
-export { withDynamoTimeout, setDynamoHealthNotifier } from './dynamo-retry';
-
-// DynamoDB Probe Callback
-export { runDynamoDBProbe, type ProbeEventSender } from './dynamo-probe-callback';
 
 // Contacts
 export * from './contacts';
@@ -54,6 +36,7 @@ export { createActivityLogger, type ActivityLogger, type ActivityLogEntry } from
 export {
     Embedder,
     EmbedderClosedError,
+    ggufFilename,
     ggufPath,
     IncompatibleLlamaCppError,
     loadEmbedder,
@@ -65,25 +48,22 @@ export {
     type ModelSlug
 } from './memory-vec';
 
-// Memory-Vec-Store: SQLite vector index + async indexer
+// Memory-Vec-Store: the vector tables, search and embedding worker in the main database
 export {
-    VectorIndex,
-    AsyncIndexer,
-    createVectorPruneScheduler,
-    type VectorPruneScheduler,
-    createVectorCrossCheckScheduler,
-    type VectorCrossCheckScheduler,
-    type VectorRowSnapshot,
-    type VectorTtlUpdate,
+    loadVecExtension,
+    ensureVecTables,
+    deleteMemoryVector,
+    deleteMemoryVectors,
+    searchMemoryVectors,
+    createEmbeddingWorker,
+    countPendingEmbeddings,
+    countOrphanVectors,
     PACKED_EMBEDDING_BYTES,
     encodeOne,
     VectorIndexError,
-    VectorIndexClosedError,
-    VectorIndexUnavailableError,
-    type EmbedderLike,
-    type VectorIndexEntry,
-    type IndexerJob,
-    type IndexerUpsertJob,
-    type IndexerDeleteJob,
-    type VectorQueryResult
+    type VecDatabase,
+    type MemoryVectorHit,
+    type VectorSearchOptions,
+    type EmbeddingWorker,
+    type EmbedderLike
 } from './memory-vec-store';

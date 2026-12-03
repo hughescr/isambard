@@ -255,7 +255,7 @@ describe('createApprovedActionOutcomeReporter', () => {
 
         expect(deliver.mock.calls).toEqual([[recorded]]);
         expect(markOutcomeReported.mock.calls).toEqual([[recorded]]);
-        reporter.stop();
+        void reporter.stop();
     });
 
     test('an undelivered outcome is retried on a later poll and cleared once delivery succeeds', async () => {
@@ -283,7 +283,7 @@ describe('createApprovedActionOutcomeReporter', () => {
         await flush();
         expect(deliver).toHaveBeenCalledTimes(2);
         expect(markOutcomeReported.mock.calls).toEqual([[row]]);
-        reporter.stop();
+        void reporter.stop();
     });
 
     test('a slow failure card edit never ends up over a later success on the same card', async () => {
@@ -325,7 +325,7 @@ describe('createApprovedActionOutcomeReporter', () => {
 
         expect(card).toEqual(['failed', 'executed']);
         expect(markOutcomeReported.mock.calls).toEqual([[failed], [executed]]);
-        reporter.stop();
+        void reporter.stop();
     });
 
     test('a pass that delivers keeps polling at the base interval', async () => {
@@ -339,7 +339,7 @@ describe('createApprovedActionOutcomeReporter', () => {
         await flush();
 
         expect(listOutcomeReportWork).toHaveBeenCalledTimes(2);
-        reporter.stop();
+        void reporter.stop();
     });
 
     test('wake() reports straight away on a zero-delay timer', async () => {
@@ -351,7 +351,7 @@ describe('createApprovedActionOutcomeReporter', () => {
         await flush();
 
         expect(listOutcomeReportWork).toHaveBeenCalledTimes(1);
-        reporter.stop();
+        void reporter.stop();
     });
 
     test('polls every 30 seconds by default', async () => {
@@ -364,7 +364,7 @@ describe('createApprovedActionOutcomeReporter', () => {
         jest.advanceTimersByTime(1000);
         await flush();
         expect(listOutcomeReportWork).toHaveBeenCalledTimes(1);
-        reporter.stop();
+        void reporter.stop();
     });
 
     test('logs its poll backoff under its own label', async () => {
@@ -375,6 +375,6 @@ describe('createApprovedActionOutcomeReporter', () => {
         await flush();
 
         expect(logger.debug).toHaveBeenCalledWith({ intervalMs: 2000 }, 'Approved outbound action outcome report poll interval extended');
-        reporter.stop();
+        void reporter.stop();
     });
 });

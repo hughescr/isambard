@@ -1,5 +1,4 @@
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { logger } from '@hughescr/logger';
 import type { Client, Message } from 'discord.js';
 import { createEmailMCPServer, generateTextWithSystemPrompt, type ActivityLogger, type NotifyFn } from '@/agent';
@@ -25,7 +24,7 @@ import {
     type ProcessEmailCallbacks
 } from '@/integrations/email';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionBackend, type ApprovedOutboundActionWriter, type ReconnectionLoop, type ServiceHealthRegistry } from '@/services';
-import type { DynamoDBClientHolder, PersonAllowlist } from '@/storage';
+import type { PersonAllowlist } from '@/storage';
 import { retryAsync } from '@/utils';
 
 /** Type guard: check if a Discord channel supports sending messages (has send method). */
@@ -39,8 +38,6 @@ function isSendableChannel(channel: unknown): channel is { send: (options: unkno
 
 export interface EmailSetupOptions {
     emailConfig:                 EmailConfig
-    docClient:                   DynamoDBDocumentClient | DynamoDBClientHolder
-    tableName:                   string
     /** Discord client instance */
     client:                      Client
     /** Admin Discord user ID for authorization checks */

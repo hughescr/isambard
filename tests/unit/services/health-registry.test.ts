@@ -3,7 +3,7 @@ import {
     ServiceHealthRegistryImpl,
     type ServiceHealthRegistryLogger
 } from '@/services/health-registry';
-import type { ServiceHealthChange, ServiceName } from '@/services/types';
+import { serviceNameSchema, type ServiceHealthChange, type ServiceName } from '@/services/types';
 
 function createMockLogger(): ServiceHealthRegistryLogger {
     return {
@@ -36,7 +36,10 @@ describe('ServiceHealthRegistryImpl', () => {
             expect(registry.getState('email')).toBe('disabled');
             expect(registry.getState('bsky')).toBe('disabled');
             expect(registry.getState('caldav')).toBe('disabled');
-            expect(registry.getState('dynamodb')).toBe('disabled');
+        });
+
+        test('should have exactly the five services, so none can be added or lost unnoticed', () => {
+            expect(serviceNameSchema.options).toEqual(['discord', 'discord-channel-registry', 'email', 'bsky', 'caldav']);
         });
 
         test('should return starting after CONFIGURE', () => {
@@ -116,15 +119,15 @@ describe('ServiceHealthRegistryImpl', () => {
     });
 
     describe('getAll()', () => {
-        test('should return all 6 services', () => {
+        test('should return all 5 services', () => {
             const all = registry.getAll();
             expect(Object.keys(all)).toContain('discord');
             expect(Object.keys(all)).toContain('discord-channel-registry');
             expect(Object.keys(all)).toContain('email');
             expect(Object.keys(all)).toContain('bsky');
             expect(Object.keys(all)).toContain('caldav');
-            expect(Object.keys(all)).toContain('dynamodb');
-            expect(Object.keys(all)).toHaveLength(6);
+            expect(Object.keys(all)).not.toContain('dynamodb');
+            expect(Object.keys(all)).toHaveLength(5);
         });
 
         test('should return all services initially in disabled state', () => {
@@ -157,7 +160,6 @@ describe('ServiceHealthRegistryImpl', () => {
                 'email',
                 'bsky',
                 'caldav',
-                'dynamodb',
             ];
 
             expect(Object.keys(registry.getAll())).toEqual(canonicalOrder);

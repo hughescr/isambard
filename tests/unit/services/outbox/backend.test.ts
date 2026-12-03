@@ -1,793 +1,474 @@
-import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
-import {
-    DynamoDBDocumentClient,
-    PutCommand,
-    QueryCommand,
-    DeleteCommand
-} from '@aws-sdk/lib-dynamodb';
-import { mockClient } from 'aws-sdk-client-mock';
-import { mockLogger } from '../../../setup';
-import { createChannelId } from '@/agent/types';
+import { SQLiteError, type Database } from 'bun:sqlite';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
+import { channelIdSchema } from '@/config';
 import { OutboxBackend } from '@/services/outbox/backend';
-import type { OutboxItem } from '@/services/outbox/types';
-import { createEpochSeconds } from '@/storage/repositories/types';
+import { outboxItemSchema, type OutboxItem } from '@/services/outbox/types';
+import { createEpochSeconds, type DeleteExpiredOutbox } from '@/storage';
 
-const ITEM_ID    = 'aaaaaaaa-1111-4222-8333-444444444444';
-const DEDUPE_KEY = 'dedup-abc';
-const CREATED   = '2026-03-30T12:00:00.000Z';
+const NOW_ISO = '2026-03-30T12:00:00.000Z';
+const NOW = Date.parse(NOW_ISO);
+const NOW_SECONDS = createEpochSeconds(NOW / 1000);
+const DAY_SECONDS = 86_400;
+const FUTURE = '2026-03-30T12:00:01.000Z';
+const LATER = '2026-03-30T12:00:02.000Z';
+const EXPLICIT_TTL = createEpochSeconds(NOW_SECONDS + 13);
+const ITEM_ID = 'aaaaaaaa-1111-4222-8333-444444444444';
+const OTHER_ITEM_ID = 'bbbbbbbb-1111-4222-8333-444444444444';
+const DESTINATION = channelIdSchema.parse('channel-123');
+const REPLAY_PROGRESS = {
+    attemptCount:   2,
+    lastAttemptAt:  '2026-03-30T11:59:58.000Z',
+    lastError:      'original failure',
+    nextAttemptAt:  FUTURE,
+    outcome:        'unknown',
+    deliveryToken:  'replay-token',
+    deliveredParts: 1,
+} as const;
 
-function makeItem(overrides?: Partial<OutboxItem>): OutboxItem {
+function item(overrides: Partial<OutboxItem> = {}): OutboxItem {
     return {
         id:          ITEM_ID,
-        createdAt:   CREATED,
+        createdAt:   NOW_ISO,
         type:        'agent_response',
         service:     'discord',
-        destination: createChannelId('channel-123'),
+        destination: DESTINATION,
         payload:     { text: 'Hello world' },
         priority:    'medium',
-        dedupeKey:   'dedup-abc',
+        dedupeKey:   'dedupe-key',
         progress:    { attemptCount: 0 },
         epoch:       1,
         ...overrides,
     };
 }
 
+interface Row {
+    seq:             number
+    service:         string
+    priority:        number
+    dedupe_key:      string
+    next_attempt_at: string | null
+    item:            string
+    expires_at:      number
+}
+
+function expectedRow(value: OutboxItem, expiresAt: number, seq = 1, priority = 1): Row {
+    return {
+        seq,
+        service:         value.service,
+        priority,
+        dedupe_key:      value.dedupeKey,
+        next_attempt_at: value.progress.nextAttemptAt ?? null,
+        item:            JSON.stringify(outboxItemSchema.parse(value)),
+        expires_at:      expiresAt,
+    };
+}
+
+function sqliteFailure(message: string): { name: string, message: string } {
+    return { name: 'SQLiteError', message };
+}
+
+function createLogger() {
+    return { warn: mock<(data: object, message: string) => void>(), error: mock<(data: object, message: string) => void>() };
+}
+
 describe('OutboxBackend', () => {
-    let ddbMock: ReturnType<typeof mockClient>;
+    let db: Database;
     let backend: OutboxBackend;
+    let logger: ReturnType<typeof createLogger>;
+    let now: number;
 
     beforeEach(() => {
-        mockLogger.debug.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
-        ddbMock = mockClient(DynamoDBDocumentClient);
-        backend = new OutboxBackend(
-            ddbMock as unknown as DynamoDBDocumentClient,
-            'TestTable'
-        );
+        db = createTestDatabase();
+        logger = createLogger();
+        now = NOW;
+        backend = new OutboxBackend(db, logger, () => now);
     });
 
     afterEach(() => {
-        jest.useRealTimers();
-        jest.restoreAllMocks();
-        ddbMock.restore();
+        db.close();
     });
 
-    describe('enqueue()', () => {
-        test('calls putItem with correct PK, SK, and item fields', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const item = makeItem();
+    function rows(): Row[] {
+        return db.query<Row, []>('SELECT * FROM outbox ORDER BY seq').all();
+    }
 
-            await backend.enqueue(item);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const stored = calls[0].args[0].input.Item!;
-            expect(stored.PK).toBe('OUTBOX#discord');
-            expect(stored.SK).toBe(`ITEM#1#${DEDUPE_KEY}`);
-            expect(stored.id).toBe(ITEM_ID);
-            expect(stored.service).toBe('discord');
-            expect(stored.destination).toBe('channel-123');
-            expect(stored.priority).toBe('medium');
-            expect(stored.epoch).toBe(1);
-            expect(stored.outboxRowGeneration).toEqual(expect.any(String));
+    function seedRaw(dedupeKey: string, json: string, options: { service?: string, nextAttemptAt?: string, expiresAt?: number } = {}): void {
+        db.query(`INSERT INTO outbox(service, priority, dedupe_key, next_attempt_at, item, expires_at)
+                  VALUES ($service, 1, $dedupeKey, $nextAttemptAt, $item, $expiresAt)`).run({
+            service:       options.service ?? 'discord',
+            dedupeKey,
+            nextAttemptAt: options.nextAttemptAt ?? null,
+            item:          json,
+            expiresAt:     options.expiresAt ?? NOW_SECONDS + DAY_SECONDS,
         });
+    }
 
-        test('persists a completion and it parses back on dequeue, and a row without one parses without the key', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const completion = { kind: 'email_approval_card', draftUid: 7, edits: 2 } as const;
-
-            await backend.enqueue(makeItem({ completion }));
-            const stored = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
-            expect(stored.completion).toStrictEqual(completion);
-            const { completion: _omitted, ...legacy } = stored;
-            ddbMock.on(QueryCommand).resolves({ Items: [stored, { ...legacy, SK: 'ITEM#1#other' }] });
-
-            const rows = await backend.dequeue('discord');
-
-            expect(rows[0].completion).toStrictEqual(completion);
-            expect(rows[1]).not.toHaveProperty('completion');
-        });
-
-        test('rotates row generation for every write', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            jest.spyOn(crypto, 'randomUUID')
-                .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
-                .mockReturnValueOnce('22222222-2222-4222-8222-222222222222');
-
-            await backend.enqueue(makeItem());
-            await backend.markFailed(makeItem(), 'retry', { retryable: true });
-
-            const writes = ddbMock.commandCalls(PutCommand);
-            expect(writes).toHaveLength(2);
-            expect(writes[0]?.args[0].input.Item?.outboxRowGeneration).toBe('11111111-1111-4111-8111-111111111111');
-            expect(writes[1]?.args[0].input.Item?.outboxRowGeneration).toBe('22222222-2222-4222-8222-222222222222');
-        });
-
-        test('uses default TTL of 24 hours from now when item.ttl is undefined', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const item = makeItem({ ttl: undefined });
-
-            const before = Math.floor(Date.now() / 1000);
-            await backend.enqueue(item);
-            const after = Math.floor(Date.now() / 1000);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            const stored = calls[0].args[0].input.Item!;
-            const twentyFourHours = 24 * 60 * 60;
-            expect(stored.TTL as number).toBeGreaterThanOrEqual(before + twentyFourHours);
-            expect(stored.TTL as number).toBeLessThanOrEqual(after + twentyFourHours);
-        });
-
-        test('uses custom TTL from item.ttl when provided', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const customTtl = createEpochSeconds(9_999_999);
-            const item = makeItem({ ttl: customTtl });
-
-            await backend.enqueue(item);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            const stored = calls[0].args[0].input.Item!;
-            expect(stored.TTL).toBe(customTtl);
-        });
-
-        test('stores to the correct table', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            await backend.enqueue(makeItem());
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls[0].args[0].input.TableName).toBe('TestTable');
-        });
-
-        test('propagates a failed write', async () => {
-            ddbMock.on(PutCommand).rejects(new Error('write failed'));
-
-            await expect(backend.enqueue(makeItem())).rejects.toThrow('write failed');
-        });
+    test('keeps the legacy expiry utility available on the class', () => {
+        expect(OutboxBackend.expiresAt(new Date(NOW + 999), { hours: 1 })).toBe(createEpochSeconds(NOW_SECONDS + 3600));
     });
 
-    describe('dequeue()', () => {
-        test('queries with correct PK and default limit of 10', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
+    test('enqueue stores the whole item with the default 24-hour TTL', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
+    });
 
-            await backend.dequeue('discord');
+    test('enqueue overwrites the same key in place, independent of other priorities and services', async () => {
+        const previous = item({ ttl: EXPLICIT_TTL, progress: { attemptCount: 0, nextAttemptAt: FUTURE } });
+        const high = item({ priority: 'high' });
+        await backend.enqueue(previous);
+        seedRaw(previous.dedupeKey, '{}', { service: 'other-service' });
+        await backend.enqueue(high);
+        const replacement = item({ id: OTHER_ITEM_ID, payload: { text: 'replaced' } });
+        await backend.enqueue(replacement);
+        expect(rows()).toEqual([
+            expectedRow(replacement, NOW_SECONDS + DAY_SECONDS),
+            { ...expectedRow(previous, NOW_SECONDS + DAY_SECONDS, 2), service: 'other-service', item: '{}', next_attempt_at: null },
+            expectedRow(high, NOW_SECONDS + DAY_SECONDS, 3, 0),
+        ]);
+    });
 
-            const calls = ddbMock.commandCalls(QueryCommand);
-            expect(calls).toHaveLength(1);
-            const input = calls[0].args[0].input;
-            expect(input.KeyConditionExpression).toBe('#pk = :pk');
-            expect(input.ExpressionAttributeNames).toEqual({ '#pk': 'PK' });
-            expect(input.ExpressionAttributeValues).toMatchObject({ ':pk': 'OUTBOX#discord' });
-            expect(input.Limit).toBe(10);
-            expect(input.ScanIndexForward).toBe(true);
-            expect(input).not.toHaveProperty('ExclusiveStartKey');
+    test('enqueue updates the deadline and explicit TTL on a duplicate', async () => {
+        await backend.enqueue(item());
+        const replacement = item({ ttl: EXPLICIT_TTL, progress: { attemptCount: 0, nextAttemptAt: FUTURE } });
+        await backend.enqueue(replacement);
+        expect(rows()).toEqual([expectedRow(replacement, EXPLICIT_TTL)]);
+    });
+
+    test('enqueue rejects an invalid item without storing it', async () => {
+        await expect(backend.enqueue(item({ id: 'invalid' }))).rejects.toThrow('Invalid UUID');
+        expect(rows()).toEqual([]);
+    });
+
+    test('enqueue propagates a failed write', async () => {
+        db.run("CREATE TEMP TRIGGER fail_insert BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+        await expect(backend.enqueue(item())).rejects.toMatchObject(sqliteFailure('write failed'));
+        expect(rows()).toEqual([]);
+    });
+
+    test('dequeue reads priority then FIFO, even for expired rows and reverse-sorted dedupe keys', async () => {
+        const low = item({ priority: 'low', ttl: NOW_SECONDS });
+        const firstHigh = item({ priority: 'high', dedupeKey: 'z-first' });
+        const secondHigh = item({ priority: 'high', dedupeKey: 'a-second' });
+        const medium = item({ priority: 'medium' });
+        await backend.enqueue(low);
+        await backend.enqueue(firstHigh);
+        await backend.enqueue(secondHigh);
+        await backend.enqueue(medium);
+        expect(await backend.dequeue('discord')).toStrictEqual([firstHigh, secondHigh, medium, low]);
+        expect(rows()).toHaveLength(4);
+    });
+
+    test('dequeue walks past future rows, counts equality as due, and stops at the requested limit', async () => {
+        const due = item({ dedupeKey: 'due', payload: { text: 'ready' }, progress: { attemptCount: 0, nextAttemptAt: NOW_ISO } });
+        const onDeferred = mock<(nextAttemptAt: string) => void>();
+        seedRaw('first', JSON.stringify(item()), { nextAttemptAt: FUTURE });
+        seedRaw('second', JSON.stringify(item()), { nextAttemptAt: LATER });
+        seedRaw('malformed', '{}');
+        await backend.enqueue(due);
+        seedRaw('deferred-after-limit', JSON.stringify(item()), { nextAttemptAt: LATER });
+        seedRaw('malformed-after-limit', '{}');
+        expect(await backend.dequeue('discord', 1, onDeferred)).toStrictEqual([due]);
+        expect(onDeferred.mock.calls).toEqual([[FUTURE], [LATER]]);
+        expect(rows().map(row => row.dedupe_key)).toEqual(['first', 'second', 'due', 'deferred-after-limit', 'malformed-after-limit']);
+        expect(logger.warn.mock.calls).toEqual([[{
+            service: 'discord', priority: 1, dedupeKey: 'malformed', error: expect.any(Error),
+        }, 'Deleted malformed outbox item']]);
+    });
+
+    test('dequeue cleans up several malformed rows in the order it scanned them', async () => {
+        seedRaw('malformed-1', '{}');
+        seedRaw('malformed-2', '{}');
+        seedRaw('malformed-3', '{}');
+        expect(await backend.dequeue('discord')).toStrictEqual([]);
+        expect(rows()).toEqual([]);
+        expect(logger.warn.mock.calls.map(([details]) => (details as { dedupeKey: string }).dedupeKey)).toEqual([
+            'malformed-1', 'malformed-2', 'malformed-3',
+        ]);
+    });
+
+    test('dequeue calls onDeferred only after the transaction and malformed cleanup have committed', async () => {
+        const deferred = item({ dedupeKey: 'deferred', progress: { attemptCount: 0, nextAttemptAt: FUTURE } });
+        seedRaw('malformed', '{}', { nextAttemptAt: LATER });
+        await backend.enqueue(deferred);
+        const due = item({ dedupeKey: 'due' });
+        await backend.enqueue(due);
+        const onDeferred = mock((nextAttemptAt: string) => {
+            expect(nextAttemptAt).toBe(FUTURE);
+            expect(db.inTransaction).toBe(false);
+            expect(rows().map(row => row.dedupe_key)).toEqual(['deferred', 'due']);
+        });
+        expect(await backend.dequeue('discord', 5, onDeferred)).toStrictEqual([due]);
+        expect(onDeferred).toHaveBeenCalledTimes(1);
+        expect(logger.warn.mock.calls).toEqual([[{
+            service: 'discord', priority: 1, dedupeKey: 'malformed', error: expect.any(Error),
+        }, 'Deleted malformed outbox item']]);
+    });
+
+    test('dequeue tolerates deferred rows when there is no callback and skips other services', async () => {
+        await backend.enqueue(item({ progress: { attemptCount: 0, nextAttemptAt: FUTURE } }));
+        seedRaw('other', '{}', { service: 'other-service' });
+        expect(await backend.dequeue('discord')).toStrictEqual([]);
+        expect(rows().map(row => row.dedupe_key)).toEqual(['dedupe-key', 'other']);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
+
+    test('dequeue defaults to ten results and does not scan with a zero limit', async () => {
+        const due = item();
+        const serialized = JSON.stringify(due);
+        for(let index = 0; index < 11; index++) {
+            seedRaw(`key-${index}`, serialized);
+        }
+        expect(await backend.dequeue('discord')).toStrictEqual(Array.from({ length: 10 }, () => due));
+        expect(await backend.dequeue('discord', 0)).toStrictEqual([]);
+    });
+
+    test('dequeue restores a legacy attempt count and retains opaque Discord fields and completion', async () => {
+        const embed = { title: 'title', futureDiscordField: { key: 1 } };
+        const queued = item({
+            payload:    { text: 'message', embeds: [embed] },
+            completion: { kind: 'email_approval_card', draftUid: 7, edits: 2 },
+        });
+        seedRaw(queued.dedupeKey, JSON.stringify({ ...queued, progress: {} }));
+        expect(await backend.dequeue('discord')).toStrictEqual([queued]);
+    });
+
+    test('dequeue logs a failed malformed-row delete and keeps other valid items when SQLite only aborts the statement', async () => {
+        seedRaw('malformed', '[]');
+        const due = item();
+        await backend.enqueue(due);
+        db.run("CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'cleanup refused'); END");
+        expect(await backend.dequeue('discord')).toStrictEqual([due]);
+        expect(rows().map(row => row.dedupe_key)).toEqual(['malformed', due.dedupeKey]);
+        expect(logger.error.mock.calls).toEqual([[{
+            service: 'discord', priority: 1, dedupeKey: 'malformed', error: expect.any(SQLiteError),
+        }, 'Failed to delete malformed outbox item']]);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
+
+    test('dequeue rolls back all cleanup and does not call observers if SQLite aborts the whole transaction', async () => {
+        seedRaw('first', '{}');
+        seedRaw('second', '[]');
+        await backend.enqueue(item({ progress: { attemptCount: 0, nextAttemptAt: FUTURE } }));
+        const onDeferred = mock();
+        db.run(`CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON outbox WHEN OLD.dedupe_key = 'second'
+                BEGIN SELECT RAISE(ROLLBACK, 'cleanup rolled back'); END`);
+        await expect(backend.dequeue('discord', 5, onDeferred)).rejects.toMatchObject(sqliteFailure('cleanup rolled back'));
+        expect(rows().map(row => row.dedupe_key)).toEqual(['first', 'second', 'dedupe-key']);
+        expect(onDeferred.mock.calls).toEqual([]);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
+
+    test('dequeue removes a stored string that cannot be parsed by JavaScript', async () => {
+        db.run('PRAGMA ignore_check_constraints = ON');
+        seedRaw('invalid-json', '{');
+        expect(await backend.dequeue('discord')).toStrictEqual([]);
+        expect(rows()).toEqual([]);
+        expect(logger.warn.mock.calls).toEqual([[{
+            service: 'discord', priority: 1, dedupeKey: 'invalid-json', error: expect.any(SyntaxError),
+        }, 'Deleted malformed outbox item']]);
+    });
+
+    const rewrites: {
+        name:     string
+        run:      (backend: OutboxBackend, value: OutboxItem) => Promise<void>
+        progress: OutboxItem['progress']
+    }[] = [
+        {
+            name:     'defer',
+            run:      async (store, value) => store.defer(value, 'postponed', LATER),
+            progress: { ...REPLAY_PROGRESS, lastError: 'postponed', nextAttemptAt: LATER },
+        },
+        {
+            name:     'markPendingDiscard',
+            run:      async (store, value) => store.markPendingDiscard(value, 'stale_epoch', LATER),
+            progress: { ...REPLAY_PROGRESS, pendingDiscard: 'stale_epoch', nextAttemptAt: LATER },
+        },
+        {
+            name:     'markUnknown',
+            run:      async (store, value) => store.markUnknown(value, 'indeterminate', LATER),
+            progress: { ...REPLAY_PROGRESS, attemptCount: 3, lastError: 'indeterminate', lastAttemptAt: FUTURE, nextAttemptAt: LATER },
+        },
+        {
+            name:     'retryable markFailed',
+            run:      async (store, value) => store.markFailed(value, 'failed', { retryable: true, nextAttemptAt: LATER }),
+            progress: { ...REPLAY_PROGRESS, attemptCount: 3, lastError: 'failed', lastAttemptAt: FUTURE, nextAttemptAt: LATER },
+        },
+    ];
+
+    describe.each(rewrites)('$name', ({ run, progress }) => {
+        test.each([undefined, EXPLICIT_TTL])('updates progress in place with item TTL %s', async (ttl) => {
+            const queued = item({ ttl, progress: REPLAY_PROGRESS, completion: { kind: 'email_approval_card', draftUid: 7, edits: 2 } });
+            await backend.enqueue(queued);
+            now += 1000;
+            await run(backend, queued);
+            expect(rows()).toEqual([expectedRow({ ...queued, progress }, ttl ?? NOW_SECONDS + DAY_SECONDS + 1)]);
         });
 
-        test('queries with provided limit override', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-            await backend.dequeue('discord', 5);
-
-            const calls = ddbMock.commandCalls(QueryCommand);
-            expect(calls[0].args[0].input.Limit).toBe(5);
+        test('recreates a row missing after acknowledgement and returns normally', async () => {
+            const queued = item({ progress: REPLAY_PROGRESS });
+            await backend.enqueue(queued);
+            await backend.acknowledgeDelivered(queued);
+            now += 1000;
+            await run(backend, queued);
+            expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS + 1, 2)]);
         });
 
-        test('returns parsed OutboxItem objects from query results', async () => {
-            const item = makeItem();
-            ddbMock.on(QueryCommand).resolves({
-                Items: [{ PK: 'OUTBOX#discord', SK: `ITEM#1#${DEDUPE_KEY}`, ...item }],
-            });
-
-            const result = await backend.dequeue('discord');
-
-            expect(result).toHaveLength(1);
-            expect(result[0]).toMatchObject({
-                id:          ITEM_ID,
-                service:     'discord',
-                destination: createChannelId('channel-123'),
-                priority:    'medium',
-            });
-            // PK/SK from DynamoDB should not blow up parse (extra keys are stripped by schema)
-        });
-
-        test('skips rows deferred to a future retry while keeping ready rows', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            const deferred = makeItem({ id: 'aaaaaaaa-1111-4222-8333-444444444445', progress: { attemptCount: 2, nextAttemptAt: '2030-01-01T00:00:01.000Z' } });
-            const ready = makeItem({ id: 'aaaaaaaa-1111-4222-8333-444444444446', progress: { attemptCount: 1, nextAttemptAt: '2029-12-31T23:59:59.999Z' } });
-            ddbMock.on(QueryCommand).resolves({
-                Items: [
-                    { PK: 'OUTBOX#discord', SK: 'ITEM#1#deferred', ...deferred },
-                    { PK: 'OUTBOX#discord', SK: 'ITEM#1#ready', ...ready },
-                ],
-            });
-
-            expect(await backend.dequeue('discord')).toEqual([expect.objectContaining({ id: ready.id, progress: ready.progress })]);
-        });
-
-        test('reports each skipped future retry time to the onDeferred observer', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            const later = makeItem({ id: 'aaaaaaaa-1111-4222-8333-444444444445', progress: { attemptCount: 2, nextAttemptAt: '2030-01-01T00:00:30.000Z' } });
-            const sooner = makeItem({ id: 'aaaaaaaa-1111-4222-8333-444444444447', progress: { attemptCount: 2, nextAttemptAt: '2030-01-01T00:00:01.000Z' } });
-            const ready = makeItem({ id: 'aaaaaaaa-1111-4222-8333-444444444446', progress: { attemptCount: 1, nextAttemptAt: '2030-01-01T00:00:00.000Z' } });
-            ddbMock.on(QueryCommand).resolves({ Items: [later, ready, sooner] });
-            const deferred: string[] = [];
-
-            const result = await backend.dequeue('discord', 10, nextAttemptAt => deferred.push(nextAttemptAt));
-
-            expect(result.map(item => item.id)).toEqual([ready.id]);
-            expect(deferred).toEqual(['2030-01-01T00:00:30.000Z', '2030-01-01T00:00:01.000Z']);
-        });
-
-        test('returns a retry whose next attempt is exactly now', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            const ready = makeItem({ progress: { attemptCount: 2, nextAttemptAt: '2030-01-01T00:00:00.000Z' } });
-            ddbMock.on(QueryCommand).resolves({ Items: [ready] });
-
-            expect(await backend.dequeue('discord')).toEqual([expect.objectContaining({ id: ready.id, progress: ready.progress })]);
-        });
-
-        test('deletes an invalid destination, then pages to the next valid item', async () => {
-            const invalid = { ...makeItem(), destination: '', PK: 'OUTBOX#discord', SK: 'ITEM#0#bad' };
-            const valid = { ...makeItem(), PK: 'OUTBOX#discord', SK: 'ITEM#1#good' };
-            const cursor = { PK: invalid.PK, SK: invalid.SK };
-            ddbMock.on(DeleteCommand).resolves({});
-            ddbMock.on(QueryCommand)
-                .resolvesOnce({ Items: [invalid], LastEvaluatedKey: cursor })
-                .resolvesOnce({ Items: [valid] });
-
-            const result = await backend.dequeue('discord', 1);
-
-            expect(result).toHaveLength(1);
-            expect(result[0]?.destination).toBe(createChannelId('channel-123'));
-            const queryCalls = ddbMock.commandCalls(QueryCommand);
-            expect(queryCalls).toHaveLength(2);
-            expect(queryCalls[1]?.args[0].input.ExclusiveStartKey).toEqual(cursor);
-            expect(queryCalls[1]?.args[0].input.Limit).toBe(1);
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ service: 'discord', pk: 'OUTBOX#discord', sk: 'ITEM#0#bad', error: expect.anything() }), 'Deleted malformed outbox item');
-            const deleteCalls = ddbMock.commandCalls(DeleteCommand);
-            expect(deleteCalls).toHaveLength(1);
-            expect(deleteCalls[0]?.args[0].input).toEqual({
-                TableName:                'TestTable',
-                Key:                      { PK: 'OUTBOX#discord', SK: 'ITEM#0#bad' },
-                ConditionExpression:      'attribute_not_exists(#generation)',
-                ExpressionAttributeNames: { '#generation': 'outboxRowGeneration' },
-            });
-            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
-        });
-
-        test('conditionally deletes a malformed generated row by its generation', async () => {
-            const invalid = {
-                ...makeItem(),
-                destination:         '',
-                PK:                  'OUTBOX#discord',
-                SK:                  'ITEM#0#bad',
-                outboxRowGeneration: 'row-123',
-            };
-            ddbMock.on(DeleteCommand).resolves({});
-            ddbMock.on(QueryCommand).resolves({ Items: [invalid] });
-
-            await backend.dequeue('discord');
-
-            expect(ddbMock.commandCalls(DeleteCommand)[0]?.args[0].input).toEqual({
-                TableName:                 'TestTable',
-                Key:                       { PK: 'OUTBOX#discord', SK: 'ITEM#0#bad' },
-                ConditionExpression:       '#generation = :generation',
-                ExpressionAttributeNames:  { '#generation': 'outboxRowGeneration' },
-                ExpressionAttributeValues: { ':generation': 'row-123' },
-            });
-        });
-
-        test('preserves a rewritten malformed row after conditional cleanup failure', async () => {
-            const cleanupError = Object.assign(new Error('rewritten'), { name: 'ConditionalCheckFailedException' });
-            const invalid = { ...makeItem(), destination: '', PK: 'OUTBOX#discord', SK: 'ITEM#0#bad', outboxRowGeneration: 'row-123' };
-            const valid = { ...makeItem(), id: 'aaaaaaaa-0000-4000-8000-000000000001', PK: 'OUTBOX#discord', SK: 'ITEM#1#good' };
-            ddbMock.on(DeleteCommand).rejects(cleanupError);
-            ddbMock.on(QueryCommand).resolves({ Items: [invalid, valid] });
-
-            const result = await backend.dequeue('discord');
-
-            expect(result.map(item => item.id)).toEqual([valid.id]);
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { service: 'discord', pk: 'OUTBOX#discord', sk: 'ITEM#0#bad' },
-                'Preserved malformed outbox item rewritten before cleanup'
-            );
-            expect(mockLogger.error).not.toHaveBeenCalled();
-        });
-
-        test('does not reprocess a malformed item after deleting it', async () => {
-            const invalid = { ...makeItem(), destination: '', PK: 'OUTBOX#discord', SK: 'ITEM#0#bad' };
-            ddbMock.on(DeleteCommand).resolves({});
-            ddbMock.on(QueryCommand)
-                .resolvesOnce({ Items: [invalid] })
-                .resolves({ Items: [] });
-
-            await backend.dequeue('discord');
-            await backend.dequeue('discord');
-
-            expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(1);
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ service: 'discord', pk: 'OUTBOX#discord', sk: 'ITEM#0#bad', error: expect.anything() }), 'Deleted malformed outbox item');
-        });
-
-        test('keeps valid items when malformed item deletion fails', async () => {
-            const cleanupError = new Error('delete failed');
-            const invalid = { ...makeItem(), destination: '', PK: 'OUTBOX#discord', SK: 'ITEM#0#bad' };
-            const valid = { ...makeItem(), id: 'aaaaaaaa-0000-4000-8000-000000000001', PK: 'OUTBOX#discord', SK: 'ITEM#1#good' };
-            ddbMock.on(DeleteCommand).rejects(cleanupError);
-            ddbMock.on(QueryCommand).resolves({ Items: [invalid, valid] });
-
-            const result = await backend.dequeue('discord');
-
-            expect(result.map(item => item.id)).toEqual([valid.id]);
-            expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(1);
-            expect(mockLogger.warn).not.toHaveBeenCalled();
-            expect(mockLogger.error).toHaveBeenCalledWith(
-                { service: 'discord', pk: 'OUTBOX#discord', sk: 'ITEM#0#bad', error: cleanupError },
-                'Failed to delete malformed outbox item'
-            );
-        });
-
-        test('requests only the remaining capacity after a page with both malformed and valid items', async () => {
-            const invalid = { ...makeItem(), destination: '', PK: 'OUTBOX#discord', SK: 'ITEM#0#bad' };
-            const first = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001' });
-            const second = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002' });
-            const cursor = { PK: 'OUTBOX#discord', SK: 'ITEM#1#first' };
-            ddbMock.on(QueryCommand)
-                .resolvesOnce({ Items: [invalid, first], LastEvaluatedKey: cursor })
-                .resolvesOnce({ Items: [second] });
-
-            const result = await backend.dequeue('discord', 2);
-
-            expect(result.map(item => item.id)).toEqual([first.id, second.id]);
-            const calls = ddbMock.commandCalls(QueryCommand);
-            expect(calls).toHaveLength(2);
-            expect(calls[0]?.args[0].input).not.toHaveProperty('ExclusiveStartKey');
-            expect(calls[0]?.args[0].input.Limit).toBe(2);
-            expect(calls[1]?.args[0].input.ExclusiveStartKey).toEqual(cursor);
-            expect(calls[1]?.args[0].input.Limit).toBe(1);
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        });
-
-        test('does not query past a full valid batch even when the page has a cursor', async () => {
-            const first = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001' });
-            const second = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002' });
-            ddbMock.on(QueryCommand).resolves({
-                Items:            [first, second],
-                LastEvaluatedKey: { PK: 'OUTBOX#discord', SK: 'ITEM#1#second' },
-            });
-
-            const result = await backend.dequeue('discord', 2);
-
-            expect(result.map(item => item.id)).toEqual([first.id, second.id]);
-            expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(1);
-        });
-
-        test('caps parsed results at the requested limit if a query returns excess rows', async () => {
-            const first = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001' });
-            const second = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002' });
-            const third = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000003' });
-            ddbMock.on(QueryCommand).resolves({ Items: [first, second, third] });
-
-            const result = await backend.dequeue('discord', 2);
-
-            expect(result.map(item => item.id)).toEqual([first.id, second.id]);
-            expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(1);
-        });
-
-        test('keeps valid priority order when a malformed row precedes them in one page', async () => {
-            const first = { ...makeItem(), id: 'bbbbbbbb-1111-4222-8333-444444444444', destination: '', PK: 'OUTBOX#discord', SK: 'ITEM#0#bad' };
-            const second = { ...makeItem(), id: 'cccccccc-1111-4222-8333-444444444444', destination: 'chan-2' };
-            const third = { ...makeItem(), id: 'dddddddd-1111-4222-8333-444444444444', destination: 'chan-3' };
-            ddbMock.on(QueryCommand).resolves({ Items: [first, second, third] });
-
-            const result = await backend.dequeue('discord', 2);
-
-            expect(result.map(item => item.id)).toEqual([second.id, third.id]);
-            expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(1);
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        });
-
-        test('returns empty array when no items in query result', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-            const result = await backend.dequeue('discord');
-
-            expect(result).toEqual([]);
-        });
-
-        test('preserves new Discord API payload data on dequeue', async () => {
-            const item = makeItem({
-                payload: {
-                    embeds:     [{ title: 'Approval needed' }],
-                    components: [{
-                        type:       1,
-                        components: [{ type: 2, custom_id: 'approve', label: 'Approve', style: 3 }],
-                    }],
-                },
-            });
-            ddbMock.on(QueryCommand).resolves({ Items: [item] });
-
-            const results = await backend.dequeue('discord');
-            const result = results[0];
-
-            expect(result.payload).toEqual(item.payload);
-        });
-
-        test('returns multiple parsed items in order returned by query', async () => {
-            const item1 = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001', priority: 'high' });
-            const item2 = makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002', priority: 'low' });
-            ddbMock.on(QueryCommand).resolves({
-                Items: [
-                    { PK: 'OUTBOX#discord', SK: `ITEM#0#${item1.dedupeKey}`, ...item1 },
-                    { PK: 'OUTBOX#discord', SK: `ITEM#2#${item2.dedupeKey}`, ...item2 },
-                ],
-            });
-
-            const result = await backend.dequeue('discord', 2);
-
-            expect(result).toHaveLength(2);
-            expect(result[0]?.id).toBe(item1.id);
-            expect(result[1]?.id).toBe(item2.id);
+        test('propagates a failed rewrite', async () => {
+            const queued = item({ progress: REPLAY_PROGRESS });
+            await backend.enqueue(queued);
+            now += 1000;
+            db.run("CREATE TEMP TRIGGER fail_update BEFORE UPDATE ON outbox BEGIN SELECT RAISE(ABORT, 'rewrite failed'); END");
+            await expect(run(backend, queued)).rejects.toMatchObject(sqliteFailure('rewrite failed'));
+            expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
         });
     });
 
-    test('parses legacy row without attemptCount as zero without deleting it', async () => {
-        const item = makeItem({ progress: { attemptCount: 0 } });
-        ddbMock.on(QueryCommand).resolves({ Items: [{ ...item, progress: {} }] });
-        const result = await backend.dequeue('discord');
-        expect(result[0]?.progress.attemptCount).toBe(0);
-        expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
+    test('retryable markFailed without a deadline clears it and defaults the outcome', async () => {
+        const queued = item({ progress: { attemptCount: 1, nextAttemptAt: FUTURE } });
+        await backend.enqueue(queued);
+        await backend.markFailed(queued, 'try again', { retryable: true });
+        const progress = { attemptCount: 2, lastError: 'try again', lastAttemptAt: NOW_ISO, outcome: 'retryable' } as const;
+        expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS)]);
+        expect(await backend.dequeue('discord')).toStrictEqual([{ ...queued, progress }]);
     });
 
-    describe('discard()', () => {
-        test('deletes by key and logs a named reason and count', async () => {
-            ddbMock.on(DeleteCommand).resolves({});
-            const item = makeItem({ progress: { attemptCount: 10 } });
-            await backend.discard(item, 'permanent_error');
-            expect(ddbMock.commandCalls(DeleteCommand)[0]?.args[0].input.Key).toEqual({ PK: 'OUTBOX#discord', SK: `ITEM#1#${DEDUPE_KEY}` });
-            expect(mockLogger.warn).toHaveBeenCalledWith(
-                expect.objectContaining({ itemId: item.id, reason: 'permanent_error', attemptCount: 10 }),
-                'Discarded outbox item'
-            );
-        });
-
-        test('propagates a failed discard delete without logging success', async () => {
-            ddbMock.on(DeleteCommand).rejects(new Error('delete failed'));
-            await expect(backend.discard(makeItem(), 'stale_epoch')).rejects.toThrow('delete failed');
-            expect(mockLogger.warn).not.toHaveBeenCalled();
-        });
+    test('markUnknown replaces a retryable outcome and preserves a decided discard', async () => {
+        const queued = item({ progress: { ...REPLAY_PROGRESS, outcome: 'retryable', pendingDiscard: 'stale_epoch' } });
+        await backend.enqueue(queued);
+        await backend.markUnknown(queued, 'unknown result', LATER);
+        const progress = {
+            ...REPLAY_PROGRESS, pendingDiscard: 'stale_epoch', attemptCount: 3, lastError: 'unknown result', lastAttemptAt: NOW_ISO, nextAttemptAt: LATER,
+        } as const;
+        expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS)]);
     });
 
-    describe('acknowledgeDelivered()', () => {
-        test('deletes item with correct PK and SK', async () => {
-            ddbMock.on(DeleteCommand).resolves({});
-            const item = makeItem();
-
-            await backend.acknowledgeDelivered(item);
-
-            const calls = ddbMock.commandCalls(DeleteCommand);
-            expect(calls).toHaveLength(1);
-            expect(calls[0].args[0].input).toMatchObject({
-                TableName: 'TestTable',
-                Key:       {
-                    PK: 'OUTBOX#discord',
-                    SK: `ITEM#1#${DEDUPE_KEY}`,
-                },
-            });
-        });
-
-        test('propagates a failed delete', async () => {
-            ddbMock.on(DeleteCommand).rejects(new Error('delete failed'));
-
-            await expect(backend.acknowledgeDelivered(makeItem())).rejects.toThrow('delete failed');
-        });
+    test('terminal markFailed deletes and logs the incremented attempt count, even on a missing row', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        await backend.markFailed(queued, 'permanent', { retryable: false });
+        await backend.markFailed(queued, 'missing', { retryable: false });
+        expect(rows()).toEqual([]);
+        expect(logger.warn.mock.calls).toEqual(Array.from({ length: 2 }, () => [{
+            service: 'discord', itemId: ITEM_ID, reason: 'permanent_error', attemptCount: 1,
+        }, 'Discarded outbox item']));
     });
 
-    describe('markUnknown()', () => {
-        test('increments attempts and preserves the delivery token while scheduling verification', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const item = makeItem({ progress: { attemptCount: 2, deliveryToken: 'delivery-token', outcome: 'unknown' } });
-
-            await backend.markUnknown(item, 'history unavailable', '2030-01-01T00:01:00.000Z');
-
-            const stored = ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item;
-            expect(stored).toMatchObject({
-                id:       ITEM_ID,
-                progress: {
-                    attemptCount:  3,
-                    deliveryToken: 'delivery-token',
-                    outcome:       'unknown',
-                    lastError:     'history unavailable',
-                    nextAttemptAt: '2030-01-01T00:01:00.000Z',
-                },
-            });
-            expect(stored?.progress).toHaveProperty('lastAttemptAt', expect.any(String));
-        });
-
-        test('waits for the unknown-outcome persistence write to finish', async () => {
-            const persisted = Promise.withResolvers<Record<string, never>>();
-            ddbMock.on(PutCommand).callsFake(() => persisted.promise);
-            let settled = false;
-            const pending = backend.markUnknown(makeItem(), 'history unavailable', '2030-01-01T00:01:00.000Z').then(() => {
-                settled = true;
-                return undefined;
-            });
-
-            await Promise.resolve();
-            expect(settled).toBe(false);
-            persisted.resolve({});
-            await pending;
-            expect(settled).toBe(true);
-        });
+    test('terminal markFailed persists an exhausted row before rethrowing a failed delete', async () => {
+        const queued = item({ ttl: EXPLICIT_TTL, progress: { ...REPLAY_PROGRESS, attemptCount: 9 } });
+        await backend.enqueue(queued);
+        db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'delete refused'); END");
+        await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('delete refused'));
+        const { nextAttemptAt: _previousDeadline, ...progress } = queued.progress;
+        expect(rows()).toEqual([expectedRow({
+            ...queued,
+            progress: { ...progress, attemptCount: 10, lastError: 'permanent', lastAttemptAt: NOW_ISO },
+        }, EXPLICIT_TTL)]);
+        expect(logger.warn.mock.calls).toEqual([]);
     });
 
-    describe('defer()', () => {
-        test('persists the retry time and reason without spending an attempt or losing replay progress', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            ddbMock.on(PutCommand).resolves({});
-            const progress = { attemptCount: 3, lastAttemptAt: '2029-12-31T23:00:00.000Z', outcome: 'unknown' as const, deliveryToken: 'keeptoken', deliveredParts: 2 };
-
-            await backend.defer(makeItem({ progress }), 'Izzy not yet notified', '2030-01-01T00:00:30.000Z');
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const stored = calls[0].args[0].input.Item!;
-            expect(stored.progress).toEqual({ ...progress, lastError: 'Izzy not yet notified', nextAttemptAt: '2030-01-01T00:00:30.000Z' });
-            expect(stored.TTL).toBe(Math.floor(new Date('2030-01-02T00:00:00.000Z').getTime() / 1000));
-            expect(stored.outboxRowGeneration).toEqual(expect.any(String));
-            expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
-        });
-
-        test('waits for the deferred persistence write to finish', async () => {
-            const persisted = Promise.withResolvers<Record<string, never>>();
-            ddbMock.on(PutCommand).callsFake(() => persisted.promise);
-            let settled = false;
-            const pending = backend.defer(makeItem(), 'Izzy not yet notified', '2030-01-01T00:00:30.000Z').then(() => {
-                settled = true;
-                return undefined;
-            });
-
-            await Promise.resolve();
-            expect(settled).toBe(false);
-            persisted.resolve({});
-            await pending;
-            expect(settled).toBe(true);
-        });
+    test('terminal markFailed propagates the marker write error if the fallback also fails', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'delete refused'); END");
+        db.run("CREATE TEMP TRIGGER fail_update BEFORE UPDATE ON outbox BEGIN SELECT RAISE(ABORT, 'marker refused'); END");
+        await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('marker refused'));
+        expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
+        expect(logger.warn.mock.calls).toEqual([]);
     });
 
-    describe('markPendingDiscard()', () => {
-        test('does not resolve until the pending-discard row is persisted', async () => {
-            let release!: () => void;
-            ddbMock.on(PutCommand).callsFake(() => new Promise((resolve) => {
-                release = () => {
-                    resolve({});
-                };
-            }));
-            let settled = false;
-            const pending = backend.markPendingDiscard(makeItem(), 'stale_epoch', '2030-01-01T00:00:30.000Z').finally(() => {
-                settled = true;
-            });
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
-            expect(settled).toBe(false);
-            release();
-            await pending;
-            expect(settled).toBe(true);
-        });
-
-        test('persists the discard reason and retry time while keeping the delivery error and replay progress', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            ddbMock.on(PutCommand).resolves({});
-            const progress = { attemptCount: 3, lastAttemptAt: '2029-12-31T23:00:00.000Z', lastError: 'Missing Permissions', outcome: 'retryable' as const, deliveryToken: 'keeptoken', deliveredParts: 2 };
-
-            await backend.markPendingDiscard(makeItem({ progress }), 'classified_abandon', '2030-01-01T00:00:30.000Z');
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const stored = calls[0].args[0].input.Item!;
-            expect(stored.progress).toStrictEqual({ ...progress, pendingDiscard: 'classified_abandon', nextAttemptAt: '2030-01-01T00:00:30.000Z' });
-            expect(stored.TTL).toBe(Math.floor(new Date('2030-01-02T00:00:00.000Z').getTime() / 1000));
-            expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
-        });
-
-        test('a persisted pending discard parses back with its reason and original error', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            await backend.markPendingDiscard(makeItem({ progress: { attemptCount: 1, lastError: 'Missing Access' } }), 'permanent_error', '2030-01-01T00:00:30.000Z');
-            const stored = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
-            ddbMock.on(QueryCommand).resolves({ Items: [{ ...stored, progress: { ...(stored.progress as object), nextAttemptAt: '2000-01-01T00:00:00.000Z' } }] });
-
-            const [row] = await backend.dequeue('discord');
-
-            expect(row.progress).toStrictEqual({ attemptCount: 1, lastError: 'Missing Access', pendingDiscard: 'permanent_error', nextAttemptAt: '2000-01-01T00:00:00.000Z' });
-        });
+    test('terminal markFailed does not run a fallback write after SQLite rolls back the transaction itself', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ROLLBACK, 'delete rolled back'); END");
+        await expect(backend.markFailed(queued, 'permanent', { retryable: false })).rejects.toMatchObject(sqliteFailure('delete rolled back'));
+        expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
     });
 
-    describe('markFailed()', () => {
-        test('keeps the delivery token and delivered-part count so a resumed replay splits identically', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            ddbMock.on(PutCommand).resolves({});
+    test('acknowledgeDelivered deletes only the matching key and missing rows are a no-op', async () => {
+        const queued = item();
+        const otherPriority = item({ priority: 'low' });
+        seedRaw(queued.dedupeKey, '{}', { service: 'other-service' });
+        await backend.enqueue(queued);
+        await backend.enqueue(otherPriority);
+        await backend.acknowledgeDelivered(queued);
+        await backend.acknowledgeDelivered(queued);
+        expect(rows()).toEqual([
+            { ...expectedRow(queued, NOW_SECONDS + DAY_SECONDS), service: 'other-service', item: '{}' },
+            expectedRow(otherPriority, NOW_SECONDS + DAY_SECONDS, 3, 2),
+        ]);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
 
-            await backend.markFailed(makeItem({ progress: { attemptCount: 1, deliveryToken: '0123456789abcdefg', deliveredParts: 1, outcome: 'retryable' } }), 'rejected', { retryable: true, nextAttemptAt: '2030-01-01T00:00:02.000Z' });
+    test('discard deletes and logs the supplied reason; discarding a missing row has the same observable result', async () => {
+        const queued = item({ progress: REPLAY_PROGRESS });
+        await backend.enqueue(queued);
+        await backend.discard(queued, 'reply_target_deleted');
+        await backend.discard(queued, 'card_target_gone');
+        expect(rows()).toEqual([]);
+        expect(logger.warn.mock.calls).toEqual(['reply_target_deleted', 'card_target_gone'].map(reason => [{
+            itemId: ITEM_ID, service: 'discord', reason, attemptCount: 2,
+        }, 'Discarded outbox item']));
+    });
 
-            expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.progress).toEqual({
-                attemptCount:   2,
-                lastError:      'rejected',
-                lastAttemptAt:  '2030-01-01T00:00:00.000Z',
-                outcome:        'retryable',
-                nextAttemptAt:  '2030-01-01T00:00:02.000Z',
-                deliveryToken:  '0123456789abcdefg',
-                deliveredParts: 1,
-            });
+    test('acknowledgeDelivered and discard propagate delete failures without claiming success', async () => {
+        const queued = item();
+        await backend.enqueue(queued);
+        db.run("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'delete refused'); END");
+        await expect(backend.acknowledgeDelivered(queued)).rejects.toMatchObject(sqliteFailure('delete refused'));
+        await expect(backend.discard(queued, 'classified_abandon')).rejects.toMatchObject(sqliteFailure('delete refused'));
+        expect(rows()).toEqual([expectedRow(queued, NOW_SECONDS + DAY_SECONDS)]);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
+
+    test('deleteExpired synchronously deletes through equality and logs each committed deletion', async () => {
+        const equal = item({ ttl: NOW_SECONDS });
+        const unexpired = item({ dedupeKey: 'unexpired', ttl: createEpochSeconds(NOW_SECONDS + 1) });
+        await backend.enqueue(equal);
+        await backend.enqueue(unexpired);
+        seedRaw('another-service', JSON.stringify({ id: OTHER_ITEM_ID, type: 'perch_output' }), {
+            service: 'other-service', expiresAt: NOW_SECONDS - 1,
         });
-
-        test('keeps an unknown outcome the replay never settled, so the next replay checks history', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.markFailed(makeItem({ progress: { attemptCount: 1, outcome: 'unknown' } }), 'Missing Access', { retryable: true });
-
-            expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.progress).toStrictEqual({
-                attemptCount:  2,
-                lastError:     'Missing Access',
-                lastAttemptAt: '2030-01-01T00:00:00.000Z',
-                outcome:       'unknown',
-            });
+        logger.warn.mockImplementation(() => {
+            expect(db.inTransaction).toBe(false);
+            expect(rows()).toEqual([expectedRow(unexpired, NOW_SECONDS + 1, 2)]);
         });
+        const hook: DeleteExpiredOutbox = nowSeconds => backend.deleteExpired(nowSeconds);
+        expect(hook(NOW_SECONDS)).toBe(2);
+        expect(hook(NOW_SECONDS)).toBe(0);
+        expect(rows()).toEqual([expectedRow(unexpired, NOW_SECONDS + 1, 2)]);
+        expect(logger.warn.mock.calls).toHaveLength(2);
+        expect(logger.warn.mock.calls).toContainEqual([{
+            service: 'discord', priority: 1, dedupeKey: equal.dedupeKey, itemId: ITEM_ID, itemType: 'agent_response', reason: 'expired',
+        }, 'Expired outbox item']);
+        expect(logger.warn.mock.calls).toContainEqual([{
+            service: 'other-service', priority: 1, dedupeKey: 'another-service', itemId: OTHER_ITEM_ID, itemType: 'perch_output', reason: 'expired',
+        }, 'Expired outbox item']);
+    });
 
-        test('adds no delivery token or delivered-part keys when the item had none', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
-            ddbMock.on(PutCommand).resolves({});
+    test('deleteExpired propagates a deletion error without removing rows or logging success', () => {
+        seedRaw('first', '{}', { expiresAt: NOW_SECONDS });
+        seedRaw('second', '[]', { expiresAt: NOW_SECONDS });
+        db.run(`CREATE TEMP TRIGGER fail_expiry BEFORE DELETE ON outbox WHEN OLD.dedupe_key = 'second'
+                BEGIN SELECT RAISE(ABORT, 'expiry refused'); END`);
+        expect(() => backend.deleteExpired(NOW_SECONDS)).toThrow('expiry refused');
+        expect(rows().map(row => row.dedupe_key)).toEqual(['first', 'second']);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
 
-            await backend.markFailed(makeItem({ progress: { attemptCount: 0 } }), 'rejected', { retryable: true });
-
-            // toStrictEqual, not toEqual: toEqual treats a `deliveryToken: undefined` key as absent,
-            // so it cannot tell "no key" from an unconditionally spread undefined value.
-            expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.progress).toStrictEqual({
-                attemptCount:  1,
-                lastError:     'rejected',
-                lastAttemptAt: '2030-01-01T00:00:00.000Z',
-                outcome:       'retryable',
-            });
-        });
-
-        test('increments an existing retry count without deleting', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            await backend.markFailed(makeItem({ progress: { attemptCount: 1 } }), 'still offline', { retryable: true });
-            expect((ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!.progress as { attemptCount: number }).attemptCount).toBe(2);
-            expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
-        });
-
-        test('persists all original item fields and an explicit future retry time', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const item = makeItem({ payload: { text: 'preserve me' }, progress: { attemptCount: 1 } });
-
-            await backend.markFailed(item, 'still offline', { retryable: true, nextAttemptAt: '2030-01-01T00:01:00.000Z' });
-
-            const stored = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item;
-            expect(stored).toMatchObject({
-                id:          item.id,
-                createdAt:   item.createdAt,
-                type:        item.type,
-                service:     item.service,
-                destination: item.destination,
-                payload:     item.payload,
-                priority:    item.priority,
-                dedupeKey:   item.dedupeKey,
-                epoch:       item.epoch,
-                progress:    {
-                    attemptCount:  2,
-                    lastError:     'still offline',
-                    nextAttemptAt: '2030-01-01T00:01:00.000Z',
-                    outcome:       'retryable',
-                },
-            });
-            expect(stored?.progress).toHaveProperty('lastAttemptAt', expect.any(String));
-        });
-
-        test('keeps the completion across a retry write', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const completion = { kind: 'email_approval_card', draftUid: 7, edits: 2 } as const;
-
-            await backend.markFailed(makeItem({ completion }), 'offline', { retryable: true });
-
-            expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.completion).toStrictEqual(completion);
-        });
-
-        test('omits nextAttemptAt when markFailed is not given a future retry', async () => {
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.markFailed(makeItem(), 'still offline', { retryable: true });
-
-            const progress = ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.progress as Record<string, unknown>;
-            expect(progress).not.toHaveProperty('nextAttemptAt');
-        });
-
-        test('terminal failure deletes without a retry write', async () => {
-            ddbMock.on(DeleteCommand).resolves({});
-            await backend.markFailed(makeItem({ progress: { attemptCount: 9 } }), 'offline', { retryable: false });
-            expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(1);
-            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
-            expect(mockLogger.warn).toHaveBeenCalledWith(
-                expect.objectContaining({ reason: 'permanent_error', attemptCount: 10 }),
-                'Discarded outbox item'
-            );
-        });
-
-        test('a persist failure during terminal cleanup propagates instead of the original delete error', async () => {
-            ddbMock.on(DeleteCommand).rejects(new Error('delete failed'));
-            ddbMock.on(PutCommand).rejects(new Error('put failed'));
-
-            await expect(backend.markFailed(makeItem({ progress: { attemptCount: 9 } }), 'offline', { retryable: false })).rejects.toThrow('put failed');
-        });
-
-        test('failed terminal delete persists exhausted marker before rethrowing', async () => {
-            ddbMock.on(DeleteCommand).rejects(new Error('delete failed'));
-            ddbMock.on(PutCommand).resolves({});
-            await expect(backend.markFailed(makeItem({ progress: { attemptCount: 9 } }), 'offline', { retryable: false })).rejects.toThrow('delete failed');
-            expect((ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!.progress as { attemptCount: number }).attemptCount).toBe(10);
-        });
-
-        test('puts item back with error message and lastAttemptAt timestamp', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const item = makeItem();
-
-            const before = new Date().toISOString();
-            await backend.markFailed(item, 'Connection refused', { retryable: true });
-            const after = new Date().toISOString();
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const stored = calls[0].args[0].input.Item!;
-            expect(stored.PK).toBe('OUTBOX#discord');
-            expect(stored.SK).toBe(`ITEM#1#${DEDUPE_KEY}`);
-            expect((stored.progress as { attemptCount: number }).attemptCount).toBe(1);
-            expect((stored.progress as { lastError: string }).lastError).toBe('Connection refused');
-            const lastAttemptAt = (stored.progress as { lastAttemptAt: string }).lastAttemptAt;
-            expect(lastAttemptAt >= before).toBe(true);
-            expect(lastAttemptAt <= after).toBe(true);
-        });
-
-        test('uses default TTL when item.ttl is undefined', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const item = makeItem({ ttl: undefined });
-
-            const before = Math.floor(Date.now() / 1000);
-            await backend.markFailed(item, 'err', { retryable: true });
-            const after = Math.floor(Date.now() / 1000);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            const stored = calls[0].args[0].input.Item!;
-            const twentyFourHours = 24 * 60 * 60;
-            expect(stored.TTL as number).toBeGreaterThanOrEqual(before + twentyFourHours);
-            expect(stored.TTL as number).toBeLessThanOrEqual(after + twentyFourHours);
-        });
-
-        test('uses custom TTL when item.ttl is provided', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const item = makeItem({ ttl: createEpochSeconds(1_234_567) });
-
-            await backend.markFailed(item, 'err', { retryable: true });
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls[0].args[0].input.Item!.TTL).toBe(1_234_567);
-        });
-
-        test('propagates a failed retry write', async () => {
-            ddbMock.on(PutCommand).rejects(new Error('retry write failed'));
-
-            await expect(backend.markFailed(makeItem(), 'err', { retryable: true })).rejects.toThrow('retry write failed');
-        });
+    test('deleteExpired still logs row identity if item fields are unavailable', () => {
+        seedRaw('malformed', JSON.stringify({ id: ITEM_ID, type: 'not-a-kind' }), { expiresAt: NOW_SECONDS });
+        db.run('PRAGMA ignore_check_constraints = ON');
+        seedRaw('invalid-json', '{', { expiresAt: NOW_SECONDS });
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(2);
+        expect(rows()).toEqual([]);
+        expect(logger.warn.mock.calls).toHaveLength(2);
+        expect(logger.warn.mock.calls).toContainEqual([{
+            service: 'discord', priority: 1, dedupeKey: 'malformed', itemId: ITEM_ID, itemType: undefined, reason: 'expired',
+        }, 'Expired outbox item']);
+        expect(logger.warn.mock.calls).toContainEqual([{
+            service: 'discord', priority: 1, dedupeKey: 'invalid-json', itemId: undefined, itemType: undefined, reason: 'expired',
+        }, 'Expired outbox item']);
     });
 });

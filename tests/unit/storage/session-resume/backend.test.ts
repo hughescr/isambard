@@ -1,180 +1,140 @@
-import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
-import {
-    DynamoDBDocumentClient,
-    GetCommand,
-    PutCommand,
-    DeleteCommand
-} from '@aws-sdk/lib-dynamodb';
-import { logger } from '@hughescr/logger';
-import { mockClient } from 'aws-sdk-client-mock';
+import type { Database } from 'bun:sqlite';
+import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { SessionResumeBackend } from '@/storage/session-resume/backend';
 import { createSessionId } from '@/storage/session-resume/types';
 
+interface StoredRow {
+    role:       string
+    session_id: string
+    updated_at: string
+}
+
+const NOW = new Date('2026-09-05T10:00:00.123Z');
+const ID_A = createSessionId('550e8400-e29b-41d4-a716-446655440000');
+const ID_B = createSessionId('6ba7b810-9dad-41d1-80b4-00c04fd430c8');
+const WARNING = 'SessionResumeBackend.getSessionIdForRole: stored row failed validation';
+
 describe('SessionResumeBackend', () => {
-    let ddbMock: ReturnType<typeof mockClient>;
+    let db: Database;
     let backend: SessionResumeBackend;
 
+    function rows(): StoredRow[] {
+        return db.query<StoredRow, []>('SELECT * FROM session_resume ORDER BY role').all();
+    }
+
+    function insertRaw(role: string, sessionId: string, updatedAt: string): void {
+        db.query('INSERT INTO session_resume (role, session_id, updated_at) VALUES ($role, $sessionId, $updatedAt)').run({ role, sessionId, updatedAt });
+    }
+
     beforeEach(() => {
-        // `logger` is tests/setup.ts's one shared mockLogger, and spyOn() on an already-mocked
-        // method hands back that same mock with every call any earlier test made to it (in this
-        // file or another). Start each test with no recorded warn calls so the warn assertions
-        // below — both the `not.toHaveBeenCalled()` and the `toHaveBeenCalledWith(...)` ones —
-        // see only calls made by the test itself.
+        db = createTestDatabase();
+        backend = new SessionResumeBackend(db, () => NOW);
         mockLogger.warn.mockClear();
-        ddbMock = mockClient(DynamoDBDocumentClient);
-        backend = new SessionResumeBackend(
-            ddbMock as unknown as DynamoDBDocumentClient,
-            'TestTable'
-        );
     });
 
     afterEach(() => {
-        ddbMock.restore();
+        db.close();
+        jest.restoreAllMocks();
+        jest.useRealTimers();
     });
 
-    describe('role-keyed session id (P8)', () => {
-        const sessionIdValue = '550e8400-e29b-41d4-a716-446655440000';
-        const sessionId = createSessionId(sessionIdValue);
+    test('getSessionIdForRole returns undefined for a missing role without logging', async () => {
+        await expect(backend.getSessionIdForRole('conversation')).resolves.toBeUndefined();
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
 
-        test('getSessionIdForRole returns undefined when no record exists', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: undefined });
+    test('setSessionIdForRole writes one row with the role, the id and the clock time', async () => {
+        await backend.setSessionIdForRole('perch', createSessionId(ID_A));
 
-            await expect(backend.getSessionIdForRole('conversation')).resolves.toBeUndefined();
-        });
+        expect(rows()).toEqual([{ role: 'perch', session_id: ID_A, updated_at: '2026-09-05T10:00:00.123Z' }]);
+    });
 
-        test('getSessionIdForRole treats a missing record as no stored session without logging a validation warning', async () => {
-            const warnSpy = spyOn(logger, 'warn');
-            ddbMock.on(GetCommand).resolves({ Item: undefined });
+    test('uses the system clock when no clock is injected', async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-10-01T00:00:00.500Z'));
 
-            await expect(backend.getSessionIdForRole('perch')).resolves.toBeUndefined();
-            expect(warnSpy).not.toHaveBeenCalled();
+        await new SessionResumeBackend(db).setSessionIdForRole('perch', createSessionId(ID_A));
 
-            warnSpy.mockRestore();
-        });
+        expect(rows()[0]?.updated_at).toBe('2026-10-01T00:00:00.500Z');
+    });
 
-        test('getSessionIdForRole reads TASK_SESSION#<role> as PK and SK', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: undefined });
+    test('set then get round-trips per role', async () => {
+        await backend.setSessionIdForRole('conversation', createSessionId(ID_A));
 
-            await backend.getSessionIdForRole('conversation');
+        await expect(backend.getSessionIdForRole('conversation')).resolves.toBe(ID_A);
+        await expect(backend.getSessionIdForRole('perch')).resolves.toBeUndefined();
+    });
 
-            const calls = ddbMock.commandCalls(GetCommand);
-            expect(calls[0]?.args[0].input).toEqual({
-                TableName: 'TestTable',
-                Key:       { PK: 'TASK_SESSION#conversation', SK: 'TASK_SESSION#conversation' },
-            });
-        });
+    test('a second set for the role overwrites the id and the time and leaves one row', async () => {
+        await backend.setSessionIdForRole('conversation', createSessionId(ID_A));
+        const later = new SessionResumeBackend(db, () => new Date('2026-09-06T00:00:00.000Z'));
 
-        test('setSessionIdForRole writes TASK_SESSION#<role> as PK and SK', async () => {
-            ddbMock.on(PutCommand).resolves({});
+        await later.setSessionIdForRole('conversation', createSessionId(ID_B));
 
-            await backend.setSessionIdForRole('perch', sessionId);
+        expect(rows()).toEqual([{ role: 'conversation', session_id: ID_B, updated_at: '2026-09-06T00:00:00.000Z' }]);
+        await expect(backend.getSessionIdForRole('conversation')).resolves.toBe(ID_B);
+    });
 
-            const item = ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item;
-            expect(item).toMatchObject({ PK: 'TASK_SESSION#perch', SK: 'TASK_SESSION#perch', sessionId: sessionIdValue });
-        });
+    test('conversation and perch roles are isolated from each other', async () => {
+        await backend.setSessionIdForRole('conversation', createSessionId(ID_A));
+        await backend.setSessionIdForRole('perch', createSessionId(ID_B));
 
-        test('setSessionIdForRole then getSessionIdForRole round-trips per role', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            await backend.setSessionIdForRole('conversation', sessionId);
-            const stored = ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item;
-            ddbMock.on(GetCommand).resolves({ Item: stored });
+        await expect(backend.getSessionIdForRole('conversation')).resolves.toBe(ID_A);
+        await expect(backend.getSessionIdForRole('perch')).resolves.toBe(ID_B);
+        expect(rows().map(row => row.role)).toEqual(['conversation', 'perch']);
+    });
 
-            await expect(backend.getSessionIdForRole('conversation')).resolves.toBe(sessionId);
-        });
+    test('clearSessionIdForRole removes only that role\'s row', async () => {
+        await backend.setSessionIdForRole('conversation', createSessionId(ID_A));
+        await backend.setSessionIdForRole('perch', createSessionId(ID_B));
 
-        test('clearSessionIdForRole deletes TASK_SESSION#<role> as PK and SK', async () => {
-            ddbMock.on(DeleteCommand).resolves({});
+        await backend.clearSessionIdForRole('conversation');
 
-            await backend.clearSessionIdForRole('conversation');
+        await expect(backend.getSessionIdForRole('conversation')).resolves.toBeUndefined();
+        await expect(backend.getSessionIdForRole('perch')).resolves.toBe(ID_B);
+    });
 
-            const calls = ddbMock.commandCalls(DeleteCommand);
-            expect(calls[0]?.args[0].input).toEqual({
-                TableName: 'TestTable',
-                Key:       { PK: 'TASK_SESSION#conversation', SK: 'TASK_SESSION#conversation' },
-            });
-        });
+    test('clearSessionIdForRole on a role with no row does nothing', async () => {
+        await expect(backend.clearSessionIdForRole('conversation')).resolves.toBeUndefined();
+    });
 
-        test('conversation and perch roles are isolated from each other', async () => {
-            ddbMock.on(PutCommand).resolves({});
+    test('setSessionIdForRole rejects with the database error when the write fails', async () => {
+        db.close();
 
-            await backend.setSessionIdForRole('conversation', sessionId);
-            await backend.setSessionIdForRole('perch', sessionId);
+        await expect(backend.setSessionIdForRole('conversation', createSessionId(ID_A))).rejects.toThrow();
+    });
 
-            const calls = ddbMock.commandCalls(PutCommand);
-            const keys = calls.map(call => call.args[0].input.Item?.PK);
-            expect(keys).toEqual(['TASK_SESSION#conversation', 'TASK_SESSION#perch']);
-        });
+    test('clearSessionIdForRole rejects with the database error when the delete fails', async () => {
+        db.close();
 
-        test('setSessionIdForRole propagates a rejection from the underlying put', async () => {
-            ddbMock.on(PutCommand).rejects(new Error('put failed'));
+        await expect(backend.clearSessionIdForRole('conversation')).rejects.toThrow();
+    });
 
-            await expect(backend.setSessionIdForRole('conversation', sessionId)).rejects.toThrow('put failed');
-        });
+    test('getSessionIdForRole rejects with the database error when the read fails', async () => {
+        db.close();
 
-        test('clearSessionIdForRole propagates a rejection from the underlying delete', async () => {
-            ddbMock.on(DeleteCommand).rejects(new Error('delete failed'));
+        await expect(backend.getSessionIdForRole('conversation')).rejects.toThrow();
+    });
 
-            await expect(backend.clearSessionIdForRole('conversation')).rejects.toThrow('delete failed');
-        });
+    test.each([
+        ['a session id that is not a UUID', 'not-a-uuid', '2026-01-01T00:00:00.000Z'],
+        ['an updated_at that is not an ISO 8601 timestamp', ID_A, 'not-a-date'],
+    ])('returns undefined and logs when the stored row has %s', async (_name, sessionId, updatedAt) => {
+        insertRaw('conversation', sessionId, updatedAt);
 
-        test('getSessionIdForRole returns undefined and logs when the stored sessionId is not a valid UUID', async () => {
-            const warnSpy = spyOn(logger, 'warn');
-            ddbMock.on(GetCommand).resolves({
-                Item: {
-                    PK:        'TASK_SESSION#conversation',
-                    SK:        'TASK_SESSION#conversation',
-                    sessionId: 'not-a-uuid',
-                    updatedAt: '2026-01-01T00:00:00.000Z',
-                },
-            });
+        await expect(backend.getSessionIdForRole('conversation')).resolves.toBeUndefined();
 
-            await expect(backend.getSessionIdForRole('conversation')).resolves.toBeUndefined();
-            expect(warnSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ role: 'conversation' }),
-                'SessionResumeBackend.getSessionIdForRole: stored row failed validation'
-            );
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ role: 'conversation', issues: expect.any(Array) }, WARNING);
+    });
 
-            warnSpy.mockRestore();
-        });
+    test('a malformed row of another role is not read', async () => {
+        insertRaw('perch', 'not-a-uuid', 'not-a-date');
+        await backend.setSessionIdForRole('conversation', createSessionId(ID_A));
 
-        test('getSessionIdForRole returns undefined and logs when the stored row is missing sessionId', async () => {
-            const warnSpy = spyOn(logger, 'warn');
-            ddbMock.on(GetCommand).resolves({
-                Item: {
-                    PK:        'TASK_SESSION#conversation',
-                    SK:        'TASK_SESSION#conversation',
-                    updatedAt: '2026-01-01T00:00:00.000Z',
-                },
-            });
-
-            await expect(backend.getSessionIdForRole('conversation')).resolves.toBeUndefined();
-            expect(warnSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ role: 'conversation' }),
-                'SessionResumeBackend.getSessionIdForRole: stored row failed validation'
-            );
-
-            warnSpy.mockRestore();
-        });
-
-        test('getSessionIdForRole returns undefined and logs when updatedAt is not a valid ISO 8601 timestamp', async () => {
-            const warnSpy = spyOn(logger, 'warn');
-            ddbMock.on(GetCommand).resolves({
-                Item: {
-                    PK:        'TASK_SESSION#conversation',
-                    SK:        'TASK_SESSION#conversation',
-                    sessionId: sessionIdValue,
-                    updatedAt: 'not-a-date',
-                },
-            });
-
-            await expect(backend.getSessionIdForRole('conversation')).resolves.toBeUndefined();
-            expect(warnSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ role: 'conversation' }),
-                'SessionResumeBackend.getSessionIdForRole: stored row failed validation'
-            );
-
-            warnSpy.mockRestore();
-        });
+        await expect(backend.getSessionIdForRole('conversation')).resolves.toBe(ID_A);
+        expect(mockLogger.warn).not.toHaveBeenCalled();
     });
 });

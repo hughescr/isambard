@@ -12,7 +12,7 @@
  * own, or a background-work wake whose launch record was never found — would otherwise get no
  * board at all. `resolveFallbackChannelId` names the channel such tasks post to, per ledger role;
  * it is resolved once per role at setup (the registry lookup is asynchronous and cache-first,
- * and a per-tick lookup for a role with no fallback configured would hit DynamoDB on every
+ * and a per-tick lookup for a role with no fallback configured would hit the database on every
  * ledger event), and the board re-ticks as soon as a fallback lands so a task already running
  * gets its board without waiting for the next ledger event.
  *

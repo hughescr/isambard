@@ -15,13 +15,9 @@ export {
     StorageError,
     ItemNotFoundError,
     ValidationError,
-    DynamoTimeoutError,
     ContactNotFoundError,
     ContactLastIdentifierError,
     ContactNoIdentifiersError,
-    BatchWriteExhaustedError,
-    ConsumedCapacityMissingError,
-    MemoryAccessRepairConflictError,
     DatabaseOpenRefusedError,
     SchemaCopyExistsError,
     TransactionRollbackFailedError
@@ -96,10 +92,4 @@ export {
     EmbedderClosedError
 } from './memory-vec';
 
-export {
-    VectorIndexError,
-    VectorIndexClosedError,
-    VectorIndexUnavailableError,
-    VectorCrossCheckError
-} from './vector-index';
-export type { VectorCrossCheckReason } from './vector-index';
+export { VectorIndexError } from './vector-index';

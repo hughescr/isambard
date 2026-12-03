@@ -1,7 +1,5 @@
 /**
- * Row expiry in epoch seconds: the `expires_at` column of the SQLite tables (#155) and, until the
- * DynamoDB backends are removed, DynamoDB's `TTL` attribute. The one definition; the old
- * locations (`repositories/types.ts`, `DynamoTableAccess.expiresAt`) delegate here.
+ * Row expiry in epoch seconds: the `expires_at` column of the SQLite tables (#155).
  */
 import { z } from 'zod';
 

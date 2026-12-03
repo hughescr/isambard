@@ -1,7 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
-import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { Database } from 'bun:sqlite';
+import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
 import type { Client } from 'discord.js';
+import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import '../setup'; // SST mock is applied via side effects
 import type { CompactionTelemetry, Conductor, ContextPolicy, LedgerStore } from '@/agent';
 import * as agentIndexModule from '@/agent';
@@ -9,11 +9,13 @@ import * as contextBuilder from '@/agent/context-builder';
 import type { ContextBuilder } from '@/agent/context-builder';
 import * as memoryMcpServer from '@/agent/memory-mcp-server';
 import type { createMemoryMCPServer } from '@/agent/memory-mcp-server';
+import * as appModule from '@/app';
 import * as mcpServersModule from '@/app/mcp-servers';
 import * as runtimeModule from '@/app/runtime';
 import * as sessionsModule from '@/app/sessions';
 import * as configLoader from '@/config/loader';
-import { sessionConfigSchema, type DiscordConfig, type DynamoDBConfig, type AgentConfig, type Config, type SessionConfig } from '@/config/schemas';
+import { sessionConfigSchema, type DiscordConfig, type AgentConfig, type Config, type SessionConfig } from '@/config/schemas';
+import { DatabaseOpenRefusedError } from '@/errors';
 import { createApp as createUntrackedApp, type App } from '@/index';
 import * as discordBot from '@/integrations/discord/bot';
 import type { DiscordBot } from '@/integrations/discord/bot';
@@ -24,8 +26,6 @@ import * as registerCommandsModule from '@/integrations/discord/register-command
 import { createGuildId } from '@/integrations/discord/types';
 import * as servicesModule from '@/services';
 import * as storageModule from '@/storage';
-import * as dynamoClient from '@/storage/client';
-import { DynamoDBClientHolder } from '@/storage/client-holder';
 
 /**
  * Integration tests for bot lifecycle and component wiring with Agent SDK.
@@ -57,12 +57,7 @@ function pendingSessionHost() {
 const builtApps: App[] = [];
 
 /**
- * `createApp()`, recording the app so `afterEach` stops it. createApp() arms process-global
- * work that only `app.stop()` cancels: the DynamoDB reconnection loop (these tests' mock client
- * cannot answer the startup probe, so the loop starts and retries on real ~1-4 s backoff timers),
- * the health-outage coalescer's 5 s flush timer, and the 60 s DynamoDB probe interval. Left
- * running, those timers fire during whichever test runs next and land in its fake-timer count
- * (#180/#181).
+ * `createApp()`, recording the app so `afterEach` closes its database and cancels pending work.
  * @returns The created app
  */
 async function createApp(): Promise<App> {
@@ -78,6 +73,8 @@ async function createApp(): Promise<App> {
  */
 const builtClients: Client[] = [];
 const realCreateDiscordClient = discordClientModule.createDiscordClient;
+const realCreateStorageLayer = appModule.createStorageLayer;
+const realCreateExecutor = servicesModule.createApprovedOutboundActionExecutor;
 
 /** Stops (and forgets) every app built by the test that just finished, then destroys their discord clients. */
 async function stopBuiltApps(): Promise<void> {
@@ -103,11 +100,12 @@ describe('Bot Lifecycle Integration', () => {
     let mockDiscordConfig: DiscordConfig;
     let mockAgentConfig: AgentConfig;
     let mockSessionConfig: SessionConfig;
-    let mockDynamoDBConfig: DynamoDBConfig;
+    let openAppDatabase: ReturnType<typeof mockAppDatabase>;
     let mockDiscordBot: DiscordBot;
     let originalEnv: string | undefined;
 
     beforeEach(() => {
+        jest.useFakeTimers();
         // Save original OAuth token env var
         originalEnv = process.env.CLAUDE_CODE_OAUTH_TOKEN;
         process.env.CLAUDE_CODE_OAUTH_TOKEN = 'test-oauth-token-1234567890';
@@ -132,10 +130,8 @@ describe('Bot Lifecycle Integration', () => {
         // path, built unconditionally in createApp() for every test in this file.
         mockSessionConfig = { ...sessionConfigSchema.parse({}) };
 
-        // Mock DynamoDB configuration
-        mockDynamoDBConfig = {
-            tableName: 'IsambardMemory',
-        };
+        openAppDatabase = mockAppDatabase();
+        spies.push(openAppDatabase);
 
         // Mock Discord Bot
         mockDiscordBot = {
@@ -143,15 +139,6 @@ describe('Bot Lifecycle Integration', () => {
             stop:           mock(async () => undefined),
             triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
         };
-
-        // Mock DynamoDB client creation
-        // Must include destroy() — app.stop() calls storage.holder.destroy()
-        const mockClient = { destroy: mock(() => undefined) } as unknown as DynamoDBClient;
-        // mockDocClient.send must return empty Items so outbox drain (triggered on Discord CONNECT_SUCCESS)
-        // does not throw when the health subscription fires during app.start()
-        const mockDocClient = {
-            send: mock(async () => ({ Items: [], Count: 0 })),
-        } as unknown as DynamoDBDocumentClient;
 
         // Mock ChannelRegistryBackend and ChannelRegistryManager
         const mockChannelRegistryBackend = {
@@ -176,12 +163,6 @@ describe('Bot Lifecycle Integration', () => {
                 builtClients.push(client);
                 return client;
             }),
-            // Mock DynamoDB client
-            spyOn(dynamoClient, 'createDynamoDBClient').mockReturnValue({
-                client:    mockClient,
-                docClient: mockDocClient,
-                tableName: 'IsambardMemory',
-            }),
             // Mock slash command registration (avoids real HTTP requests to Discord API on app.start())
             spyOn(registerCommandsModule, 'registerAllCommands').mockResolvedValue(undefined),
             // @ts-expect-error - Mocking class constructor
@@ -200,6 +181,7 @@ describe('Bot Lifecycle Integration', () => {
             spy.mockRestore();
         }
         spies.length = 0;
+        jest.useRealTimers();
 
         // Restore environment
         if(originalEnv === undefined) {
@@ -217,8 +199,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
 
@@ -234,10 +216,10 @@ describe('Bot Lifecycle Integration', () => {
                 discord: mockDiscordConfig,
                 agent:   mockAgentConfig,
                 session: mockSessionConfig,
+                storage: { dbPath: TEST_APP_DB_PATH },
             } as unknown as Config);
             spies.push(
                 loadConfigSpy,
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
 
@@ -253,8 +235,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
 
@@ -270,8 +252,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot),
                 createMcpSharedDepsSpy
             );
@@ -281,14 +263,14 @@ describe('Bot Lifecycle Integration', () => {
             expect(createMcpSharedDepsSpy).toHaveBeenCalledTimes(1);
         });
 
-        it('should build the conversation conductor with DynamoDB configured (P13b: no more one-shot createClaudeAgent)', async () => {
+        it('builds the conversation conductor with SQLite storage configured', async () => {
             spies.push(
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
-                } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig)
+                    storage: { dbPath: TEST_APP_DB_PATH },
+                } as unknown as Config)
             );
             const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor');
             spies.push(createConversationConductorSpy, spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot));
@@ -304,8 +286,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
-                } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig)
+                    storage: { dbPath: TEST_APP_DB_PATH },
+                } as unknown as Config)
             );
             const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
             spies.push(createDiscordBotSpy);
@@ -332,9 +314,7 @@ describe('Bot Lifecycle Integration', () => {
     });
 
     describe('Memory System Integration', () => {
-        it('should create memory system when DynamoDB is configured', async () => {
-            const mockClient = {} as DynamoDBClient;
-            const mockDocClient = {} as DynamoDBDocumentClient;
+        it('creates the memory system on the configured database', async () => {
             const mockContextBuilder = {} as ContextBuilder;
             const mockMemoryMcp = {};
 
@@ -343,14 +323,9 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
-                } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig)
+                    storage: { dbPath: TEST_APP_DB_PATH },
+                } as unknown as Config)
             );
-            const createDynamoDBClientSpy = spyOn(dynamoClient, 'createDynamoDBClient').mockReturnValue({
-                client:    mockClient,
-                docClient: mockDocClient,
-                tableName: 'IsambardMemory',
-            });
             const createContextBuilderSpy = spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder);
             const createMemoryMCPServerSpy = spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>);
             // @ts-expect-error - Mocking constructor
@@ -358,7 +333,6 @@ describe('Bot Lifecycle Integration', () => {
                 load: mock(async () => {}),
             }));
             spies.push(
-                createDynamoDBClientSpy,
                 createContextBuilderSpy,
                 createMemoryMCPServerSpy,
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot),
@@ -367,34 +341,33 @@ describe('Bot Lifecycle Integration', () => {
 
             await createApp();
 
-            expect(createDynamoDBClientSpy).toHaveBeenCalledWith(mockDynamoDBConfig);
+            expect(openAppDatabase.mock.calls).toEqual([[TEST_APP_DB_PATH]]);
             expect(createContextBuilderSpy).toHaveBeenCalled();
             expect(createMemoryMCPServerSpy).toHaveBeenCalled();
         });
 
-        it('should fail to create app when DynamoDB client creation fails', async () => {
+        it('refuses to create the app when the database cannot open', async () => {
+            const refusal = new DatabaseOpenRefusedError(TEST_APP_DB_PATH, 'quick-check-failed', 'unreadable');
+            openAppDatabase.mockImplementationOnce(() => {
+                throw refusal;
+            });
             spies.push(
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
-                spyOn(dynamoClient, 'createDynamoDBClient').mockImplementation(() => {
-                    throw new Error('Failed to connect to DynamoDB');
-                }),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
 
-            // channelRegistry is REQUIRED and needs DynamoDB, so app creation should fail
-            await expect(createApp()).rejects.toThrow('Failed to connect to DynamoDB');
+            await expect(createApp()).rejects.toBe(refusal);
+            expect(openAppDatabase.mock.calls).toEqual([[TEST_APP_DB_PATH]]);
         });
     });
 
     describe('Conductor mode component wiring (P9, P13b: the only path)', () => {
         it('builds (but never opens) the conversation conductor and hands it to createDiscordBot, unopened', async () => {
-            const mockClient = {} as DynamoDBClient;
-            const mockDocClient = {} as DynamoDBDocumentClient;
             const mockContextBuilder = {} as ContextBuilder;
             const mockMemoryMcp = {};
             const fakeOpen = mock(async () => ({ sessionId: 'sess-1', resumed: false }));
@@ -405,11 +378,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
-                spyOn(dynamoClient, 'createDynamoDBClient').mockReturnValue({
-                    client: mockClient, docClient: mockDocClient, tableName: 'IsambardMemory',
-                }),
                 spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
                 spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
                 // @ts-expect-error - Mocking constructor
@@ -440,8 +410,6 @@ describe('Bot Lifecycle Integration', () => {
         }
 
         it('perch enabled: builds both conductors (after identity loading) and hands both to createDiscordBot, both unopened', async () => {
-            const mockClient = {} as DynamoDBClient;
-            const mockDocClient = {} as DynamoDBDocumentClient;
             const mockContextBuilder = {} as ContextBuilder;
             const mockMemoryMcp = {};
             const conversationOpen = mock(async () => ({ sessionId: 'conv-sess', resumed: false }));
@@ -454,12 +422,9 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                     perch:   mockPerchConfig,
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
-                spyOn(dynamoClient, 'createDynamoDBClient').mockReturnValue({
-                    client: mockClient, docClient: mockDocClient, tableName: 'IsambardMemory',
-                }),
                 spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
                 spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
                 // @ts-expect-error - Mocking constructor
@@ -492,10 +457,11 @@ describe('Bot Lifecycle Integration', () => {
         });
 
         it('two distinct role-keyed journals and two distinct resume-store roles are passed to the two conductor factories', async () => {
-            const mockClient = {} as DynamoDBClient;
-            const mockDocClient = {
-                send: mock(async () => ({ Item: undefined, Items: [], Count: 0 })),
-            } as unknown as DynamoDBDocumentClient;
+            const db = createTestDatabase();
+            openAppDatabase.mockImplementationOnce((path) => {
+                expect(path).toBe(TEST_APP_DB_PATH);
+                return db;
+            });
             const mockContextBuilder = {} as ContextBuilder;
             const mockMemoryMcp = {};
 
@@ -504,12 +470,9 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                     perch:   mockPerchConfig,
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
-                spyOn(dynamoClient, 'createDynamoDBClient').mockReturnValue({
-                    client: mockClient, docClient: mockDocClient, tableName: 'IsambardMemory',
-                }),
                 spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
                 spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
                 // @ts-expect-error - Mocking constructor
@@ -539,22 +502,16 @@ describe('Bot Lifecycle Integration', () => {
             expect(perchResumeStore).toBeDefined();
             expect(perchResumeStore).not.toBe(conversationResumeStore);
 
-            // The two resume stores are role-bound to different underlying rows: each save()
-            // writes under a DIFFERENT DynamoDB key naming its own role.
-            const sendMock = mockDocClient.send as unknown as ReturnType<typeof mock>;
-            sendMock.mockClear();
+            // Each role-bound resume store persists a separate row.
             const conversationSessionId = '11111111-1111-4111-8111-111111111111';
             const perchSessionId = '22222222-2222-4222-8222-222222222222';
             await conversationResumeStore.save('conversation', conversationSessionId);
             await perchResumeStore.save('perch', perchSessionId);
 
-            expect(sendMock).toHaveBeenCalledTimes(2);
-            const putItems = sendMock.mock.calls.map((call: unknown[]) => (call[0] as { input: { Item: Record<string, unknown> } }).input.Item);
-            const conversationItem = putItems.find(item => JSON.stringify(item).includes('conversation'));
-            const perchItem = putItems.find(item => JSON.stringify(item).includes('perch'));
-            expect(conversationItem).toBeDefined();
-            expect(perchItem).toBeDefined();
-            expect(conversationItem).not.toEqual(perchItem);
+            expect(db.query('SELECT role, session_id FROM session_resume ORDER BY role').values()).toEqual([
+                ['conversation', conversationSessionId],
+                ['perch', perchSessionId],
+            ]);
 
             // #41: the same two journals reach the session supervisor, paired with their conductors.
             const supervisorParams = createSessionSupervisorSpy.mock.calls[0][0];
@@ -563,8 +520,6 @@ describe('Bot Lifecycle Integration', () => {
         });
 
         it('passes a working isPerchPaused function into createDiscordBot (Q3 / B4)', async () => {
-            const mockClient = {} as DynamoDBClient;
-            const mockDocClient = { send: mock(async () => ({ Items: [] })) } as unknown as DynamoDBDocumentClient;
             const mockContextBuilder = {} as ContextBuilder;
             const mockMemoryMcp = {};
 
@@ -573,12 +528,9 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: { ...mockSessionConfig, dailyCostCeilingUsd: 1 },
+                    storage: { dbPath: TEST_APP_DB_PATH },
                     perch:   mockPerchConfig,
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
-                spyOn(dynamoClient, 'createDynamoDBClient').mockReturnValue({
-                    client: mockClient, docClient: mockDocClient, tableName: 'IsambardMemory',
-                }),
                 spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
                 spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
                 // @ts-expect-error - Mocking constructor
@@ -601,8 +553,6 @@ describe('Bot Lifecycle Integration', () => {
         });
 
         it('passes a working notify function into createDiscordBot, reaching the real conductor once attached (Q5 / B1)', async () => {
-            const mockClient = {} as DynamoDBClient;
-            const mockDocClient = { send: mock(async () => ({ Items: [] })) } as unknown as DynamoDBDocumentClient;
             const mockContextBuilder = {} as ContextBuilder;
             const mockMemoryMcp = {};
             const conductor = { open: mock(async () => ({ sessionId: 'conv-sess', resumed: false })), submit: mock(async () => ({})), appendWithoutTurn: mock(() => undefined), status: mock(() => ({ sessionId: undefined, lifecycle: 'open' })) } as unknown as Conductor & { submit: ReturnType<typeof mock>, appendWithoutTurn: ReturnType<typeof mock> };
@@ -612,12 +562,9 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                     perch:   mockPerchConfig,
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
-                spyOn(dynamoClient, 'createDynamoDBClient').mockReturnValue({
-                    client: mockClient, docClient: mockDocClient, tableName: 'IsambardMemory',
-                }),
                 spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
                 spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
                 // @ts-expect-error - Mocking constructor
@@ -648,9 +595,9 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                     perch:   { ...mockPerchConfig, enabled: false },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
             const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
@@ -672,8 +619,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
 
@@ -682,6 +629,58 @@ describe('Bot Lifecycle Integration', () => {
 
             expect(mockDiscordBot.start).toHaveBeenCalled();
             expect(mockDiscordBot.start).toHaveBeenCalledTimes(1);
+        });
+
+        it('runs the expiry job\'s first pass before Discord can come online and drain the outbox', async () => {
+            const order: string[] = [];
+            const db = createTestDatabase();
+            // An expired queued post: the first pass must delete it before any drain can send it.
+            db.run(`INSERT INTO outbox(service, priority, dedupe_key, next_attempt_at, item, expires_at)
+                    VALUES('discord', 1, 'expired-post', NULL, '{}', 0)`);
+            openAppDatabase.mockImplementationOnce(() => db);
+            const realSendEvent = servicesModule.ServiceHealthRegistryImpl.prototype.sendEvent;
+            mockDiscordBot.start = mock(async () => {
+                order.push(`bot.start (queued: ${db.query<{ count: number }, []>('SELECT count(*) AS count FROM outbox').get()!.count})`);
+            });
+            spies.push(
+                spyOn(configLoader, 'loadConfig').mockReturnValue({
+                    discord: mockDiscordConfig,
+                    agent:   mockAgentConfig,
+                    session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
+                } as unknown as Config),
+                spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot),
+                spyOn(servicesModule.ServiceHealthRegistryImpl.prototype, 'sendEvent').mockImplementation(function(this: servicesModule.ServiceHealthRegistryImpl, service, event) {
+                    if(service === 'discord') {
+                        order.push(`discord ${event.type}`);
+                    }
+                    realSendEvent.call(this, service, event);
+                }),
+                spyOn(appModule, 'createStorageLayer').mockImplementation(async (options) => {
+                    const layer = await realCreateStorageLayer(options);
+                    return {
+                        ...layer,
+                        expiryJob: {
+                            ...layer.expiryJob,
+                            start: () => {
+                                layer.expiryJob.start();
+                                order.push('expiry first pass done');
+                            },
+                        },
+                    };
+                })
+            );
+
+            const app = await createApp();
+            expect(order).toEqual([]);
+            await app.start();
+
+            expect(order).toEqual([
+                'expiry first pass done',
+                'discord CONFIGURE',
+                'bot.start (queued: 0)',
+                'discord CONNECT_SUCCESS',
+            ]);
         });
 
         it('should start reconnection loop instead of throwing when bot.start fails', async () => {
@@ -698,8 +697,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockErrorBot)
             );
 
@@ -715,17 +714,146 @@ describe('Bot Lifecycle Integration', () => {
     });
 
     describe('Shutdown Sequence', () => {
+        it.each([
+            { failedStart: false, workerEnabled: true, closeRejects: false },
+            { failedStart: false, workerEnabled: true, closeRejects: true },
+            { failedStart: false, workerEnabled: false, closeRejects: false },
+            { failedStart: true, workerEnabled: true, closeRejects: true },
+            { failedStart: true, workerEnabled: false, closeRejects: false },
+        ])('orders producers, journal flush, storage and embedder cleanup (%j)', async ({ failedStart, workerEnabled, closeRejects }) => {
+            const order: string[] = [];
+            const startupError = new Error('bot construction failed');
+            const closeError = new Error('embedder close failed');
+            const db = createTestDatabase();
+            const flushStarted = Promise.withResolvers<void>();
+            const flushFinished = Promise.withResolvers<void>();
+            // Leave one expired row to prove expiry starts with a pass, not just a timer.
+            db.run(`INSERT INTO memories(path,content,content_hash,content_type,created_at,updated_at,expires_at)
+                    VALUES('/state/old','old','old-hash','text/plain','old','old',0)`);
+            openAppDatabase.mockImplementationOnce((path) => {
+                expect(path).toBe(TEST_APP_DB_PATH);
+                return db;
+            });
+            const dbClose = db.close.bind(db);
+            const embedder = {
+                slug:   '0.6b',
+                quant:  'Q8_0',
+                encode: mock(),
+                close:  mock(() => {
+                    order.push('embedder');
+                    return closeRejects ? Promise.reject(closeError) : Promise.resolve();
+                }),
+            };
+            if(!workerEnabled) {
+                spies.push(spyOn(storageModule, 'loadVecExtension').mockReturnValue({ ok: false, error: new Error('extension unavailable') }));
+            }
+            const botFactory = spyOn(discordBot, 'createDiscordBot').mockImplementation(() => {
+                if(failedStart) {
+                    throw startupError;
+                }
+                return mockDiscordBot;
+            });
+            mockDiscordBot.stop = mock(async () => {
+                order.push('Discord bot');
+            });
+            const startExpiry = mock();
+            spies.push(
+                botFactory,
+                spyOn(db, 'close').mockImplementation(() => {
+                    order.push('database');
+                    dbClose();
+                }),
+                spyOn(configLoader, 'loadConfig').mockReturnValue({
+                    discord:     mockDiscordConfig,
+                    agent:       mockAgentConfig,
+                    session:     mockSessionConfig,
+                    storage:     { dbPath: TEST_APP_DB_PATH },
+                    vectorIndex: { enabled: true, modelSlug: '0.6b', modelQuant: 'Q8_0' },
+                } as Config),
+                spyOn(storageModule, 'loadEmbedder').mockResolvedValue(embedder as unknown as storageModule.Embedder),
+                spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockImplementation((...args) => {
+                    const executor = realCreateExecutor(...args);
+                    return {
+                        ...executor,
+                        stop: () => {
+                            order.push('approval executor');
+                            return executor.stop();
+                        },
+                    };
+                }),
+                spyOn(appModule, 'createStorageLayer').mockImplementation(async (options) => {
+                    const layer = await realCreateStorageLayer(options);
+                    return {
+                        ...layer,
+                        expiryJob: {
+                            ...layer.expiryJob,
+                            start: () => {
+                                startExpiry();
+                                layer.expiryJob.start();
+                            },
+                        },
+                        flushJournals: async () => {
+                            order.push('flush journals');
+                            flushStarted.resolve();
+                            await flushFinished.promise;
+                            await layer.flushJournals();
+                        },
+                        close: () => {
+                            order.push('close storage');
+                            return layer.close();
+                        },
+                    };
+                })
+            );
+
+            let stopping: Promise<unknown>;
+            if(failedStart) {
+                stopping = createApp();
+            } else {
+                const app = await createApp();
+                expect(startExpiry).not.toHaveBeenCalled();
+                expect(db.query('SELECT path FROM memories').values()).toEqual([['/state/old']]);
+                await app.start();
+                expect(startExpiry).toHaveBeenCalledTimes(1);
+                expect(db.query('SELECT path FROM memories').values()).toEqual([]);
+                const stop = app.stop();
+                expect(app.stop()).toBe(stop);
+                stopping = stop;
+            }
+            const outcome = stopping.then(value => ({ value })).catch((error: unknown) => ({ error }));
+            const producers = failedStart ? ['approval executor'] : ['approval executor', 'Discord bot'];
+            try {
+                await Promise.race([flushStarted.promise, outcome]);
+                expect(order).toEqual([...producers, 'flush journals']);
+            } finally {
+                flushFinished.resolve();
+            }
+            if(failedStart) {
+                await expect(outcome).resolves.toEqual({ error: startupError });
+            } else if(closeRejects) {
+                await expect(outcome).resolves.toEqual({ error: closeError });
+            } else {
+                await expect(outcome).resolves.toEqual({ value: undefined });
+            }
+            const closeOrder = workerEnabled ? ['embedder', 'database'] : ['database', 'embedder'];
+            expect(order).toEqual([...producers, 'flush journals', 'close storage', ...closeOrder]);
+            expect(embedder.close).toHaveBeenCalledTimes(1);
+            expect(() => db.query('SELECT 1').get()).toThrow('closed');
+        });
+
         it('cleans a failed second construction and can rebuild again without reclosing old owners', async () => {
             const constructionFailure = new Error('second bot construction failed');
-            const clients: { destroy: ReturnType<typeof mock> }[] = [];
-            const docClient = { send: mock(async () => ({ Items: [], Count: 0 })) } as unknown as DynamoDBDocumentClient;
-            const createClient = spyOn(dynamoClient, 'createDynamoDBClient').mockImplementation(() => {
-                const client = { destroy: mock(() => undefined) };
-                clients.push(client);
-                return { client: client as unknown as DynamoDBClient, docClient, tableName: 'IsambardMemory' };
+            const dbs: Database[] = [];
+            const dbCloses: ReturnType<typeof spyOn<Database, 'close'>>[] = [];
+            openAppDatabase.mockImplementation((path) => {
+                expect(path).toBe(TEST_APP_DB_PATH);
+                const db = createTestDatabase();
+                dbs.push(db);
+                const close = spyOn(db, 'close');
+                dbCloses.push(close);
+                spies.push(close);
+                return db;
             });
-            // Restore this nested factory spy before the shared beforeEach spy.
-            spies.unshift(createClient);
 
             const bots: DiscordBot[] = [];
             let botBuilds = 0;
@@ -742,14 +870,13 @@ describe('Bot Lifecycle Integration', () => {
                 bots.push(bot);
                 return bot;
             });
-            const holderDestroy = spyOn(DynamoDBClientHolder.prototype, 'destroy');
             const healthStop = spyOn(servicesModule.ServiceHealthRegistryImpl.prototype, 'stop');
             const outboxOwners: { stop: ReturnType<typeof mock> }[] = [];
             const sagaOwners: { stop: ReturnType<typeof mock> }[] = [];
             const createOutbox = spyOn(servicesModule, 'createOutboxDrainer').mockImplementation(() => {
                 const owner = {
                     drain: mock(async () => ({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 })),
-                    stop:  mock(() => undefined),
+                    stop:  mock(async () => undefined),
                 };
                 outboxOwners.push(owner);
                 return owner;
@@ -757,7 +884,7 @@ describe('Bot Lifecycle Integration', () => {
             const createSaga = spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockImplementation(() => {
                 const owner = {
                     start:       mock(() => undefined),
-                    stop:        mock(() => undefined),
+                    stop:        mock(async () => undefined),
                     wake:        mock(() => undefined),
                     executeOnce: mock(async () => ({ executed: 0, failed: 0, unverified: 0 })),
                 };
@@ -768,35 +895,25 @@ describe('Bot Lifecycle Integration', () => {
             const createReporter = spyOn(servicesModule, 'createApprovedActionOutcomeReporter').mockImplementation(() => {
                 const owner = {
                     start:      mock(() => undefined),
-                    stop:       mock(() => undefined),
+                    stop:       mock(async () => undefined),
                     wake:       mock(() => undefined),
                     reportOnce: mock(async () => ({ delivered: 0, pending: 0 })),
                 };
                 reporterOwners.push(owner);
                 return owner;
             });
-            const setIntervalSpy = spyOn(globalThis, 'setInterval');
-            const probeIntervals = () => setIntervalSpy.mock.results
-                .filter((_, index) => setIntervalSpy.mock.calls[index]?.[1] === 60_000)
-                .map(result => result.value);
-            const clearIntervalSpy = spyOn(globalThis, 'clearInterval');
-            const notifierSpy = spyOn(storageModule, 'setDynamoHealthNotifier');
             spies.push(
                 createBot,
-                holderDestroy,
                 healthStop,
                 createOutbox,
                 createSaga,
                 createReporter,
-                setIntervalSpy,
-                clearIntervalSpy,
-                notifierSpy,
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
-                } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig)
+                    storage: { dbPath: TEST_APP_DB_PATH },
+                } as unknown as Config)
             );
 
             const app = await createApp();
@@ -804,36 +921,24 @@ describe('Bot Lifecycle Integration', () => {
             await app.stop();
             expect(reporterOwners[0].start).toHaveBeenCalledTimes(1);
             expect(reporterOwners[0].stop).toHaveBeenCalledTimes(1);
-            const firstClientDestructions = clients.map(client => client.destroy.mock.calls.length);
-            const firstClientCount = clients.length;
-            expect(probeIntervals()).toHaveLength(1);
-            expect(clearIntervalSpy).toHaveBeenCalledWith(probeIntervals()[0]);
-            const firstNotifierClears = notifierSpy.mock.calls.filter(([value]) => value === undefined).length;
+            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1]);
+            expect(() => dbs[0].query('SELECT 1').get()).toThrow('closed');
 
             await expect(app.start()).rejects.toBe(constructionFailure);
-            expect(holderDestroy).toHaveBeenCalledTimes(2);
+            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1, 1]);
+            expect(() => dbs[1].query('SELECT 1').get()).toThrow('closed');
             expect(healthStop).toHaveBeenCalledTimes(2);
             expect(outboxOwners[0].stop).toHaveBeenCalledTimes(1);
             expect(outboxOwners[1].stop).toHaveBeenCalledTimes(1);
             expect(sagaOwners[0].stop).toHaveBeenCalledTimes(1);
             expect(sagaOwners[1].stop).toHaveBeenCalledTimes(1);
             expect(reporterOwners[1].stop).toHaveBeenCalledTimes(1);
-            expect(probeIntervals()).toHaveLength(2);
-            expect(clearIntervalSpy).toHaveBeenCalledWith(probeIntervals()[1]);
-            expect(notifierSpy.mock.calls.filter(([value]) => value === undefined)).toHaveLength(firstNotifierClears + 1);
-            for(const [index, client] of clients.entries()) {
-                if(index < firstClientCount) {
-                    expect(client.destroy).toHaveBeenCalledTimes(firstClientDestructions[index]);
-                } else {
-                    expect(client.destroy).toHaveBeenCalled();
-                }
-            }
             expect(bots[0].stop).toHaveBeenCalledTimes(1);
 
             await app.start();
             await app.stop();
             expect(createBot).toHaveBeenCalledTimes(3);
-            expect(holderDestroy).toHaveBeenCalledTimes(3);
+            expect(dbCloses.map(close => close.mock.calls.length)).toEqual([1, 1, 1]);
             expect(outboxOwners[2].stop).toHaveBeenCalledTimes(1);
             expect(sagaOwners[2].stop).toHaveBeenCalledTimes(1);
             expect(reporterOwners[2].stop).toHaveBeenCalledTimes(1);
@@ -847,17 +952,22 @@ describe('Bot Lifecycle Integration', () => {
                 throw stopFailure;
             });
             const healthStop = spyOn(servicesModule.ServiceHealthRegistryImpl.prototype, 'stop');
-            const holderDestroy = spyOn(DynamoDBClientHolder.prototype, 'destroy');
+            const db = createTestDatabase();
+            const dbClose = spyOn(db, 'close');
+            openAppDatabase.mockImplementationOnce((path) => {
+                expect(path).toBe(TEST_APP_DB_PATH);
+                return db;
+            });
             const createBot = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
             spies.push(
                 healthStop,
-                holderDestroy,
+                dbClose,
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 createBot
             );
 
@@ -865,18 +975,143 @@ describe('Bot Lifecycle Integration', () => {
             const firstStop = app.stop();
             expect(app.stop()).toBe(firstStop);
             await expect(firstStop).rejects.toBe(stopFailure);
-            expect(holderDestroy).toHaveBeenCalledTimes(1);
+            expect(dbClose).toHaveBeenCalledTimes(1);
             expect(healthStop).toHaveBeenCalledTimes(1);
 
             const repeatedStop = app.stop();
             expect(repeatedStop).toBe(firstStop);
             await expect(repeatedStop).rejects.toBe(stopFailure);
             expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
-            expect(holderDestroy).toHaveBeenCalledTimes(1);
+            expect(dbClose).toHaveBeenCalledTimes(1);
             expect(healthStop).toHaveBeenCalledTimes(1);
             await expect(app.start()).rejects.toBe(stopFailure);
             expect(app.stop()).toBe(firstStop);
             expect(createBot).toHaveBeenCalledTimes(1);
+        });
+
+        it('waits for the outbox drainer, approval executor and outcome reporter to settle before flushing journals and closing storage', async () => {
+            const order: string[] = [];
+            const drainerStopped = Promise.withResolvers<undefined>();
+            const executorStopped = Promise.withResolvers<undefined>();
+            const reporterStopped = Promise.withResolvers<undefined>();
+            /** A stop that records its call, then resolves only when the test says so. */
+            function gatedStop(name: string, gate: PromiseWithResolvers<undefined>) {
+                return mock(async () => {
+                    order.push(`${name} stopping`);
+                    await gate.promise;
+                    order.push(`${name} stopped`);
+                });
+            }
+            spies.push(
+                spyOn(configLoader, 'loadConfig').mockReturnValue({
+                    discord: mockDiscordConfig,
+                    agent:   mockAgentConfig,
+                    session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
+                } as unknown as Config),
+                spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot),
+                spyOn(servicesModule, 'createOutboxDrainer').mockReturnValue({
+                    drain: mock(async () => ({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 })),
+                    stop:  gatedStop('outbox drainer', drainerStopped),
+                }),
+                spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockReturnValue({
+                    start:       mock(() => undefined),
+                    stop:        gatedStop('approval executor', executorStopped),
+                    wake:        mock(() => undefined),
+                    executeOnce: mock(async () => ({ executed: 0, failed: 0, unverified: 0 })),
+                }),
+                spyOn(servicesModule, 'createApprovedActionOutcomeReporter').mockReturnValue({
+                    start:      mock(() => undefined),
+                    stop:       gatedStop('outcome reporter', reporterStopped),
+                    wake:       mock(() => undefined),
+                    reportOnce: mock(async () => ({ delivered: 0, pending: 0 })),
+                }),
+                spyOn(appModule, 'createStorageLayer').mockImplementation(async (options) => {
+                    const layer = await realCreateStorageLayer(options);
+                    return {
+                        ...layer,
+                        flushJournals: async () => {
+                            order.push('flush journals');
+                            await layer.flushJournals();
+                        },
+                        close: () => {
+                            order.push('close storage');
+                            return layer.close();
+                        },
+                    };
+                })
+            );
+
+            /** Enough microtask turns for shutdown to reach its next waiting step. */
+            async function settle(): Promise<void> {
+                for(let turn = 0; turn < 50; turn++) {
+                    // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the shutdown chain.
+                    await Promise.resolve();
+                }
+            }
+
+            const app = await createApp();
+            await app.start();
+            const stopping = app.stop();
+            await settle();
+            expect(order).toEqual(['outbox drainer stopping']);
+            drainerStopped.resolve(undefined);
+            await settle();
+            expect(order.at(-1)).toBe('approval executor stopping');
+            executorStopped.resolve(undefined);
+            await settle();
+            expect(order.at(-1)).toBe('outcome reporter stopping');
+            reporterStopped.resolve(undefined);
+            await stopping;
+
+            expect(order).toEqual([
+                'outbox drainer stopping',
+                'outbox drainer stopped',
+                'approval executor stopping',
+                'approval executor stopped',
+                'outcome reporter stopping',
+                'outcome reporter stopped',
+                'flush journals',
+                'close storage',
+            ]);
+        });
+
+        it.each([
+            { stopBeforeStartSettles: true },
+            { stopBeforeStartSettles: false },
+        ])('a stop after a failed start tears that lifecycle down once, with no deadlock on the failed transition (%j)', async ({ stopBeforeStartSettles }) => {
+            const startFailure = new Error('executor start failed');
+            const db = createTestDatabase();
+            const dbClose = spyOn(db, 'close');
+            openAppDatabase.mockImplementationOnce(() => db);
+            spies.push(
+                dbClose,
+                spyOn(configLoader, 'loadConfig').mockReturnValue({
+                    discord: mockDiscordConfig,
+                    agent:   mockAgentConfig,
+                    session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
+                } as unknown as Config),
+                spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot),
+                spyOn(servicesModule, 'createApprovedOutboundActionExecutor').mockImplementation((...args) => ({
+                    ...realCreateExecutor(...args),
+                    start: () => {
+                        throw startFailure;
+                    },
+                }))
+            );
+
+            const app = await createApp();
+            const starting = app.start();
+            const early = stopBeforeStartSettles ? app.stop() : undefined;
+            await expect(starting).rejects.toBe(startFailure);
+            // The hot-reload guard's path: the start transition has settled before its stop.
+            const stopping = early ?? app.stop();
+            await stopping;
+
+            expect(dbClose).toHaveBeenCalledTimes(1);
+            expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
+            expect(app.stop()).toBe(stopping);
         });
 
         it('should call bot.stop when app.stop is called', async () => {
@@ -885,8 +1120,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
 
@@ -903,6 +1138,7 @@ describe('Bot Lifecycle Integration', () => {
                 discord: mockDiscordConfig,
                 agent:   mockAgentConfig,
                 session: mockSessionConfig,
+                storage: { dbPath: TEST_APP_DB_PATH },
             } as unknown as Config;
             const nextConfig = {
                 ...firstConfig,
@@ -923,7 +1159,6 @@ describe('Bot Lifecycle Integration', () => {
                     configLoads += 1;
                     return configLoads === 1 ? firstConfig : nextConfig;
                 }),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 createBot
             );
 
@@ -955,8 +1190,8 @@ describe('Bot Lifecycle Integration', () => {
                     discord: mockDiscordConfig,
                     agent:   mockAgentConfig,
                     session: mockSessionConfig,
+                    storage: { dbPath: TEST_APP_DB_PATH },
                 } as unknown as Config),
-                spyOn(configLoader, 'loadDynamoDBConfig').mockReturnValue(mockDynamoDBConfig),
                 spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
             );
             // Deliberately no mockImplementation: this calls through to the real factory, so the
@@ -972,10 +1207,8 @@ describe('Bot Lifecycle Integration', () => {
             await app.start();
             await app.stop();
 
-            // A full start/stop cycle with the real ServiceHealthRegistryImpl and the real
-            // health-outage listener/coalescer/bridge chain wired in (only the Discord bot and
-            // DynamoDB client are mocked in this file's heavier integration harness) completes
-            // without throwing.
+            // The real health-outage listener/coalescer/bridge chain completes a full
+            // start/stop cycle against in-memory storage and a stub Discord bot.
             expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
         });
     });

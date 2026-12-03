@@ -1,7 +1,6 @@
 /**
- * DynamoDB item shape and validation schema for the write-through session journal
- * (SESSION_JOURNAL#<role> partition — deliberately outside `/events`, see
- * src/agent/session/journal.ts for why).
+ * Validation schema for the write-through session journal (the `session_journal` table —
+ * deliberately outside `/events`, see src/agent/session/journal.ts for why).
  *
  * `JournalEntry` and `SessionRole` are owned solely by src/agent/session/types.ts (plan
  * amendment A1 / P8 gap override (a)); this module imports them as types only rather than
@@ -12,7 +11,6 @@
  * @module storage/session-journal/types
  */
 import { z } from 'zod';
-import { type EpochSeconds } from '../repositories/types';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies, unicorn/prefer-export-from -- type-only import (erased at compile time, no runtime edge): JournalEntry/SessionRole are owned solely by src/agent/session/types.ts (plan amendment A1 / P8 gap override (a)) and storage must not redeclare either; an `export ... from '@/agent'` here would be a second boundary-crossing import statement needing its own disable; re-exporting the already-imported local bindings keeps the single disable above as the only crossing
 import type { EnvelopeKind, JournalEntry, SessionRole } from '@/agent';
 
@@ -72,24 +70,10 @@ const currentJournalEntrySchema = z.discriminatedUnion('type', [
 ]);
 
 /**
- * Validates one journal row's entry fields (everything except the DynamoDB key/TTL wrapper).
+ * Validates one journal row's entry (the `entry` column's JSON).
  * `satisfies z.ZodType<JournalEntry>` is the compile-time guarantee that this schema's output
  * cannot drift from the agent-owned `JournalEntry` union without a type error here.
  */
 export const journalEntrySchema = currentJournalEntrySchema satisfies z.ZodType<JournalEntry>;
-
-/**
- * DynamoDB item shape for one journal row. `PK` groups every row for a role; `SK` orders rows
- * within that role by write time, with `seq` (zero-padded to 6 digits) disambiguating rows
- * written in the same millisecond. Carries no `GSI1PK`/`GSI1SK` — these rows are deliberately
- * invisible to the `LAYER#events` GSI (P8 deviation (1), docs/plans/long-lived-session-phase1.md).
- */
-export interface SessionJournalItem extends Record<string, unknown> {
-    PK:   string        // SESSION_JOURNAL#<role>
-    SK:   string        // <ts ISO>#<seq padded 6>
-    TTL:  EpochSeconds
-    type: JournalEntry['type']
-    at:   string   // ISO 8601 — the wire form of JournalEntry['at']
-}
 
 export type { JournalEntry, SessionRole };

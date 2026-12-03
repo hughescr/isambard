@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, mock, type Mock } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, mock, type Mock } from 'bun:test';
 import { MessageFlags, type ActionRowBuilder, type ButtonBuilder, type ButtonInteraction, type ChatInputCommandInteraction, type EmbedBuilder } from 'discord.js';
 import { z } from 'zod';
 import {
@@ -8,9 +8,10 @@ import {
     ContactCommandHandler,
     ContactApprovalHandler
 } from '../../../../src/integrations/discord/contact-commands';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { ContactNotFoundError, ContactLastIdentifierError } from '@/errors';
-import { createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type PersonAllowlist } from '@/storage';
+import { ContactBackend, createPersonId, type Contact, type ContactChangeRequest, type PersonAllowlist, type PersonId } from '@/storage';
 
 // ---------------------------------------------------------------------------
 // Test constants
@@ -44,6 +45,7 @@ const SAMPLE_CONTACT: Contact = {
 function createMockBackend(): {
     getContact:        Mock<(...args: unknown[]) => Promise<Contact | undefined>>
     putContact:        Mock<(...args: unknown[]) => Promise<void>>
+    createWithFreeId:  Mock<(...args: unknown[]) => PersonId>
     deleteContact:     Mock<(...args: unknown[]) => Promise<void>>
     addIdentifier:     Mock<(...args: unknown[]) => Promise<void>>
     removeIdentifier:  Mock<(...args: unknown[]) => Promise<void>>
@@ -54,6 +56,8 @@ function createMockBackend(): {
     return {
         getContact:        mock(async (): Promise<Contact | undefined> => undefined),
         putContact:        mock(async (): Promise<void> => {}),
+        // The real method stores under the first free id; the double answers with the id it was asked for.
+        createWithFreeId:  mock((baseId: unknown): PersonId => createPersonId(String(baseId))),
         deleteContact:     mock(async (): Promise<void> => {}),
         addIdentifier:     mock(async (): Promise<void> => {}),
         removeIdentifier:  mock(async (): Promise<void> => {}),
@@ -61,6 +65,12 @@ function createMockBackend(): {
         fuzzyLookup:       mock(async (): Promise<Contact[]> => []),
         resolveIdentifier: mock(async (): Promise<Contact[]> => []),
     };
+}
+
+/** The base id and the fields of the first `createWithFreeId` call. */
+function createdContact(backend: ReturnType<typeof createMockBackend>): { baseId: string, fields: Omit<Contact, 'personId'> } {
+    const [baseId, fields] = backend.createWithFreeId.mock.calls[0] as [string, Omit<Contact, 'personId'>];
+    return { baseId, fields };
 }
 
 interface MockInteraction {
@@ -507,10 +517,11 @@ describe('ContactCommandHandler - add subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        expect(backend.putContact).toHaveBeenCalledTimes(1);
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        expect(backend.createWithFreeId).toHaveBeenCalledTimes(1);
+        expect(backend.putContact).not.toHaveBeenCalled();
+        const { baseId, fields: contact } = createdContact(backend);
+        expect(baseId).toBe('alice-wonderland');
         expect(contact.displayName).toBe('Alice Wonderland');
-        expect(String(contact.personId)).toBe('alice-wonderland');
         expect(contact.identifiers.some(id => id.platform === 'name' && id.value === 'Alice Wonderland')).toBe(true);
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ content: expect.stringContaining('alice-wonderland') as unknown as string })
@@ -525,7 +536,7 @@ describe('ContactCommandHandler - add subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        const contact = createdContact(backend).fields;
         expect(contact.identifiers.some(id => id.platform === 'discord' && id.value === 'alice#1234')).toBe(true);
     });
 
@@ -537,7 +548,7 @@ describe('ContactCommandHandler - add subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        const contact = createdContact(backend).fields;
         expect(contact.identifiers.some(id => id.platform === 'email' && id.value === 'alice@example.com')).toBe(true);
     });
 
@@ -549,7 +560,7 @@ describe('ContactCommandHandler - add subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        const contact = createdContact(backend).fields;
         expect(contact.identifiers.some(id => id.platform === 'bsky' && id.value === 'alice.bsky.social')).toBe(true);
     });
 
@@ -561,7 +572,7 @@ describe('ContactCommandHandler - add subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        const contact = createdContact(backend).fields;
         expect(contact.identifiers.some(id => id.platform === 'nickname' && id.value === 'Ali')).toBe(true);
     });
 
@@ -573,13 +584,13 @@ describe('ContactCommandHandler - add subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        const contact = createdContact(backend).fields;
         expect(contact.notes).toBe('A test contact');
     });
 
-    test('replies with error message when putContact throws', async () => {
-        backend.putContact.mockImplementation(async () => {
-            throw new Error('DynamoDB error');
+    test('replies with error message when createWithFreeId throws', async () => {
+        backend.createWithFreeId.mockImplementation(() => {
+            throw new Error('database error');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'add', { name: 'Fail Case' });
 
@@ -599,47 +610,65 @@ describe('ContactCommandHandler - add subcommand', () => {
 
         await handler.handle(asChatInput);
 
+        expect(backend.createWithFreeId).not.toHaveBeenCalled();
         expect(backend.putContact).not.toHaveBeenCalled();
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ content: expect.stringContaining('Cannot generate a valid ID') as unknown as string })
         );
     });
 
-    test('appends -2 suffix when base personId is already taken', async () => {
-        backend.getContact
-            .mockResolvedValueOnce(SAMPLE_CONTACT)  // 'alice' is taken
-            .mockResolvedValueOnce(undefined);       // 'alice-2' is free
-        backend.putContact.mockResolvedValue(undefined);
+    test('reports the id the backend settled on, not the base id it was offered', async () => {
+        backend.createWithFreeId.mockImplementation(() => createPersonId('alice-2'));
 
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'add', { name: 'Alice' });
 
         await handler.handle(asChatInput);
 
-        expect(backend.putContact).toHaveBeenCalledTimes(1);
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
-        expect(String(contact.personId)).toBe('alice-2');
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('alice-2') as unknown as string })
-        );
+        expect(backend.createWithFreeId).toHaveBeenCalledTimes(1);
+        expect(createdContact(backend).baseId).toBe('alice');
+        expect(editReply).toHaveBeenCalledWith({ content: 'Contact **Alice** created with ID `alice-2`.' });
+    });
+});
+
+describe('ContactCommandHandler - add subcommand against the real SQLite backend', () => {
+    let db: ReturnType<typeof createTestDatabase>;
+    let backend: ContactBackend;
+    let handler: ContactCommandHandler;
+
+    beforeEach(() => {
+        db = createTestDatabase();
+        backend = new ContactBackend(db);
+        handler = new ContactCommandHandler(backend, ADMIN_USER_ID);
+    });
+
+    afterEach(() => {
+        db.close();
+    });
+
+    test('appends -2 suffix when base personId is already taken', async () => {
+        backend.createWithFreeId('alice', { displayName: 'Alice One', identifiers: [{ platform: 'name', value: 'Alice One' }], createdAt: '2025-01-01T00:00:00.000Z', updatedAt: '2025-01-01T00:00:00.000Z' });
+        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'add', { name: 'Alice' });
+
+        await handler.handle(asChatInput);
+
+        expect(editReply).toHaveBeenCalledWith({ content: 'Contact **Alice** created with ID `alice-2`.' });
+        const created = await backend.getContact(createPersonId('alice-2'));
+        const original = await backend.getContact(createPersonId('alice'));
+        expect(created?.displayName).toBe('Alice');
+        expect(original?.displayName).toBe('Alice One');
     });
 
     test('appends -3 suffix when base and -2 personIds are both taken', async () => {
-        backend.getContact
-            .mockResolvedValueOnce(SAMPLE_CONTACT)  // 'alice' is taken
-            .mockResolvedValueOnce(SAMPLE_CONTACT)  // 'alice-2' is taken
-            .mockResolvedValueOnce(undefined);       // 'alice-3' is free
-        backend.putContact.mockResolvedValue(undefined);
-
+        const fields = { displayName: 'Taken', identifiers: [{ platform: 'name' as const, value: 'Taken' }], createdAt: '2025-01-01T00:00:00.000Z', updatedAt: '2025-01-01T00:00:00.000Z' };
+        backend.createWithFreeId('alice', fields);
+        backend.createWithFreeId('alice', fields);
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'add', { name: 'Alice' });
 
         await handler.handle(asChatInput);
 
-        expect(backend.putContact).toHaveBeenCalledTimes(1);
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
-        expect(String(contact.personId)).toBe('alice-3');
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('alice-3') as unknown as string })
-        );
+        expect(editReply).toHaveBeenCalledWith({ content: 'Contact **Alice** created with ID `alice-3`.' });
+        const created = await backend.getContact(createPersonId('alice-3'));
+        expect(created?.displayName).toBe('Alice');
     });
 });
 
@@ -1255,7 +1284,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
         expect(deferUpdate).not.toHaveBeenCalled();
     });
 
-    test('approve — calls putContact and shows Approved embed', async () => {
+    test('approve — calls createWithFreeId and shows Approved embed', async () => {
         const uuid    = 'test-uuid-approve';
         const request: ContactChangeRequest = {
             action:         'create',
@@ -1270,9 +1299,13 @@ describe('ContactApprovalHandler - handleButton()', () => {
         await handler.handleButton(interaction);
 
         expect(deferUpdate).toHaveBeenCalledTimes(1);
-        expect(backend.putContact).toHaveBeenCalledTimes(1);
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        expect(backend.createWithFreeId).toHaveBeenCalledTimes(1);
+        expect(backend.putContact).not.toHaveBeenCalled();
+        const { baseId, fields: contact } = createdContact(backend);
+        expect(baseId).toBe('bob-smith');
         expect(contact.displayName).toBe('Bob Smith');
+        expect(contact.identifiers).toEqual([{ platform: 'email', value: 'bob@example.com' }]);
+        expect(contact.createdAt).toBe(contact.updatedAt);
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
         );
@@ -1300,6 +1333,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
 
         await handler.handleButton(interaction);
 
+        expect(backend.createWithFreeId).not.toHaveBeenCalled();
         expect(backend.putContact).not.toHaveBeenCalled();
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
@@ -1447,7 +1481,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
         const { interaction: interaction2, editReply: editReply2 } = makeButtonInteraction(`contact-approve:${uuid}`);
         await handler.handleButton(interaction2);
 
-        expect(backend.putContact).toHaveBeenCalledTimes(1); // Only once
+        expect(backend.createWithFreeId).toHaveBeenCalledTimes(1); // Only once
         expect(editReply2).toHaveBeenCalledWith(
             expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
         );
@@ -1467,6 +1501,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
         await handler.handleButton(interaction);
 
         expect(deferUpdate).toHaveBeenCalledTimes(1);
+        expect(backend.createWithFreeId).not.toHaveBeenCalled();
         expect(backend.putContact).not.toHaveBeenCalled();
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
@@ -1507,8 +1542,8 @@ describe('ContactApprovalHandler - handleButton()', () => {
             addIdentifiers: [{ platform: 'name', value: 'Error Case' }],
         };
         handler.storePendingRequest(uuid, request);
-        backend.putContact.mockImplementation(async () => {
-            throw new Error('DynamoDB failure');
+        backend.createWithFreeId.mockImplementation(() => {
+            throw new Error('database failure');
         });
 
         const { interaction, editReply } = makeButtonInteraction(`contact-approve:${uuid}`);
@@ -1528,8 +1563,8 @@ describe('ContactApprovalHandler - handleButton()', () => {
     test('logs the secondary error when the failure reply cannot be sent', async () => {
         const uuid = 'test-uuid-error-reply';
         handler.storePendingRequest(uuid, { action: 'create', displayName: 'Error Case', addIdentifiers: [] });
-        backend.putContact.mockImplementation(async () => {
-            throw new Error('DynamoDB failure');
+        backend.createWithFreeId.mockImplementation(() => {
+            throw new Error('database failure');
         });
         const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
         const editReply = interaction.editReply as unknown as Mock<(...args: unknown[]) => Promise<void>>;
@@ -1553,18 +1588,56 @@ describe('ContactApprovalHandler - handleButton()', () => {
             addIdentifiers: [{ platform: 'name', value: 'Bob Smith' }],
         };
         handler.storePendingRequest(uuid, request);
-
-        backend.getContact
-            .mockResolvedValueOnce(SAMPLE_CONTACT)  // 'bob-smith' is taken
-            .mockResolvedValueOnce(undefined);       // 'bob-smith-2' is free
+        backend.createWithFreeId.mockImplementation(() => createPersonId('bob-smith-2'));
 
         const { interaction } = makeButtonInteraction(`contact-approve:${uuid}`);
 
         await handler.handleButton(interaction);
 
-        expect(backend.putContact).toHaveBeenCalledTimes(1);
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
-        expect(String(contact.personId)).toBe('bob-smith-2');
+        expect(backend.createWithFreeId).toHaveBeenCalledTimes(1);
+        expect(createdContact(backend).baseId).toBe('bob-smith');
+        expect(mockLogger.info).toHaveBeenCalledWith({ personId: 'bob-smith-2', displayName: 'Bob Smith', msg: 'Contact created via admin approval' });
+    });
+
+    test('approve create — derives the base id from the display name when the request carries none', async () => {
+        const uuid = 'test-uuid-derived-id';
+        handler.storePendingRequest(uuid, { action: 'create', displayName: 'Carol Jones', addIdentifiers: [{ platform: 'name', value: 'Carol Jones' }] });
+
+        await handler.handleButton(makeButtonInteraction(`contact-approve:${uuid}`).interaction);
+
+        expect(createdContact(backend).baseId).toBe('carol-jones');
+    });
+});
+
+describe('ContactApprovalHandler - approve create against the real SQLite backend', () => {
+    let db: ReturnType<typeof createTestDatabase>;
+    let backend: ContactBackend;
+    let handler: ContactApprovalHandler;
+
+    beforeEach(() => {
+        db = createTestDatabase();
+        backend = new ContactBackend(db);
+        handler = new ContactApprovalHandler(backend);
+        mockLogger.info.mockClear();
+    });
+
+    afterEach(() => {
+        db.close();
+    });
+
+    test('appends -2 suffix when the personId from the request is already taken', async () => {
+        const fields = { displayName: 'Taken', identifiers: [{ platform: 'name' as const, value: 'Taken' }], createdAt: '2025-01-01T00:00:00.000Z', updatedAt: '2025-01-01T00:00:00.000Z' };
+        backend.createWithFreeId('bob-smith', fields);
+        const uuid = 'test-uuid-suffix-real';
+        handler.storePendingRequest(uuid, { action: 'create', personId: createPersonId('bob-smith'), displayName: 'Bob Smith', addIdentifiers: [{ platform: 'name', value: 'Bob Smith' }] });
+
+        await handler.handleButton(makeButtonInteraction(`contact-approve:${uuid}`).interaction);
+
+        const created = await backend.getContact(createPersonId('bob-smith-2'));
+        const original = await backend.getContact(createPersonId('bob-smith'));
+        expect(created?.displayName).toBe('Bob Smith');
+        expect(original?.displayName).toBe('Taken');
+        expect(mockLogger.info).toHaveBeenCalledWith({ personId: 'bob-smith-2', displayName: 'Bob Smith', msg: 'Contact created via admin approval' });
     });
 });
 
@@ -2114,7 +2187,7 @@ describe('Contact command public response contracts', () => {
 
         await handler.handle(asChatInput);
 
-        const contact = (backend.putContact.mock.calls[0] as [Contact])[0];
+        const contact = createdContact(backend).fields;
         expect(contact.identifiers).toEqual([
             { platform: 'name', value: 'Alice Wonderland' },
             { platform: 'discord', value: 'alice' },
@@ -2151,7 +2224,7 @@ describe('Contact command public response contracts', () => {
     test('includes an Error message, not Error.toString(), in a failed create response', async () => {
         const backend = createMockBackend();
         const handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        backend.putContact.mockImplementation(async () => {
+        backend.createWithFreeId.mockImplementation(() => {
             throw new Error('storage rejected contact');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'add', { name: 'Alice' });
@@ -2281,7 +2354,9 @@ describe('Contact command public response contracts', () => {
             { name: 'add invalid name', subcommand: 'add', options: { name: '!!!' }, arrange: () => undefined },
             { name: 'add success', subcommand: 'add', options: { name: 'Alice' }, arrange: () => undefined },
             { name:       'add failure', subcommand: 'add', options:    { name: 'Alice' }, arrange:    (backend) => {
-                backend.putContact.mockRejectedValue(new Error('write failed'));
+                backend.createWithFreeId.mockImplementation(() => {
+                    throw new Error('write failed');
+                });
                 return undefined;
             } },
             { name: 'link success', subcommand: 'link', options: { person: 'alice', platform: 'email', id: 'a@example.com' }, arrange: () => undefined },

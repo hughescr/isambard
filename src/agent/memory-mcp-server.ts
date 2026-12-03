@@ -3,7 +3,14 @@ import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpTextResult } from './mcp-helpers';
-import { type MemoryToolBackend, type LayerName, type MemoryPath, createMemoryPath, createContentType, createSearchableNamespace, LAYER_NAMES, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES, encodeOne, type VectorIndex, type EmbedderLike } from '@/storage';
+import { type MemoryToolBackend, type LayerName, type MemoryPath, createMemoryPath, createContentType, createSearchableNamespace, LAYER_NAMES, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES, encodeOne, searchMemoryVectors, type EmbedderLike, type VecDatabase } from '@/storage';
+
+/** What semantic search needs from the vector store: the connection with sqlite-vec loaded and the model whose vectors count. */
+export interface MemorySearchVectors {
+    readonly db:          VecDatabase
+    /** `ggufFilename(embedder.slug, embedder.quant)`, the same value the embedding worker writes. */
+    readonly activeModel: string
+}
 
 const SEARCH_LAYER_FILTER_DESCRIPTION = 'Optional filter: a memory layer (identity, state, events), or users for per-person memories';
 
@@ -49,21 +56,21 @@ function appendCursorInfo(formatted: string, nextCursor: string | undefined): st
  * - Logging events (events layer)
  * - Searching memories by tag with optional layer/limit filters
  *
- * This server wraps the existing DynamoDB memory backend for use with the Claude Agent SDK.
+ * This server wraps the SQLite memory backend for use with the Claude Agent SDK.
  */
 export function createMemoryMCPServer(
     backend: MemoryToolBackend,
     options?: {
         recordAccess?: (paths: MemoryPath[]) => Promise<void>
-        /** Optional vector index for semantic search */
-        vectorIndex?:  VectorIndex
+        /** Optional vector store for semantic search */
+        vectors?:      MemorySearchVectors
         /** Optional embedder for encoding semantic search queries */
         embedder?:     EmbedderLike
     }
 ) {
     // Build semantic_search tool only when both vector deps are present.
     // When absent, the tool is not registered at all (not even as a stub that errors).
-    const semanticSearchTools: NonNullable<Parameters<typeof createSdkMcpServer>[0]['tools']> = options?.vectorIndex && options.embedder
+    const semanticSearchTools: NonNullable<Parameters<typeof createSdkMcpServer>[0]['tools']> = options?.vectors && options.embedder
         ? [
             tool(
                 'semantic_search',
@@ -75,29 +82,28 @@ export function createMemoryMCPServer(
                 },
                 // eslint-disable-next-line @stylistic/no-extra-parens -- Babel 8 needs this disambiguation in Stryker's ternary array parser.
                 (async (args): Promise<CallToolResult> => {
-                    // At this point options.vectorIndex and options.embedder are guaranteed non-null
+                    // At this point options.vectors and options.embedder are guaranteed non-null
                     // because this tool is only registered when both are present.
-                    const vectorIndex = options.vectorIndex!;
-                    const embedder    = options.embedder!;
+                    const vectors  = options.vectors!;
+                    const embedder = options.embedder!;
                     try {
                         const queryVec = await encodeOne(embedder, args.query);
 
-                        // Query the vector index for nearest neighbors
-                        const layerFilter = args.layer ? createSearchableNamespace(args.layer) : undefined;
-                        const queryResults = vectorIndex.query(queryVec, args.limit, layerFilter);
-
-                        // Fetch full items by their domain paths in parallel
-                        const itemPromises = queryResults.map(async (r) => {
-                            const item = await backend.get(r.path);
-                            return { r, item };
+                        // Nearest neighbours, each with its memory's content (no per-hit re-read)
+                        const namespace = args.layer ? createSearchableNamespace(args.layer) : undefined;
+                        const hits = searchMemoryVectors(vectors.db, {
+                            query:       queryVec,
+                            limit:       args.limit,
+                            namespace,
+                            activeModel: vectors.activeModel,
+                            nowSeconds:  Math.floor(Date.now() / 1000),
                         });
-                        const resolvedItems = await Promise.all(itemPromises);
 
                         // Fire-and-forget: record access for state-layer memories (scoring)
                         if(options.recordAccess) {
-                            const statePaths = resolvedItems
-                                .filter(({ item }) => item?.path.startsWith('/state/'))
-                                .map(({ item }) => item!.path);
+                            const statePaths = hits
+                                .filter(hit => hit.path.startsWith('/state/'))
+                                .map(hit => hit.path);
                             // Stryker disable next-line llm: statePaths.length is always a nonnegative integer, so > 0 and >= 1 are identical here.
                             if(statePaths.length > 0) {
                                 options.recordAccess(statePaths).catch((error: unknown) => {
@@ -112,15 +118,14 @@ export function createMemoryMCPServer(
                         const RESULT_SEPARATOR = '\n\n';
                         // Empty string for the else branch of the ellipsis ternary (no suffix when content fits)
                         const NO_ELLIPSIS = '';
-                        const formatted = resolvedItems
-                            .filter(({ item }) => item !== undefined)
-                            .map(({ r, item }) => {
+                        const formatted = hits
+                            .map((hit) => {
                                 // Truncate content to PREVIEW_LIMIT chars; suffix is ELLIPSIS if truncated, otherwise nothing
-                                const content = item!.content;
+                                const { content } = hit;
                                 const preview = content.slice(0, PREVIEW_LIMIT);
                                 const isTruncated = content.length > PREVIEW_LIMIT;
                                 const ellipsis = isTruncated ? ELLIPSIS : NO_ELLIPSIS;
-                                return `${item!.path} [distance: ${r.distance}, layer: ${r.layer}]\n${preview}${ellipsis}`;
+                                return `${hit.path} [distance: ${hit.distance}, layer: ${hit.namespace}]\n${preview}${ellipsis}`;
                             })
                             .join(RESULT_SEPARATOR);
 
@@ -303,7 +308,7 @@ export function createMemoryMCPServer(
                             return mcpTextResult(appendCursorInfo('No memories found matching tags', results.nextCursor));
                         }
                         const formatted = results.items.map((r) => {
-                            const preview = r.contentPreview ?? 'No content';
+                            const preview = r.contentPreview;
                             // Stryker disable next-line llm: fixed nonnegative ordered bounds make slice(0, 200) and substring(0, 200) identical.
                             return `${r.memoryPath}: ${preview.slice(0, 200)}${preview.length > 200 ? '...' : ''}`;
                         }).join('\n\n');
@@ -320,7 +325,7 @@ export function createMemoryMCPServer(
             ),
 
             // semantic_search tool is conditionally included above (see semanticSearchTools).
-            // It is only registered when both vectorIndex and embedder are present.
+            // It is only registered when both the vector store and the embedder are present.
             ...semanticSearchTools,
 
             tool(
@@ -348,12 +353,12 @@ export function createMemoryMCPServer(
                             ? { limit: args.limit, cursor: args.cursor, startDate: args.startDate, endDate: args.endDate }
                             : undefined;
 
-                        // Check if path is a layer root - use listByLayer for efficient GSI1 query
+                        // Check if path is a layer root - use listByLayer, which reads the layer index
                         const layerPaths: Record<string, LayerName> = Object.fromEntries(LAYER_NAMES.map(layer => [`/${layer}`, layer]));
                         const layer = layerPaths[dirPath];
 
                         const results = layer
-                            ? (logger.debug({ layer, dirPath, msg: 'Using GSI1 listByLayer for layer path' }), await backend.listByLayer(layer, queryOptions))
+                            ? (logger.debug({ layer, dirPath, msg: 'Using listByLayer for layer path' }), await backend.listByLayer(layer, queryOptions))
                             : (logger.debug({ dirPath, msg: 'Using directory list for non-layer path' }), await backend.list(dirPath, queryOptions));
 
                         if(results.items.length === 0) {
@@ -445,26 +450,16 @@ export function createMemoryMCPServer(
                             };
                         }
 
-                        const memoryPath = createMemoryPath(args.path);
-                        const existing = await backend.get(memoryPath);
-                        if(!existing) {
+                        // One transaction reads the tags, applies the change (tags compare lower-cased) and writes them back.
+                        const changed = await backend.updateTags(createMemoryPath(args.path), { addTags, removeTags });
+                        if(!changed) {
                             return {
                                 content: [{ type: 'text' as const, text: `Memory not found at path: ${args.path}` }],
                                 isError: true,
                             };
                         }
 
-                        const beforeTags = new Set(existing.tags);
-                        const newTags = new Set(beforeTags);
-                        for(const tag of addTags) {
-                            newTags.add(tag);
-                        }
-                        for(const tag of removeTags) {
-                            newTags.delete(tag);
-                        }
-
-                        await backend.update(memoryPath, { tags: newTags, preserveUpdatedAt: true });
-
+                        const { before: beforeTags, after: newTags } = changed;
                         // Stryker disable next-line llm: Set.size is a non-negative integer, so `> 0` and `!== 0` agree.
                         const beforeStr = beforeTags.size > 0 ? [...beforeTags].toSorted((a, b) => a.localeCompare(b)).join(', ') : '(none)';
                         const afterStr = newTags.size > 0 ? [...newTags].toSorted((a, b) => a.localeCompare(b)).join(', ') : '(none)';

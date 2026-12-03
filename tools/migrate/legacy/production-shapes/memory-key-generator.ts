@@ -1,0 +1,126 @@
+/**
+ * The DynamoDB key generator of the retired memory backend, moved here unchanged for the
+ * migration tool, which reads and checks the legacy keys (#155). Tool-owned: deleted with the tool.
+ */
+import { DateTime } from 'luxon';
+import { InvariantViolationError } from '@/errors';
+import { type MemoryPath, classifyMemoryPath } from '@/storage';
+
+/**
+ * DynamoDB key structure for MemoryTool items using filesystem-like organization
+ */
+interface MemoryToolKeys {
+    /** Primary Key: DIR#{parentPath} - groups files by directory */
+    PK:     string
+    /** Sort Key: FILE#{filename} - identifies file within directory */
+    SK:     string
+    /** GSI1 Primary Key: LAYER#{layer} - allows lookup by layer */
+    GSI1PK: string
+    /** GSI1 Sort Key: UPDATED#{timestamp} - time-based sorting within layer */
+    GSI1SK: string
+}
+
+/**
+ * Generates DynamoDB keys for MemoryTool items with filesystem-like structure
+ */
+export const MemoryToolKeyGenerator = {
+    /**
+   * Creates DynamoDB keys for a given path
+   *
+   * @param path - Full path to the memory file (e.g., "/memories/events/party.xml")
+   * @param timestamp - Optional ISO 8601 timestamp (auto-generated if not provided)
+   * @returns DynamoDB keys for the memory tool item
+   *
+   * @example
+   * ```ts
+   * const keys = MemoryToolKeyGenerator.createKeys(createMemoryPath('/identity/core-values.md'));
+   * // {
+   * //   PK: 'DIR#/identity',
+   * //   SK: 'FILE#core-values.md',
+   * //   GSI1PK: 'LAYER#identity',
+   * //   GSI1SK: 'UPDATED#2024-01-15T10:30:00.000Z'
+   * // }
+   * ```
+   */
+    createKeys(path: MemoryPath, timestamp?: string): MemoryToolKeys {
+        const lastSlashIndex = path.lastIndexOf('/');
+        // Stryker disable next-line llm: MemoryPath starts with '/', so lastSlashIndex cannot be negative and <= 0 is equivalent to === 0.
+        const parentPath = lastSlashIndex === 0 ? '/' : path.slice(0, lastSlashIndex);
+        const filename = path.slice(lastSlashIndex + 1);
+
+        const ts = timestamp ?? DateTime.utc().toISO();
+
+        const layerStr = classifyMemoryPath(path).namespace;
+
+        return {
+            PK:     `DIR#${parentPath}`,
+            SK:     `FILE#${filename}`,
+            GSI1PK: `LAYER#${layerStr}`,
+            GSI1SK: `UPDATED#${ts}`,
+        };
+    },
+
+    /**
+   * Parses DynamoDB keys back into the original path
+   *
+   * @param pk - Primary Key (DIR#{parentPath})
+   * @param sk - Sort Key (FILE#{filename})
+   * @returns The original path
+   * @throws Error if keys are not in expected format
+   *
+   * @example
+   * ```ts
+   * const path = MemoryToolKeyGenerator.parsePath('DIR#/memories/events', 'FILE#party.xml');
+   * // '/memories/events/party.xml'
+   * ```
+   */
+    parsePath(pk: string, sk: string): string {
+        if(!pk.startsWith('DIR#')) {
+            throw new InvariantViolationError('MemoryToolKeyGenerator.parsePath', `Invalid PK format: expected DIR#..., got ${pk}`);
+        }
+        if(!sk.startsWith('FILE#')) {
+            throw new InvariantViolationError('MemoryToolKeyGenerator.parsePath', `Invalid SK format: expected FILE#..., got ${sk}`);
+        }
+
+        const parentPath = pk.slice(4); // Remove 'DIR#' prefix
+        const filename = sk.slice(5); // Remove 'FILE#' prefix
+
+        // Handle root directory case
+        if(parentPath === '/') {
+            return `/${filename}`;
+        }
+
+        return `${parentPath}/${filename}`;
+    },
+
+    /**
+   * Creates DynamoDB keys for tag index items.
+   * Returns one key pair per tag. Empty array if no tags.
+   *
+   * @param path - Full path to the memory file
+   * @param tags - Set of tags
+   * @returns Array of PK/SK pairs, one per tag
+   *
+   * @example
+   * ```ts
+   * const keys = MemoryToolKeyGenerator.createTagIndexKeys(
+   *   '/identity/values.md' as MemoryPath,
+   *   new Set(['important', 'core'])
+   * );
+   * // [
+   * //   { PK: 'TAG#important', SK: 'PATH#/identity/values.md' },
+   * //   { PK: 'TAG#core', SK: 'PATH#/identity/values.md' }
+   * // ]
+   * ```
+   */
+    createTagIndexKeys(
+        path: MemoryPath,
+        tags: Set<string>
+    ): { PK: string, SK: string }[] {
+        return [...tags].map(tag => ({
+            PK: `TAG#${tag}`,
+            SK: `PATH#${path}`,
+        }));
+    },
+
+};

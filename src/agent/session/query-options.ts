@@ -348,7 +348,7 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
             // ~/.claude/CLAUDE.md and the parent repo's .claude/CLAUDE.md (verified 2026-09-04). Those are Craig's
             // instructions for Claude Code, not Izzy's: drop every CLAUDE.md while keeping discovery.
             CLAUDE_CODE_DISABLE_CLAUDE_MDS:  '1',
-            // Auto-memory would read and write ~/.claude/projects/<cwd>/memory. Izzy's memory is DynamoDB; keep ~/.claude out of it.
+            // Auto-memory would read and write ~/.claude/projects/<cwd>/memory. Izzy's memory is the SQLite store; keep ~/.claude out of it.
             CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
         },
         stderr: (data: string) => {

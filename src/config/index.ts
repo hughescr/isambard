@@ -12,7 +12,6 @@ export {
     type EmailConfig,
     type EmailPreviewConfig,
     type DiscordConfig,
-    type DynamoDBConfig,
     type GuildId,
     type PresenceConfig,
     type InboxConfig,
@@ -30,7 +29,6 @@ export { channelIdSchema, discordSnowflakeSchema, userIdSchema, type ChannelId, 
 
 export {
     loadConfig,
-    loadDynamoDBConfig,
     loadStorageDbPath
 } from './loader';
 

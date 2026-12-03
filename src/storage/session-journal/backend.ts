@@ -1,84 +1,85 @@
-import {
-    QueryCommand,
-    type QueryCommandInput
-} from '@aws-sdk/lib-dynamodb';
+import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
-import { DynamoTableAccess } from '../repositories/base';
-import { journalEntrySchema, type JournalEntry, type SessionJournalItem, type SessionRole } from './types';
+import { expiresAt } from '../expiry';
+import { journalEntrySchema, type JournalEntry, type SessionRole } from './types';
 
-const SEQ_PAD_WIDTH = 6;
+/** The retention of a journal row when `append` is not given a period. */
+const DEFAULT_TTL_DAYS = 30;
+
+/** One `session_journal` row, as `readSince` selects it. */
+interface JournalRow {
+    entry: string
+}
 
 /**
- * Write-through backend for the session journal (SESSION_JOURNAL#<role> partition). Items carry
- * no `GSI1PK`/`GSI1SK`, so `LAYER#events` queries (context-builder.ts, `ContextPolicy.eventsDelta`)
- * never see a journal row — the deliberate deviation from design 3.2/7.3 documented on
- * {@link SessionJournalItem}.
+ * Parses and validates one stored entry. A text that is not JSON (impossible while the table's
+ * `json_valid` check holds) is reported like one that fails {@link journalEntrySchema}.
  */
-export class SessionJournalBackend extends DynamoTableAccess {
-    /**
-     * Per-instance monotonic counter disambiguating rows written in the same millisecond,
-     * reset each process start. Astronomically unlikely to collide with a prior process's rows
-     * at the same PK+millisecond, and even a collision would only reorder two same-instant rows
-     * within one role's partition.
-     */
-    private seq = 0;
+function decodeEntry(text: string): { entry: JournalEntry } | { error: unknown } {
+    let raw: unknown;
+    try {
+        raw = JSON.parse(text);
+    } catch (error) {
+        return { error };
+    }
+    const parsed = journalEntrySchema.safeParse(raw);
+    return parsed.success ? { entry: parsed.data } : { error: parsed.error };
+}
+
+/**
+ * The session journal (`session_journal`, design 5.5). The row order is the auto-incrementing
+ * `id`; there is no per-process counter. Journal rows live in their own table, so the events layer
+ * never sees one. Expired rows are deleted by the hourly expiry job; reads do not filter on
+ * `expires_at`.
+ */
+export class SessionJournalBackend {
+    constructor(private readonly db: Database, private readonly now: () => Date = () => new Date()) {}
 
     /**
-     * Appends one journal entry for `role`, deriving the sort key from `entry.at` plus an
-     * internal sequence number. Never throws for a validation reason — the caller (P8's
-     * {@link https://en.wikipedia.org/wiki/Write-ahead_logging | write-ahead} journal wrapper,
-     * src/agent/session/journal.ts) already has a fully-typed `JournalEntry`; this only rejects
-     * on a genuine DynamoDB failure.
+     * Appends one journal entry for `role`: the entry's own `at` and `type` go in columns, the whole
+     * entry as JSON, and the expiry is `ttlDays` after the moment of the write. The JSON text that
+     * will be stored is validated with {@link journalEntrySchema} first — the check `readSince`
+     * applies — so a value `JSON.stringify` would silently turn into `null` (a NaN or infinite
+     * `totalUsd`) rejects with the `ZodError` and inserts nothing. It also rejects on a database
+     * failure, or with a `RangeError` for an `at` that is not a valid date.
      */
-    async append(role: SessionRole, entry: JournalEntry, ttlDays = 30): Promise<void> {
-        const ts = entry.at.toISOString();
-        const seq = this.seq;
-        this.seq += 1;
-        const item: SessionJournalItem = {
-            ...entry,
-            PK:  `SESSION_JOURNAL#${role}`,
-            SK:  `${ts}#${String(seq).padStart(SEQ_PAD_WIDTH, '0')}`,
-            TTL: DynamoTableAccess.expiresAt(Date.now(), { days: ttlDays }),
-            at:  ts,
-        };
-        await this.putItem(item);
+    async append(role: SessionRole, entry: JournalEntry, ttlDays = DEFAULT_TTL_DAYS): Promise<void> {
+        const at = entry.at.toISOString();
+        const text = JSON.stringify(entry);
+        const decoded = decodeEntry(text);
+        if('error' in decoded) {
+            throw decoded.error;
+        }
+        this.db.query<unknown, { role: string, at: string, type: string, entry: string, expiresAt: number }>(
+            'INSERT INTO session_journal (role, at, type, entry, expires_at) VALUES ($role, $at, $type, $entry, $expiresAt)'
+        ).run({
+            role,
+            at,
+            type:      entry.type,
+            entry:     text,
+            expiresAt: expiresAt(this.now(), { days: ttlDays }),
+        });
     }
 
     /**
-     * Every journal entry for `role` written at or after `sinceIso`, ascending by write order.
-     * Pages through `LastEvaluatedKey` until exhausted (pattern: src/storage/person-allowlist.ts
-     * `list()`). A row that fails {@link journalEntrySchema} is skipped with one `logger.warn`
-     * rather than aborting the whole read — a single corrupt row must not block crash recovery.
+     * Every journal entry for `role` written at or after `sinceIso` (inclusive), in write order:
+     * ascending by `at`, then by `id`. A row that fails {@link journalEntrySchema} is skipped with
+     * one `logger.warn` rather than aborting the whole read — a single corrupt row must not block
+     * crash recovery.
      */
     async readSince(role: SessionRole, sinceIso: string): Promise<JournalEntry[]> {
-        const rawItems: Record<string, unknown>[] = [];
-        let lastEvaluatedKey: Record<string, unknown> | undefined;
-
-        do {
-            const params: QueryCommandInput = {
-                TableName:                 this.tableName,
-                KeyConditionExpression:    '#pk = :pk AND #sk >= :since',
-                ExpressionAttributeNames:  { '#pk': 'PK', '#sk': 'SK' },
-                ExpressionAttributeValues: { ':pk': `SESSION_JOURNAL#${role}`, ':since': sinceIso },
-                ScanIndexForward:          true,
-                ExclusiveStartKey:         lastEvaluatedKey,
-            };
-            // eslint-disable-next-line no-await-in-loop -- sequential pagination required by DynamoDB
-            const result = await this.docClient.send(new QueryCommand(params));
-            // Stryker disable next-line llm: Items is an array or undefined by the SDK contract, so ?? and || pick the same operand and the push side effect is identical whether guarded by && or spread from []
-            rawItems.push(...(result.Items ?? []));
-            // Stryker disable next-line llm: LastEvaluatedKey is a record or undefined; a ?? undefined fallback assigns the same value and the loop exit is unchanged
-            lastEvaluatedKey = result.LastEvaluatedKey;
-        } while(lastEvaluatedKey);
+        const rows = this.db.query<JournalRow, { role: string, since: string }>(
+            'SELECT entry FROM session_journal WHERE role = $role AND at >= $since ORDER BY at, id'
+        ).all({ role, since: sinceIso });
 
         const entries: JournalEntry[] = [];
-        for(const raw of rawItems) {
-            const parsed = journalEntrySchema.safeParse(raw);
-            if(!parsed.success) {
-                logger.warn({ role, raw, error: parsed.error, msg: 'SessionJournalBackend.readSince(): skipping malformed journal row' });
+        for(const row of rows) {
+            const decoded = decodeEntry(row.entry);
+            if('error' in decoded) {
+                logger.warn({ role, raw: row.entry, error: decoded.error, msg: 'SessionJournalBackend.readSince(): skipping malformed journal row' });
                 continue;
             }
-            entries.push(parsed.data);
+            entries.push(decoded.entry);
         }
         return entries;
     }

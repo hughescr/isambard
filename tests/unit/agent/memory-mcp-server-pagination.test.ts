@@ -2,7 +2,8 @@ import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
-import type { MemoryPath, MemoryToolItemData, TagIndexReadItem } from '../../../src/storage/memory-tool/types';
+import type { TagSearchItem } from '../../../src/storage/memory-tool/queries';
+import type { MemoryPath, MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { mockLogger, textContent } from '../../setup';
 
 // Helper to create mock memory item data
@@ -17,9 +18,7 @@ const createMockItem = (overrides: Partial<MemoryToolItemData> = {}): MemoryTool
 });
 
 // Helper to create mock tag index item
-const createMockTagIndexItem = (overrides: Partial<TagIndexReadItem> = {}): TagIndexReadItem => ({
-    PK:             'TAG#mock',
-    SK:             'PATH#/mock/path',
+const createMockTagIndexItem = (overrides: Partial<TagSearchItem> = {}): TagSearchItem => ({
     memoryPath:     '/mock/path',
     layer:          'state',
     updatedAt:      '2025-01-01T00:00:00.000Z',
@@ -83,7 +82,7 @@ describe('Memory MCP Server Pagination', () => {
                 await handler({ path: '/state' });
                 await handler({ path: '/diagnostic-directory' });
                 expect(mockLogger.debug).toHaveBeenCalledWith({
-                    layer: 'state', dirPath: '/state', msg: 'Using GSI1 listByLayer for layer path',
+                    layer: 'state', dirPath: '/state', msg: 'Using listByLayer for layer path',
                 });
                 expect(mockLogger.debug).toHaveBeenCalledWith({
                     dirPath: '/diagnostic-directory', msg: 'Using directory list for non-layer path',
@@ -276,8 +275,6 @@ describe('Memory MCP Server Pagination', () => {
                 mockBackend.searchByTags = mock(async () => ({
                     items: [
                         createMockTagIndexItem({
-                            PK:             'TAG#important',
-                            SK:             'PATH#/memories/result1',
                             memoryPath:     '/memories/result1',
                             layer:          'events',
                             tags:           new Set(['important']),
@@ -302,8 +299,6 @@ describe('Memory MCP Server Pagination', () => {
                 mockBackend.searchByTags = mock(async () => ({
                     items: [
                         createMockTagIndexItem({
-                            PK:             'TAG#tag1',
-                            SK:             'PATH#/memories/result1',
                             memoryPath:     '/memories/result1',
                             tags:           new Set(['tag1']),
                             contentPreview: 'Only result',
@@ -327,15 +322,11 @@ describe('Memory MCP Server Pagination', () => {
                 mockBackend.searchByTags = mock(async () => ({
                     items: [
                         createMockTagIndexItem({
-                            PK:             'TAG#tag1',
-                            SK:             'PATH#/memories/result1',
                             memoryPath:     '/memories/result1',
                             tags:           new Set(['tag1']),
                             contentPreview: 'First result',
                         }),
                         createMockTagIndexItem({
-                            PK:             'TAG#tag1',
-                            SK:             'PATH#/memories/result2',
                             memoryPath:     '/memories/result2',
                             tags:           new Set(['tag1']),
                             contentPreview: 'Second result',

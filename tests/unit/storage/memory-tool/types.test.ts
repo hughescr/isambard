@@ -19,16 +19,13 @@ import {
     type ContentType,
     type MemoryPathClass,
     type SearchableNamespace,
-    type TagIndexItem,
-    type TagIndexReadItem,
     classifyMemoryPath,
     createIndexLayer,
     createSearchableNamespace,
     LAYER_NAME_VALUES,
     LAYER_NAMES,
     SELF_LAYER_NAME_VALUES,
-    SEARCHABLE_NAMESPACE_VALUES,
-    SEARCHABLE_NAMESPACES
+    SEARCHABLE_NAMESPACE_VALUES
 } from '@/storage/memory-tool/types';
 
 describe('host-owned memory metadata', () => {
@@ -85,6 +82,12 @@ describe('memoryPathSchema', () => {
         }
     });
 
+    test.each(['/sta\u0000te/item', '/state/item\u0000'])('rejects a NUL character in %j', (path) => {
+        expect(memoryPathSchema.safeParse(path).error?.issues.map(issue => issue.message)).toEqual(['Path cannot contain a NUL character (U+0000)']);
+        expect(() => createMemoryPath(path)).toThrow('Path cannot contain a NUL character (U+0000)');
+        expect(isMemoryPath(path)).toBe(false);
+    });
+
     test('should reject non-string values', () => {
         const result = memoryPathSchema.safeParse(123);
         expect(result.success).toBe(false);
@@ -107,7 +110,9 @@ describe('memory path namespaces', () => {
         expect(SELF_LAYER_NAME_VALUES).toEqual(['identity', 'state']);
         expect(LAYER_NAMES).toEqual(LAYER_NAME_VALUES.map(name => createLayerName(name)));
         expect(SEARCHABLE_NAMESPACE_VALUES).toEqual(['identity', 'state', 'events', 'users']);
-        expect(SEARCHABLE_NAMESPACES).toEqual(SEARCHABLE_NAMESPACE_VALUES.map(name => createSearchableNamespace(name)));
+        expectTypeOf<MemoryPathClass['cognitiveLayer']>().toEqualTypeOf<LayerName | undefined>();
+        expectTypeOf<LayerName>().toExtend<IndexLayer>();
+        expectTypeOf<SearchableNamespace>().toExtend<IndexLayer>();
     });
 
     test('searchable namespaces accept users but reject typos and other roots', () => {
@@ -133,16 +138,6 @@ describe('memory path namespaces', () => {
         ['/stateoftheart.md', { namespace: 'stateoftheart.md' }],
     ] as const)('classifies %s by its first path segment', (path, expected) => {
         expect(classifyMemoryPath(createMemoryPath(path)) as unknown).toStrictEqual(expected);
-    });
-
-    test('index layer fields carry a classified namespace; persisted tag reads stay untrusted strings', () => {
-        expectTypeOf<TagIndexItem['layer']>().toEqualTypeOf<IndexLayer>();
-        expectTypeOf<TagIndexReadItem['layer']>().toEqualTypeOf<string>();
-        expectTypeOf<MemoryPathClass['cognitiveLayer']>().toEqualTypeOf<LayerName | undefined>();
-        expectTypeOf<LayerName>().toExtend<IndexLayer>();
-        expectTypeOf<SearchableNamespace>().toExtend<IndexLayer>();
-        const legacyRead: TagIndexReadItem = { PK: 'TAG#person', SK: 'PATH#/users/a/n', memoryPath: '/users/a/n', layer: 'unknown', updatedAt: '2024-01-01T00:00:00.000Z', tags: new Set() };
-        expect(legacyRead.layer).not.toBe(classifyMemoryPath(createMemoryPath(legacyRead.memoryPath)).namespace);
     });
 });
 

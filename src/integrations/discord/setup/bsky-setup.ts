@@ -1,4 +1,4 @@
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import type { Client } from 'discord.js';
 import type { ActivityLogger, NotifyFn } from '@/agent';
@@ -19,7 +19,7 @@ import { BskyApprovalInteractionAdapter } from '@/integrations/discord/approvals
 import { buildBskyApprovalEmbed } from '@/integrations/discord/approvals/bsky-embeds';
 import type { DiscordCapability } from '@/integrations/discord/capability';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionWriter, type ServiceHealthRegistry } from '@/services';
-import type { DynamoDBClientHolder, OperationalStateStore, PersonAllowlist } from '@/storage';
+import type { OperationalStateStore, PersonAllowlist } from '@/storage';
 import { retryAsync } from '@/utils';
 
 /** Type guard: check if a Discord channel supports sending messages (has send method). */
@@ -33,8 +33,8 @@ function isSendableChannel(channel: unknown): channel is { send: (options: unkno
 
 export interface BskySetupOptions {
     bskyClient:                  BlueskyClient
-    docClient:                   DynamoDBDocumentClient | DynamoDBClientHolder
-    tableName:                   string
+    /** The open database; the rejection store keeps admin-rejected posts and DMs in it */
+    db:                          Database
     /** Discord client instance */
     client:                      Client
     /** The admin review channel (top-level `config.adminDiscordChannelId`) for approval embeds */
@@ -99,7 +99,7 @@ export interface BskySetupResult {
  * Initialize all Bluesky integration components for Discord wiring.
  *
  * Creates:
- * - PersonAllowlist (loaded from DynamoDB, passed in via options)
+ * - PersonAllowlist (loaded by the caller, passed in via options)
  * - TokenBucketRateLimiter (capacity=24, refill=1/hr)
  * - sendApprovalRequest callback (posts approval embed to admin channel, retries 3x)
  * - sendDMApprovalRequest callback (posts DM approval embed to admin channel, retries 3x)
@@ -109,14 +109,14 @@ export interface BskySetupResult {
  * @returns Bsky components for lifecycle management and MCP server wiring
  */
 export async function setupBsky(options: BskySetupOptions): Promise<BskySetupResult> {
-    const { bskyClient, docClient, tableName, client, adminDiscordChannelId } = options;
+    const { bskyClient, db, client, adminDiscordChannelId } = options;
     const retryDeps = options._deps?.sleep ? { deps: { sleep: options._deps.sleep } } : {};
 
     // Use the pre-loaded PersonAllowlist passed in by the caller
     const allowlist = options.personAllowlist;
 
     // Create rejection backend for persisting admin-rejected posts/DMs
-    const rejectionBackend = new BskyRejectionBackend(docClient, tableName);
+    const rejectionBackend = new BskyRejectionBackend(db);
 
     // Create rate limiter for outbound Bluesky posts
     const rateLimiter = new TokenBucketRateLimiter();

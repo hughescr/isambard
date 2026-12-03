@@ -1,10 +1,10 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { describe, test, expect, afterEach, beforeEach, mock } from 'bun:test';
 import { createContextBuilder, type CalendarService } from '../../../src/agent/context-builder';
 import { CaldavAuthError, CaldavTimeoutError } from '../../../src/errors';
 import { createLocalDate, type CalDAVClient, type CalendarRegistryBackend, type CalendarEventsResult, type CalendarServerEntry } from '../../../src/integrations/caldav';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import { createMemoryPath } from '../../../src/storage/memory-tool/types';
+import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
 
 async function drainMicrotasks(ticks = 10): Promise<void> {
@@ -15,7 +15,7 @@ async function drainMicrotasks(ticks = 10): Promise<void> {
 }
 
 describe('createContextBuilder calendar context injection', () => {
-    let mockDocClient: DynamoDBDocumentClient;
+    let db: ReturnType<typeof createTestDatabase>;
     let backend: MemoryToolBackend;
     let mockCalDAVClient: CalDAVClient;
     let mockCalendarRegistry: CalendarRegistryBackend;
@@ -50,8 +50,8 @@ describe('createContextBuilder calendar context injection', () => {
         mockLogger.debug.mockClear();
         mockLogger.warn.mockClear();
 
-        mockDocClient = {} as DynamoDBDocumentClient;
-        backend = new MemoryToolBackend(mockDocClient, 'test-table');
+        db = createTestDatabase();
+        backend = new MemoryToolBackend(db);
 
         mockCalDAVClient = {
             getContextEvents: mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [] })),
@@ -62,6 +62,8 @@ describe('createContextBuilder calendar context injection', () => {
             listRegisteredUserIds: mock(async () => []),
         } as unknown as CalendarRegistryBackend;
     });
+
+    afterEach(() => db.close());
 
     describe('buildPerchContext with calendarService', () => {
         test('should include calendar section when calendarService is configured and users have calendars', async () => {

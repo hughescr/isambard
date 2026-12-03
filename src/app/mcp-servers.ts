@@ -1,13 +1,13 @@
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { Client } from 'discord.js';
-import { createMemoryMCPServer, createDiscordMCPServer, createDiscordInboxMCPServer, createBskyMCPServer, createBrowserMCPServer, createCaldavMCPServer, createWikipediaMCPServer, createContactsMCPServer, createPersonContextMCPServer, createMediaMCPServer, createHealthMCPServer, createZoteroMCPServer, type BrowserAdapter, type BrowserHostPolicy, type QuestionRegistry, type PersonHistoryCoordinator, type SessionRole } from '@/agent';
+import { createMemoryMCPServer, createDiscordMCPServer, createDiscordInboxMCPServer, createBskyMCPServer, createBrowserMCPServer, createCaldavMCPServer, createWikipediaMCPServer, createContactsMCPServer, createPersonContextMCPServer, createMediaMCPServer, createHealthMCPServer, createZoteroMCPServer, type BrowserAdapter, type BrowserHostPolicy, type QuestionRegistry, type PersonHistoryCoordinator, type SessionRole, type MemorySearchVectors } from '@/agent';
 import { BskyCheckpointManager, type BlueskyClient, type BskyRejectionBackend, type BskyReplyInput } from '@/integrations/bsky';
 import type { CalDAVClient, CalendarRegistryBackend } from '@/integrations/caldav';
 import { DMTracker, resolveChannelId, splitMessage, withDiscordRetry, buildQuestionButtons, type DiscordCapability, type MessageSearchService, type ChannelRegistryManager, type InboxManager } from '@/integrations/discord';
 import type { ZoteroDeps } from '@/integrations/zotero';
 import type { ServiceHealthRegistry, ReconnectionLoop, TokenBucketRateLimiter } from '@/services';
-import type { MemoryToolBackend, MemoryPath, ContactBackend, ContactChangeRequest, PersonAllowlist, EmbedderLike, VectorIndex, OperationalStateStore } from '@/storage';
+import type { MemoryToolBackend, MemoryPath, ContactBackend, ContactChangeRequest, PersonAllowlist, EmbedderLike, OperationalStateStore } from '@/storage';
 
 /**
  * Options for creating MCP servers.
@@ -173,14 +173,14 @@ export interface MCPServersOptions {
     browserMaxTextBytes?: number
 
     /**
-     * Optional vector index for semantic memory search.
+     * Optional vector store for semantic memory search.
      * When provided alongside `embedder`, enables the `semantic_search` MCP tool.
      */
-    vectorIndex?: VectorIndex
+    vectors?: MemorySearchVectors
 
     /**
      * Optional embedder for encoding semantic search queries.
-     * When provided alongside `vectorIndex`, enables the `semantic_search` MCP tool.
+     * When provided alongside `vectors`, enables the `semantic_search` MCP tool.
      */
     embedder?: EmbedderLike
 
@@ -378,7 +378,7 @@ export function createMcpServerInstances(shared: McpSharedDeps, params: CreateMc
 
     const memoryMcpServer = createMemoryMCPServer(options.memoryBackend, {
         recordAccess: options.recordAccess,
-        vectorIndex:  options.vectorIndex,
+        vectors:      options.vectors,
         embedder:     options.embedder,
     });
 

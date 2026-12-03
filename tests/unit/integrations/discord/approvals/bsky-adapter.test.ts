@@ -1439,9 +1439,9 @@ describe('BskyApprovalInteractionAdapter', () => {
             expect(mockLogger.info).toHaveBeenCalledWith(expect.objectContaining({ text: 'x'.repeat(100) }));
         });
 
-        test('should not log info when rejection persistence fails — DynamoDB is the gate', async () => {
+        test('should not log info when rejection persistence fails — the database write is the gate', async () => {
             const deps = makeDeps();
-            (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mockRejectedValueOnce(new Error('DynamoDB timeout'));
+            (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mockRejectedValueOnce(new Error('database timeout'));
             const handler = makeAdapter(deps);
             const { interaction } = makeModalInteraction(
                 `bsky-send-reject-reason:${TEST_UUID}`,
@@ -1453,7 +1453,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
             expect(mockLogger.info).not.toHaveBeenCalled();
             expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                msg: 'Failed to persist Bluesky rejection to DynamoDB — Discord message left active for retry',
+                msg: 'Failed to persist Bluesky rejection to the database — Discord message left active for retry',
             }));
         });
 
@@ -1635,7 +1635,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
             expect(deps.rejectionBackend.recordRejection).not.toHaveBeenCalled();
             expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                msg: 'Failed to persist Bluesky rejection to DynamoDB — Discord message left active for retry',
+                msg: 'Failed to persist Bluesky rejection to the database — Discord message left active for retry',
             }));
             const loggedError = (mockLogger.error as ReturnType<typeof mock>).mock.calls[0]?.[0].err as {
                 context: { location: string, invariant: string }

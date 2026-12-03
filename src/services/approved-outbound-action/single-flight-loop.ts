@@ -7,8 +7,12 @@ export const DEFAULT_POLL_INTERVAL_MS = 30_000;
 export const MAX_POLL_INTERVAL_MS = 5 * 60_000;
 
 export interface SingleFlightLoopDeps<T> {
-    /** One pass of the loop's work. Never runs concurrently with itself. */
-    run:            () => Promise<T>
+    /**
+     * One pass of the loop's work. Never runs concurrently with itself. `signal` is aborted when
+     * `stop()` is called during the pass: the pass finishes the item in hand (its outcome write
+     * included) and starts no other.
+     */
+    run:            (signal: AbortSignal) => Promise<T>
     /** Whether a pass did work: progress resets the poll interval to base, none doubles it. */
     madeProgress:   (result: T) => boolean
     baseIntervalMs: number
@@ -21,8 +25,12 @@ export interface SingleFlightLoopDeps<T> {
 export interface SingleFlightLoop<T> {
     /** Arm the poll timer at the base interval. A no-op while already started. */
     start:   () => void
-    /** Cancel the poll timer. A pass already in flight finishes but schedules nothing. */
-    stop:    () => void
+    /**
+     * Cancel the poll timer and abort the signal of the pass in flight, which finishes the item
+     * in hand but schedules nothing. Resolves once that pass has settled (a failed pass included:
+     * its failure goes to whoever started it).
+     */
+    stop:    () => Promise<void>
     /**
      * Run a pass as soon as possible: on an immediate timer when idle, or straight after the
      * pass in flight. Also resets the poll interval to base. A no-op while stopped. Any number
@@ -51,6 +59,8 @@ export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): Single
 
     let stopped = true;
     let inFlight: Promise<T> | undefined;
+    /** The latest pass's controller; aborting a settled pass's controller changes nothing. */
+    let passController = new AbortController();
     let rerunRequested = false;
     let currentIntervalMs = baseIntervalMs;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -100,10 +110,12 @@ export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): Single
     }
 
     function beginRun(): Promise<T> {
+        const controller = new AbortController();
+        passController = controller;
         // `run` starts on a microtask, after `inFlight` is recorded below, so even a `run` that
         // throws synchronously settles through `settle()` rather than before `inFlight` is set.
         const current = Promise.resolve()
-            .then(run)
+            .then(async () => run(controller.signal))
             .then((result) => {
                 adjustInterval(result);
                 return result;
@@ -134,10 +146,12 @@ export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): Single
             arm(baseIntervalMs);
         },
 
-        stop: () => {
+        stop: async () => {
             stopped = true;
             clearTimeout(timeoutId);
             timeoutId = undefined;
+            passController.abort();
+            await Promise.allSettled([inFlight]);
         },
 
         wake: () => {

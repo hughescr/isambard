@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { GREEN, RED, AMBER } from './colors';
 import { CONTACT_PREFIXES } from '@/config';
 import { ContactNotFoundError } from '@/errors';
-import { contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, type PersonAllowlist, generatePersonId, findAvailablePersonId } from '@/storage';
+import { contactIdentifierSchema, createPersonId, type Contact, type ContactBackend, type ContactChangeRequest, type ContactIdentifier, type PersonAllowlist, generatePersonId } from '@/storage';
 import { encodeCustomId, parseCustomId } from '@/utils';
 
 /**
@@ -387,17 +387,15 @@ export class ContactCommandHandler {
                 await interaction.editReply({ content: `Cannot generate a valid ID from display name: ${displayName}` });
                 return;
             }
-            const personId = await findAvailablePersonId(this.backend, baseId);
             const now      = new Date().toISOString();
-            const contact  = {
-                personId,
+            // Picks the first free id (baseId, baseId-2, ...) and stores the contact in one transaction.
+            const personId = this.backend.createWithFreeId(baseId, {
                 displayName,
                 identifiers,
                 notes,
                 createdAt: now,
                 updatedAt: now,
-            };
-            await this.backend.putContact(contact);
+            });
             await interaction.editReply({ content: `Contact **${displayName}** created with ID \`${personId}\`.` });
         } catch (err: unknown) {
             logger.error({ err, displayName, msg: 'Failed to create contact' });
@@ -691,18 +689,16 @@ export class ContactApprovalHandler {
     }
 
     private async applyContactCreate(request: ContactCreateRequest, now: string): Promise<void> {
-        // Deduplicate personId: if the base ID is already taken, append -2, -3, etc.
+        // Deduplicate personId: if the base ID is already taken, append -2, -3, etc. The id is
+        // picked and the contact stored in one transaction.
         const baseId   = request.personId ?? generatePersonId(request.displayName);
-        const personId = await findAvailablePersonId(this.backend, baseId);
-        const contact     = {
-            personId,
+        const personId = this.backend.createWithFreeId(baseId, {
             displayName: request.displayName,
             identifiers: request.addIdentifiers,
             notes:       request.notes,
             createdAt:   now,
             updatedAt:   now,
-        };
-        await this.backend.putContact(contact);
+        });
         logger.info({ personId, displayName: request.displayName, msg: 'Contact created via admin approval' });
     }
 

@@ -1,8 +1,10 @@
+import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest, mock, spyOn } from 'bun:test';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { createChannelId } from '@/agent/types';
 import { ChannelNotFoundByIdError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
-import type { OutboxBackend } from '@/services/outbox/backend';
+import { OutboxBackend } from '@/services/outbox/backend';
 import { createOutboxDrainer, OutboxDeliveryDeferredError, OutboxDiscardRequestedError, OutboxVerificationPendingError, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainerDeps, type OutboxDrainer } from '@/services/outbox/drainer';
 import type { OutboxItem } from '@/services/outbox/types';
 import type { ServiceName } from '@/services/types';
@@ -25,6 +27,14 @@ function makeItem(overrides?: Partial<OutboxItem>): OutboxItem {
         epoch:       1,
         ...overrides,
     };
+}
+
+/** Enough microtask turns for a drain to reach its next await. */
+async function flush(): Promise<void> {
+    for(let turn = 0; turn < 20; turn++) {
+        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the drain's promise chain.
+        await Promise.resolve();
+    }
 }
 
 function makeEntry(epoch: number) {
@@ -92,8 +102,8 @@ describe('createOutboxDrainer', () => {
         drainer = createOutboxDrainer(deps);
     });
 
-    afterEach(() => {
-        drainer.stop();
+    afterEach(async () => {
+        await drainer.stop();
         jest.restoreAllMocks();
         jest.useRealTimers();
     });
@@ -125,7 +135,7 @@ describe('createOutboxDrainer', () => {
 
     describe('drain() — stopped guard', () => {
         test('returns zero result immediately when stop() was called before drain()', async () => {
-            drainer.stop();
+            await drainer.stop();
 
             const result = await drainer.drain(SERVICE);
 
@@ -281,7 +291,7 @@ describe('createOutboxDrainer', () => {
             expect(await classified.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
             expect(classify).not.toHaveBeenCalled();
             expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'undefined', { retryable: true, nextAttemptAt: '1970-01-01T00:00:01.100Z' });
-            classified.stop();
+            await classified.stop();
         });
 
         test('logs error when delivery fails', async () => {
@@ -320,7 +330,7 @@ describe('createOutboxDrainer', () => {
         jest.advanceTimersByTime(0);
         await Promise.resolve();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('persists a verification-pending failure as unknown with a scheduled retry', async () => {
@@ -335,7 +345,7 @@ describe('createOutboxDrainer', () => {
         expect(outboxBackend.markUnknown).toHaveBeenCalledWith(item, 'history unavailable', '1970-01-01T00:00:01.200Z');
         expect(outboxBackend.markFailed).not.toHaveBeenCalled();
         expect(jest.getTimerCount()).toBe(1);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('schedules an already-past unknown-outcome retry with zero delay', async () => {
@@ -358,7 +368,7 @@ describe('createOutboxDrainer', () => {
         jest.advanceTimersByTime(0);
         await Promise.resolve();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('names verification-pending errors and uses their default message', () => {
@@ -384,7 +394,7 @@ describe('createOutboxDrainer', () => {
         persisted.resolve();
         expect(await draining).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
         expect(jest.getTimerCount()).toBe(1);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('logs a failed unknown-outcome persistence without scheduling a retry', async () => {
@@ -423,7 +433,7 @@ describe('createOutboxDrainer', () => {
         jest.advanceTimersByTime(1);
         await Promise.resolve();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('abandons a classified known rejection and records its decision', async () => {
@@ -439,7 +449,7 @@ describe('createOutboxDrainer', () => {
         expect(classify).toHaveBeenCalledWith({ message: 'Missing Permissions', status: 403 });
         expect(outboxBackend.discard).toHaveBeenCalledWith({ ...item, progress: { attemptCount: 0, lastError: 'Missing Permissions' } }, 'classified_abandon');
         expect(logger.warn).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, decision: 'abandon', confidence: 0.97 }, 'Discarded classified outbox delivery failure');
-        classified.stop();
+        await classified.stop();
     });
 
     test('uses the deterministic retry fallback when no classifier is configured', async () => {
@@ -466,7 +476,7 @@ describe('createOutboxDrainer', () => {
         expect(await classified.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
         expect(classify).toHaveBeenCalledWith({ message: 'rate limited', code: 429 });
         expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'rate limited', { retryable: true, nextAttemptAt: expect.any(String) });
-        classified.stop();
+        await classified.stop();
     });
 
     test('does not classify delivery errors without a numeric status or code', async () => {
@@ -481,7 +491,7 @@ describe('createOutboxDrainer', () => {
         expect(await classified.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
         expect(classify).not.toHaveBeenCalled();
         expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'connection reset', { retryable: true, nextAttemptAt: expect.any(String) });
-        classified.stop();
+        await classified.stop();
     });
 
     test('logs a failed classified discard and still reports the delivery failure', async () => {
@@ -502,7 +512,7 @@ describe('createOutboxDrainer', () => {
             { service: SERVICE, itemId: item.id, reason: 'classified_abandon', error: discardError },
             'Failed to discard classified outbox item'
         );
-        classified.stop();
+        await classified.stop();
     });
 
     test('preserves the earliest pending retry from a batch', async () => {
@@ -540,7 +550,7 @@ describe('createOutboxDrainer', () => {
         jest.advanceTimersByTime(25_500);
         await Promise.resolve();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('keeps the pending retry timer when a later failure retries at the same instant', async () => {
@@ -560,7 +570,7 @@ describe('createOutboxDrainer', () => {
         expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
         expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 100);
         expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('caps retry backoff at sixty seconds and schedules it from the injected clock', async () => {
@@ -581,7 +591,7 @@ describe('createOutboxDrainer', () => {
         jest.advanceTimersByTime(1);
         await Promise.resolve();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-        retrying.stop();
+        await retrying.stop();
     });
 
     test('treats an unready channel after registry check as a retryable delivery error', async () => {
@@ -606,7 +616,7 @@ describe('createOutboxDrainer', () => {
             });
             expect(await custom.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 1, unacknowledged: 0 });
             expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'offline', { retryable: false });
-            custom.stop();
+            await custom.stop();
         });
 
         test('eighth prior failure is still retryable on the ninth failed delivery', async () => {
@@ -800,7 +810,7 @@ describe('createOutboxDrainer', () => {
             jest.advanceTimersByTime(1);
             await Promise.resolve();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-            defaultDrainer.stop();
+            await defaultDrainer.stop();
         });
 
         test('schedules another drain when batch is full', async () => {
@@ -846,7 +856,7 @@ describe('createOutboxDrainer', () => {
             jest.advanceTimersByTime(1);
             await Promise.resolve();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-            retrying.stop();
+            await retrying.stop();
         });
 
         test('does NOT schedule another drain when batch is partial (less than batchSize)', async () => {
@@ -898,7 +908,7 @@ describe('createOutboxDrainer', () => {
             expect(outboxBackend.markFailed).not.toHaveBeenCalled();
             expect(outboxBackend.markUnknown).not.toHaveBeenCalled();
             expect(outboxBackend.acknowledgeDelivered).not.toHaveBeenCalled();
-            classified.stop();
+            await classified.stop();
         });
 
         test('names the requested discard reason in its default error message', () => {
@@ -949,7 +959,7 @@ describe('createOutboxDrainer', () => {
             jest.advanceTimersByTime(1);
             await Promise.resolve();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-            deferring.stop();
+            await deferring.stop();
         });
 
         test('deferral has a default message and a thirty-second delay', () => {
@@ -1005,7 +1015,7 @@ describe('createOutboxDrainer', () => {
             jest.advanceTimersByTime(1);
             await Promise.resolve();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(3);
-            retrying.stop();
+            await retrying.stop();
         });
 
         test('re-arms immediately for a deferred row that is already due by the drainer clock', async () => {
@@ -1021,7 +1031,7 @@ describe('createOutboxDrainer', () => {
             jest.advanceTimersByTime(0);
             await Promise.resolve();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-            retrying.stop();
+            await retrying.stop();
         });
     });
 
@@ -1057,7 +1067,7 @@ describe('createOutboxDrainer', () => {
             await Promise.resolve();
             await Promise.resolve();
             expect(jest.getTimerCount()).toBe(0);
-            retrying.stop();
+            await retrying.stop();
         });
 
         test('runs a drain requested mid-drain exactly once', async () => {
@@ -1094,9 +1104,10 @@ describe('createOutboxDrainer', () => {
             await Promise.resolve();
             await Promise.resolve();
             await drainer.drain(SERVICE);
-            drainer.stop();
+            const stopping = drainer.stop();
             gate.resolve();
             await active;
+            await stopping;
             expect(jest.getTimerCount()).toBe(0);
         });
 
@@ -1127,8 +1138,8 @@ describe('createOutboxDrainer', () => {
             });
         });
 
-        afterEach(() => {
-            reporting.stop();
+        afterEach(async () => {
+            await reporting.stop();
         });
 
         test('reports an exhausted row with its unconfirmed outcome before discarding it', async () => {
@@ -1430,7 +1441,7 @@ describe('createOutboxDrainer', () => {
 
     describe('stop()', () => {
         test('prevents further drains after stop()', async () => {
-            drainer.stop();
+            await drainer.stop();
 
             const result = await drainer.drain(SERVICE);
 
@@ -1452,7 +1463,7 @@ describe('createOutboxDrainer', () => {
             await drainer.drain(SERVICE);
             expect(jest.getTimerCount()).toBe(1);
 
-            drainer.stop();
+            await drainer.stop();
             expect(jest.getTimerCount()).toBe(0);
 
             // Ensure dequeue was only called once (stop prevented the scheduled second drain)
@@ -1461,9 +1472,104 @@ describe('createOutboxDrainer', () => {
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         });
 
-        test('stop() is safe to call when no timer is pending', () => {
-            // Should not throw
-            expect(() => drainer.stop()).not.toThrow();
+        test('stop() with no drain in flight resolves, and every call returns the same promise', async () => {
+            const stopping = drainer.stop();
+
+            expect(drainer.stop()).toBe(stopping);
+            await expect(stopping).resolves.toBeUndefined();
+        });
+
+        test('stop() settles, without rejecting, once a failing drain in flight has failed', async () => {
+            const listing = Promise.withResolvers<OutboxItem[]>();
+            outboxBackend.dequeue.mockImplementationOnce(async (): Promise<OutboxItem[]> => listing.promise);
+            const draining = drainer.drain(SERVICE);
+            let stopped = false;
+            const stopping = drainer.stop().then(() => {
+                stopped = true;
+                return undefined;
+            });
+            await flush();
+            expect(stopped).toBe(false);
+
+            listing.reject(new Error('database is closed'));
+
+            await expect(draining).rejects.toThrow('database is closed');
+            await stopping;
+            expect(stopped).toBe(true);
+        });
+
+        test('a deferral recorded after stop() arms no retry timer', async () => {
+            const deferring = Promise.withResolvers<undefined>();
+            outboxBackend.dequeue.mockImplementationOnce(async (): Promise<OutboxItem[]> => [makeItem()]);
+            deliverFn.mockImplementationOnce(async (): Promise<void> => {
+                throw new OutboxDeliveryDeferredError();
+            });
+            outboxBackend.defer.mockImplementationOnce(async (): Promise<undefined> => deferring.promise);
+            const draining = drainer.drain(SERVICE);
+            await flush();
+            expect(outboxBackend.defer).toHaveBeenCalledTimes(1);
+
+            const stopping = drainer.stop();
+            deferring.resolve(undefined);
+            await stopping;
+            expect(await draining).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
+
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        describe('against the real SQLite outbox', () => {
+            const FIRST_ID = 'aaaaaaaa-0000-4000-8000-0000000000a1';
+            const SECOND_ID = 'aaaaaaaa-0000-4000-8000-0000000000a2';
+            let db: Database;
+            let real: OutboxDrainer;
+
+            function queued(): { dedupe_key: string, item: string }[] {
+                return db.query<{ dedupe_key: string, item: string }, []>('SELECT dedupe_key, item FROM outbox ORDER BY seq').all();
+            }
+
+            beforeEach(async () => {
+                jest.setSystemTime(new Date(CREATED));
+                db = createTestDatabase();
+                const backend = new OutboxBackend(db, logger, Date.now);
+                await backend.enqueue(makeItem({ id: FIRST_ID, dedupeKey: 'first' }));
+                await backend.enqueue(makeItem({ id: SECOND_ID, dedupeKey: 'second' }));
+                real = createOutboxDrainer({ ...deps, outboxBackend: backend });
+            });
+
+            afterEach(async () => {
+                await real.stop();
+                db.close();
+            });
+
+            test('stop() waits for the delivery in flight and its acknowledgement, and starts no later item', async () => {
+                const [, second] = queued();
+                const delivering = Promise.withResolvers<undefined>();
+                const delivery = Promise.withResolvers<undefined>();
+                deliverFn.mockImplementationOnce(async (): Promise<void> => {
+                    delivering.resolve(undefined);
+                    await delivery.promise;
+                });
+                const draining = real.drain(SERVICE);
+                await delivering.promise;
+
+                let queuedAtStop: { dedupe_key: string, item: string }[] | undefined;
+                const stopping = real.stop();
+                expect(real.stop()).toBe(stopping);
+                const observed = stopping.then(() => {
+                    queuedAtStop = queued();
+                    return undefined;
+                });
+                await flush();
+                expect(queuedAtStop).toBeUndefined();
+
+                delivery.resolve(undefined);
+                await observed;
+
+                expect(queuedAtStop).toEqual([second]);
+                expect(deliverFn).toHaveBeenCalledTimes(1);
+                expect(await draining).toEqual({ delivered: 1, failed: 0, discarded: 0, unacknowledged: 0 });
+                expect(jest.getTimerCount()).toBe(0);
+            });
         });
     });
 });

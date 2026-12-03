@@ -1,7 +1,7 @@
 /**
  * Port interfaces the long-lived session conductor writes through: a write-ahead journal and a
  * role-keyed store for the resumable session id. This module declares the interfaces only — P8
- * implements them against DynamoDB (src/storage/session-journal/**, src/agent/session/journal.ts,
+ * implements them against SQLite (src/storage/session-journal/**, src/agent/session/journal.ts,
  * src/agent/session/resume-store.ts). `JournalEntry` itself is owned by ./types (plan amendment
  * A1); this file imports it rather than redeclaring any member.
  *

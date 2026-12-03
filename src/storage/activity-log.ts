@@ -1,5 +1,5 @@
+import { expiresAt } from './expiry';
 import { createMemoryPath, createContentType, type MemoryToolBackend } from './memory-tool';
-import { DynamoTableAccess } from './repositories/base';
 
 /**
  * An entry to be logged in the activity log.
@@ -38,7 +38,7 @@ export function createActivityLogger<TType extends string>(backend: MemoryToolBa
                 ? `[auto] ${entry.summary}\n\n${entry.details}`
                 : `[auto] ${entry.summary}`;
             const tags = new Set(['auto-logged', entry.type, ...(entry.tags ?? [])]);
-            const ttl = DynamoTableAccess.expiresAt(Date.now(), { days: ACTIVITY_TTL_DAYS });
+            const ttl = expiresAt(Date.now(), { days: ACTIVITY_TTL_DAYS });
 
             await backend.create({
                 path,

@@ -21,8 +21,8 @@ export type ContactIdentifier = z.infer<typeof contactIdentifierSchema>;
 
 /**
  * THE identifier equivalence rule: two identifier values on the same platform denote the
- * same handle when their normalized forms are equal. Shared by the persisted lookup keys
- * (ContactKeyGenerator), in-memory identifier comparison and the person allowlist, so a
+ * same handle when their normalized forms are equal. Shared by the stored identifier rows,
+ * in-memory identifier comparison and the person allowlist, so a
  * change to the rule (e.g. Unicode folding) is made here once.
  *
  * Today the rule is lowercase + trim, with no Unicode compatibility folding.
@@ -35,7 +35,7 @@ declare const contactIdentifierKeyBrand: unique symbol;
 
 /**
  * The serialized `{platform}#{normalizedValue}` form of a contact identifier, used as a
- * map key and as the tail of the DynamoDB lookup partition key. Only
+ * map key. Only
  * {@link contactIdentifierKey} produces one.
  */
 export type ContactIdentifierKey = string & { readonly [contactIdentifierKeyBrand]: 'ContactIdentifierKey' };
@@ -110,7 +110,7 @@ export function isPersonId(value: unknown): value is PersonId {
 }
 
 /**
- * Internal fields stored in DynamoDB but stripped before returning to the agent.
+ * Internal fields stored with the contact but stripped before returning to the agent.
  * These hold platform-specific IDs that the agent should never see directly.
  */
 const contactInternalSchema = z.object({
@@ -132,13 +132,3 @@ export const contactSchema = z.object({
 });
 
 export type Contact = z.infer<typeof contactSchema>;
-
-/**
- * DynamoDB item structure with PK/SK keys and GSI2 keys for collection listing.
- */
-export interface ContactProfileItem extends Contact {
-    PK:     string      // CONTACT#{personId}
-    SK:     string      // PROFILE
-    GSI2PK: string  // CONTACTS
-    GSI2SK: string  // CONTACT#{personId}
-}

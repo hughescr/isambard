@@ -1,288 +1,214 @@
-import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
-import {
-    DynamoDBDocumentClient,
-    PutCommand,
-    GetCommand
-} from '@aws-sdk/lib-dynamodb';
-import * as loggerModule from '@hughescr/logger';
-import { mockClient } from 'aws-sdk-client-mock';
+import type { Database } from 'bun:sqlite';
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
+import { ZodError } from 'zod';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
+import { ErrorCode, StorageError } from '@/errors';
 import { AllowlistSagaBackend } from '@/services/allowlist-saga/backend';
-import {
-    allowlistSagaSchema,
-    type PendingNameAllowlistSaga,
-    type PendingReviewAllowlistSaga
-} from '@/services/allowlist-saga/types';
-import type { PersonId } from '@/storage';
+import type { AllowlistSaga, PendingNameAllowlistSaga, PendingReviewAllowlistSaga } from '@/services/allowlist-saga/types';
+import { personIdSchema } from '@/storage';
 
-const SAGA_UUID = 'aaaaaaaa-1111-4222-8333-444444444444';
-
-const KEY = {
-    PK: 'ALLOWLIST#SAGA',
-    SK: `SAGA#${SAGA_UUID}`,
-};
-
-const BASE_SAGA: PendingNameAllowlistSaga = {
-    id:              SAGA_UUID,
+const createdAt = '2026-03-30T10:00:00.000Z';
+const writeTime = '2026-03-30T12:00:00.999Z';
+const creationExpiry = 1_777_464_000;
+const transitionExpiry = 1_777_456_800;
+const personId = personIdSchema.parse('alice-a');
+const pendingName: PendingNameAllowlistSaga = {
+    id:              'aaaaaaaa-1111-4222-8333-444444444444',
     state:           'pending_name',
     platform:        'email',
-    identifierValue: 'alice@example.com',
+    identifierValue: 'alice@example.test',
+    displayNameHint: 'Alice Hint',
     addedBy:         'outbound-approval',
-    createdAt:       '2026-03-30T10:00:00.000Z',
-    updatedAt:       '2026-03-30T10:00:00.000Z',
+    createdAt,
+    updatedAt:       createdAt,
+};
+const review = { adminDisplayName: 'Alice', fuzzyMatches: [personId, personIdSchema.parse('alice-b')] };
+const pendingReview: PendingReviewAllowlistSaga = {
+    ...pendingName, ...review, state: 'pending_review', matchIndex: 0, updatedAt: writeTime,
+};
+const completed: AllowlistSaga = {
+    ...pendingName, state: 'completed', resultPersonId: personId, updatedAt: writeTime,
 };
 
-const REVIEW_SAGA = allowlistSagaSchema.parse({
-    ...BASE_SAGA,
-    state:            'pending_review',
-    adminDisplayName: 'Alice',
-    fuzzyMatches:     ['alice-a', 'alice-b'],
-    matchIndex:       0,
-}) as PendingReviewAllowlistSaga;
-
-const FAKE_NOW = '2026-03-30T12:00:00.000Z';
-// TTL is recomputed from createdAt (2026-03-30T10:00:00Z) + 30 days, matching the TTL set at creation.
-const EXPECTED_TTL = Math.floor(new Date('2026-03-30T10:00:00.000Z').getTime() / 1000) + (30 * 24 * 60 * 60);
-
-const CONDITION = {
-    ConditionExpression:      '#state = :expectedState',
-    ExpressionAttributeNames: { '#state': 'state' },
-};
+function expectedRow(saga: AllowlistSaga, expiry = transitionExpiry) {
+    return {
+        id:         saga.id,
+        state:      saga.state,
+        saga:       JSON.stringify(saga),
+        created_at: saga.createdAt,
+        updated_at: saga.updatedAt,
+        expires_at: expiry,
+    };
+}
 
 describe('AllowlistSagaBackend', () => {
-    let ddbMock: ReturnType<typeof mockClient>;
+    let db: Database;
     let backend: AllowlistSagaBackend;
 
+    function storedRow(): unknown {
+        return db.query('SELECT * FROM allowlist_sagas WHERE id = $id').get({ id: pendingName.id });
+    }
+
+    async function readSaga() {
+        const row = db.query<ReturnType<typeof expectedRow>, { id: string }>(
+            'SELECT * FROM allowlist_sagas WHERE id = $id'
+        ).get({ id: pendingName.id });
+        const body: unknown = JSON.parse(row?.saga ?? 'null');
+        return { row: { ...row, saga: body }, lookup: await backend.get(pendingName.id) };
+    }
+
+    function expectedSaga(saga: AllowlistSaga, expiry = transitionExpiry) {
+        return {
+            row:    { ...expectedRow(saga, expiry), saga },
+            lookup: { status: 'found' as const, saga },
+        };
+    }
+
     beforeEach(() => {
-        // The setup-module logger is a shared singleton whose call history survives spyOn/restoreAllMocks.
+        db = createTestDatabase();
+        backend = new AllowlistSagaBackend(db);
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(writeTime));
         mockLogger.warn.mockClear();
-        ddbMock = mockClient(DynamoDBDocumentClient);
-        backend = new AllowlistSagaBackend(
-            ddbMock as unknown as DynamoDBDocumentClient,
-            'TestTable'
-        );
     });
 
     afterEach(() => {
-        jest.restoreAllMocks();
-        mockLogger.warn.mockClear();
         jest.useRealTimers();
-        ddbMock.restore();
+        mockLogger.warn.mockClear();
+        db.close();
     });
 
-    describe('create', () => {
-        test('stores saga with correct PK, SK, all fields, and TTL', async () => {
-            ddbMock.on(PutCommand).resolves({});
-
-            const before = Math.floor(Date.now() / 1000);
-            await backend.create(BASE_SAGA);
-            const after = Math.floor(Date.now() / 1000);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const item = calls[0].args[0].input.Item!;
-
-            expect(item).toMatchObject({
-                PK:              'ALLOWLIST#SAGA',
-                SK:              `SAGA#${SAGA_UUID}`,
-                id:              SAGA_UUID,
-                state:           'pending_name',
-                platform:        'email',
-                identifierValue: 'alice@example.com',
-                addedBy:         'outbound-approval',
-            });
-
-            // TTL should be approximately 30 days from now
-            const thirtyDays = 30 * 24 * 60 * 60;
-            expect(item.TTL as number).toBeGreaterThanOrEqual(before + thirtyDays);
-            expect(item.TTL as number).toBeLessThanOrEqual(after + thirtyDays);
-        });
-
-        test('TTL equals AllowlistSagaBackend.expiresAt(now, { days: 30 })', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date(FAKE_NOW));
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.create(BASE_SAGA);
-
-            const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
-            expect(item.TTL).toBe(AllowlistSagaBackend.expiresAt(Date.now(), { days: 30 }));
-        });
-
-        test('stores the display-name hint of a pending_name saga', async () => {
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.create({ ...BASE_SAGA, displayNameHint: 'Alice Smith' });
-
-            const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item!;
-            expect(item).toMatchObject({ displayNameHint: 'Alice Smith' });
-        });
-
-        test('propagates a write failure to the caller', async () => {
-            ddbMock.on(PutCommand).rejects(new Error('DynamoDB unavailable'));
-
-            await expect(backend.create(BASE_SAGA)).rejects.toThrow('DynamoDB unavailable');
-        });
+    test('creates and reads pending_name, using the wall clock for creation expiry', async () => {
+        await backend.create(pendingName);
+        expect(await readSaga()).toEqual(expectedSaga(pendingName, creationExpiry));
     });
 
-    describe('get', () => {
-        test('returns the parsed saga as found when the item exists', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...BASE_SAGA, TTL: EXPECTED_TTL } });
-
-            const result = await backend.get(SAGA_UUID);
-
-            expect(result).toEqual({ status: 'found', saga: BASE_SAGA });
-        });
-
-        test('returns not_found when the item is absent', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: undefined });
-
-            const result = await backend.get('nonexistent-id');
-
-            expect(result).toEqual({ status: 'not_found' });
-        });
-
-        test('reads the saga key with a strongly consistent read', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: undefined });
-
-            await backend.get(SAGA_UUID);
-
-            const calls = ddbMock.commandCalls(GetCommand);
-            expect(calls).toHaveLength(1);
-            expect(calls[0].args[0].input).toEqual({
-                TableName:      'TestTable',
-                Key:            KEY,
-                ConsistentRead: true,
-            });
-        });
-
-        test('reports a stored row that fails validation as invalid without throwing', async () => {
-            const loggerWarnSpy = jest.spyOn(loggerModule.logger, 'warn');
-            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...BASE_SAGA, state: 'pending_review' } });
-
-            const result = await backend.get(SAGA_UUID);
-
-            expect(result).toEqual({ status: 'invalid' });
-            expect(loggerWarnSpy).toHaveBeenCalledTimes(1);
-            expect(loggerWarnSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ id: SAGA_UUID, issues: expect.arrayContaining([expect.objectContaining({ path: ['fuzzyMatches'] })]) }),
-                'AllowlistSagaBackend.get: stored saga failed validation'
-            );
-        });
-
-        test('reports a stored cancelled row as invalid', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { ...KEY, ...BASE_SAGA, state: 'cancelled' } });
-
-            expect(await backend.get(SAGA_UUID)).toEqual({ status: 'invalid' });
-        });
+    test('creation overwrites a duplicate id like the old unconditional put', async () => {
+        await backend.create(pendingName);
+        await backend.complete(pendingName, personId);
+        const replacement = { ...pendingName, createdAt: writeTime, updatedAt: writeTime };
+        await backend.create(replacement);
+        expect(await readSaga()).toEqual(expectedSaga(replacement, creationExpiry));
     });
 
-    describe('transitions', () => {
-        beforeEach(() => {
-            ddbMock.on(PutCommand).resolves({});
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date(FAKE_NOW));
-        });
+    test('rejects an invalid saga before creating a row', async () => {
+        await expect(backend.create({ ...pendingName, updatedAt: 'not-a-timestamp' })).rejects.toThrow(ZodError);
+        expect(storedRow()).toBeNull();
+    });
 
-        afterEach(() => {
-            jest.useRealTimers();
-        });
+    test('propagates SQLite write failure without creating a row', async () => {
+        db.run('PRAGMA query_only = ON');
+        await expect(backend.create(pendingName)).rejects.toThrow('attempt to write a readonly database');
+        expect(storedRow()).toBeNull();
+    });
 
-        test('enterReview writes a whole pending_review row conditioned on pending_name without re-reading', async () => {
-            await backend.enterReview({ ...BASE_SAGA, displayNameHint: 'Alice Hint' }, {
-                adminDisplayName: 'Alice',
-                fuzzyMatches:     ['alice-a' as PersonId],
-            });
+    test('reports a missing saga as not_found', async () => {
+        expect(await backend.get(pendingName.id)).toEqual({ status: 'not_found' });
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
 
-            expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0);
-            const putCalls = ddbMock.commandCalls(PutCommand);
-            expect(putCalls).toHaveLength(1);
-            expect(putCalls[0].args[0].input).toEqual({
-                TableName: 'TestTable',
-                Item:      {
-                    ...KEY,
-                    ...BASE_SAGA,
-                    displayNameHint:  'Alice Hint',
-                    state:            'pending_review',
-                    adminDisplayName: 'Alice',
-                    fuzzyMatches:     ['alice-a'],
-                    matchIndex:       0,
-                    updatedAt:        FAKE_NOW,
-                    TTL:              EXPECTED_TTL,
-                },
-                ...CONDITION,
-                ExpressionAttributeValues: { ':expectedState': 'pending_name' },
-            });
-        });
+    test('returns an expired row until the expiry job deletes it', async () => {
+        await backend.create(pendingName);
+        db.run('UPDATE allowlist_sagas SET expires_at = 1');
+        expect(await backend.get(pendingName.id)).toEqual({ status: 'found', saga: pendingName });
+    });
 
-        test('advanceCursor writes the new matchIndex conditioned on pending_review', async () => {
-            await backend.advanceCursor(REVIEW_SAGA, 1);
+    test.each([
+        ['incomplete review', { ...pendingName, state: 'pending_review' }, ['fuzzyMatches']],
+        ['cancelled saga', { ...pendingName, state: 'cancelled' }, ['state']],
+    ])('logs and reports an invalid %s body', async (_label, body, path) => {
+        const row = { ...expectedRow(pendingName), state: body.state, saga: JSON.stringify(body) };
+        db.query('INSERT INTO allowlist_sagas VALUES ($id, $state, $saga, $created_at, $updated_at, $expires_at)').run(row);
 
-            const putCalls = ddbMock.commandCalls(PutCommand);
-            expect(putCalls).toHaveLength(1);
-            expect(putCalls[0].args[0].input).toEqual({
-                TableName: 'TestTable',
-                Item:      {
-                    ...KEY,
-                    ...REVIEW_SAGA,
-                    matchIndex: 1,
-                    updatedAt:  FAKE_NOW,
-                    TTL:        EXPECTED_TTL,
-                },
-                ...CONDITION,
-                ExpressionAttributeValues: { ':expectedState': 'pending_review' },
-            });
-        });
+        expect(await backend.get(pendingName.id)).toEqual({ status: 'invalid' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith({
+            id:     pendingName.id,
+            issues: expect.arrayContaining([expect.objectContaining({ path })]),
+        }, 'AllowlistSagaBackend.get: stored saga failed validation');
+    });
 
-        test('advanceCursor refuses to persist a cursor past the candidate list', async () => {
-            await expect(backend.advanceCursor(REVIEW_SAGA, 2)).rejects.toThrow('matchIndex must address a fuzzy match');
+    test('logs and reports malformed JSON if a corrupt row bypassed the SQL check', async () => {
+        await backend.create(pendingName);
+        db.run('PRAGMA ignore_check_constraints = ON');
+        db.query('UPDATE allowlist_sagas SET saga = $saga').run({ saga: '{' });
+        expect(await backend.get(pendingName.id)).toEqual({ status: 'invalid' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith({
+            id:     pendingName.id,
+            // Unparseable text is validated as null, not as a missing value.
+            issues: expect.arrayContaining([expect.objectContaining({ path: [], message: expect.stringContaining('received null') })]),
+        }, 'AllowlistSagaBackend.get: stored saga failed validation');
+    });
 
-            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
-        });
+    test('enters pending_review with an initial cursor and recomputes expiry from createdAt', async () => {
+        await backend.create(pendingName);
+        await backend.enterReview(pendingName, review);
+        expect(await readSaga()).toEqual(expectedSaga(pendingReview));
+    });
 
-        test('complete from pending_review writes the result and drops the review fields', async () => {
-            await backend.complete(REVIEW_SAGA, 'alice-b' as PersonId);
+    test('advances the cursor using only the state guard, even with a stale cursor and revision', async () => {
+        await backend.create(pendingName);
+        await backend.enterReview(pendingName, review);
+        await backend.advanceCursor(pendingReview, 1);
+        expect(await readSaga()).toEqual(expectedSaga({ ...pendingReview, matchIndex: 1 }));
 
-            const putCalls = ddbMock.commandCalls(PutCommand);
-            expect(putCalls).toHaveLength(1);
-            expect(putCalls[0].args[0].input).toEqual({
-                TableName: 'TestTable',
-                Item:      {
-                    ...KEY,
-                    ...BASE_SAGA,
-                    state:          'completed',
-                    resultPersonId: 'alice-b',
-                    updatedAt:      FAKE_NOW,
-                    TTL:            EXPECTED_TTL,
-                },
-                ...CONDITION,
-                ExpressionAttributeValues: { ':expectedState': 'pending_review' },
-            });
-        });
+        const later = '2026-03-30T14:00:00.000Z';
+        jest.setSystemTime(new Date(later));
+        await backend.advanceCursor({ ...pendingReview, updatedAt: createdAt }, 0);
+        expect(await readSaga()).toEqual(expectedSaga({ ...pendingReview, updatedAt: later }));
+    });
 
-        test('complete from pending_name conditions on pending_name', async () => {
-            await backend.complete(BASE_SAGA, 'alice-a' as PersonId);
+    test('rejects an out-of-range cursor and leaves the row unchanged', async () => {
+        await backend.create(pendingName);
+        await backend.enterReview(pendingName, review);
+        const prior = storedRow();
+        await expect(backend.advanceCursor(pendingReview, 2)).rejects.toThrow(ZodError);
+        expect(storedRow()).toEqual(prior);
+    });
 
-            const input = ddbMock.commandCalls(PutCommand)[0].args[0].input;
-            expect(input.Item).toEqual({
-                ...KEY,
-                ...BASE_SAGA,
-                state:          'completed',
-                resultPersonId: 'alice-a',
-                updatedAt:      FAKE_NOW,
-                TTL:            EXPECTED_TTL,
-            });
-            expect(input.ExpressionAttributeValues).toEqual({ ':expectedState': 'pending_name' });
-        });
+    test('completes from pending_name', async () => {
+        await backend.create(pendingName);
+        await backend.complete(pendingName, personId);
+        expect(await readSaga()).toEqual(expectedSaga(completed));
+    });
 
-        test.each([
-            ['enterReview', (b: AllowlistSagaBackend) => b.enterReview(BASE_SAGA, { adminDisplayName: 'Alice', fuzzyMatches: ['alice-a' as PersonId] })],
-            ['advanceCursor', (b: AllowlistSagaBackend) => b.advanceCursor(REVIEW_SAGA, 1)],
-            ['complete', (b: AllowlistSagaBackend) => b.complete(REVIEW_SAGA, 'alice-a' as PersonId)],
-        ] as const)('%s propagates a conditional-put failure to the caller', async (_name, transition) => {
-            ddbMock.on(PutCommand).rejects(new Error('ConditionalCheckFailedException'));
+    test('completes from pending_review and strips all review-only fields', async () => {
+        await backend.create(pendingName);
+        await backend.enterReview(pendingName, review);
+        await backend.complete(pendingReview, personId);
+        expect(await readSaga()).toEqual(expectedSaga(completed));
+    });
 
-            await expect(transition(backend)).rejects.toThrow('ConditionalCheckFailedException');
-        });
+    const transitions: [string, string, string, (store: AllowlistSagaBackend) => Promise<void>][] = [
+        ['enterReview', 'enterReview', 'pending_name', store => store.enterReview(pendingName, review)],
+        ['advanceCursor', 'advanceCursor', 'pending_review', store => store.advanceCursor(pendingReview, 1)],
+        ['complete from pending_name', 'complete', 'pending_name', store => store.complete(pendingName, personId)],
+        ['complete from pending_review', 'complete', 'pending_review', store => store.complete(pendingReview, personId)],
+    ];
+
+    test.each(transitions)('%s rejects a missing id and a lost state guard without changing any rows', async (_name, method, state, transition) => {
+        const expected = {
+            name:    'StorageError',
+            code:    ErrorCode.STORAGE_ERROR,
+            message: `AllowlistSagaBackend.${method}: saga ${pendingName.id} is missing or no longer in state ${state}; not changed`,
+            context: { id: pendingName.id },
+        };
+        const unrelated = { ...pendingName, id: 'bbbbbbbb-1111-4222-8333-444444444444' };
+        await backend.create(unrelated);
+        const unrelatedBefore = db.query('SELECT * FROM allowlist_sagas').all();
+        const missing = transition(backend);
+        await expect(missing).rejects.toThrow(StorageError);
+        await expect(missing).rejects.toMatchObject(expected);
+        expect(db.query('SELECT * FROM allowlist_sagas').all()).toEqual(unrelatedBefore);
+
+        await backend.create(pendingName);
+        await backend.complete(pendingName, personId);
+        const before = db.query('SELECT * FROM allowlist_sagas').all();
+        const wrongState = transition(backend);
+        await expect(wrongState).rejects.toThrow(StorageError);
+        await expect(wrongState).rejects.toMatchObject(expected);
+        expect(db.query('SELECT * FROM allowlist_sagas').all()).toEqual(before);
     });
 });

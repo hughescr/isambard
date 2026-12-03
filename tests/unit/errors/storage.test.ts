@@ -6,17 +6,30 @@ import {
     StorageError,
     ItemNotFoundError,
     ValidationError,
-    DynamoTimeoutError,
     ContactNotFoundError,
     ContactLastIdentifierError,
     ContactNoIdentifiersError,
-    BatchWriteExhaustedError,
-    ConsumedCapacityMissingError,
-    MemoryAccessRepairConflictError,
     DatabaseOpenRefusedError,
     SchemaCopyExistsError,
     TransactionRollbackFailedError
 } from '@/errors/storage';
+import * as storageErrors from '@/errors/storage';
+
+describe('storage error module surface', () => {
+    test('exports exactly the live storage error classes (the DynamoDB-era classes are retired)', () => {
+        expect(Object.keys(storageErrors).toSorted((a, b) => a.localeCompare(b))).toEqual([
+            'ContactLastIdentifierError',
+            'ContactNoIdentifiersError',
+            'ContactNotFoundError',
+            'DatabaseOpenRefusedError',
+            'ItemNotFoundError',
+            'SchemaCopyExistsError',
+            'StorageError',
+            'TransactionRollbackFailedError',
+            'ValidationError',
+        ]);
+    });
+});
 
 describe('DatabaseOpenRefusedError', () => {
     test('names the file, the reason and the restore procedure, and carries its own code', () => {
@@ -31,6 +44,13 @@ describe('DatabaseOpenRefusedError', () => {
         );
         expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason: 'quick-check-failed', detail: 'row 3 missing from index x' });
         expect(Object.hasOwn(error, 'cause')).toBe(false);
+    });
+
+    test('gives the initialization instructions instead of restore guidance for a missing file', () => {
+        const detail = 'the file does not exist; for the cutover it is created by tools/migrate-dynamodb-to-sqlite.ts; for a new or reset instance run: bun tools/storage-init.ts';
+        const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'missing-file', detail);
+        expect(error.message).toBe(`Refusing to open the database /db/isambard.sqlite (missing-file): ${detail}.`);
+        expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason: 'missing-file', detail });
     });
 
     test('carries the error that caused the refusal', () => {
@@ -76,30 +96,6 @@ describe('SchemaCopyExistsError', () => {
             + 'Move it aside and start again; see docs/storage-operations.md.'
         );
         expect(error.context).toEqual({ path: '/db/isambard.sqlite', copyPath: '/db/isambard.pre-v2.sqlite' });
-    });
-});
-
-describe('ConsumedCapacityMissingError', () => {
-    test('names the request and carries its own code', () => {
-        const error = new ConsumedCapacityMissingError('GSI1 query for events');
-        expect(error).toBeInstanceOf(ConsumedCapacityMissingError);
-        expect(error).toBeInstanceOf(StorageError);
-        expect(error.name).toBe('ConsumedCapacityMissingError');
-        expect(error.code).toBe(ErrorCode.CONSUMED_CAPACITY_MISSING);
-        expect(error.message).toBe('GSI1 query for events reported no ConsumedCapacity; refusing to continue without RCU pacing');
-        expect(error.context).toEqual({ label: 'GSI1 query for events' });
-    });
-});
-
-describe('MemoryAccessRepairConflictError', () => {
-    test('names the memory path and carries its own code', () => {
-        const error = new MemoryAccessRepairConflictError('/state/a.md');
-        expect(error).toBeInstanceOf(MemoryAccessRepairConflictError);
-        expect(error).toBeInstanceOf(StorageError);
-        expect(error.name).toBe('MemoryAccessRepairConflictError');
-        expect(error.code).toBe(ErrorCode.MEMORY_ACCESS_REPAIR_CONFLICT);
-        expect(error.message).toBe('Memory access repair conflicts exceeded for /state/a.md');
-        expect(error.context).toEqual({ path: '/state/a.md' });
     });
 });
 
@@ -193,37 +189,6 @@ describe('ValidationError', () => {
     });
 });
 
-describe('DynamoTimeoutError', () => {
-    test('should have correct inheritance chain', () => {
-        const error = new DynamoTimeoutError('GetItem', 5000);
-        expect(error).toBeInstanceOf(DynamoTimeoutError);
-        expect(error).toBeInstanceOf(StorageError);
-        expect(error).toBeInstanceOf(IsambardError);
-        expect(error).toBeInstanceOf(Error);
-    });
-
-    test('should have correct name', () => {
-        const error = new DynamoTimeoutError('GetItem', 5000);
-        expect(error.name).toBe('DynamoTimeoutError');
-    });
-
-    test('should have correct message', () => {
-        const error = new DynamoTimeoutError('GetItem', 5000);
-        expect(error.message).toBe("DynamoDB operation 'GetItem' timed out after 5000ms");
-    });
-
-    test('should store operation and timeoutMs in context', () => {
-        const error = new DynamoTimeoutError('PutItem', 3000);
-        expect(error.context.operation).toBe('PutItem');
-        expect(error.context.timeoutMs).toBe(3000);
-    });
-
-    test('should have correct code', () => {
-        const error = new DynamoTimeoutError('GetItem', 5000);
-        expect(error.code).toBe(ErrorCode.DYNAMO_TIMEOUT);
-    });
-});
-
 describe('ContactNotFoundError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ContactNotFoundError('alice-smith');
@@ -311,62 +276,6 @@ describe('ContactNoIdentifiersError', () => {
     test('should have correct code', () => {
         const error = new ContactNoIdentifiersError('alice-smith');
         expect(error.code).toBe(ErrorCode.CONTACT_NO_IDENTIFIERS);
-    });
-});
-
-describe('BatchWriteExhaustedError', () => {
-    test('should have correct inheritance chain', () => {
-        const error = new BatchWriteExhaustedError('batchWriteItem', 3, 5);
-        expect(error).toBeInstanceOf(BatchWriteExhaustedError);
-        expect(error).toBeInstanceOf(StorageError);
-        expect(error).toBeInstanceOf(IsambardError);
-        expect(error).toBeInstanceOf(Error);
-    });
-
-    test('should have correct name', () => {
-        const error = new BatchWriteExhaustedError('batchWriteItem', 3, 5);
-        expect(error.name).toBe('BatchWriteExhaustedError');
-    });
-
-    test('should have correct code', () => {
-        const error = new BatchWriteExhaustedError('batchWriteItem', 3, 5);
-        expect(error.code).toBe(ErrorCode.BATCH_WRITE_EXHAUSTED);
-    });
-
-    test.each([
-        { field: 'operation', expected: 'myOperation' },
-        { field: 'remainingCount', expected: '7' },
-        { field: 'maxRetries', expected: '10' }
-    ])('should include $field in message', ({ expected }) => {
-        const error = new BatchWriteExhaustedError('myOperation', 7, 10);
-        expect(error.message).toContain(expected);
-    });
-
-    test('should have correct message format', () => {
-        const error = new BatchWriteExhaustedError('putTagIndex', 4, 8);
-        expect(error.message).toBe('putTagIndex: 4 items remain unprocessed after 8 attempts');
-    });
-
-    test('should store operation in context', () => {
-        const error = new BatchWriteExhaustedError('deleteTagIndex', 2, 5);
-        expect(error.context.operation).toBe('deleteTagIndex');
-    });
-
-    test('should store remainingCount in context', () => {
-        const error = new BatchWriteExhaustedError('putTagIndex', 11, 5);
-        expect(error.context.remainingCount).toBe(11);
-    });
-
-    test('should store maxRetries in context', () => {
-        const error = new BatchWriteExhaustedError('putTagIndex', 2, 13);
-        expect(error.context.maxRetries).toBe(13);
-    });
-
-    test('should store all context fields with distinct values', () => {
-        const error = new BatchWriteExhaustedError('distinctOperation', 17, 23);
-        expect(error.context.operation).toBe('distinctOperation');
-        expect(error.context.remainingCount).toBe(17);
-        expect(error.context.maxRetries).toBe(23);
     });
 });
 

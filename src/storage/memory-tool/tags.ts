@@ -1,8 +1,8 @@
 import { CONTENT_PREVIEW_MAX_LENGTH } from './types';
 
 /**
- * Generates a content preview for DynamoDB storage.
- * Truncates content to 100 characters for efficient tag index storage.
+ * Generates a memory's content preview (derived on read, never stored).
+ * Truncates content to 100 characters.
  * @param content - The full content string
  * @returns Content truncated to 100 characters
  */

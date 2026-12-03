@@ -12,6 +12,10 @@ import { selectSqliteLibrary } from '../src/storage/sqlite/library';
 // process uses the same library the program does; every later call reports this outcome.
 selectSqliteLibrary();
 
+// Fail closed if an app test forgets to inject its database path and mock the opener.
+// /dev/null is a device, not a directory, so nothing can be opened or created beneath it.
+process.env.ISAMBARD_DB_PATH = '/dev/null/isambard-tests.sqlite';
+
 type ContentItem = CallToolResult['content'][number];
 
 /** Narrow an MCP content item to text type and return the text string. Throws if not text. */
@@ -64,72 +68,6 @@ export function resetMockSstResource(): void {
 
 void mock.module('sst', () => ({
     Resource: mockSstResource,
-}));
-
-// Mock AWS SDK before any imports - we test OUR code, not AWS SDK
-// This eliminates cold-start costs entirely
-class MockDynamoDBClient {
-    config:          Record<string, unknown>;
-    middlewareStack: {
-        add: (middleware: unknown, options: unknown) => void
-    };
-
-    constructor(config: Record<string, unknown>) {
-        this.config = {
-            maxAttempts: async () => config.maxAttempts ?? 3,
-            region:      async () => config.region ?? 'us-west-2',
-            endpoint:    config.endpoint
-                ? async () => {
-                    const url = new URL(config.endpoint as string);
-                    return { hostname: url.hostname, port: Number(url.port) || 8000, protocol: url.protocol };
-                }
-                : undefined,
-        };
-
-        // Mock middleware stack for timing middleware
-        this.middlewareStack = {
-            add: () => undefined,
-        };
-    }
-}
-
-class MockDynamoDBDocumentClient {
-    static from(client: unknown, options?: unknown) {
-        const instance = new MockDynamoDBDocumentClient();
-        (instance as unknown as { _fromOptions: unknown })._fromOptions = options;
-        (instance as unknown as { _client: unknown })._client = client;
-        return instance;
-    }
-
-    // send must be on prototype for aws-sdk-client-mock compatibility
-    // (mockClient accesses Client.prototype.send)
-    async send(_command: unknown): Promise<unknown> {
-        return {};
-    }
-}
-// Add sinon-compatible properties for aws-sdk-client-mock
-// eslint-disable-next-line @typescript-eslint/unbound-method -- intentionally accessing prototype method for augmentation, not invocation
-Object.assign(MockDynamoDBDocumentClient.prototype.send, {
-    isSinonProxy: false,
-    restore:      undefined,
-});
-
-void mock.module('@aws-sdk/client-dynamodb', () => ({
-    DynamoDBClient:       MockDynamoDBClient,
-    DescribeTableCommand: class DescribeTableCommand { constructor(public input: unknown) {} },
-}));
-
-void mock.module('@aws-sdk/lib-dynamodb', () => ({
-    DynamoDBDocumentClient: MockDynamoDBDocumentClient,
-    GetCommand:             class GetCommand { constructor(public input: unknown) {} },
-    PutCommand:             class PutCommand { constructor(public input: unknown) {} },
-    QueryCommand:           class QueryCommand { constructor(public input: unknown) {} },
-    DeleteCommand:          class DeleteCommand { constructor(public input: unknown) {} },
-    UpdateCommand:          class UpdateCommand { constructor(public input: unknown) {} },
-    BatchWriteCommand:      class BatchWriteCommand { constructor(public input: unknown) {} },
-    BatchGetCommand:        class BatchGetCommand { constructor(public input: unknown) {} },
-    ScanCommand:            class ScanCommand { constructor(public input: unknown) {} },
-    TransactWriteCommand:   class TransactWriteCommand { constructor(public input: unknown) {} },
 }));
 
 // Mock Anthropic SDK to avoid import cold-start cost (~5ms)
@@ -864,29 +802,4 @@ void mock.module('node-llama-cpp', () => ({
         log:      'log',
         debug:    'debug',
     },
-}));
-
-// The backfill CLI runs from tools/backfill-vectors.ts in production. Its
-// runtime factory is the sole module mocked here: a mutant of the CLI entry
-// guard can then execute only these in-memory owners during test imports.
-export const mockBackfillRuntime = { writes: [] as string[], opens: 0, closes: 0 };
-
-void mock.module('../tools/backfill-vectors-runtime', () => ({
-    createDefaultBackfillDependencies: () => ({
-        openStorage: () => {
-            mockBackfillRuntime.opens++;
-            return {
-                backend: {
-                    listByIndexNamespace: async () => ({ items: [], nextCursor: undefined, consumedReadUnits: 0.5 }),
-                },
-                destroy: () => { mockBackfillRuntime.closes++; },
-            };
-        },
-        openVectorIndex: async () => ({ getHash: () => undefined, upsert: () => undefined, setTtls: () => 0, close: () => undefined }),
-        loadModel:       async () => ({ encode: async () => ({ data: new Uint8Array() }), close: async () => undefined }),
-        now:             () => 0,
-        sleep:           async () => undefined,
-        write:           (message: string) => { mockBackfillRuntime.writes.push(message); },
-        info:            () => undefined,
-    }),
 }));

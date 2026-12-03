@@ -1,36 +1,64 @@
-import {
-    type DynamoDBDocumentClient,
-    GetCommand,
-    TransactWriteCommand,
-    QueryCommand
-} from '@aws-sdk/lib-dynamodb';
+import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
-import pLimit from 'p-limit';
-import { type DynamoDBClientHolder, resolveDocClientGetter } from './client-holder';
+import {
+    CONTACT_ORDER,
+    CONTACT_SELECT,
+    contactsFromRows,
+    type ContactRow
+} from './contacts/backend';
+import { type Contact, type ContactIdentifierKey, type PersonId, type PlatformType, contactIdentifierKey, createPersonId } from './contacts/types';
 import { type PersonAllowlistEntry } from './person-allowlist-types';
-import { type Contact, type ContactBackend, type ContactIdentifierKey, type PersonId, type PlatformType, contactIdentifierKey, createPersonId } from '@/storage/contacts';
+import { ContactNotFoundError } from '@/errors';
 
-const PK = 'PERSON#ALLOWLIST';
-const SK_INDEX  = 'INDEX';
-const SK_PREFIX = 'PERSON#';
-const ALLOWLIST_READ_CONCURRENCY = 8;
+/** The allowlisted contacts with their identifiers: one join of `allowlist`, `contacts` and `contact_identifiers`. */
+const ALLOWLISTED_CONTACTS = `${CONTACT_SELECT} JOIN allowlist a ON a.person_id = c.person_id`;
 
+/** Every allowlisted contact. */
+const LOAD_ALLOWLISTED_CONTACTS = `${ALLOWLISTED_CONTACTS} ${CONTACT_ORDER}`;
+
+/** One person's contact, only when the person has a membership row: the same join, scoped to the person. */
+const READ_MEMBER_CONTACT = `${ALLOWLISTED_CONTACTS} WHERE c.person_id = $personId ${CONTACT_ORDER}`;
+
+/**
+ * Inserts the membership row only when the contact exists (so an unknown person id changes zero
+ * rows), and re-adding a member overwrites the row.
+ */
+const ADD_MEMBER = `INSERT INTO allowlist (person_id, added_at, added_by, notes)
+SELECT $personId, $addedAt, $addedBy, $notes FROM contacts WHERE person_id = $personId
+ON CONFLICT(person_id) DO UPDATE SET
+  added_at = excluded.added_at,
+  added_by = excluded.added_by,
+  notes    = excluded.notes`;
+
+interface AllowlistRow {
+    person_id: string
+    added_at:  string
+    added_by:  string
+    notes:     string | null
+}
+
+/**
+ * The allowlist of people (#155, design §5.2): membership is a row in `allowlist`, which
+ * references `contacts`. An in-memory lookup answers `isAllowed` and `isPersonAllowed`; `load`
+ * rebuilds it.
+ */
 export class PersonAllowlist {
-    private readonly getDocClient:   () => DynamoDBDocumentClient;
-    private readonly tableName:      string;
-    private readonly contactBackend: ContactBackend;
-
     /** Set of allowed personIds */
     private personIds = new Set<string>();
 
-    /** Reverse map: contactIdentifierKey(platform, value) → PersonId */
-    private reverseMap = new Map<ContactIdentifierKey, PersonId>();
+    /**
+     * Reverse map: contactIdentifierKey(platform, value) → every person holding that identifier.
+     * The schema lets two people share an identifier, so a key keeps all its owners; an entry
+     * exists only while it has an owner.
+     */
+    private reverseMap = new Map<ContactIdentifierKey, Set<PersonId>>();
 
-    constructor(docClientOrHolder: DynamoDBDocumentClient | DynamoDBClientHolder, tableName: string, contactBackend: ContactBackend) {
-        this.getDocClient   = resolveDocClientGetter(docClientOrHolder);
-        this.tableName      = tableName;
-        this.contactBackend = contactBackend;
-    }
+    /**
+     * @param db - The open database holding `contacts`, `contact_identifiers` and `allowlist`. The
+     *   allowlist reads the contact it indexes with its own synchronous join, so the read and the
+     *   cache update share one turn.
+     */
+    constructor(private readonly db: Database) {}
 
     /**
      * Add reverse map entries for one contact: every platform+value identifier,
@@ -38,95 +66,54 @@ export class PersonAllowlist {
      * indexed under the 'discord' platform alongside the username-keyed identifier.
      * This lets `isAllowed('discord', <id-or-username>)` match either space.
      */
-    private indexContact(contact: Contact, personId: PersonId): void {
-        // Stryker disable next-line llm: contact.identifiers is z.array(...).min(1) — never null/undefined by schema, so `|| []` is a type-guaranteed no-op
-        for(const identifier of contact.identifiers) {
-            // Stryker disable next-line llm: identifier.value is a non-empty z.string() and contactIdentifierKey() already normalizes via .trim() internally, so a pre-trim here is idempotent and unobservable
-            this.reverseMap.set(contactIdentifierKey(identifier.platform, identifier.value), personId);
-        }
-        if(contact._internal?.discordUserId) {
-            // Stryker disable next-line llm: reached only when the enclosing `contact._internal?.discordUserId` guard is truthy, which already guarantees contact._internal is non-null — the optional chain here is equivalent
-            this.reverseMap.set(contactIdentifierKey('discord', contact._internal.discordUserId), personId);
+    private static indexContact(reverseMap: Map<ContactIdentifierKey, Set<PersonId>>, contact: Contact): void {
+        const discordUserId = contact._internal?.discordUserId;
+        const keys = [
+            ...contact.identifiers.map(identifier => contactIdentifierKey(identifier.platform, identifier.value)),
+            ...(discordUserId ? [contactIdentifierKey('discord', discordUserId)] : []),
+        ];
+        for(const key of keys) {
+            const owners = reverseMap.get(key) ?? new Set<PersonId>();
+            owners.add(contact.personId);
+            reverseMap.set(key, owners);
         }
     }
 
     /**
-     * Load personIds from DynamoDB INDEX item and build reverse map from contacts.
-     * Orphaned personIds (no contact found) are logged and skipped.
+     * Load the allowlist and build the reverse map from the contacts, in one query. The state is
+     * replaced only once the whole result has been read and validated.
      */
     async load(): Promise<void> {
-        const result = await this.getDocClient().send(new GetCommand({
-            TableName: this.tableName,
-            Key:       { PK, SK: SK_INDEX },
-        }));
-
-        const rawSet: Set<string> = result.Item?.personIds instanceof Set
-            ? result.Item.personIds as Set<string>
-            : new Set<string>();
-
-        this.personIds  = new Set<string>(rawSet);
-        // Stryker disable next-line llm: generic type arguments are erased, so both forms construct the same empty Map.
-        this.reverseMap = new Map<ContactIdentifierKey, PersonId>();
-
-        const limit = pLimit(ALLOWLIST_READ_CONCURRENCY);
-        const outstanding: Promise<unknown>[] = [];
-        const reads = [...this.personIds].map((personIdStr) => {
-            let personId: PersonId;
-            try {
-                personId = createPersonId(personIdStr);
-            } catch (error) {
-                return { kind: 'invalid', personIdStr, error } as const;
-            }
-
-            // Each outcome resolves even on a read error, so later completions cannot reject unobserved.
-            // Stryker disable next-line llm: personId is the unchanged result of parsing this same personIdStr, so reparsing it is unobservable.
-            const outcome = limit(() => this.contactBackend.getContact(personId))
-                .then(contact => ({ status: 'fulfilled', contact } as const))
-                .catch((error: unknown) => ({ status: 'rejected', error } as const));
-            // Stryker disable next-line ArrayMethodSwap: this array is only awaited for completion as a whole, so insertion order is unobservable.
-            outstanding.push(outcome);
-            return { kind: 'read', personId, outcome } as const;
-        });
-
-        try {
-            for(const read of reads) {
-                if(read.kind === 'invalid') {
-                    logger.warn({ personIdStr: read.personIdStr, error: read.error, msg: 'PersonAllowlist: invalid personId format in INDEX — skipping' });
-                    continue;
-                }
-
-                // eslint-disable-next-line no-await-in-loop -- Publish completed reads in INDEX order while remote reads overlap; collisions remain last-wins.
-                const outcome = await read.outcome;
-                if(outcome.status === 'rejected') {
-                    throw outcome.error;
-                }
-                if(!outcome.contact) {
-                    logger.warn({ personId: read.personId, msg: 'PersonAllowlist: orphaned personId — no contact found, skipping' });
-                    continue;
-                }
-                this.indexContact(outcome.contact, read.personId);
-            }
-        } catch (error) {
-            // A failed prefix must not publish later entries, but all queued reads finish before load returns.
-            // Stryker disable next-line PromiseCombinatorSwap: every outstanding promise has a rejection handler and therefore resolves.
-            await Promise.all(outstanding);
-            throw error;
+        const contacts = contactsFromRows(this.db.query<ContactRow, []>(LOAD_ALLOWLISTED_CONTACTS).all());
+        const personIds = new Set<string>();
+        const reverseMap = new Map<ContactIdentifierKey, Set<PersonId>>();
+        for(const contact of contacts) {
+            personIds.add(contact.personId);
+            PersonAllowlist.indexContact(reverseMap, contact);
         }
+        this.personIds = personIds;
+        this.reverseMap = reverseMap;
 
         logger.info({ count: this.personIds.size, msg: 'PersonAllowlist loaded' });
     }
 
     /**
-     * Check if a platform+value identifier belongs to an allowed person.
-     * O(1) — two map/set lookups.
+     * Check if a platform+value identifier belongs to an allowed person: at least one of its
+     * owners must be in the set of allowed person ids. The cache is never trusted to hold only
+     * members, because a wrong "allowed" lets a message past the owner's approval.
+     * O(1) — a map lookup, then a set lookup per owner (almost always one).
      */
     isAllowed(platform: PlatformType, value: string): boolean {
-        // Stryker disable next-line llm: personId is only tested for falsiness, so a missing map value is indistinguishable from an empty string.
-        const personId = this.reverseMap.get(contactIdentifierKey(platform, value));
-        if(!personId) {
+        const owners = this.reverseMap.get(contactIdentifierKey(platform, value));
+        if(owners === undefined) {
             return false;
         }
-        return this.personIds.has(personId);
+        for(const owner of owners) {
+            if(this.personIds.has(owner)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -137,78 +124,33 @@ export class PersonAllowlist {
     }
 
     /**
-     * Add a person to the allowlist.
-     * Writes metadata + updates INDEX StringSet, then updates in-memory state.
-     * If the contact is not found, still adds to personIds (reverseMap will be empty for them).
+     * Add a person to the allowlist (one row), then update the in-memory state. Adding a member
+     * again replaces its row.
+     *
+     * @throws {ContactNotFoundError} if no contact has this person id
      */
     async addPerson(personId: PersonId, opts: { notes?: string, addedBy: string }): Promise<void> {
-        const item: Record<string, unknown> = {
-            PK,
-            SK:      `${SK_PREFIX}${personId}`,
+        const { changes } = this.db.query(ADD_MEMBER).run({
             personId,
             addedAt: new Date().toISOString(),
             addedBy: opts.addedBy,
-        };
-        if(opts.notes !== undefined) {
-            item.notes = opts.notes;
+            notes:   opts.notes ?? null,
+        });
+        if(changes < 1) {
+            throw new ContactNotFoundError(personId);
         }
 
-        await this.getDocClient().send(new TransactWriteCommand({
-            TransactItems: [
-                {
-                    Put: {
-                        TableName: this.tableName,
-                        Item:      item,
-                    },
-                },
-                {
-                    Update: {
-                        TableName:                 this.tableName,
-                        Key:                       { PK, SK: SK_INDEX },
-                        UpdateExpression:          'ADD #personIds :newId',
-                        ExpressionAttributeNames:  { '#personIds': 'personIds' },
-                        // Stryker disable next-line llm: Set construction dedups duplicate elements — new Set([id]) and new Set([id, id]) are indistinguishable in size/content/marshalling
-                        ExpressionAttributeValues: { ':newId': new Set([personId]) },
-                    },
-                },
-            ],
-        }));
-
-        // Update in-memory state
-        this.personIds.add(personId);
-
-        const contact = await this.contactBackend.getContact(personId);
-        if(contact) {
-            this.indexContact(contact, personId);
-        }
+        // No await between the commit above and the cache update below: a removePerson cannot run in the gap.
+        this.syncMember(personId);
 
         logger.info({ personId, msg: 'PersonAllowlist: person added' });
     }
 
     /**
-     * Remove a person from the allowlist.
-     * Deletes metadata + updates INDEX StringSet, then purges in-memory state.
+     * Remove a person from the allowlist (one row), then purge in-memory state.
      */
     async removePerson(personId: PersonId): Promise<void> {
-        await this.getDocClient().send(new TransactWriteCommand({
-            TransactItems: [
-                {
-                    Delete: {
-                        TableName: this.tableName,
-                        Key:       { PK, SK: `${SK_PREFIX}${personId}` },
-                    },
-                },
-                {
-                    Update: {
-                        TableName:                 this.tableName,
-                        Key:                       { PK, SK: SK_INDEX },
-                        UpdateExpression:          'DELETE #personIds :oldId',
-                        ExpressionAttributeNames:  { '#personIds': 'personIds' },
-                        ExpressionAttributeValues: { ':oldId': new Set([personId]) },
-                    },
-                },
-            ],
-        }));
+        this.db.query('DELETE FROM allowlist WHERE person_id = $personId').run({ personId });
 
         // Update in-memory state
         this.personIds.delete(personId);
@@ -218,74 +160,57 @@ export class PersonAllowlist {
     }
 
     /**
-     * Rebuild reverse map entries for a person (e.g., after their identifiers changed).
-     * If not in personIds, just purges existing entries (no-op if already absent).
+     * Rebuild the cache for a person (e.g., after their identifiers changed) from the database:
+     * the identifiers are indexed only while the person has a stored membership row. Without
+     * one (the row or the contact is gone, or the contact was recreated under the same id) the
+     * person leaves the set of allowed ids and every entry of theirs is purged.
+     *
+     * @throws {ZodError} if the member's stored contact is malformed; its entries are purged first
      */
     async refreshPerson(personId: PersonId): Promise<void> {
-        // Always purge stale entries first
-        this.purgeReverseMapEntries(personId);
-
-        if(!this.personIds.has(personId)) {
-            return;
-        }
-
-        const contact = await this.contactBackend.getContact(personId);
-        if(contact) {
-            this.indexContact(contact, personId);
-        }
+        this.syncMember(personId);
     }
 
     /**
-     * List all allowed person entries from DynamoDB.
+     * List all allowed person entries, ordered by person id.
      */
     async list(): Promise<PersonAllowlistEntry[]> {
-        const items: Record<string, unknown>[] = [];
-        let lastEvaluatedKey: Record<string, unknown> | undefined;
-
-        do {
-            // eslint-disable-next-line no-await-in-loop -- sequential pagination required by DynamoDB
-            const result = await this.getDocClient().send(new QueryCommand({
-                TableName:                 this.tableName,
-                KeyConditionExpression:    '#pk = :pk AND begins_with(#sk, :prefix)',
-                ExpressionAttributeNames:  { '#pk': 'PK', '#sk': 'SK' },
-                ExpressionAttributeValues: {
-                    ':pk':     PK,
-                    ':prefix': SK_PREFIX,
-                },
-                ExclusiveStartKey: lastEvaluatedKey,
-            }));
-            // Stryker disable next-line llm: Items is array-or-undefined, and arrays are always truthy, making ?? and || equivalent.
-            items.push(...(result.Items ?? []));
-            // Stryker disable next-line llm: adding ?? undefined cannot affect the truthiness check that is this value’s only observation.
-            lastEvaluatedKey = result.LastEvaluatedKey;
-        } while(lastEvaluatedKey);
-
-        const entries: PersonAllowlistEntry[] = [];
-        for(const item of items) {
-            let personId: PersonId;
-            try {
-                personId = createPersonId(item.personId as string);
-            } catch (error) {
-                logger.warn({ personIdStr: item.personId, tableName: this.tableName, error, msg: 'PersonAllowlist.list(): invalid personId format in row — skipping' });
-                continue;
-            }
+        const rows = this.db.query<AllowlistRow, []>('SELECT person_id, added_at, added_by, notes FROM allowlist ORDER BY person_id').all();
+        return rows.map((row) => {
             const entry: PersonAllowlistEntry = {
-                personId,
-                addedAt: item.addedAt as string,
-                addedBy: item.addedBy as string,
+                personId: createPersonId(row.person_id),
+                addedAt:  row.added_at,
+                addedBy:  row.added_by,
             };
-            if(item.notes !== undefined) {
-                entry.notes = item.notes as string;
+            if(row.notes !== null) {
+                entry.notes = row.notes;
             }
-            entries.push(entry);
-        }
-        return entries;
+            return entry;
+        });
     }
 
-    /** Remove all reverseMap entries that point to the given personId */
+    /**
+     * Brings the cache in line with the database for one person, synchronously: purges every
+     * entry of theirs, then reads their contact through the allowlist join (so only a stored
+     * member yields one) and indexes it. No person who is not a stored member stays in the set of
+     * allowed ids. Callers must not await between their database write and this call.
+     */
+    private syncMember(personId: PersonId): void {
+        this.purgeReverseMapEntries(personId);
+        const [contact] = contactsFromRows(this.db.query<ContactRow, { personId: string }>(READ_MEMBER_CONTACT).all({ personId }));
+        if(contact === undefined) {
+            this.personIds.delete(personId);
+            return;
+        }
+        this.personIds.add(personId);
+        PersonAllowlist.indexContact(this.reverseMap, contact);
+    }
+
+    /** Removes the given person from the owners of every key, dropping keys left without an owner. */
     private purgeReverseMapEntries(personId: PersonId): void {
-        for(const [key, id] of this.reverseMap) {
-            if(id === personId) {
+        for(const [key, owners] of this.reverseMap) {
+            owners.delete(personId);
+            if(owners.size === 0) {
                 this.reverseMap.delete(key);
             }
         }

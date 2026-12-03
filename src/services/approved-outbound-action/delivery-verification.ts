@@ -49,9 +49,10 @@ export interface DeliveryVerification {
      * each check decided. A row that cannot be decided is left `unverified` and checked again
      * later. A failed write, or a failed listing of the actions, propagates and stops the pass; a
      * later pass checks again, which is safe because checks only read and every resolution is
-     * conditional.
+     * conditional. Once `signal` is aborted the check in hand is still recorded, but no further
+     * row is checked; the rows left over stay due for a later pass.
      */
-    verify(rows: readonly UnverifiedApprovedOutboundAction[]): Promise<DeliveryVerificationResult>
+    verify(rows: readonly UnverifiedApprovedOutboundAction[], signal?: AbortSignal): Promise<DeliveryVerificationResult>
 }
 
 interface DeliveryVerificationDeps {
@@ -154,9 +155,13 @@ export function createDeliveryVerification(deps: DeliveryVerificationDeps): Deli
     }
 
     return {
-        verify: async (rows) => {
+        verify: async (rows, signal) => {
             const result: DeliveryVerificationResult = { delivered: [], requeued: [] };
             for(const row of rows) {
+                // The lane is stopping: the check in hand has been recorded; start no other.
+                if(signal?.aborted === true) {
+                    break;
+                }
                 const revision = `${row.id}@${row.updatedAt}`;
                 const recheck = rechecks.get(revision);
                 const dueAt = recheck?.dueAt ?? Date.parse(row.updatedAt) + interval((row.ambiguousSends ?? 1) - 1);

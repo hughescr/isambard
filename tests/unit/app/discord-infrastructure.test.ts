@@ -2,9 +2,10 @@
  * Tests for Discord infrastructure factory.
  */
 
+import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Client } from 'discord.js';
+import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
 import * as discordInfrastructureModule from '@/app/discord-infrastructure';
 import type { DiscordConfig } from '@/config/schemas';
@@ -41,11 +42,11 @@ describe('createDiscordInfrastructure', () => {
         },
     };
 
-    const mockDocClient = {} as unknown as DynamoDBDocumentClient;
-    const mockTableName = 'test-table';
+    let db: Database;
     const mockOperationalStateStore = {} as unknown as OperationalStateStore;
 
     beforeEach(() => {
+        db = createTestDatabase();
         spies = [];
         mockLogger.warn.mockClear();
         mockLogger.info.mockClear();
@@ -62,6 +63,7 @@ describe('createDiscordInfrastructure', () => {
             }
         }
         spies.length = 0;
+        db.close();
     });
 
     test('returns all required infrastructure components', () => {
@@ -114,8 +116,7 @@ describe('createDiscordInfrastructure', () => {
 
         const result = discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 
@@ -149,15 +150,14 @@ describe('createDiscordInfrastructure', () => {
 
         discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 
         expect(clientSpy).toHaveBeenCalledWith(mockDiscordConfig);
     });
 
-    test('creates ChannelRegistryBackend with docClient and tableName', () => {
+    test('creates ChannelRegistryBackend with the shared database', () => {
         // @ts-expect-error - Mocking constructor
         const backendSpy = spyOn(channelRegistryModule, 'ChannelRegistryBackend').mockImplementation(() => {
             return {};
@@ -178,12 +178,12 @@ describe('createDiscordInfrastructure', () => {
 
         discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 
-        expect(backendSpy).toHaveBeenCalledWith(mockDocClient, mockTableName);
+        expect(backendSpy).toHaveBeenCalledTimes(1);
+        expect(backendSpy).toHaveBeenCalledWith(db);
     });
 
     test('creates ChannelRegistryManager with correct options', () => {
@@ -210,8 +210,7 @@ describe('createDiscordInfrastructure', () => {
 
         discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 
@@ -247,8 +246,7 @@ describe('createDiscordInfrastructure', () => {
 
         discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 
@@ -281,8 +279,7 @@ describe('createDiscordInfrastructure', () => {
 
         discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 
@@ -314,8 +311,7 @@ describe('createDiscordInfrastructure', () => {
 
         discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 
@@ -336,8 +332,7 @@ describe('createDiscordInfrastructure', () => {
 
         expect(() => discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         })).toThrow(testError);
     });
@@ -356,8 +351,7 @@ describe('createDiscordInfrastructure', () => {
 
         expect(() => discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         })).toThrow(testError);
         await Promise.resolve();
@@ -377,8 +371,7 @@ describe('createDiscordInfrastructure', () => {
 
         expect(() => discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         })).toThrow(testError);
         await Promise.resolve();
@@ -398,8 +391,7 @@ describe('createDiscordInfrastructure', () => {
 
         expect(() => discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
             onClientCreated:       (owner) => { acquired.push(owner); },
         })).toThrow(testError);
@@ -416,8 +408,7 @@ describe('createDiscordInfrastructure', () => {
 
         expect(() => discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         mockDiscordConfig,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
             onClientCreated:       () => {
                 throw registrationError;
@@ -450,8 +441,7 @@ describe('createDiscordInfrastructure', () => {
 
         expect(() => discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         configWithoutPresence,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         })).not.toThrow();
     });
@@ -484,8 +474,7 @@ describe('createDiscordInfrastructure', () => {
 
         discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         configWithoutInbox,
-            docClient:             mockDocClient,
-            tableName:             mockTableName,
+            db,
             operationalStateStore: mockOperationalStateStore,
         });
 

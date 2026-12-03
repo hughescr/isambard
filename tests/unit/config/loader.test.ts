@@ -2,7 +2,8 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { channelIdSchema } from '@/config/discord-ids';
-import { loadConfig, loadDynamoDBConfig, loadStorageDbPath, type SstResources, type DynamoDBResources } from '@/config/loader';
+import * as loaderModule from '@/config/loader';
+import { loadConfig, loadStorageDbPath, type SstResources } from '@/config/loader';
 import type { EmailPreviewConfig } from '@/config/schemas';
 import { ConfigValidationError } from '@/errors/config';
 import { resolveTimezone } from '@/utils/time';
@@ -500,25 +501,43 @@ describe('loadConfig - vector index', () => {
 
     test('exposes every vector-index override', () => {
         process.env.VECTOR_INDEX_ENABLED = 'false';
-        process.env.VECTOR_INDEX_DB_PATH = '/tmp/vec-test.sqlite';
         process.env.VECTOR_INDEX_MODEL_SLUG = '4b';
         process.env.VECTOR_INDEX_MODEL_QUANT = 'Q4_K_M';
 
-        expect(loadConfig(createMockResources()).vectorIndex).toEqual({
+        expect(loadConfig(createMockResources()).vectorIndex).toStrictEqual({
             enabled:    false,
-            dbPath:     '/tmp/vec-test.sqlite',
             modelSlug:  '4b',
             modelQuant: 'Q4_K_M',
         });
+    });
+
+    test('the vector tables live in the main database, so VECTOR_INDEX_DB_PATH is no longer read', () => {
+        process.env.VECTOR_INDEX_DB_PATH = '/tmp/vec-test.sqlite';
+
+        const config = loadConfig(createMockResources());
+
+        expect(config.vectorIndex).toStrictEqual({ enabled: true, modelSlug: '0.6b', modelQuant: 'Q8_0' });
+        expect(config.vectorIndex).not.toHaveProperty('dbPath');
+        expect(config.storage.dbPath).not.toBe('/tmp/vec-test.sqlite');
     });
 });
 
 // Sequential (not concurrent) because these mutate process.env.
 describe('storage.dbPath (#155)', () => {
     const defaultPath = path.join(homedir(), 'Library', 'Application Support', 'Isambard', 'isambard.sqlite');
+    let previousDbPath: string | undefined;
+
+    beforeEach(() => {
+        previousDbPath = process.env.ISAMBARD_DB_PATH;
+        delete process.env.ISAMBARD_DB_PATH;
+    });
 
     afterEach(() => {
-        delete process.env.ISAMBARD_DB_PATH;
+        if(previousDbPath === undefined) {
+            delete process.env.ISAMBARD_DB_PATH;
+        } else {
+            process.env.ISAMBARD_DB_PATH = previousDbPath;
+        }
     });
 
     test('defaults to the absolute path under the home directory, in loadConfig and alone', () => {
@@ -967,34 +986,9 @@ describe('loadConfig - Zotero Config', () => {
     });
 });
 
-describe('loadDynamoDBConfig', () => {
-    test('should load valid DynamoDB configuration', () => {
-        const resources: DynamoDBResources = {
-            IsambardMemory: { name: 'IsambardMemory' },
-        };
-        const config = loadDynamoDBConfig(resources);
-        expect(config.tableName).toBe('IsambardMemory');
-    });
-
-    test('should throw on missing tableName', () => {
-        const resources: DynamoDBResources = {
-            IsambardMemory: { name: '' },
-        };
-        expect(() => loadDynamoDBConfig(resources)).toThrow('DynamoDB config validation failed');
-        try {
-            loadDynamoDBConfig(resources);
-        } catch (error) {
-            expect(error).toBeInstanceOf(ConfigValidationError);
-            expect((error as ConfigValidationError).context.validationErrors[0]?.path).toBe('tableName');
-        }
-    });
-
-    test('should handle different table names', () => {
-        const resources: DynamoDBResources = {
-            IsambardMemory: { name: 'CustomTableName' },
-        };
-        const config = loadDynamoDBConfig(resources);
-        expect(config.tableName).toBe('CustomTableName');
+describe('config loader module surface', () => {
+    test('exports exactly loadConfig and loadStorageDbPath (the DynamoDB loader is retired)', () => {
+        expect(Object.keys(loaderModule).toSorted((a, b) => a.localeCompare(b))).toEqual(['loadConfig', 'loadStorageDbPath']);
     });
 });
 

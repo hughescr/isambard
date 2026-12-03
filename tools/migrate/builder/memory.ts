@@ -23,10 +23,10 @@
  */
 import type { LiveRows } from '../cutoff';
 import type { LegacyMemoryAccess } from '../legacy/memory';
+import { MemoryToolKeyGenerator } from '../legacy/production-shapes/memory-key-generator';
 import { compareText, type LegacyKeys } from '../legacy/shared';
 import { BuildError, insert, type BuildContext } from './insert';
-import { contentHash, MemoryToolKeyGenerator } from '@/storage';
-import { generateContentPreview, normalizeTags } from '@/storage/memory-tool/tags';
+import { contentHash, generateContentPreview, normalizeTags } from '@/storage';
 
 type MemoryRow = LiveRows['memory'][number];
 

@@ -9,7 +9,6 @@ import { InvariantViolationError } from '@/errors';
 import {
     type ContactBackend,
     type PersonId,
-    findOrCreateContact,
     type PersonAllowlist
 } from '@/storage';
 
@@ -214,8 +213,7 @@ export class AllowlistSagaExecutor {
 
     /** Internal: create contact and add to allowlist */
     private async createAndComplete(saga: OpenAllowlistSaga, displayName: string): Promise<SagaInteractionResult> {
-        const personId = await findOrCreateContact(
-            this.deps.contactBackend,
+        const personId = await this.deps.contactBackend.findOrCreate(
             saga.platform,
             saga.identifierValue,
             displayName

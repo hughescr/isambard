@@ -56,15 +56,14 @@ function storeVector({ db }: VecDatabase, row: PendingMemory, vector: Uint8Array
     });
 }
 
-interface PageOutcome {
-    /** Whether the model embedded any row (a row deleted or changed meanwhile still counts: the model did its job). */
-    embedded: boolean
-    /** Rows that failed even when encoded alone, in page order. */
-    failures: { id: number, path: string, error: unknown }[]
+interface PassFailures {
+    failed:   number
+    firstIds: number[]
+    error:    string | undefined
 }
 
 /** Encode outside the write lock. A rejected batch has no item results: isolate failures by splitting only on error. */
-async function embedBatch(options: EmbeddingWorkerOptions, rows: PendingMemory[], outcome: PageOutcome): Promise<void> {
+async function embedBatch(options: EmbeddingWorkerOptions, rows: PendingMemory[], failures: PassFailures): Promise<void> {
     let bytes: Uint8Array;
     try {
         ({ data: bytes } = await options.embedder.encode(rows.map(row => `${row.path}\n${row.content}`)));
@@ -73,12 +72,17 @@ async function embedBatch(options: EmbeddingWorkerOptions, rows: PendingMemory[]
         }
     } catch (error) {
         if(rows.length === 1) {
-            const { id, path } = rows[0]!;
-            outcome.failures.push({ id, path, error });
+            if(failures.failed === 0) {
+                failures.error = error instanceof Error ? error.message : String(error);
+            }
+            failures.failed++;
+            if(failures.firstIds.length < 10) {
+                failures.firstIds.push(rows[0]!.id);
+            }
         } else {
             const middle = Math.floor(rows.length / 2);
-            await embedBatch(options, rows.slice(0, middle), outcome);
-            await embedBatch(options, rows.slice(middle), outcome);
+            await embedBatch(options, rows.slice(0, middle), failures);
+            await embedBatch(options, rows.slice(middle), failures);
         }
         return;
     }
@@ -86,27 +90,6 @@ async function embedBatch(options: EmbeddingWorkerOptions, rows: PendingMemory[]
         const offset = index * PACKED_EMBEDDING_BYTES;
         storeVector(options.db, row, bytes.subarray(offset, offset + PACKED_EMBEDDING_BYTES), options.activeModel);
     }
-    outcome.embedded = true;
-}
-
-/**
- * Embed one page and log what failed. When nothing in the page embedded, the embedder itself is
- * broken: log once, and report that the pass should stop rather than fail every pending memory.
- * Otherwise each failed row gets its own line. Failed rows stay pending for the next wake.
- */
-async function embedPage(options: EmbeddingWorkerOptions, rows: PendingMemory[]): Promise<'continue' | 'stop'> {
-    const outcome: PageOutcome = { embedded: false, failures: [] };
-    await embedBatch(options, rows, outcome);
-    if(!outcome.embedded) {
-        // The page is never empty and nothing embedded, so every row failed and the first failure exists.
-        const { id, path, error } = outcome.failures[0]!;
-        options.logger.error({ id, path, error, failed: outcome.failures.length, msg: 'Memory embedding is failing for every item of a batch; stopped the pass, the items stay pending until the next wake' });
-        return 'stop';
-    }
-    for(const { id, path, error } of outcome.failures) {
-        options.logger.error({ id, path, error, msg: 'Memory embedding failed' });
-    }
-    return 'continue';
 }
 
 export function createEmbeddingWorker(options: EmbeddingWorkerOptions): EmbeddingWorker {
@@ -125,23 +108,28 @@ export function createEmbeddingWorker(options: EmbeddingWorkerOptions): Embeddin
             immediateTransaction(db, () => db.query(`DELETE ${orphans}`).run());
             startup = false;
         }
-        // The SQL ceiling ends the walk: the first page past it, or past the last pending row, is empty.
+        // Failed items stay pending; neither they nor newly added ids can extend this walk.
+        const failures: PassFailures = { failed: 0, firstIds: [], error: undefined };
         let cursor = Number.MIN_SAFE_INTEGER;
-        for(;;) {
-            if(closing) {
-                return;
+        try {
+            for(;;) {
+                if(closing) {
+                    break;
+                }
+                const bindings = { cursor, ceiling, activeModel, nowSeconds: options.nowSeconds(), batchSize };
+                const rows = db.query<PendingMemory, [typeof bindings]>(`
+                    SELECT m.id, m.path, m.content, m.content_hash ${pending}
+                    AND m.id > $cursor AND m.id <= $ceiling ORDER BY m.id LIMIT $batchSize`).all(bindings);
+                if(rows.length === 0) {
+                    break;
+                }
+                cursor = rows.at(-1)!.id;
+                // eslint-disable-next-line no-await-in-loop -- one model batch at a time, so close can stop at this page boundary
+                await embedBatch(options, rows, failures);
             }
-            const bindings = { cursor, ceiling, activeModel, nowSeconds: options.nowSeconds(), batchSize };
-            const rows = db.query<PendingMemory, [typeof bindings]>(`
-                SELECT m.id, m.path, m.content, m.content_hash ${pending}
-                AND m.id > $cursor AND m.id <= $ceiling ORDER BY m.id LIMIT $batchSize`).all(bindings);
-            if(rows.length === 0) {
-                return;
-            }
-            cursor = rows.at(-1)!.id;
-            // eslint-disable-next-line no-await-in-loop -- one model batch at a time, so close can stop at this page boundary
-            if(await embedPage(options, rows) === 'stop') {
-                return;
+        } finally {
+            if(failures.failed > 0) {
+                options.logger.error({ ...failures, msg: 'Some memories failed to embed; they stay pending until the next wake' });
             }
         }
     }

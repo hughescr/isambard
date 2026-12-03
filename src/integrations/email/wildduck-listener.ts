@@ -117,31 +117,35 @@ export class WildDuckListener {
             this.scheduleNextPoll(generation);
         } catch (err) {
             if(this.isCurrent(generation)) {
-                // Stryker disable next-line AwaitDrop: stop() has no internal await, so its cleanup completes synchronously and the awaited promise carries no result.
+                // Stryker disable next-line AwaitDrop: stop()'s cleanup runs synchronously before its only await, and the batch that failed here released processingDone in its finally, so that await waits for nothing and the awaited promise carries no result.
                 await this.stop();
             }
             throw err;
         }
     }
 
-    /** Stop SSE connection, clear timers, set running=false. */
+    /**
+     * Stop SSE connection, clear timers, set running=false, then wait for the batch in flight:
+     * its emails already being processed finish, and it starts no other. A repeated call waits
+     * for the same batch.
+     */
     async stop(): Promise<void> {
-        if(!this._running) {
-            return;
+        if(this._running) {
+            this.generation++;
+            this._running = false;
+            this.startPromise = null;
+            if(this.timer !== null) {
+                clearTimeout(this.timer);
+                this.timer = null;
+            }
+            if(this.sseSource !== null) {
+                this.sseSource.close();
+                this.sseSource = null;
+            }
+            this.sseReconnectLoop?.stop();
+            this.sseReconnectLoop = null;
         }
-        this.generation++;
-        this._running = false;
-        this.startPromise = null;
-        if(this.timer !== null) {
-            clearTimeout(this.timer);
-            this.timer = null;
-        }
-        if(this.sseSource !== null) {
-            this.sseSource.close();
-            this.sseSource = null;
-        }
-        this.sseReconnectLoop?.stop();
-        this.sseReconnectLoop = null;
+        await this.processingDone;
     }
 
     // ---------------------------------------------------------------------------

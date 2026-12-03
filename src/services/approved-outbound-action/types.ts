@@ -105,8 +105,8 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  * - `resolvedBy: 'admin'` is set only on the `executed` row an admin marked sent, which the
  *   destination never confirmed; it is terminal, so nothing ever carries it further.
  *
- * No `ttl` field: the persisted DynamoDB `TTL` attribute is written directly by the backend via
- * `DynamoTableAccess.expiresAt`, never through this domain schema — see issue #88.
+ * No `ttl` field: the persisted `expires_at` column is written directly by the backend via
+ * `expiresAt`, never through this domain schema — see issue #88.
  */
 export const approvedOutboundActionSchema = z.object({
     id:                   z.uuid(),

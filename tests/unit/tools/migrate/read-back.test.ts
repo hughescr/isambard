@@ -6,10 +6,10 @@ import { readBack } from '../../../../tools/migrate/readback/read-back';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { contact, live, memory, NOW, operationalState, SNOWFLAKE } from './build-fixtures';
 import { createContentType, createMemoryPath, CONTENT_PREVIEW_MAX_LENGTH, type OperationalStateKey, type OperationalStateSchema } from '@/storage';
-import { SqliteContactBackend } from '@/storage/contacts/sqlite-backend';
-import { SqliteMemoryToolBackend } from '@/storage/memory-tool/sqlite-backend';
+import { ContactBackend } from '@/storage/contacts/backend';
+import { MemoryToolBackend } from '@/storage/memory-tool/backend';
+import { OperationalStateBackend } from '@/storage/operational-state/backend';
 import { decodeOperationalState } from '@/storage/operational-state/decode';
-import { SqliteOperationalStateBackend } from '@/storage/operational-state/sqlite-backend';
 
 const NO_NORMALISATIONS: MemoryNormalizations = { tagCaseChanges: [], accessStats: [], previewChanges: [], staleIndexKeys: [] };
 
@@ -61,7 +61,7 @@ describe('readBack result', () => {
         using db = createTestDatabase();
         const rows = live(Array.from({ length: 13 }, (_, index) => memory(`/state/m-${index}`)));
         const { normalizations } = buildDatabase(db, rows);
-        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockResolvedValue({
+        spyOn(MemoryToolBackend.prototype, 'get').mockResolvedValue({
             path:           createMemoryPath('/state/mutated'),
             content:        'mutated',
             contentType:    createContentType('application/json'),
@@ -83,8 +83,8 @@ describe('readBack result', () => {
     it('names a missing contact and each missing resolved contact by field, with the expected value', async () => {
         using db = createTestDatabase();
         const rows = live([contact('ada', { identifiers: [{ platform: 'name', value: 'Ada' }] })]);
-        spyOn(SqliteContactBackend.prototype, 'getContact').mockResolvedValue(undefined);
-        spyOn(SqliteContactBackend.prototype, 'resolveIdentifier').mockResolvedValue([]);
+        spyOn(ContactBackend.prototype, 'getContact').mockResolvedValue(undefined);
+        spyOn(ContactBackend.prototype, 'resolveIdentifier').mockResolvedValue([]);
         const result = await readBack(db, rows, 0, NO_NORMALISATIONS);
         const keys = { PK: 'CONTACT#ada', SK: 'PROFILE' };
         expect(result.differences.map(({ field }) => field)).toEqual(['item', 'resolveIdentifier[0].personIds', 'resolveIdentifier[0][0].item']);
@@ -107,7 +107,7 @@ describe('readBack result', () => {
             return operationalState(owner, name, '{}');
         }));
         const rejectsEmptyObject: string[] = [];
-        spyOn(SqliteOperationalStateBackend.prototype, 'read').mockImplementation(async <T>(key: OperationalStateKey, schema: OperationalStateSchema<T>) => {
+        spyOn(OperationalStateBackend.prototype, 'read').mockImplementation(async <T>(key: OperationalStateKey, schema: OperationalStateSchema<T>) => {
             await Promise.resolve();
             if(decodeOperationalState('{}', schema).status === 'invalid') {
                 rejectsEmptyObject.push(`${key.owner} ${key.name}`);
@@ -135,8 +135,8 @@ describe('readBack waits for every read and propagates its failure', () => {
         using db = createTestDatabase();
         const rows = live(['/state/slow', '/state/quick'].map(path => memory(path)));
         const { normalizations } = buildDatabase(db, rows);
-        const get = SqliteMemoryToolBackend.prototype.get;
-        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockImplementation(async function(this: SqliteMemoryToolBackend, path) {
+        const get = MemoryToolBackend.prototype.get;
+        spyOn(MemoryToolBackend.prototype, 'get').mockImplementation(async function(this: MemoryToolBackend, path) {
             await delay(path === '/state/slow' ? 40 : 0);
             return get.call(this, path);
         });
@@ -149,7 +149,7 @@ describe('readBack waits for every read and propagates its failure', () => {
         const rows = live(Array.from({ length: 130 }, (_, index) => memory(`/state/m-${index}`)));
         let inFlight = 0;
         let mostInFlight = 0;
-        const get = spyOn(SqliteMemoryToolBackend.prototype, 'get').mockImplementation(async () => {
+        const get = spyOn(MemoryToolBackend.prototype, 'get').mockImplementation(async () => {
             inFlight++;
             mostInFlight = Math.max(mostInFlight, inFlight);
             await delay(1);
@@ -165,13 +165,13 @@ describe('readBack waits for every read and propagates its failure', () => {
         using db = createTestDatabase();
         const rows = live([contact('ada', { identifiers: [{ platform: 'name', value: 'Ada' }, { platform: 'email', value: 'ada@example.com' }] })]);
         buildDatabase(db, rows);
-        const getContact = SqliteContactBackend.prototype.getContact;
-        const resolveIdentifier = SqliteContactBackend.prototype.resolveIdentifier;
-        spyOn(SqliteContactBackend.prototype, 'getContact').mockImplementation(async function(this: SqliteContactBackend, personId) {
+        const getContact = ContactBackend.prototype.getContact;
+        const resolveIdentifier = ContactBackend.prototype.resolveIdentifier;
+        spyOn(ContactBackend.prototype, 'getContact').mockImplementation(async function(this: ContactBackend, personId) {
             await delay(20);
             return getContact.call(this, personId);
         });
-        spyOn(SqliteContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: SqliteContactBackend, platform, value) {
+        spyOn(ContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: ContactBackend, platform, value) {
             await delay(platform === 'name' ? 40 : 0);
             return resolveIdentifier.call(this, platform, value);
         });
@@ -184,8 +184,8 @@ describe('readBack waits for every read and propagates its failure', () => {
         using db = createTestDatabase();
         const rows = live([operationalState('bsky', 'legacy-cursor', '{}')]);
         buildDatabase(db, rows);
-        const read = SqliteOperationalStateBackend.prototype.read;
-        spyOn(SqliteOperationalStateBackend.prototype, 'read').mockImplementation(async function<T>(this: SqliteOperationalStateBackend, key: OperationalStateKey, schema: OperationalStateSchema<T>) {
+        const read = OperationalStateBackend.prototype.read;
+        spyOn(OperationalStateBackend.prototype, 'read').mockImplementation(async function<T>(this: OperationalStateBackend, key: OperationalStateKey, schema: OperationalStateSchema<T>) {
             await delay(20);
             return read.bind(this)(key, schema);
         });
@@ -197,7 +197,7 @@ describe('readBack waits for every read and propagates its failure', () => {
         using db = createTestDatabase();
         const rows = live([contact('ada')]);
         buildDatabase(db, rows);
-        spyOn(SqliteContactBackend.prototype, 'getContact').mockRejectedValue(new TypeError('contact read failed'));
+        spyOn(ContactBackend.prototype, 'getContact').mockRejectedValue(new TypeError('contact read failed'));
         await expect(readBack(db, rows, 0, NO_NORMALISATIONS)).rejects.toThrow('contact read failed');
     });
 
@@ -205,7 +205,7 @@ describe('readBack waits for every read and propagates its failure', () => {
         using db = createTestDatabase();
         const rows = live([contact('ada')]);
         buildDatabase(db, rows);
-        spyOn(SqliteContactBackend.prototype, 'resolveIdentifier').mockRejectedValue(new TypeError('identifier read failed'));
+        spyOn(ContactBackend.prototype, 'resolveIdentifier').mockRejectedValue(new TypeError('identifier read failed'));
         await expect(readBack(db, rows, 0, NO_NORMALISATIONS)).rejects.toThrow('identifier read failed');
     });
 
@@ -213,7 +213,7 @@ describe('readBack waits for every read and propagates its failure', () => {
         using db = createTestDatabase();
         const rows = live([operationalState('bsky', 'legacy-cursor', '{}')]);
         buildDatabase(db, rows);
-        spyOn(SqliteOperationalStateBackend.prototype, 'read').mockRejectedValue(new TypeError('state read failed'));
+        spyOn(OperationalStateBackend.prototype, 'read').mockRejectedValue(new TypeError('state read failed'));
         await expect(readBack(db, rows, 0, NO_NORMALISATIONS)).rejects.toThrow('state read failed');
     });
 
@@ -228,9 +228,9 @@ describe('readBack waits for every read and propagates its failure', () => {
             operationalState('bsky', 'legacy-cursor', '{}'),
         ]);
         const { normalizations } = buildDatabase(db, rows);
-        const read = SqliteOperationalStateBackend.prototype.read;
+        const read = OperationalStateBackend.prototype.read;
         const outcomes: string[] = [];
-        spyOn(SqliteOperationalStateBackend.prototype, 'read').mockImplementation(async function<T>(this: SqliteOperationalStateBackend, key: OperationalStateKey, schema: OperationalStateSchema<T>) {
+        spyOn(OperationalStateBackend.prototype, 'read').mockImplementation(async function<T>(this: OperationalStateBackend, key: OperationalStateKey, schema: OperationalStateSchema<T>) {
             const result = await read.bind(this)(key, schema);
             outcomes.push(result.status === 'invalid' ? result.reason : result.status);
             return result;

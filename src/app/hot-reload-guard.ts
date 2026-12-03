@@ -13,7 +13,8 @@
  * the first cold evaluation has no delay. Only the latest generation builds. A second check
  * after async construction closes the unregistered createApp window: obsolete owners are stopped
  * without starting or overwriting the newer handle. Registering before start covers mid-start
- * reloads too. The host and sleep are injectable for deterministic tests.
+ * reloads too. A start that fails is torn down before its failure propagates (and the entry
+ * exits). The host and sleep are injectable for deterministic tests.
  *
  * @module app/hot-reload-guard
  */
@@ -115,17 +116,42 @@ export async function launchHotReloadInstance({ host, logger, create, sleep = ms
         return undefined;
     }
     let started: Promise<void> = Promise.resolve();
-    registerHotReloadInstance(host, {
+    const parked: HotReloadInstance = {
         stop: async () => {
             await started.catch((error: unknown) => {
                 logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Hot reload: previous start had failed; tearing down anyway' });
             });
             await instance.stop();
         },
-    });
+    };
+    registerHotReloadInstance(host, parked);
     started = instance.start();
-    await started;
+    try {
+        await started;
+    } catch (error) {
+        await tearDownFailedStart(host, parked, instance, state, logger);
+        throw error;
+    }
     return instance;
+}
+
+/**
+ * A start that failed still owns whatever it opened (the database above all), so its teardown
+ * finishes before the start failure propagates and the entry exits. A reload that already took
+ * the parked handle is running that teardown, so it is joined, never repeated. A teardown failure
+ * is logged on its own; the start failure is what propagates.
+ */
+async function tearDownFailedStart(host: Record<string, unknown>, parked: HotReloadInstance, instance: HotReloadInstance, state: HotReloadState, logger: HotReloadLogger): Promise<void> {
+    if(host[HOT_RELOAD_KEY] !== parked) {
+        await state.stopping;
+        return;
+    }
+    delete host[HOT_RELOAD_KEY];
+    try {
+        await instance.stop();
+    } catch (cleanupError) {
+        logger.warn({ error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError), msg: 'Hot reload: teardown after a failed start failed' });
+    }
 }
 
 /** The logger the detached entry launch needs: the guard's two methods plus `error` for a fatal failure. */

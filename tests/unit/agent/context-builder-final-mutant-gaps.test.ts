@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
+import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { createContextBuilder, formatMemoryPreview, type CalendarService } from '@/agent/context-builder';
 import type { BlueskyClient } from '@/integrations/bsky';
 import { MemoryToolBackend } from '@/storage/memory-tool/backend';
@@ -7,8 +7,14 @@ import { createMemoryPath } from '@/storage/memory-tool/types';
 
 const NOW = new Date('2026-03-18T12:00:00.000Z');
 
+let db: ReturnType<typeof createTestDatabase>;
+
+beforeEach(() => {
+    db = createTestDatabase();
+});
+
 function backend() {
-    return new MemoryToolBackend({} as DynamoDBDocumentClient, 'test');
+    return new MemoryToolBackend(db);
 }
 
 function item(path: string, content: string) {
@@ -18,7 +24,10 @@ function item(path: string, content: string) {
     };
 }
 
-afterEach(() => jest.useRealTimers());
+afterEach(() => {
+    db.close();
+    jest.useRealTimers();
+});
 
 describe('context builder final mutation boundaries', () => {
     test('default state-top-set time is the current clock time', async () => {

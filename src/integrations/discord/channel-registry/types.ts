@@ -19,7 +19,7 @@ export const WELL_KNOWN_CHANNELS: readonly WellKnownChannel[] = [
 ] as const;
 
 /**
- * Minimal channel data stored in DynamoDB.
+ * Minimal channel data stored in the database.
  * Contains only Izzy-specific metadata - channel info fetched from Discord API.
  */
 export const channelStorageRecordSchema = z.object({

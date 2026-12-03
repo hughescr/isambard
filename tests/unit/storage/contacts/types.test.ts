@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { ContactKeyGenerator } from '@/storage/contacts/key-generator';
 import {
     personIdSchema,
     contactIdentifierKey,
@@ -15,13 +14,8 @@ import {
     type PersonId
 } from '@/storage/contacts/types';
 
-describe('persisted contact row compatibility', () => {
-    // A profile row exactly as DynamoDB held it before the identity key was renamed to PersonId.
+describe('persisted contact profile compatibility', () => {
     const PRE_EXISTING_PROFILE_ITEM = {
-        PK:          'CONTACT#alice-wonderland',
-        SK:          'PROFILE',
-        GSI2PK:      'CONTACTS',
-        GSI2SK:      'CONTACT#alice-wonderland',
         personId:    'alice-wonderland',
         displayName: 'Alice Wonderland',
         identifiers: [{ platform: 'email', value: 'Alice@Example.com' }],
@@ -37,12 +31,6 @@ describe('persisted contact row compatibility', () => {
         const parsed = contactSchema.parse(PRE_EXISTING_PROFILE_ITEM);
         expect(parsed.personId).toBe(PRE_EXISTING_PROFILE_ITEM.personId as PersonId);
         expect(parsed.identifiers).toEqual([{ platform: 'email', value: 'Alice@Example.com' }]);
-    });
-
-    test('rebuilds the stored profile keys from the parsed personId', () => {
-        const parsed = contactSchema.parse(PRE_EXISTING_PROFILE_ITEM);
-        expect(ContactKeyGenerator.createProfileKeys(parsed.personId)).toEqual({ PK: PRE_EXISTING_PROFILE_ITEM.PK, SK: PRE_EXISTING_PROFILE_ITEM.SK });
-        expect(ContactKeyGenerator.createCollectionKeys(parsed.personId)).toEqual({ GSI2PK: PRE_EXISTING_PROFILE_ITEM.GSI2PK, GSI2SK: PRE_EXISTING_PROFILE_ITEM.GSI2SK });
     });
 });
 

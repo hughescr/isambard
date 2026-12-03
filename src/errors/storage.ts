@@ -50,68 +50,22 @@ export class ValidationError extends StorageError {
     }
 }
 
-/**
- * Error thrown when a DynamoDB operation exceeds its timeout.
- * The AWS SDK may still be retrying internally when this is thrown.
- */
-export class DynamoTimeoutError extends StorageError {
-    declare public readonly context: { operation: string, timeoutMs: number };
-
-    constructor(operation: string, timeoutMs: number) {
-        super(
-            `DynamoDB operation '${operation}' timed out after ${timeoutMs}ms`,
-            ErrorCode.DYNAMO_TIMEOUT,
-            { operation, timeoutMs }
-        );
-        this.name = 'DynamoTimeoutError';
-    }
-}
-
-/**
- * Error thrown when DynamoDB omits ConsumedCapacity from a paced read. Pacing cannot continue
- * without the figure, so the caller fails closed instead of issuing an unpaced follow-up.
- */
-export class ConsumedCapacityMissingError extends StorageError {
-    declare public readonly context: { label: string };
-
-    constructor(label: string) {
-        super(
-            `${label} reported no ConsumedCapacity; refusing to continue without RCU pacing`,
-            ErrorCode.CONSUMED_CAPACITY_MISSING,
-            { label }
-        );
-        this.name = 'ConsumedCapacityMissingError';
-    }
-}
-
-/**
- * Error thrown when recording a memory access keeps losing conditional-write races
- * on the access-count repair, so the bounded retries are spent.
- */
-export class MemoryAccessRepairConflictError extends StorageError {
-    declare public readonly context: { path: string };
-
-    constructor(path: string) {
-        super(`Memory access repair conflicts exceeded for ${path}`, ErrorCode.MEMORY_ACCESS_REPAIR_CONFLICT, { path });
-        this.name = 'MemoryAccessRepairConflictError';
-    }
-}
-
 /** Why the SQLite database was refused at open (#155, design §4.2). */
-export type DatabaseOpenRefusalReason = 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new' | 'unsafe-permissions';
+export type DatabaseOpenRefusalReason = 'missing-file' | 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new' | 'unsafe-permissions';
 
 /**
  * Error thrown when the SQLite database fails a startup check: its directory, file or side files
  * are open to other users, WAL cannot be set, `quick_check` or `foreign_key_check` reports a
  * problem or fails to run (the SQLite error is the `cause`), or the file's schema version is newer
- * than the code knows. The store fails closed; the message names the restore procedure.
+ * than the code knows, or the existing-only opener was given a missing file. The store fails
+ * closed; the message points to restoration or initialization as appropriate.
  */
 export class DatabaseOpenRefusedError extends StorageError {
     declare public readonly context: { path: string, reason: DatabaseOpenRefusalReason, detail: string };
 
     constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string, cause?: unknown) {
         super(
-            `Refusing to open the database ${path} (${reason}): ${detail}. Follow the restore procedure in docs/storage-operations.md.`,
+            `Refusing to open the database ${path} (${reason}): ${detail}.${reason === 'missing-file' ? '' : ' Follow the restore procedure in docs/storage-operations.md.'}`,
             ErrorCode.DATABASE_OPEN_REFUSED,
             { path, reason, detail }
         );
@@ -208,22 +162,5 @@ export class ContactNoIdentifiersError extends StorageError {
             { personId }
         );
         this.name = 'ContactNoIdentifiersError';
-    }
-}
-
-/**
- * Error thrown when a DynamoDB BatchWrite operation exhausts all retries with
- * items still unprocessed. Indicates persistent DynamoDB pressure or capacity issues.
- */
-export class BatchWriteExhaustedError extends StorageError {
-    declare public readonly context: { remainingCount: number, maxRetries: number, operation: string };
-
-    constructor(operation: string, remainingCount: number, maxRetries: number) {
-        super(
-            `${operation}: ${remainingCount} items remain unprocessed after ${maxRetries} attempts`,
-            ErrorCode.BATCH_WRITE_EXHAUSTED,
-            { remainingCount, maxRetries, operation }
-        );
-        this.name = 'BatchWriteExhaustedError';
     }
 }

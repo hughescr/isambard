@@ -8,11 +8,12 @@
  */
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseOpenRefusedError, SchemaCopyExistsError } from '@/errors';
-import { openDatabase, openDatabaseReadOnly } from '@/storage/sqlite/open';
+import { openDatabase, openDatabaseReadOnly, openExistingDatabase } from '@/storage/sqlite/open';
 import { SCHEMA_V1_SQL, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
 import { immediateTransaction } from '@/storage/sqlite/transaction';
 
@@ -78,6 +79,15 @@ describe('SQLite on a real file', () => {
             detail: `${wideDir} has mode 0755, open to other users; run: chmod 700 ${wideDir}`,
         });
         expect(modeOf(wideDir)).toBe('755');
+        expect(modeOf(inWideDir)).toBe('600'); // Ordinary open keeps its existing reservation behavior.
+
+        const exclusiveFile = path.join(wideDir, 'exclusive.sqlite');
+        const onFileReserved = mock(() => undefined);
+        expect(() => track(openDatabase(exclusiveFile, { exclusive: true, onFileReserved }))).toThrow(new DatabaseOpenRefusedError(
+            exclusiveFile, 'unsafe-permissions', `${wideDir} has mode 0755, open to other users; run: chmod 700 ${wideDir}`
+        ));
+        expect(onFileReserved).not.toHaveBeenCalled();
+        expect(existsSync(exclusiveFile)).toBe(false);
 
         const wideFile = path.join(dir, 'wide-file.sqlite');
         writeFileSync(wideFile, '');
@@ -200,6 +210,79 @@ describe('SQLite on a real file', () => {
         expect(v3).not.toHaveBeenCalled();
         expect(readUserVersion(db)).toBe(2);
         expect(readFileSync(existingCopy, 'utf8')).toBe('keep me');
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('an existing-only open refuses a missing file without creating its parent or any side files', () => {
+        const missingParent = path.join(dir, 'missing');
+        for(const file of [path.join(dir, 'missing.sqlite'), path.join(missingParent, 'missing.sqlite')]) {
+            const detail = 'the file does not exist; for the cutover it is created by tools/migrate-dynamodb-to-sqlite.ts; for a new or reset instance run: bun tools/storage-init.ts';
+            const expected = new DatabaseOpenRefusedError(file, 'missing-file', detail);
+            expect(() => track(openExistingDatabase(file))).toThrow(expected);
+        }
+        expect(existsSync(missingParent)).toBe(false);
+        expect(readdirSync(dir)).toEqual([]);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('an existing-only open never creates the file, even when it vanishes after the existence check', () => {
+        const file = path.join(dir, 'vanished.sqlite');
+        // The existence check sees a file (the directory's stats stand in for it); SQLite then finds none.
+        const standIn = statSync(dir);
+        spyOn(fs, 'statSync').mockReturnValueOnce(standIn);
+        expect(() => track(openExistingDatabase(file))).toThrow('unable to open database file');
+        expect(readdirSync(dir)).toEqual([]);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('an existing-only open configures, checks and migrates a private file, then permits writes', () => {
+        const file = path.join(dir, 'existing.sqlite');
+        writeFileSync(file, '', { mode: 0o600 });
+        const db = track(openExistingDatabase(file));
+        expect(readUserVersion(db)).toBe(1);
+        expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+        expect(db.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
+        expect(() => db.query('SELECT $x AS x').get({})).toThrow('Missing parameter "x"');
+        db.run("INSERT INTO session_resume (role, session_id, updated_at) VALUES ('conversation', 's', ?)", [ISO]);
+        expect(db.query('SELECT session_id FROM session_resume').values()).toEqual([['s']]);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('an existing-only open applies the same privacy checks before SQLite can write', () => {
+        const file = path.join(dir, 'existing.sqlite');
+        writeFileSync(file, '', { mode: 0o644 });
+        expect(() => track(openExistingDatabase(file))).toThrow(new DatabaseOpenRefusedError(
+            file, 'unsafe-permissions', `${file} has mode 0644, open to other users; run: chmod 600 ${file}`
+        ));
+        expect(readdirSync(dir)).toEqual(['existing.sqlite']);
+        expect(statSync(file).size).toBe(0);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('exclusive creation never opens an existing database', () => {
+        const file = path.join(dir, 'existing.sqlite');
+        writeFileSync(file, 'keep me', { mode: 0o600 });
+        const onFileReserved = mock(() => undefined);
+        expect(() => track(openDatabase(file, { exclusive: true, onFileReserved }))).toThrow('EEXIST');
+        expect(onFileReserved).not.toHaveBeenCalled();
+        expect(readFileSync(file, 'utf8')).toBe('keep me');
+        expect(readdirSync(dir)).toEqual(['existing.sqlite']);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('notifies the exclusive caller of reservation before failed schema setup', () => {
+        const file = path.join(dir, 'pending.sqlite');
+        const order: string[] = [];
+        const closeSync = fs.closeSync;
+        spyOn(fs, 'closeSync').mockImplementation((fd) => {
+            order.push('close reservation');
+            closeSync(fd);
+        });
+        const onFileReserved = mock(() => {
+            expect(modeOf(file)).toBe('600');
+            order.push('notify');
+        });
+        const apply = mock(() => {
+            order.push('apply schema');
+            throw new RangeError('migration failed');
+        });
+
+        expect(() => track(openDatabase(file, { exclusive: true, onFileReserved, steps: [{ version: 1, apply }] }))).toThrow('migration failed');
+        expect(order).toEqual(['notify', 'close reservation', 'apply schema']);
     }, REAL_FILE_TIMEOUT_MS);
 
     test('a read-only open never creates a missing file, and cannot write an existing one', () => {

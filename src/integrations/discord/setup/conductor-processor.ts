@@ -241,7 +241,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         if(result.status !== 'withdrawn') {
             contextPolicy.markEventsSeen();
             // Best-effort: unlike markEventsSeen/markInjected (synchronous, in-memory, cannot
-            // throw), markStateTopSetSeen performs a real DynamoDB query. The turn has already
+            // throw), markStateTopSetSeen performs a real database query. The turn has already
             // settled and its response is about to be handed back to the caller — a transient
             // throttle/network error here must not take the completed reply down with it. A
             // missed mark only costs one extra (harmless) delta on the next turn.

@@ -127,14 +127,14 @@ describe('retryTransientFailures', () => {
 
     test('warns with String(err) when the listing rejects with a non-Error', async () => {
         listByState.mockImplementation(async () => {
-            throw 'dynamo unavailable';
+            throw 'database unavailable';
         });
 
         await retryTransientFailures({ backend, logger }, 'bsky');
 
         expect(resetForRetry).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
-            { service: 'bsky', error: 'dynamo unavailable' },
+            { service: 'bsky', error: 'database unavailable' },
             'Failed to reset approved outbound actions on reconnect'
         );
     });
@@ -197,8 +197,8 @@ describe('createApprovedActionRetryListener', () => {
     test('ignores an online event for a service with no action types', async () => {
         const listener = createApprovedActionRetryListener({ backend, logger, wake });
         listener(change('discord'));
+        listener(change('discord-channel-registry'));
         listener(change('caldav'));
-        listener(change('dynamodb'));
         await flush();
 
         expect(listByState).not.toHaveBeenCalled();
@@ -229,7 +229,7 @@ describe('createApprovedActionRetryListener', () => {
 
     test('wakes the executor after a failed reset pass', async () => {
         listByState.mockImplementation(async () => {
-            throw new Error('dynamo unavailable');
+            throw new Error('database unavailable');
         });
 
         createApprovedActionRetryListener({ backend, logger, wake })(change('email'));

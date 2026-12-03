@@ -11,7 +11,6 @@ import {
     discordConfigSchema,
     bskyConfigSchema,
     browserConfigSchema,
-    dynamoDBConfigSchema,
     configSchema,
     quotaConfigSchema,
     perchConfigSchema,
@@ -26,6 +25,7 @@ import {
     storageConfigSchema,
     defaultStorageDbPath
 } from '@/config/schemas';
+import * as schemasModule from '@/config/schemas';
 import { createGuildId } from '@/integrations/discord/types';
 import { resolveTimezone } from '@/utils/time';
 
@@ -524,31 +524,11 @@ describe('TaskBoardConfigSchema', () => {
     });
 });
 
-describe('dynamoDBConfigSchema', () => {
-    test('should accept valid tableName', () => {
-        const validConfig = {
-            tableName: 'my-table',
-        };
-
-        const result = dynamoDBConfigSchema.safeParse(validConfig);
-        expect(result.success).toBe(true);
-    });
-
-    test('should reject empty tableName', () => {
-        const invalidConfig = {
-            tableName: '',
-        };
-
-        const result = dynamoDBConfigSchema.safeParse(invalidConfig);
-        expect(result.success).toBe(false);
-    });
-
-    test('accepts a one-character table name', () => {
-        expect(dynamoDBConfigSchema.safeParse({ tableName: 'x' }).success).toBe(true);
-    });
-});
-
 describe('storageConfigSchema (#155)', () => {
+    test('the DynamoDB config schema is gone from the schemas module', () => {
+        expect(Object.keys(schemasModule)).not.toContain('dynamoDBConfigSchema');
+    });
+
     test('the default database file is under the given home directory', () => {
         expect(defaultStorageDbPath('/Users/izzy')).toBe('/Users/izzy/Library/Application Support/Isambard/isambard.sqlite');
     });
@@ -566,6 +546,28 @@ describe('storageConfigSchema (#155)', () => {
         const result = storageConfigSchema.safeParse({ dbPath: 'x.sqlite' });
         expect(result.success).toBe(false);
         expect(result.error?.issues.map(issue => issue.message)).toEqual(['storage.dbPath must be an absolute path']);
+    });
+
+    test('the default is a plain absolute string under Application Support, built without touching the file system', () => {
+        const parsed = storageConfigSchema.parse({});
+        expect(typeof parsed.dbPath).toBe('string');
+        expect(path.isAbsolute(parsed.dbPath)).toBe(true);
+        expect(parsed.dbPath.endsWith('/Library/Application Support/Isambard/isambard.sqlite')).toBe(true);
+    });
+
+    test('an empty dbPath is refused rather than replaced by the default', () => {
+        expect(storageConfigSchema.safeParse({ dbPath: '' }).success).toBe(false);
+    });
+
+    test('configSchema fills the storage block with the default when none is given', () => {
+        const result = configSchema.safeParse({
+            app:                   { nodeEnv: 'test', port: 1 },
+            agent:                 { oauthToken: 'x' },
+            discord:               { botToken: 'x', applicationId: 'x', homeGuildId: createGuildId('111222333444555666') },
+            adminDiscordUserId:    'x',
+            adminDiscordChannelId: 'x',
+        });
+        expect(result.data?.storage).toStrictEqual({ dbPath: defaultStorageDbPath() });
     });
 
     test('configSchema keeps an explicit storage block', () => {
@@ -1177,10 +1179,7 @@ describe('vectorIndexConfigSchema', () => {
         const result = vectorIndexConfigSchema.safeParse({});
         expect(result.success).toBe(true);
         if(result.success) {
-            expect(result.data.enabled).toBe(true);
-            expect(result.data.dbPath).toBe('memory-vec.sqlite');
-            expect(result.data.modelSlug).toBe('0.6b');
-            expect(result.data.modelQuant).toBe('Q8_0');
+            expect(result.data).toStrictEqual({ enabled: true, modelSlug: '0.6b', modelQuant: 'Q8_0' });
         }
     });
 
@@ -1201,20 +1200,12 @@ describe('vectorIndexConfigSchema', () => {
         }
     });
 
-    test('should ensure dbPath defaults to memory-vec.sqlite not empty string', () => {
-        const result = vectorIndexConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.dbPath).toBe('memory-vec.sqlite');
-            expect(result.data.dbPath.length).toBeGreaterThan(0);
-        }
-    });
-
-    test('should accept custom dbPath', () => {
+    test('has no database path of its own: the vector tables live in the main database, so a stray dbPath is dropped', () => {
         const result = vectorIndexConfigSchema.safeParse({ dbPath: '/data/vec.sqlite' });
         expect(result.success).toBe(true);
         if(result.success) {
-            expect(result.data.dbPath).toBe('/data/vec.sqlite');
+            expect(result.data).not.toHaveProperty('dbPath');
+            expect(result.data).toStrictEqual({ enabled: true, modelSlug: '0.6b', modelQuant: 'Q8_0' });
         }
     });
 
@@ -1265,17 +1256,13 @@ describe('vectorIndexConfigSchema', () => {
     test('should accept fully populated config', () => {
         const config = {
             enabled:    false,
-            dbPath:     '/custom/path/vec.sqlite',
             modelSlug:  '4b',
             modelQuant: 'Q4_K_M',
         };
         const result = vectorIndexConfigSchema.safeParse(config);
         expect(result.success).toBe(true);
         if(result.success) {
-            expect(result.data.enabled).toBe(false);
-            expect(result.data.dbPath).toBe('/custom/path/vec.sqlite');
-            expect(result.data.modelSlug).toBe('4b');
-            expect(result.data.modelQuant).toBe('Q4_K_M');
+            expect(result.data).toStrictEqual({ enabled: false, modelSlug: '4b', modelQuant: 'Q4_K_M' });
         }
     });
 });

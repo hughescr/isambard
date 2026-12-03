@@ -12,7 +12,7 @@
  * are created separately in Phase 5.
  */
 
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import type { Client } from 'discord.js';
 import type { DiscordConfig } from '@/config';
@@ -31,7 +31,7 @@ import {
     type MessageSearchService,
     type InboxManager as InboxManagerType
 } from '@/integrations/discord';
-import type { DynamoDBClientHolder, OperationalStateStore } from '@/storage';
+import type { OperationalStateStore } from '@/storage';
 
 /**
  * Options for creating Discord infrastructure.
@@ -39,10 +39,8 @@ import type { DynamoDBClientHolder, OperationalStateStore } from '@/storage';
 interface DiscordInfrastructureOptions {
     /** Discord configuration (bot token, home guild, etc.) */
     discordConfig:         DiscordConfig
-    /** DynamoDB document client or holder for channel registry backend */
-    docClient:             DynamoDBDocumentClient | DynamoDBClientHolder
-    /** DynamoDB table name for channel registry */
-    tableName:             string
+    /** The open database; the channel registry backend keeps its records in it */
+    db:                    Database
     /** Operational-state store for the inbox checkpoint manager */
     operationalStateStore: OperationalStateStore
     /** Optional construction owner; called as soon as the client is acquired. */
@@ -83,8 +81,7 @@ interface DiscordInfrastructure {
  * ```typescript
  * const discordInfra = createDiscordInfrastructure({
  *   discordConfig,
- *   docClient,
- *   tableName,
+ *   db,
  *   operationalStateStore,
  * });
  *
@@ -93,7 +90,7 @@ interface DiscordInfrastructure {
  * ```
  */
 export function createDiscordInfrastructure(options: DiscordInfrastructureOptions): DiscordInfrastructure {
-    const { discordConfig, docClient, tableName, operationalStateStore, onClientCreated } = options;
+    const { discordConfig, db, operationalStateStore, onClientCreated } = options;
 
     // Create Discord client early (shared with bot and channel registry)
     const discordClient = createDiscordClient(discordConfig);
@@ -104,7 +101,7 @@ export function createDiscordInfrastructure(options: DiscordInfrastructureOption
         ownershipRegistered = onClientCreated !== undefined;
         // Create channel registry (REQUIRED - bot cannot start without it)
         // Must be created after Discord client since it fetches channel info from Discord API
-        const channelRegistryBackend = new ChannelRegistryBackend(docClient, tableName);
+        const channelRegistryBackend = new ChannelRegistryBackend(db);
         const channelRegistry = new ChannelRegistryManager({
             backend:     channelRegistryBackend,
             homeGuildId: discordConfig.homeGuildId,

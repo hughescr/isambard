@@ -15,7 +15,7 @@ function isDMChannelWithRecipient(channel: unknown): channel is DMChannel {
  * Configuration for ChannelRegistryManager.
  */
 interface ChannelRegistryManagerConfig {
-    /** Backend for DynamoDB operations */
+    /** Backend that stores the channel records */
     backend:     ChannelRegistryBackend
     /** Home guild ID for proactive sessions */
     homeGuildId: GuildId
@@ -28,9 +28,10 @@ interface ChannelRegistryManagerConfig {
  * Provides fast channel lookups and filtering logic for message processing.
  *
  * Cache strategy:
- * - warmCache(): Load all channels from DynamoDB on startup
- * - Cache-first reads: Check cache before DynamoDB
- * - Write-through: Update both cache and DynamoDB
+ * - warmCache(): Load all channels from the database on startup
+ * - Cache-first reads: Check cache before the database
+ * - Write-through: Update both cache and the database (a channel upsert refreshes metadata only and
+ *   never writes the cached well-known role; role changes go through markAsWellKnown/unmarkAsWellKnown)
  */
 export class ChannelRegistryManager {
     // In-memory caches
@@ -184,7 +185,7 @@ export class ChannelRegistryManager {
     }
 
     /**
-     * Load all channels from DynamoDB into cache.
+     * Load all channels from the database into cache.
      * Fetches both home guild channels and DM channels in parallel.
      * Fetches channel info from Discord API for each stored record.
      * Should be called on startup for optimal performance.
@@ -198,10 +199,29 @@ export class ChannelRegistryManager {
         logger.info({ guildChannels: guildRecords.length, dmChannels: dmRecords.length, msg: 'Warming channel cache...' });
 
         const allRecords = [...guildRecords, ...dmRecords];
+        const warmedChannels: ChannelMetadata[] = [];
         for(const [i, record] of allRecords.entries()) {
             logger.debug({ index: i + 1, total: allRecords.length, channelId: record.channelId, msg: 'Warming channel...' });
-            // eslint-disable-next-line no-await-in-loop -- ordered hydration preserves record-order cache writes and last-record-wins well-known mapping
-            await this.fetchAndCacheChannel(record);
+            // eslint-disable-next-line no-await-in-loop -- keep Discord requests sequential during hydration
+            const metadata = await this.fetchChannelMetadata(record);
+            if(metadata) {
+                warmedChannels.push(metadata);
+            }
+        }
+
+        // Discord fetches can outlive a role reassignment. Read the roles after they finish,
+        // then publish both cache directions together without another await.
+        const roleRecords = await this.backend.getAllWellKnownChannels();
+        const rolesByChannel = new Map(roleRecords.map(record => [record.channelId, record.isWellKnown]));
+        for(const channel of warmedChannels) {
+            this.channelCache.set(channel.channelId, channel);
+        }
+        this.wellKnownCache.clear();
+        for(const channel of this.channelCache.values()) {
+            channel.isWellKnown = rolesByChannel.get(channel.channelId);
+            if(channel.isWellKnown) {
+                this.wellKnownCache.set(channel.isWellKnown, channel.channelId);
+            }
         }
 
         logger.info({ channelCount: allRecords.length, msg: 'Channel cache warmed' });
@@ -286,27 +306,38 @@ export class ChannelRegistryManager {
      * Write-through to both cache and backend.
      */
     async upsertChannel(metadata: ChannelMetadata): Promise<void> {
-        // Remove old cache entry if it exists (to handle well-known changes)
-        const existing = this.channelCache.get(metadata.channelId);
-        if(existing?.isWellKnown) {
-            this.wellKnownCache.delete(existing.isWellKnown);
-        }
-
-        // Convert runtime metadata to storage record (strip Discord API fields)
+        // Convert runtime metadata to a storage record (strip Discord API fields). The well-known
+        // role is left out and the backend's metadata refresh never writes one, so a cached copy
+        // cannot undo a role change made elsewhere (markAsWellKnown/unmarkAsWellKnown own role changes).
         const storageRecord = {
-            channelId:   metadata.channelId,
-            guildId:     metadata.guildId,
-            isMuted:     metadata.isMuted,
-            isWellKnown: metadata.isWellKnown,
-            createdAt:   metadata.discoveredAt, // discoveredAt becomes createdAt in storage
-            updatedAt:   metadata.updatedAt,
+            channelId: metadata.channelId,
+            guildId:   metadata.guildId,
+            isMuted:   metadata.isMuted,
+            createdAt: metadata.discoveredAt, // discoveredAt becomes createdAt in storage
+            updatedAt: metadata.updatedAt,
         };
 
-        // Update backend
-        await this.backend.upsertChannel(storageRecord);
-
-        // Update cache
-        this.addToCache(metadata);
+        const stored = await this.backend.refreshChannelMetadata(storageRecord);
+        const role = stored.isWellKnown;
+        if(role !== undefined) {
+            const previousId = this.wellKnownCache.get(role);
+            if(previousId !== undefined && previousId !== stored.channelId) {
+                const previousHolder = this.channelCache.get(previousId);
+                if(previousHolder?.isWellKnown === role) {
+                    previousHolder.isWellKnown = undefined;
+                }
+            }
+        }
+        this.addToCache({
+            channelId:    stored.channelId,
+            guildId:      stored.guildId,
+            channelName:  metadata.channelName,
+            isMuted:      stored.isMuted,
+            isWellKnown:  stored.isWellKnown,
+            discoveredAt: stored.createdAt,
+            lastSeenAt:   metadata.lastSeenAt,
+            updatedAt:    stored.updatedAt,
+        });
     }
 
     /**
@@ -398,8 +429,9 @@ export class ChannelRegistryManager {
         // Check well-known cache first
         const channelId = this.wellKnownCache.get(type);
         if(channelId) {
+            // A cached record that no longer carries the role is stale: look the role up again.
             const channel = this.channelCache.get(channelId);
-            if(channel) {
+            if(channel?.isWellKnown === type) {
                 return channel;
             }
         }
@@ -524,7 +556,14 @@ export class ChannelRegistryManager {
         // Update backend
         await this.backend.markAsWellKnown(channelId, type);
 
-        // Update cache
+        // Update cache: the role leaves its cached previous holder and the channel takes it. A role
+        // mapping left pointing at a channel that no longer carries that role is harmless:
+        // getWellKnownChannel rejects a cached hit whose record's role differs.
+        for(const cached of this.channelCache.values()) {
+            if(cached.isWellKnown === type) {
+                cached.isWellKnown = undefined;
+            }
+        }
         const channel = this.channelCache.get(channelId);
         if(channel) {
             channel.isWellKnown = type;
@@ -545,11 +584,7 @@ export class ChannelRegistryManager {
             // Update cache only on success
             const channel = this.channelCache.get(channelId);
             if(channel) {
-                // Remove from well-known cache if it was well-known
-                if(channel.isWellKnown) {
-                    this.wellKnownCache.delete(channel.isWellKnown);
-                }
-                // Remove well-known designation
+                // Its role mapping may stay: getWellKnownChannel rejects a hit whose record has no role.
                 channel.isWellKnown = undefined;
                 channel.updatedAt = new Date().toISOString();
             }
@@ -642,12 +677,17 @@ export class ChannelRegistryManager {
     }
     // Stryker restore AwaitDrop
 
-    /**
-     * Fetch Discord channel data and cache it.
-     * Returns null if channel is not found or inaccessible.
-     * Logs warnings for skipped channels.
-     */
+    /** Fetch Discord metadata and publish it immediately for a cache-fallback read. */
     private async fetchAndCacheChannel(record: ChannelStorageRecord): Promise<ChannelMetadata | null> {
+        const metadata = await this.fetchChannelMetadata(record);
+        if(metadata) {
+            this.addToCache(metadata);
+        }
+        return metadata;
+    }
+
+    /** Fetch Discord channel data; log and skip missing or inaccessible channels. */
+    private async fetchChannelMetadata(record: ChannelStorageRecord): Promise<ChannelMetadata | null> {
         try {
             const discordChannel = await this.fetchDiscordChannel(record.channelId);
             if(!discordChannel) {
@@ -655,9 +695,7 @@ export class ChannelRegistryManager {
                 return null;
             }
 
-            const metadata = this.buildChannelMetadata(record, discordChannel);
-            this.addToCache(metadata);
-            return metadata;
+            return this.buildChannelMetadata(record, discordChannel);
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.warn({ channelId: record.channelId, error: errorMsg, msg: 'Skipping channel: Discord API error' });

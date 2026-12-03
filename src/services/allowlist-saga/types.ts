@@ -7,8 +7,8 @@ export type AllowlistSagaPlatform = z.infer<typeof allowlistSagaPlatformSchema>;
 /**
  * Fields every saga row carries regardless of state.
  *
- * No `ttl` field: the persisted DynamoDB `TTL` attribute is written directly by
- * {@link AllowlistSagaBackend.create}/`transition` via `DynamoTableAccess.expiresAt`, never
+ * No `ttl` field: the persisted `expires_at` column is written directly by
+ * {@link AllowlistSagaBackend.create}/`transition` via `expiresAt`, never
  * through this domain schema — a `ttl` field here would never be populated or read, an
  * unbranded footgun with no actual write path. See issue #88.
  */

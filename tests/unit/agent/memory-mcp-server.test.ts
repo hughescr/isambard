@@ -1,8 +1,10 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, afterEach, beforeEach, jest, mock, spyOn } from 'bun:test';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
-import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
-import type { MemoryPath, ContentType, MemoryToolItemData, TagIndexReadItem } from '../../../src/storage/memory-tool/types';
+import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
+import type { TagSearchItem } from '../../../src/storage/memory-tool/queries';
+import { createMemoryPath, type MemoryPath, type ContentType, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger, textContent } from '../../setup';
 
 interface SafeParseResult { success: boolean }
@@ -29,10 +31,8 @@ const createMockItem = (overrides: Partial<MemoryToolItemData> = {}): MemoryTool
     ...overrides,
 });
 
-// Helper to create mock tag index item
-const createMockTagIndexItem = (overrides: Partial<TagIndexReadItem> = {}): TagIndexReadItem => ({
-    PK:             'TAG#mock',
-    SK:             'PATH#/mock/path',
+// Helper to create a mock tag search result
+const createMockTagSearchItem = (overrides: Partial<TagSearchItem> = {}): TagSearchItem => ({
     memoryPath:     '/mock/path',
     layer:          'identity',
     updatedAt:      '2025-01-01T00:00:00.000Z',
@@ -1090,37 +1090,11 @@ describe('createMemoryMCPServer', () => {
             expect(result.isError).toBeUndefined();
         });
 
-        test('should show "No content" when memory item has no contentPreview', async () => {
-            const itemWithoutPreview: TagIndexReadItem = {
-                PK:         'TAG#test',
-                SK:         'PATH#/identity/test.md',
+        test.each(['', 'Test preview content'])('renders stored preview %j verbatim', async (contentPreview) => {
+            const itemWithPreview = createMockTagSearchItem({
                 memoryPath: '/identity/test.md',
-                layer:      'identity',
-                updatedAt:  '2025-01-01T00:00:00.000Z',
+                contentPreview,
                 tags:       new Set(['test']),
-            };
-
-            mockBackend.searchByTags = mock(async () => ({
-                items:      [itemWithoutPreview],
-                nextCursor: undefined,
-            }));
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'search');
-
-            const result = await handler({ tags: ['test'] });
-
-            expect(textContent(result.content[0])).toContain('/identity/test.md: No content');
-            expect(result.isError).toBeUndefined();
-        });
-
-        test('should show contentPreview when available', async () => {
-            const itemWithPreview = createMockTagIndexItem({
-                memoryPath:     '/identity/test.md',
-                PK:             'TAG#test',
-                SK:             'PATH#/identity/test.md',
-                contentPreview: 'Test preview content',
-                tags:           new Set(['test']),
             });
 
             mockBackend.searchByTags = mock(async () => ({
@@ -1133,300 +1107,88 @@ describe('createMemoryMCPServer', () => {
 
             const result = await handler({ tags: ['test'] });
 
-            expect(textContent(result.content[0])).toContain('/identity/test.md: Test preview content');
+            expect(textContent(result.content[0])).toBe(`/identity/test.md: ${contentPreview}`);
             expect(result.isError).toBeUndefined();
         });
     });
 
     describe('updateTags tool', () => {
-        test('should add tags to memory with existing tags', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['existing', 'old']),
+        afterEach(() => jest.restoreAllMocks());
+
+        test.each([
+            { label: 'add only and sort', before: ['zebra', 'apple'], args: { addTags: ['Mango', 'banana'] }, after: ['apple', 'banana', 'mango', 'zebra'] },
+            { label: 'remove only', before: ['keep', 'REMOVE-ME'], args: { removeTags: ['Remove-Me'] }, after: ['keep'] },
+            { label: 'add and remove with case-insensitive remove winning', before: ['discord', 'debugging'], args: { addTags: ['catch-up', 'CONFLICT'], removeTags: ['Discord', 'conflict'] }, after: ['catch-up', 'debugging'] },
+            { label: 'duplicates and absent removals are no-ops', before: ['existing'], args: { addTags: ['EXISTING'], removeTags: ['absent'] }, after: ['existing'] },
+            { label: 'no existing tags', before: [], args: { addTags: ['new'] }, after: ['new'] },
+            { label: 'all tags removed', before: ['only-tag'], args: { removeTags: ['only-tag'] }, after: [] },
+        ])('updates tags atomically: $label', async ({ before, args, after }) => {
+            using db = createTestDatabase();
+            let clock = new Date('2026-01-26T07:19:53.557Z');
+            const backend = new MemoryToolBackend(db, { now: () => clock });
+            const path = createMemoryPath('/state/test');
+            const original = await backend.create({ path, content: 'text', contentType: 'text/plain', tags: new Set(before) });
+            clock = new Date('2026-01-27T07:19:53.557Z');
+            const updateTags = spyOn(backend, 'updateTags');
+            const get = spyOn(backend, 'get');
+            const update = spyOn(backend, 'update');
+            const handler = getToolHandler(createMemoryMCPServer(backend), 'updateTags');
+
+            const result = await handler({ path, ...args });
+
+            const beforeText = before.map(tag => tag.toLowerCase()).toSorted((a, b) => a.localeCompare(b)).join(', ') || '(none)';
+            expect(result).toEqual({ content: [{ type: 'text', text: `Updated tags on ${path}\nBefore: ${beforeText}\nAfter: ${after.join(', ') || '(none)'}` }] });
+            expect(updateTags).toHaveBeenCalledTimes(1);
+            expect(updateTags).toHaveBeenCalledWith(path, { addTags: args.addTags ?? [], removeTags: args.removeTags ?? [] });
+            expect(get).not.toHaveBeenCalled();
+            expect(update).not.toHaveBeenCalled();
+            const stored = await backend.get(path);
+            expect(stored).toEqual({ ...original, tags: after.length === 0 ? undefined : new Set(after) });
+        });
+
+        test('sorts the backend’s before and after tag sets in locale order', async () => {
+            mockBackend.updateTags = mock(async () => ({
+                before: new Set(['zebra', 'apple', 'ä']),
+                after:  new Set(['zebra', 'banana', 'ä']),
             }));
-            mockBackend.update = mock(async () => createMockItem());
+            const handler = getToolHandler(createMemoryMCPServer(mockBackend), 'updateTags');
 
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
+            const result = await handler({ path: '/state/test', addTags: ['banana'], removeTags: ['apple'] });
 
-            await handler({ path: '/state/test', addTags: ['new1', 'new2'] });
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/state/test', {
-                tags:              new Set(['existing', 'new1', 'new2', 'old']),
-                preserveUpdatedAt: true,
-            });
+            expect(result).toEqual({ content: [{ type: 'text', text: 'Updated tags on /state/test\nBefore: ä, apple, zebra\nAfter: ä, banana, zebra' }] });
         });
 
-        test('should remove tags from memory', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['keep', 'remove-me']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
+        test('returns the path in the not-found error', async () => {
+            using db = createTestDatabase();
+            const handler = getToolHandler(createMemoryMCPServer(new MemoryToolBackend(db)), 'updateTags');
 
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
+            const result = await handler({ path: '/state/absent', addTags: ['test'] });
 
-            await handler({ path: '/state/test', removeTags: ['remove-me'] });
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/state/test', {
-                tags:              new Set(['keep']),
-                preserveUpdatedAt: true,
-            });
+            expect(result).toEqual({ content: [{ type: 'text', text: 'Memory not found at path: /state/absent' }], isError: true });
         });
 
-        test('should add and remove tags simultaneously', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['a', 'b', 'c']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            await handler({ path: '/state/test', addTags: ['d'], removeTags: ['b'] });
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/state/test', {
-                tags:              new Set(['a', 'c', 'd']),
-                preserveUpdatedAt: true,
+        test.each([
+            [new Error('Database error'), 'Database error'],
+            ['Connection reset', 'Connection reset'],
+        ])('reports a backend failure: %s', async (error, message) => {
+            mockBackend.updateTags = mock(async () => {
+                throw error;
             });
-        });
-
-        test('should remove tag when it appears in both addTags and removeTags (remove wins)', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['existing']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            await handler({ path: '/state/test', addTags: ['conflict', 'new'], removeTags: ['conflict'] });
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/state/test', {
-                tags:              new Set(['existing', 'new']),
-                preserveUpdatedAt: true,
-            });
-        });
-
-        test('should return response showing before and after tags', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/events/test/2026-01-26T07-19-53-557Z' as MemoryPath,
-                tags: new Set(['debugging', 'discord']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/events/test/2026-01-26T07-19-53-557Z', addTags: ['catch-up'], removeTags: ['discord'] });
-
-            expect(textContent(result.content[0])).toBe('Updated tags on /events/test/2026-01-26T07-19-53-557Z\nBefore: debugging, discord\nAfter: catch-up, debugging');
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/events/test/2026-01-26T07-19-53-557Z', {
-                tags:              new Set(['catch-up', 'debugging']),
-                preserveUpdatedAt: true,
-            });
-        });
-
-        test('should return error when memory not found', async () => {
-            mockBackend.get = mock(async () => undefined);
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/nonexistent/path', addTags: ['test'] });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Memory not found at path: /nonexistent/path');
-        });
-
-        test('should return error when backend.get throws Error', async () => {
-            mockBackend.get = mock(async () => {
-                throw new Error('Database error');
-            });
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
+            const handler = getToolHandler(createMemoryMCPServer(mockBackend), 'updateTags');
 
             const result = await handler({ path: '/state/test', addTags: ['test'] });
 
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error updating tags: Database error');
+            expect(result).toEqual({ content: [{ type: 'text', text: `Error updating tags: ${message}` }], isError: true });
         });
 
-        test('should return error when backend.get throws non-Error', async () => {
-            mockBackend.get = mock(async () => {
-                throw 'Connection reset';
-            });
+        test.each([{}, { addTags: [], removeTags: [] }])('rejects an empty tag update: %j', async (args) => {
+            mockBackend.updateTags = mock(async () => undefined);
+            const handler = getToolHandler(createMemoryMCPServer(mockBackend), 'updateTags');
 
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
+            const result = await handler({ path: '/state/test', ...args });
 
-            const result = await handler({ path: '/state/test', addTags: ['test'] });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error updating tags: Connection reset');
-        });
-
-        test('should return error when backend.update throws Error', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['existing']),
-            }));
-            mockBackend.update = mock(async () => {
-                throw new Error('Write failed');
-            });
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/state/test', addTags: ['test'] });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error updating tags: Write failed');
-        });
-
-        test('should return error when backend.update throws non-Error', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['existing']),
-            }));
-            mockBackend.update = mock(async () => {
-                throw 'Timeout';
-            });
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/state/test', addTags: ['test'] });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Error updating tags: Timeout');
-        });
-
-        test('should return validation error when neither addTags nor removeTags provided', async () => {
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/state/test' });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Must provide at least one of addTags or removeTags (non-empty)');
-        });
-
-        test('should return validation error when both arrays are empty', async () => {
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/state/test', addTags: [], removeTags: [] });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toBe('Must provide at least one of addTags or removeTags (non-empty)');
-        });
-
-        test('should handle adding tags that are already present (idempotent)', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['a', 'b']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            await handler({ path: '/state/test', addTags: ['a', 'b'] });
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/state/test', {
-                tags:              new Set(['a', 'b']),
-                preserveUpdatedAt: true,
-            });
-        });
-
-        test('should handle removing non-existent tags', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['a', 'b']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            await handler({ path: '/state/test', removeTags: ['nonexistent'] });
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/state/test', {
-                tags:              new Set(['a', 'b']),
-                preserveUpdatedAt: true,
-            });
-        });
-
-        test('should handle memory with no existing tags', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                // No tags property
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            await handler({ path: '/state/test', addTags: ['new-tag'] });
-
-            expect(mockBackend.update).toHaveBeenCalledWith('/state/test', {
-                tags:              new Set(['new-tag']),
-                preserveUpdatedAt: true,
-            });
-        });
-
-        test('should show "(none)" in Before when memory had no tags', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: undefined,
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/state/test', addTags: ['new'] });
-
-            expect(textContent(result.content[0])).toContain('Before: (none)');
-            expect(textContent(result.content[0])).toContain('After: new');
-        });
-
-        test('should show "(none)" in After when all tags are removed', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['only-tag']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/state/test', removeTags: ['only-tag'] });
-
-            expect(textContent(result.content[0])).toContain('Before: only-tag');
-            expect(textContent(result.content[0])).toContain('After: (none)');
-        });
-
-        test('should sort tags alphabetically in before/after display', async () => {
-            mockBackend.get = mock(async () => createMockItem({
-                path: '/state/test' as MemoryPath,
-                tags: new Set(['zebra', 'apple', 'mango']),
-            }));
-            mockBackend.update = mock(async () => createMockItem());
-
-            const server = createMemoryMCPServer(mockBackend);
-            const handler = getToolHandler(server, 'updateTags');
-
-            const result = await handler({ path: '/state/test', addTags: ['banana'] });
-
-            expect(textContent(result.content[0])).toContain('Before: apple, mango, zebra');
-            expect(textContent(result.content[0])).toContain('After: apple, banana, mango, zebra');
+            expect(result).toEqual({ content: [{ type: 'text', text: 'Must provide at least one of addTags or removeTags (non-empty)' }], isError: true });
+            expect(mockBackend.updateTags).not.toHaveBeenCalled();
         });
     });
 });

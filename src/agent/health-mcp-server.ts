@@ -30,7 +30,7 @@ export function createHealthMCPServer(options: HealthMCPServerOptions) {
         tools:   [
             tool(
                 'getServiceHealth',
-                'Get the current health status of every integrated service (Discord, email, Bluesky, CalDAV, DynamoDB, etc). Returns per-service state, epoch, and last error, plus a human-readable summary when there is anything to report. Answers even during an outage.',
+                'Get the current health status of every integrated service (Discord, email, Bluesky, CalDAV, etc). Returns per-service state, epoch, and last error, plus a human-readable summary when there is anything to report. Answers even during an outage.',
                 {},
                 withToolErrorHandling('getServiceHealth', (): Promise<CallToolResult> => Promise.resolve(mcpJsonResult({
                     services: healthRegistry.getAll(),

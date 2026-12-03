@@ -1835,7 +1835,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * which would replace the recovery-seeded guard with an empty one and reopen the double-send
      * hole the guard exists to close.
      *
-     * Never rejects: a `journal.readSince` failure (DynamoDB throttled/unavailable) is logged and
+     * Never rejects: a `journal.readSince` failure (the database unreadable) is logged and
      * degrades to an empty-seeded {@link deliveryGuard} and empty recovery lists — the
      * conductor still opens rather than never starting at all. The accepted risk is a possible
      * double-send for whatever the crashed process had already delivered; that is far preferable

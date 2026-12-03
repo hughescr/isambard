@@ -1,247 +1,355 @@
-import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
-import {
-    DynamoDBDocumentClient,
-    GetCommand,
-    PutCommand,
-    QueryCommand,
-    type GetCommandInput,
-    type PutCommandInput,
-    type QueryCommandInput
-} from '@aws-sdk/lib-dynamodb';
-import { mockClient } from 'aws-sdk-client-mock';
+import type { Database } from 'bun:sqlite';
+import { describe, test, expect, beforeEach, afterEach, jest, spyOn } from 'bun:test';
 import { z } from 'zod';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
 import { createChannelId, createGuildId } from '@/integrations/discord/types';
-import { MemoryToolBackend } from '@/storage/memory-tool/backend';
-import { createMemoryPath, createContentType } from '@/storage/memory-tool/types';
-import { OperationalStateBackend, type OperationalStateKey } from '@/storage/operational-state';
+import { OperationalStateBackend } from '@/storage/operational-state/backend';
+import type { OperationalStateKey } from '@/storage/operational-state/types';
 
-const TABLE = 'TestTable';
+interface StoredRow {
+    owner:      string
+    name:       string
+    content:    string
+    updated_at: string
+}
+
+const NOW = new Date('2026-09-24T01:02:03.456Z');
 const schema = z.object({ n: z.number() });
 const channelKey: OperationalStateKey = { owner: 'discord', name: 'channels/123/checkpoint' };
+const WARNING = 'OperationalStateBackend.listByPrefix(): skipping undecodable row';
 
 describe('OperationalStateBackend', () => {
-    let ddbMock: ReturnType<typeof mockClient>;
+    let db: Database;
     let backend: OperationalStateBackend;
 
+    function rows(): StoredRow[] {
+        return db.query<StoredRow, []>('SELECT * FROM operational_state ORDER BY owner, name').all();
+    }
+
+    function insertRaw(owner: string, name: string, content: string): void {
+        db.query('INSERT INTO operational_state (owner, name, content, updated_at) VALUES ($owner, $name, $content, $updatedAt)').run({
+            owner, name, content, updatedAt: 'x',
+        });
+    }
+
+    /** Puts one row per name under owner `discord`, the value `{ n: <index in names> }`. */
+    async function putAll(names: string[]): Promise<void> {
+        await Promise.all(names.map(async (name, index) => backend.put({ owner: 'discord', name }, { n: index })));
+    }
+
     beforeEach(() => {
-        ddbMock = mockClient(DynamoDBDocumentClient);
-        backend = new OperationalStateBackend(ddbMock as unknown as DynamoDBDocumentClient, TABLE);
+        db = createTestDatabase();
+        backend = new OperationalStateBackend(db, () => NOW);
         mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
-        ddbMock.restore();
+        db.close();
         jest.restoreAllMocks();
         jest.useRealTimers();
     });
 
     describe('put', () => {
-        test('sends exactly one PutCommand whose item is the partition, name, JSON content and updatedAt only', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date('2026-09-24T01:02:03.456Z'));
-            ddbMock.on(PutCommand).resolves({});
-
+        test('writes exactly one row: owner, name, the value as JSON and the clock time', async () => {
             await backend.put(channelKey, { n: 1 });
 
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const input = calls[0]?.args[0].input;
-            expect(input.TableName).toBe(TABLE);
-            expect(input.Item).toEqual({
-                PK:        'OPERATIONAL_STATE#discord',
-                SK:        'channels/123/checkpoint',
-                content:   '{"n":1}',
-                updatedAt: '2026-09-24T01:02:03.456Z',
-            });
-            expect(Object.keys(input.Item ?? {}).toSorted((a, b) => a.localeCompare(b))).toEqual(['content', 'PK', 'SK', 'updatedAt']);
+            expect(rows()).toEqual([{
+                owner: 'discord', name: 'channels/123/checkpoint', content: '{"n":1}', updated_at: '2026-09-24T01:02:03.456Z',
+            }]);
         });
 
-        test('put rejects with the DynamoDB error when the PutCommand fails', async () => {
-            ddbMock.on(PutCommand).rejects(new Error('throttled'));
-            await expect(backend.put(channelKey, { n: 1 })).rejects.toThrow('throttled');
+        test('uses the system clock when no clock is injected', async () => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2026-10-01T00:00:00.500Z'));
+
+            await new OperationalStateBackend(db).put(channelKey, { n: 1 });
+
+            expect(rows()[0]?.updated_at).toBe('2026-10-01T00:00:00.500Z');
         });
 
-        test('uses the bsky partition for a bsky key', async () => {
-            ddbMock.on(PutCommand).resolves({});
+        test('a second put for the same key replaces the content and the time', async () => {
+            await backend.put(channelKey, { n: 1 });
+            await new OperationalStateBackend(db, () => new Date('2026-09-25T00:00:00.000Z')).put(channelKey, { n: 2 });
+
+            expect(rows()).toEqual([{
+                owner: 'discord', name: 'channels/123/checkpoint', content: '{"n":2}', updated_at: '2026-09-25T00:00:00.000Z',
+            }]);
+        });
+
+        test('the same name under each owner is a separate row', async () => {
+            await backend.put({ owner: 'discord', name: 'dm/checkpoint' }, { n: 1 });
             await backend.put({ owner: 'bsky', name: 'dm/checkpoint' }, { n: 2 });
-            const input = ddbMock.commandCalls(PutCommand)[0]?.args[0].input;
-            expect(input.Item?.PK).toBe('OPERATIONAL_STATE#bsky');
-            expect(input.Item?.SK).toBe('dm/checkpoint');
+
+            expect(rows().map(row => [row.owner, row.content])).toEqual([['bsky', '{"n":2}'], ['discord', '{"n":1}']]);
+        });
+
+        test('a plain string that does not look like JSON is stored JSON-encoded and reads back as the same string', async () => {
+            await backend.put(channelKey, 'hello world');
+
+            expect(rows()[0]?.content).toBe('"hello world"');
+            await expect(backend.read(channelKey, z.string())).resolves.toEqual({ status: 'valid', value: 'hello world' });
+        });
+
+        test('rejects with the database error when the write fails', async () => {
+            db.close();
+
+            await expect(backend.put(channelKey, { n: 1 })).rejects.toThrow();
         });
     });
 
     describe('read', () => {
-        test('a missing item is absent and the GetCommand is a strongly consistent read of exactly PK and SK', async () => {
-            ddbMock.on(GetCommand).resolves({});
+        test('a missing key is absent, whatever other keys exist', async () => {
+            await backend.put({ owner: 'bsky', name: 'channels/123/checkpoint' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'channels/124/checkpoint' }, { n: 2 });
 
             await expect(backend.read(channelKey, schema)).resolves.toEqual({ status: 'absent' });
-
-            const calls = ddbMock.commandCalls(GetCommand);
-            expect(calls).toHaveLength(1);
-            expect(calls[0]?.args[0].input).toEqual({
-                TableName:      TABLE,
-                Key:            { PK: 'OPERATIONAL_STATE#discord', SK: 'channels/123/checkpoint' },
-                ConsistentRead: true,
-            });
         });
 
-        test('a stored row decodes to a valid read', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { PK: 'OPERATIONAL_STATE#discord', SK: 'channels/123/checkpoint', content: '{"n":5}', updatedAt: 'x' } });
+        test('read returns what put wrote, immediately and for the same key only', async () => {
+            await backend.put(channelKey, { n: 5 });
             await expect(backend.read(channelKey, schema)).resolves.toEqual({ status: 'valid', value: { n: 5 } });
+
+            await backend.put(channelKey, { n: 6 });
+            await expect(backend.read(channelKey, schema)).resolves.toEqual({ status: 'valid', value: { n: 6 } });
         });
 
-        test('a row with corrupt JSON content is invalid json', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { PK: 'p', SK: 's', content: '{oops' } });
+        test('non-JSON content is stored byte for byte and read as invalid json', async () => {
+            const text = '{oops é \u{1F600} \n\t%_';
+            insertRaw('discord', 'channels/123/checkpoint', text);
+
             const read = await backend.read(channelKey, schema);
+
             expect(read).toEqual({ status: 'invalid', reason: 'json', error: expect.any(SyntaxError) });
+            expect(rows()[0]?.content).toBe(text);
         });
 
-        test('a row whose content fails the schema is invalid schema', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: { PK: 'p', SK: 's', content: '{"n":"x"}' } });
+        test('content that fails the schema is invalid schema', async () => {
+            await backend.put(channelKey, { n: 'x' });
+
             const read = await backend.read(channelKey, schema);
-            expect(read.status).toBe('invalid');
-            expect((read as { reason: string }).reason).toBe('schema');
+
+            expect(read).toEqual({ status: 'invalid', reason: 'schema', error: expect.any(z.ZodError) });
+        });
+
+        test('rejects with the database error when the read fails', async () => {
+            db.close();
+
+            await expect(backend.read(channelKey, schema)).rejects.toThrow();
         });
     });
 
     describe('listByPrefix', () => {
-        test('queries the owner partition by name prefix with a consistent read and exact expression', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [{ SK: 'channels/1/checkpoint', content: '{"n":1}' }] });
+        test('returns the decodable values under the prefix in name order, whatever the put order', async () => {
+            await backend.put({ owner: 'discord', name: 'channels/2/checkpoint' }, { n: 2 });
+            await backend.put({ owner: 'discord', name: 'channels/10/checkpoint' }, { n: 10 });
+            await backend.put({ owner: 'discord', name: 'channels/1/checkpoint' }, { n: 1 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'channels/' }, schema)).resolves.toEqual([{ n: 1 }, { n: 10 }, { n: 2 }]);
+        });
+
+        test('excludes names outside the prefix and other owners', async () => {
+            await backend.put({ owner: 'discord', name: 'channels/1/checkpoint' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'channel/1/checkpoint' }, { n: 2 });
+            await backend.put({ owner: 'discord', name: 'xchannels/1/checkpoint' }, { n: 3 });
+            await backend.put({ owner: 'bsky', name: 'channels/1/checkpoint' }, { n: 4 });
 
             await expect(backend.listByPrefix({ owner: 'discord', name: 'channels/' }, schema)).resolves.toEqual([{ n: 1 }]);
+            await expect(backend.listByPrefix({ owner: 'bsky', name: 'channels/' }, schema)).resolves.toEqual([{ n: 4 }]);
+        });
 
-            const calls = ddbMock.commandCalls(QueryCommand);
-            expect(calls).toHaveLength(1);
-            expect(calls[0]?.args[0].input).toEqual({
-                TableName:                 TABLE,
-                KeyConditionExpression:    '#pk = :pk AND begins_with(#sk, :prefix)',
-                ExpressionAttributeNames:  { '#pk': 'PK', '#sk': 'SK' },
-                ExpressionAttributeValues: { ':pk': 'OPERATIONAL_STATE#discord', ':prefix': 'channels/' },
-                ConsistentRead:            true,
-                ExclusiveStartKey:         undefined,
+        test('a prefix equal to a whole name matches that row; the empty prefix matches every row of the owner', async () => {
+            await backend.put({ owner: 'bsky', name: 'dm/checkpoint' }, { n: 1 });
+            await backend.put({ owner: 'bsky', name: 'notifications/checkpoint' }, { n: 2 });
+
+            await expect(backend.listByPrefix({ owner: 'bsky', name: 'dm/checkpoint' }, schema)).resolves.toEqual([{ n: 1 }]);
+            await expect(backend.listByPrefix({ owner: 'bsky', name: '' }, schema)).resolves.toEqual([{ n: 1 }, { n: 2 }]);
+        });
+
+        test('% and _ in a prefix are literal, not wildcards', async () => {
+            await backend.put({ owner: 'discord', name: 'a%b/1' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'axxb/2' }, { n: 2 });
+            await backend.put({ owner: 'discord', name: 'a_b/3' }, { n: 3 });
+            await backend.put({ owner: 'discord', name: 'azb/4' }, { n: 4 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'a%' }, schema)).resolves.toEqual([{ n: 1 }]);
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'a_' }, schema)).resolves.toEqual([{ n: 3 }]);
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'a%b/' }, schema)).resolves.toEqual([{ n: 1 }]);
+        });
+
+        test('matches by character, including multi-byte characters', async () => {
+            await backend.put({ owner: 'discord', name: 'é\u{1F600}/1' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'é/2' }, { n: 2 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'é\u{1F600}' }, schema)).resolves.toEqual([{ n: 1 }]);
+        });
+
+        test('a prefix with an embedded NUL matches only the names that start with all of it', async () => {
+            await putAll(['a\u0000b2', 'a\u0000b1', 'a\u0000c', 'a\u0000', 'a', 'a\u0000a9', 'a\u0000b']);
+
+            // 'a\0b' itself, then 'a\0b1', then 'a\0b2'; 'a\0c', 'a\0a9', 'a\0' and 'a' are outside.
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'a\u0000b' }, schema)).resolves.toEqual([{ n: 6 }, { n: 1 }, { n: 0 }]);
+            expect(mockLogger.warn).not.toHaveBeenCalled();
+        });
+
+        test('a sibling that shares a shorter prefix but not the full one is excluded on both sides', async () => {
+            await putAll(['chan/1', 'chan/', 'chan.', 'chan0', 'chanX', 'cha', 'chan/\u{10FFFF}']);
+
+            // In name order: 'chan/', 'chan/1', 'chan/\u{10FFFF}'. 'chan.' sorts below the prefix and 'chan0' (the exclusive bound) above it.
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'chan/' }, schema)).resolves.toEqual([{ n: 1 }, { n: 0 }, { n: 6 }]);
+        });
+
+        test('the successor is taken on the last character: names starting with the prefix are in, the next character is out', async () => {
+            await backend.put({ owner: 'discord', name: 'ab' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'abz' }, { n: 2 });
+            await backend.put({ owner: 'discord', name: 'ac' }, { n: 3 });
+            await backend.put({ owner: 'discord', name: 'aa' }, { n: 4 });
+            await backend.put({ owner: 'discord', name: 'b' }, { n: 5 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'ab' }, schema)).resolves.toEqual([{ n: 1 }, { n: 2 }]);
+        });
+
+        test('a prefix ending in the highest code point is bounded by the successor of the character before it', async () => {
+            const top = '\u{10FFFF}';
+            await putAll([`a${top}`, `a${top}${top}`, `a${top}z`, 'a', 'b', 'a\u{10FFFE}', 'aa', 'ab']);
+
+            // The prefix itself, then 'z' (0x7A) before U+10FFFF (0xF4 ...) as the next character; the rest sort outside.
+            await expect(backend.listByPrefix({ owner: 'discord', name: `a${top}` }, schema)).resolves.toEqual([{ n: 0 }, { n: 2 }, { n: 1 }]);
+        });
+
+        test('a prefix ending one below the highest code point is bounded by the highest code point, not carried', async () => {
+            await putAll(['a\u{10FFFE}', 'a\u{10FFFE}x', 'a\u{10FFFF}', 'a\u{10FFFF}x', 'b']);
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'a\u{10FFFE}' }, schema)).resolves.toEqual([{ n: 0 }, { n: 1 }]);
+        });
+
+        test('a prefix of only the highest code point has no upper bound', async () => {
+            const top = '\u{10FFFF}';
+            await backend.put({ owner: 'discord', name: top }, { n: 1 });
+            await backend.put({ owner: 'discord', name: `${top}${top}` }, { n: 2 });
+            await backend.put({ owner: 'discord', name: `${top}x` }, { n: 3 });
+            await backend.put({ owner: 'discord', name: '\u{10FFFE}z' }, { n: 4 });
+            await backend.put({ owner: 'bsky', name: top }, { n: 5 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: top }, schema)).resolves.toEqual([{ n: 1 }, { n: 3 }, { n: 2 }]);
+        });
+
+        test('a prefix ending just below the surrogate range is bounded by U+E000, not by a lone surrogate', async () => {
+            await backend.put({ owner: 'discord', name: 'a\u{D7FF}' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'a\u{D7FF}\u{10000}' }, { n: 2 });
+            await backend.put({ owner: 'discord', name: 'a\u{E000}' }, { n: 3 });
+            await backend.put({ owner: 'discord', name: 'a\u{D7FE}' }, { n: 4 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'a\u{D7FF}' }, schema)).resolves.toEqual([{ n: 1 }, { n: 2 }]);
+        });
+
+        test('a prefix that ends in an astral character is bounded by the next code point, byte-wise', async () => {
+            await backend.put({ owner: 'discord', name: '\u{10000}' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: '\u{10000}x' }, { n: 2 });
+            await backend.put({ owner: 'discord', name: '\u{10001}' }, { n: 3 });
+            await backend.put({ owner: 'discord', name: '\u{FFFF}' }, { n: 4 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: '\u{10000}' }, schema)).resolves.toEqual([{ n: 1 }, { n: 2 }]);
+        });
+
+        test('orders by the column\'s binary (UTF-8 byte) order: mixed case, non-ASCII, and U+E000 before U+10000', async () => {
+            db.run('PRAGMA reverse_unordered_selects = ON');
+            await putAll(['b', 'B', 'é', 'a', '\u{10000}', '\u{E000}', 'A', 'z', '\u{FFFF}', '']);
+
+            // Expected name order: '' 'A' 'B' 'a' 'b' 'z' 'é' U+E000 U+FFFF U+10000 (JavaScript's UTF-16 sort would put U+10000 before U+E000).
+            await expect(backend.listByPrefix({ owner: 'discord', name: '' }, schema)).resolves.toEqual(
+                [9, 6, 1, 3, 0, 7, 2, 5, 8, 4].map(n => ({ n }))
+            );
+        });
+
+        test('with a prefix, the order is by name even when the put order and the unordered scan order are reversed', async () => {
+            db.run('PRAGMA reverse_unordered_selects = ON');
+            await backend.put({ owner: 'discord', name: 'k/3' }, { n: 3 });
+            await backend.put({ owner: 'discord', name: 'k/1' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'k/2' }, { n: 2 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'k/' }, schema)).resolves.toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
+        });
+
+        test('the query is a search on both key parts: owner and a name range', async () => {
+            const query = spyOn(db, 'query');
+
+            await backend.listByPrefix({ owner: 'discord', name: 'channels/' }, schema);
+
+            const sql = String(query.mock.calls[0]?.[0]);
+            expect(sql).toContain('ORDER BY name');
+            const plan = db.query<{ detail: string }, { owner: string, lower: string, upper: string }>(`EXPLAIN QUERY PLAN ${sql}`).all({
+                owner: 'discord', lower: 'channels/', upper: 'channels0',
             });
+            expect(plan.map(step => step.detail)).toEqual(['SEARCH operational_state USING PRIMARY KEY (owner=? AND name>? AND name<?)']);
         });
 
-        test('pages through LastEvaluatedKey and concatenates the pages in order', async () => {
-            const pageKey = { PK: 'OPERATIONAL_STATE#bsky', SK: 'feeds/a/checkpoint' };
-            ddbMock.on(QueryCommand)
-                .resolvesOnce({ Items: [{ SK: 'feeds/a/checkpoint', content: '{"n":1}' }], LastEvaluatedKey: pageKey })
-                .resolvesOnce({ Items: [{ SK: 'feeds/b/checkpoint', content: '{"n":2}' }] });
+        test('with no upper bound the query still searches on owner and the lower name bound, in key order without a sort', async () => {
+            const query = spyOn(db, 'query');
 
-            await expect(backend.listByPrefix({ owner: 'bsky', name: 'feeds/' }, schema)).resolves.toEqual([{ n: 1 }, { n: 2 }]);
+            await backend.listByPrefix({ owner: 'discord', name: '\u{10FFFF}' }, schema);
 
-            const calls = ddbMock.commandCalls(QueryCommand);
-            expect(calls).toHaveLength(2);
-            expect(calls[0]?.args[0].input.ExclusiveStartKey).toBeUndefined();
-            expect(calls[1]?.args[0].input.ExclusiveStartKey).toEqual(pageKey);
+            const sql = String(query.mock.calls[0]?.[0]);
+            const plan = db.query<{ detail: string }, { owner: string, lower: string }>(`EXPLAIN QUERY PLAN ${sql}`).all({
+                owner: 'discord', lower: '\u{10FFFF}',
+            });
+            expect(plan.map(step => step.detail)).toEqual(['SEARCH operational_state USING PRIMARY KEY (owner=? AND name>?)']);
         });
 
-        test('a page with no Items contributes nothing and logs nothing', async () => {
-            ddbMock.on(QueryCommand).resolves({});
+        test('returns an empty list and logs nothing when no row matches', async () => {
             await expect(backend.listByPrefix({ owner: 'discord', name: 'channels/' }, schema)).resolves.toEqual([]);
             expect(mockLogger.warn).not.toHaveBeenCalled();
         });
 
-        test('an undecodable row is skipped with one exact warning while the rows around it are returned', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [
-                { SK: 'channels/1/checkpoint', content: '{"n":1}' },
-                { SK: 'channels/2/checkpoint', content: '{"n":"bad"}' },
-                { SK: 'channels/3/checkpoint', content: '{"n":3}' },
-            ] });
+        test('skips an undecodable row with one exact warning while the rows around it are returned', async () => {
+            await backend.put({ owner: 'discord', name: 'channels/1/checkpoint' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: 'channels/2/checkpoint' }, { n: 'bad' });
+            insertRaw('discord', 'channels/3/checkpoint', '{oops');
+            await backend.put({ owner: 'discord', name: 'channels/4/checkpoint' }, { n: 4 });
 
-            await expect(backend.listByPrefix({ owner: 'discord', name: 'channels/' }, schema)).resolves.toEqual([{ n: 1 }, { n: 3 }]);
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'channels/' }, schema)).resolves.toEqual([{ n: 1 }, { n: 4 }]);
 
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-            expect(mockLogger.warn).toHaveBeenCalledWith({
+            expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+            expect(mockLogger.warn).toHaveBeenNthCalledWith(1, {
                 owner:  'discord',
                 name:   'channels/2/checkpoint',
                 reason: 'schema',
                 err:    expect.any(z.ZodError),
-                msg:    'OperationalStateBackend.listByPrefix(): skipping undecodable row',
+                msg:    WARNING,
+            });
+            expect(mockLogger.warn).toHaveBeenNthCalledWith(2, {
+                owner:  'discord',
+                name:   'channels/3/checkpoint',
+                reason: 'json',
+                err:    expect.any(SyntaxError),
+                msg:    WARNING,
             });
         });
-    });
-});
 
-/**
- * An in-memory single-table fake: PutCommand stores the item by PK/SK; GetCommand serves
- * strongly consistent reads from the live rows but eventually consistent reads from a frozen
- * snapshot (modelling a replica that has not seen recent writes); QueryCommand filters by PK, or
- * by GSI1PK when IndexName is GSI1.
- */
-function installTableFake(ddbMock: ReturnType<typeof mockClient>): { rows: Map<string, Record<string, unknown>>, freeze: () => void, gets: GetCommandInput[] } {
-    const rows = new Map<string, Record<string, unknown>>();
-    let snapshot: Map<string, Record<string, unknown>> | undefined;
-    const gets: GetCommandInput[] = [];
-    const rowKey = (pk: unknown, sk: unknown): string => `${String(pk)}\u0000${String(sk)}`;
+        test('rejects with the database error when the query fails', async () => {
+            db.close();
 
-    ddbMock.on(PutCommand).callsFake((input: PutCommandInput) => {
-        const item = input.Item ?? {};
-        rows.set(rowKey(item.PK, item.SK), item);
-        return {};
-    });
-    ddbMock.on(GetCommand).callsFake((input: GetCommandInput) => {
-        gets.push(input);
-        const source = input.ConsistentRead === true || snapshot === undefined ? rows : snapshot;
-        return { Item: source.get(rowKey(input.Key?.PK, input.Key?.SK)) };
-    });
-    ddbMock.on(QueryCommand).callsFake((input: QueryCommandInput) => {
-        const attr = input.IndexName === 'GSI1' ? 'GSI1PK' : 'PK';
-        const pk = input.ExpressionAttributeValues?.[':pk'];
-        return { Items: [...rows.values()].filter(row => row[attr] === pk) };
-    });
-
-    return { rows, freeze: () => {
-        snapshot = new Map(rows);
-    }, gets };
-}
-
-describe('operational-state isolation and consistency against a table fake', () => {
-    let ddbMock: ReturnType<typeof mockClient>;
-    let docClient: DynamoDBDocumentClient;
-
-    beforeEach(() => {
-        ddbMock = mockClient(DynamoDBDocumentClient);
-        docClient = ddbMock as unknown as DynamoDBDocumentClient;
-    });
-
-    afterEach(() => {
-        ddbMock.restore();
-        jest.restoreAllMocks();
-    });
-
-    test('a checkpoint written through the store never appears in state scoring beside an ordinary state memory', async () => {
-        installTableFake(ddbMock);
-        const memoryBackend = new MemoryToolBackend(docClient, TABLE);
-        const store = new OperationalStateBackend(docClient, TABLE);
-
-        await store.put(channelKey, { n: 1 });
-        await memoryBackend.create({ path: createMemoryPath('/state/notes.md'), content: 'hello', contentType: createContentType('text/markdown') });
-
-        const scored = await memoryBackend.getStateItemsScored();
-        expect(scored.map(s => s.item.path)).toEqual([createMemoryPath('/state/notes.md')]);
-    });
-
-    test('sequential receipt and handled updates lose no progress when eventual reads are stale', async () => {
-        const table = installTableFake(ddbMock);
-        const channelId = createChannelId('123456789012345678');
-        const guildId = createGuildId('987654321098765432');
-        // From here on an eventually consistent read sees the empty table, never a new put.
-        table.freeze();
-        const manager = new CheckpointManager({ store: new OperationalStateBackend(docClient, TABLE) });
-
-        await manager.updateLastSeen(channelId, guildId, '2026-09-24T00:00:01.000Z', '200');
-        await manager.updateHandled(channelId, '200', '2026-09-24T00:00:02.000Z');
-        await manager.updateLastSeen(channelId, guildId, '2026-09-24T00:00:03.000Z', '300');
-
-        expect(await manager.load(channelId)).toMatchObject({
-            lastSeenAt:        '2026-09-24T00:00:03.000Z',
-            lastSeenMessageId: '300',
-            handled:           { messageId: '200', at: '2026-09-24T00:00:02.000Z' },
+            await expect(backend.listByPrefix({ owner: 'discord', name: 'channels/' }, schema)).rejects.toThrow();
         });
-        // Every read, the final load included, is a strongly consistent read of the discord partition.
-        expect(table.gets.map(get => [get.Key?.PK, get.ConsistentRead])).toEqual(Array.from({ length: 4 }, () => ['OPERATIONAL_STATE#discord', true]));
+    });
+
+    describe('read-your-writes through the Discord checkpoint manager', () => {
+        test('sequential receipt and handled updates lose no progress', async () => {
+            const channelId = createChannelId('123456789012345678');
+            const guildId = createGuildId('987654321098765432');
+            const manager = new CheckpointManager({ store: backend });
+
+            await manager.updateLastSeen(channelId, guildId, '2026-09-24T00:00:01.000Z', '200');
+            await manager.updateHandled(channelId, '200', '2026-09-24T00:00:02.000Z');
+            await manager.updateLastSeen(channelId, guildId, '2026-09-24T00:00:03.000Z', '300');
+
+            expect(await manager.load(channelId)).toMatchObject({
+                lastSeenAt:        '2026-09-24T00:00:03.000Z',
+                lastSeenMessageId: '300',
+                handled:           { messageId: '200', at: '2026-09-24T00:00:02.000Z' },
+            });
+            expect(rows()).toHaveLength(1);
+        });
     });
 });

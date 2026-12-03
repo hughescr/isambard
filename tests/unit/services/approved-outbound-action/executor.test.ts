@@ -1050,7 +1050,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(executors.email_send.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
             expect(settleClaim.mock.calls).toEqual([[claimedOf(EMAIL), { state: 'executed' }]]);
             expect(executors.bsky_reply).toHaveBeenCalledTimes(1);
-            executor.stop();
+            void executor.stop();
         });
 
         test('a hung Bluesky send does not hold an email listed in the same poll', async () => {
@@ -1066,7 +1066,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(DEFAULT_SEND_TIMEOUT_MS);
             await flush();
             expect(settleClaim).toHaveBeenLastCalledWith(claimedOf(BSKY), { state: 'unverified', lastError: sendTimedOutError(DEFAULT_SEND_TIMEOUT_MS) });
-            executor.stop();
+            void executor.stop();
         });
     });
 
@@ -1091,7 +1091,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(listOpen).toHaveBeenCalledTimes(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('an approved email is submitted exactly once when wake() lands mid-send, through the coalesced rerun', async () => {
@@ -1119,7 +1119,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(listOpen).toHaveBeenCalledTimes(4);
             expect(executors.email_send.mock.calls[0]?.[0]).toEqual({ uid: 42 });
             expect(executors.email_send.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
-            executor.stop();
+            void executor.stop();
         });
     });
 
@@ -1155,7 +1155,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(listOpen).toHaveBeenCalledTimes(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('double-start guard: second start does not create a second timer per lane', async () => {
@@ -1167,7 +1167,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(listOpen).toHaveBeenCalledTimes(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('redundant start() while mid-flight tick does not kill the poll loop', async () => {
@@ -1185,7 +1185,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(jest.getTimerCount()).toBe(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('redundant start() while running leaves exactly one pending timer per lane', () => {
@@ -1195,13 +1195,13 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             executor.start();
             expect(jest.getTimerCount()).toBe(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('stop clears the timers so no lane runs', async () => {
             const executor = build({ pollIntervalMs: 1000 });
             executor.start();
-            executor.stop();
+            void executor.stop();
 
             jest.advanceTimersByTime(5000);
             await flush();
@@ -1213,20 +1213,20 @@ describe('createApprovedOutboundActionExecutor', () => {
         test('restart after stop works', async () => {
             const executor = build({ pollIntervalMs: 1000 });
             executor.start();
-            executor.stop();
+            void executor.stop();
 
             executor.start();
             jest.advanceTimersByTime(1000);
             await flush();
 
             expect(listOpen).toHaveBeenCalledTimes(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('stop is idempotent when not started', () => {
             const executor = build();
             expect(() => {
-                executor.stop();
+                void executor.stop();
             }).not.toThrow();
         });
 
@@ -1239,7 +1239,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1000);
             expect(jest.getTimerCount()).toBe(0);
 
-            executor.stop();
+            void executor.stop();
             executor.start();
             expect(jest.getTimerCount()).toBe(2);
 
@@ -1247,7 +1247,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(jest.getTimerCount()).toBe(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('a timer firing during a run left over from stop/start defers to a rerun instead of overlapping', async () => {
@@ -1264,13 +1264,13 @@ describe('createApprovedOutboundActionExecutor', () => {
             try {
                 executor.start();
                 jest.advanceTimersByTime(1000);
-                executor.stop();
+                void executor.stop();
                 executor.start();
                 expect(jest.getTimerCount()).toBe(2);
                 jest.advanceTimersByTime(1000);
                 expect(listOpen).toHaveBeenCalledTimes(2);
                 expect(jest.getTimerCount()).toBe(0);
-                executor.stop();
+                void executor.stop();
                 executor.start();
                 expect(jest.getTimerCount()).toBe(2);
 
@@ -1286,7 +1286,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             } finally {
                 first.resolve([]);
                 await Promise.resolve();
-                executor.stop();
+                void executor.stop();
             }
         });
 
@@ -1297,7 +1297,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(1000);
-            executor.stop();
+            void executor.stop();
             listing.resolve([]);
             await flush();
 
@@ -1308,7 +1308,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
             const executor = build({ pollIntervalMs: 1000 });
             executor.start();
-            executor.stop();
+            void executor.stop();
 
             expect(clearTimeoutSpy).toHaveBeenCalled();
             jest.advanceTimersByTime(3000);
@@ -1324,7 +1324,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
             jest.advanceTimersByTime(2000);
             await flush();
-            executor.stop();
+            void executor.stop();
 
             executor.start();
             jest.advanceTimersByTime(999);
@@ -1334,7 +1334,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1);
             await flush();
             expect(listOpen.mock.calls).toHaveLength(callsBefore + 2);
-            executor.stop();
+            void executor.stop();
         });
     });
 
@@ -1350,7 +1350,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(2);
-            executor.stop();
+            void executor.stop();
         });
 
         test('uses custom pollIntervalMs when provided', async () => {
@@ -1364,7 +1364,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(2);
-            executor.stop();
+            void executor.stop();
         });
     });
 
@@ -1384,7 +1384,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1000);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(4);
-            executor.stop();
+            void executor.stop();
         });
 
         test('two consecutive empty passes produce an interval of 4x base on the third tick', async () => {
@@ -1404,7 +1404,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(6);
-            executor.stop();
+            void executor.stop();
         });
 
         test('the interval is capped at MAX_POLL_INTERVAL_MS (5 minutes), logged once per lane', async () => {
@@ -1435,7 +1435,7 @@ describe('createApprovedOutboundActionExecutor', () => {
                 [{ intervalMs: 300_000 }, 'Approved outbound action bsky lane poll interval extended'],
                 [{ intervalMs: 300_000 }, 'Approved outbound action email lane poll interval extended'],
             ]);
-            executor.stop();
+            void executor.stop();
         });
 
         test('a pass that sent something resets its lane to the base interval', async () => {
@@ -1458,7 +1458,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(6);
-            executor.stop();
+            void executor.stop();
         });
 
         test('a productive first tick does not emit a redundant base-reset log', async () => {
@@ -1470,7 +1470,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(logger.debug).not.toHaveBeenCalled();
-            executor.stop();
+            void executor.stop();
         });
 
         test('an empty pass after a productive one restarts backoff from base', async () => {
@@ -1493,7 +1493,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1000);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(8);
-            executor.stop();
+            void executor.stop();
         });
 
         test('stop() mid-backoff cancels the scheduled timers', async () => {
@@ -1502,7 +1502,7 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             jest.advanceTimersByTime(1000);
             await flush();
-            executor.stop();
+            void executor.stop();
 
             jest.advanceTimersByTime(3000);
             await flush();
@@ -1535,7 +1535,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(6);
-            executor.stop();
+            void executor.stop();
         });
 
         test('a rejected pass does not stop rescheduling', async () => {
@@ -1565,7 +1565,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(1);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(4);
-            executor.stop();
+            void executor.stop();
         });
     });
 });

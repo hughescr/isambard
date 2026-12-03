@@ -5,6 +5,7 @@ import { BuildError } from '../../../../tools/migrate/builder/insert';
 import type { LiveRows } from '../../../../tools/migrate/cutoff';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { live, LATER, memory, NOW, rows, TTL } from './build-fixtures';
+import type { MemoryPath } from '@/storage';
 
 const EARLY = '2026-11-01T00:00:00.000Z';
 
@@ -176,12 +177,20 @@ describe('memory build', () => {
             ]);
         });
 
+        function uncheckedMemory(path: string, keys: { PK: string, SK: string }): LiveRows['memory'][number] {
+            const [row] = live([memory('/state/placeholder')]).memory;
+            // Exercise the builder's independent check with an invalid path the classifier now rejects.
+            const unchecked = path as unknown as MemoryPath;
+            return { ...row, keys, value: { ...row.value, path: unchecked } };
+        }
+
         it('stops, naming every memory whose generated columns differ from the computed ones, and rolls everything back', () => {
-            expect(() => buildDatabase(db, live([
-                memory('/state/fine', { tags: new Set(['x']) }),
-                memory('/state/a\u0000b/c'),
-                memory('/st\u0000ate/x/y'),
-            ]))).toThrow(new BuildError('memory', [{ PK: 'DIR#/st\u0000ate/x', SK: 'FILE#y' }, { PK: 'DIR#/state/a\u0000b', SK: 'FILE#c' }], 'SQLite generated a dir or namespace that differs from the one the memory tool derives from the path'));
+            const input = live([memory('/state/fine', { tags: new Set(['x']) })]);
+            input.memory.push(
+                uncheckedMemory('/state/a\u0000b/c', { PK: 'DIR#/state/a\u0000b', SK: 'FILE#c' }),
+                uncheckedMemory('/st\u0000ate/x/y', { PK: 'DIR#/st\u0000ate/x', SK: 'FILE#y' })
+            );
+            expect(() => buildDatabase(db, input)).toThrow(new BuildError('memory', [{ PK: 'DIR#/st\u0000ate/x', SK: 'FILE#y' }, { PK: 'DIR#/state/a\u0000b', SK: 'FILE#c' }], 'SQLite generated a dir or namespace that differs from the one the memory tool derives from the path'));
             expect(db.inTransaction).toBe(false);
             expect(rows(db, 'memories')).toEqual([]);
             expect(rows(db, 'memory_tags')).toEqual([]);
@@ -189,8 +198,9 @@ describe('memory build', () => {
 
         it('stops on a single memory whose generated namespace alone differs (its dir agrees)', () => {
             // SQLite's namespace stops at the NUL ('ab'); the key generator's is 'ab\0c'; both dirs are '/'.
-            expect(() => buildDatabase(db, live([memory('/state/fine'), memory('/ab\u0000c')])))
-                .toThrow(new BuildError('memory', [{ PK: 'DIR#/', SK: 'FILE#ab\u0000c' }], 'SQLite generated a dir or namespace that differs from the one the memory tool derives from the path'));
+            const input = live([memory('/state/fine')]);
+            input.memory.push(uncheckedMemory('/ab\u0000c', { PK: 'DIR#/', SK: 'FILE#ab\u0000c' }));
+            expect(() => buildDatabase(db, input)).toThrow(new BuildError('memory', [{ PK: 'DIR#/', SK: 'FILE#ab\u0000c' }], 'SQLite generated a dir or namespace that differs from the one the memory tool derives from the path'));
             expect(rows(db, 'memories')).toEqual([]);
         });
 

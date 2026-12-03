@@ -50,9 +50,9 @@ describe('ConfigValidationError', () => {
         expect(error.context.validationErrors[1]?.path).toBe('discord.botToken');
     });
 
-    test('should work with DynamoDB config prefix', () => {
-        const error = new ConfigValidationError('DynamoDB config validation failed', [{ path: 'tableName', message: 'Required' }]);
-        expect(error.message).toContain('DynamoDB config validation failed');
+    test('should work with a storage config prefix', () => {
+        const error = new ConfigValidationError('Storage config validation failed', [{ path: 'dbPath', message: 'Required' }]);
+        expect(error.message).toContain('Storage config validation failed');
         expect(error.code).toBe(ErrorCode.CONFIG_VALIDATION_ERROR);
     });
 

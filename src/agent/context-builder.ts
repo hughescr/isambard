@@ -181,7 +181,7 @@ const CHARS_PER_TOKEN = 4;
  * Formats a memory item as a preview string with path, age, and truncated content.
  * Format: "- path (age): content_preview"
  *
- * Handles tag index cases where content may be undefined (only contentPreview available from TagIndexItem).
+ * Handles tag-search results, where content may be undefined (only contentPreview available from TagSearchItem).
  */
 export function formatMemoryPreview(
     path: MemoryPath,
@@ -450,7 +450,7 @@ class ContextBuilderImpl implements ContextBuilder {
 
         try {
             const userIds = await calendarService.registry.listRegisteredUserIds();
-            // Registry lookups are independent DynamoDB reads. Gather them with
+            // Registry lookups are independent database reads. Gather them with
             // bounded concurrency before using the stateful CalDAV client.
             const registryLimit = pLimit(8);
             // Drain every scheduled read even if one fails. Then apply the

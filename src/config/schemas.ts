@@ -248,11 +248,6 @@ export const zoteroConfigSchema = z.object({
 
 export type ZoteroConfig = z.infer<typeof zoteroConfigSchema>;
 
-// DynamoDB config
-export const dynamoDBConfigSchema = z.object({
-    tableName: z.string().min(1),
-});
-
 // Perch time configuration schema
 export const perchConfigSchema = z.object({
     /** Whether perch time is enabled */
@@ -280,8 +275,6 @@ export const perchConfigSchema = z.object({
 export const vectorIndexConfigSchema = z.object({
     /** Whether vector indexing is enabled */
     enabled:    z.boolean().default(true),
-    /** Path to SQLite database file (relative to CWD) */
-    dbPath:     z.string().default('memory-vec.sqlite'),
     /** Embedding model size slug */
     modelSlug:  z.enum(['0.6b', '4b']).default('0.6b'),
     /** Embedding model quantization level */
@@ -362,6 +355,5 @@ export const configSchema = z.object({
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 export type EmailConfig = z.infer<typeof emailConfigSchema>;
 export type DiscordConfig = z.infer<typeof discordConfigSchema>;
-export type DynamoDBConfig = z.infer<typeof dynamoDBConfigSchema>;
 export type SessionConfig = z.infer<typeof sessionConfigSchema>;
 export type Config = z.infer<typeof configSchema>;

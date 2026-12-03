@@ -11,10 +11,10 @@ import {
     contactIdentifierKey, CONTENT_PREVIEW_MAX_LENGTH, type Contact, type MemoryToolItemData,
     type OperationalStateKey, type OperationalStateSchema
 } from '@/storage';
-import { SqliteContactBackend } from '@/storage/contacts/sqlite-backend';
-import { SqliteMemoryToolBackend } from '@/storage/memory-tool/sqlite-backend';
+import { ContactBackend } from '@/storage/contacts/backend';
+import { MemoryToolBackend } from '@/storage/memory-tool/backend';
+import { OperationalStateBackend } from '@/storage/operational-state/backend';
 import { decodeOperationalState } from '@/storage/operational-state/decode';
-import { SqliteOperationalStateBackend } from '@/storage/operational-state/sqlite-backend';
 
 type Store = 'memory' | 'contact' | 'operationalState';
 type ReadKind = Store | 'contactIdentifier';
@@ -150,7 +150,7 @@ function expectedLookups(rows: LiveRows['contact']): ReadonlyMap<string, Contact
 }
 
 async function readContacts(db: Database, rows: LiveRows['contact'], report: ReadBackReport): Promise<void> {
-    const backend = new SqliteContactBackend(db);
+    const backend = new ContactBackend(db);
     const lookups = expectedLookups(rows);
     await Promise.all(rows.map(async ({ keys, value }) => {
         const found = await backend.getContact(value.personId);
@@ -190,7 +190,7 @@ function stateSchema({ owner, name }: OperationalStateKey): OperationalStateSche
 }
 
 async function readOperationalState(db: Database, rows: LiveRows['operationalState'], now: () => Date, report: ReadBackReport): Promise<void> {
-    const backend = new SqliteOperationalStateBackend(db, now);
+    const backend = new OperationalStateBackend(db, now);
     await Promise.all(rows.map(async ({ keys, value: { owner, name, content } }) => {
         if(owner !== 'discord' && owner !== 'bsky') {
             return invalidRow('unknown operational-state owner in backend read-back');
@@ -213,7 +213,7 @@ async function readOperationalState(db: Database, rows: LiveRows['operationalSta
 export async function readBack(db: Database, live: LiveRows, cutoffMs: number, normalisations: MemoryNormalizations): Promise<ReadBackResult> {
     const cutoff = new Date(cutoffMs);
     const now = () => cutoff;
-    const backend = new SqliteMemoryToolBackend(db, { now });
+    const backend = new MemoryToolBackend(db, { now });
     const report = new ReadBackReport();
     const allowed = normalisationKeys(normalisations);
     const batchSize = 128;

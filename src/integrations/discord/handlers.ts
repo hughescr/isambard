@@ -610,7 +610,7 @@ export async function dispatchAdmittedMessage(
         // Known follow-up, not fixed here: ChannelRegistryManager only caches a SUCCESSFUL
         // well-known-channel lookup (manager.ts's own `wellKnownCache`) — while no `perch-time`
         // channel is registered, every admitted message re-hits the backend (a per-message
-        // DynamoDB read in the hot path). Fixing that means caching (with a TTL, so a
+        // database read in the hot path). Fixing that means caching (with a TTL, so a
         // later-registered channel is still picked up) inside manager.ts itself, out of this
         // package's scope; the correctness half (never dropping a message on a rejected lookup)
         // is handled by the try/catch below regardless.

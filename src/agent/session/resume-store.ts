@@ -30,7 +30,7 @@ export interface RoleResumeStore {
 
 /**
  * Creates a {@link RoleResumeStore} bound to `role`, backed by `backend`'s role-keyed rows.
- * @param backend The DynamoDB-backed session-resume store.
+ * @param backend The SQLite-backed session-resume store.
  * @param role    The role this instance's `load`/`save`/`clear` always act on.
  */
 export function createResumeStore(backend: Pick<SessionResumeBackend, 'getSessionIdForRole' | 'setSessionIdForRole' | 'clearSessionIdForRole'>, role: SessionRole): RoleResumeStore {

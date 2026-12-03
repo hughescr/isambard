@@ -6,11 +6,11 @@ import {
     browserConfigSchema,
     configSchema,
     discordConfigSchema,
-    dynamoDBConfigSchema,
     emailConfigSchema,
     perchConfigSchema,
     quotaConfigSchema,
-    sessionConfigSchema
+    sessionConfigSchema,
+    storageConfigSchema
 } from '@/config/schemas';
 
 const agent = { oauthToken: 'x' };
@@ -30,12 +30,25 @@ describe('configuration schema boundaries', () => {
         ['discord applicationId', discordConfigSchema, discord, 'applicationId'],
         ['bsky handle', bskyConfigSchema, bsky, 'handle'],
         ['bsky appPassword', bskyConfigSchema, bsky, 'appPassword'],
-        ['dynamodb tableName', dynamoDBConfigSchema, {}, 'tableName'],
         ['config adminDiscordUserId', configSchema, config, 'adminDiscordUserId'],
         ['config adminDiscordChannelId', configSchema, config, 'adminDiscordChannelId'],
     ])('%s accepts one character but rejects an empty string', (_name, schema, base, field) => {
         expect(schema.safeParse({ ...base, [field]: '' }).success).toBe(false);
         expect(schema.safeParse({ ...base, [field]: 'x' }).success).toBe(true);
+    });
+
+    test('storage dbPath accepts the shortest absolute path but rejects empty, relative and home-relative paths', () => {
+        expect(storageConfigSchema.safeParse({ dbPath: '/' }).success).toBe(true);
+        for(const refused of ['', 'x', './x.sqlite', '../x.sqlite', 'dir/x.sqlite', '~/x.sqlite']) {
+            const result = storageConfigSchema.safeParse({ dbPath: refused });
+            expect(result.success).toBe(false);
+            expect(result.error?.issues.map(issue => issue.message)).toEqual(['storage.dbPath must be an absolute path']);
+        }
+    });
+
+    test('storage dbPath rejects a non-string value', () => {
+        expect(storageConfigSchema.safeParse({ dbPath: 42 }).success).toBe(false);
+        expect(storageConfigSchema.safeParse({ dbPath: null }).success).toBe(false);
     });
 
     test.each(['viewportWidth', 'viewportHeight'])('%s includes exactly the documented viewport range', (field) => {

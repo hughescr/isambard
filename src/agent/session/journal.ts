@@ -1,5 +1,5 @@
 /**
- * Implements the P7 {@link SessionJournal} port (./ports.ts) over the P8 DynamoDB backend
+ * Implements the P7 {@link SessionJournal} port (./ports.ts) over the SQLite journal backend
  * (src/storage/session-journal/backend.ts). `append` is write-through and fire-and-forget from
  * the caller's perspective (mirroring the port's `void` return): it forwards to the backend
  * immediately, tracks the resulting promise so {@link flush} can wait on it, and on a backend
@@ -16,7 +16,7 @@ import type { SessionJournalBackend } from '@/storage';
 
 /** Dependencies for {@link createSessionJournal}. */
 export interface CreateSessionJournalParams {
-    /** Narrowed to the two methods this module calls — a fake backend in tests need not extend the real DynamoDB-backed class. */
+    /** Narrowed to the two methods this module calls — a fake backend in tests need not extend the real SQLite-backed class. */
     backend: Pick<SessionJournalBackend, 'append' | 'readSince'>
     role:    SessionRole
     /** Timestamps the diagnostic log line on a backend rejection; this module never stamps `entry.at` itself (the caller already set it). */
@@ -25,7 +25,7 @@ export interface CreateSessionJournalParams {
 }
 
 /**
- * Creates a {@link SessionJournal} bound to one role, backed by DynamoDB via `backend`.
+ * Creates a {@link SessionJournal} bound to one role, backed by SQLite via `backend`.
  * @param params See {@link CreateSessionJournalParams}.
  */
 export function createSessionJournal(params: CreateSessionJournalParams): SessionJournal {

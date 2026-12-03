@@ -17,6 +17,7 @@ export {
     configureConnection,
     openDatabase,
     openDatabaseReadOnly,
+    openExistingDatabase,
     verifyDatabase,
     type OpenDatabaseOptions
 } from './open';

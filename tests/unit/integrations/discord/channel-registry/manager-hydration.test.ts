@@ -42,16 +42,18 @@ function createMockRegistry(): ServiceHealthRegistry {
 
 function createMockBackend(getChannelsByScopeImpl: () => Promise<never[]>): ChannelRegistryBackend {
     return {
-        getAllChannels:      mock(() => Promise.resolve([])),
-        getChannel:          mock(() => Promise.resolve(null)),
-        upsertChannel:       mock(() => Promise.resolve()),
-        deleteChannel:       mock(() => Promise.resolve()),
-        getChannelsByScope:  mock(getChannelsByScopeImpl),
-        getWellKnownChannel: mock(() => Promise.resolve(null)),
-        muteChannel:         mock(() => Promise.resolve()),
-        unmuteChannel:       mock(() => Promise.resolve()),
-        markAsWellKnown:     mock(() => Promise.resolve()),
-        unmarkAsWellKnown:   mock(() => Promise.resolve()),
+        getAllChannels:          mock(() => Promise.resolve([])),
+        getChannel:              mock(() => Promise.resolve(null)),
+        upsertChannel:           mock(() => Promise.resolve()),
+        refreshChannelMetadata:  mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
+        getAllWellKnownChannels: mock(() => Promise.resolve([])),
+        deleteChannel:           mock(() => Promise.resolve()),
+        getChannelsByScope:      mock(getChannelsByScopeImpl),
+        getWellKnownChannel:     mock(() => Promise.resolve(null)),
+        muteChannel:             mock(() => Promise.resolve()),
+        unmuteChannel:           mock(() => Promise.resolve()),
+        markAsWellKnown:         mock(() => Promise.resolve()),
+        unmarkAsWellKnown:       mock(() => Promise.resolve()),
     } as unknown as ChannelRegistryBackend;
 }
 

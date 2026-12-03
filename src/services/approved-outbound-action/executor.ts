@@ -63,7 +63,7 @@ export function sendTimedOutError(timeoutMs: number): string {
 /**
  * The longest lastError a failed send records (500 characters, a longer message cut to fit with
  * an ellipsis): it is stored in the row and shown to the admin and Izzy, so no send's error
- * message — a gateway's whole error page, say — can swell the row past DynamoDB's item size.
+ * message — a gateway's whole error page, say — can swell the row.
  */
 export const LAST_ERROR_MAX_LENGTH = 500;
 
@@ -106,7 +106,11 @@ interface ExecuteOnceResult {
 
 export interface ApprovedOutboundActionExecutor {
     start(): void
-    stop(): void
+    /**
+     * Stops every lane: each finishes the send in hand (its outcome write included), claims
+     * no further row, and schedules nothing. Resolves once every lane's pass has settled.
+     */
+    stop(): Promise<void>
     /**
      * Run as soon as possible instead of waiting for the next poll — called when an approved
      * row is created or its service comes back online. Never starts a second concurrent run of
@@ -237,16 +241,13 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
         throw new InvariantViolationError('createApprovedOutboundActionExecutor', 'claim lease must exceed the send timeout');
     }
 
-    /** Resolve a successful late send only if its own unverified revision is still current. */
-    async function logLateOutcome(claimed: ClaimedApprovedOutboundAction, unverified: UnverifiedApprovedOutboundAction, lateSend: Promise<LateSendOutcome>): Promise<void> {
-        const late = await lateSend;
-        logger.warn(
-            { actionId: claimed.id, type: claimed.type, ...late },
-            'Approved outbound action send finished after its timeout; its row already records the outcome as unknown'
-        );
-        if(late.lateOutcome === 'failed') {
-            return;
-        }
+    /** Set by `stop()`, cleared by `start()`: a late success that settles while stopped writes nothing. */
+    let stopped = false;
+    /** Every late-success resolution begun so far; none ever rejects. `stop()` joins it. */
+    let lateResolutions = Promise.resolve();
+
+    /** Resolve a late success, only if its own unverified revision is still current. */
+    async function resolveLateSuccess(claimed: ClaimedApprovedOutboundAction, unverified: UnverifiedApprovedOutboundAction): Promise<void> {
         try {
             const resolved = await backend.resolveUnverified(unverified, 'executed');
             if(resolved === undefined) {
@@ -260,6 +261,27 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
                 'Approved outbound action late success could not resolve its unverified row; destination checking will decide it'
             );
         }
+    }
+
+    /**
+     * Log a send that finished after its timeout and, if it succeeded, resolve its row. Never
+     * waited on by `stop()` while the send is pending; once stopped it touches no storage, and the
+     * row stays `unverified` for the destination check.
+     */
+    async function logLateOutcome(claimed: ClaimedApprovedOutboundAction, unverified: UnverifiedApprovedOutboundAction, lateSend: Promise<LateSendOutcome>): Promise<void> {
+        const late = await lateSend;
+        logger.warn(
+            { actionId: claimed.id, type: claimed.type, ...late },
+            'Approved outbound action send finished after its timeout; its row already records the outcome as unknown'
+        );
+        if(late.lateOutcome === 'failed' || stopped) {
+            return;
+        }
+        // Registered in the same synchronous step as the stopped check, so `stop()` joins it or it
+        // never starts. Nothing awaits this function (its caller discards it), so `stop()`'s join
+        // is the only wait the resolution needs.
+        const resolution = resolveLateSuccess(claimed, unverified);
+        lateResolutions = lateResolutions.then(async () => resolution);
     }
 
     /**
@@ -299,7 +321,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
         onOutcomeRecorded();
     }
 
-    function createLaneRun(service: ServiceName): () => Promise<ExecuteOnceResult> {
+    function createLaneRun(service: ServiceName): (signal: AbortSignal) => Promise<ExecuteOnceResult> {
         /** Outcomes whose write failed, keyed by action id, to retry before this lane's next pass. */
         const unsettled = new Map<string, PendingSettle>();
         const verification = createDeliveryVerification({ backend, verifiers, logger, timeoutMs: sendTimeoutMs, delayMs: verifyDelayMs, now });
@@ -346,7 +368,7 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             onOutcomeRecorded();
         }
 
-        return async () => {
+        return async (signal) => {
             const result: ExecuteOnceResult = { executed: 0, failed: 0, unverified: 0 };
 
             // A failed retry propagates and stops this pass before anything new is claimed.
@@ -368,13 +390,17 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             // Checks read the destination, so they wait for the service like sends do. A row
             // swept above is checked on a later pass, once its revision's delay has passed.
             const unverified = open.filter(action => isUnverified(action));
-            const checked = await verification.verify(unverified.length > 0 && registry.isAvailable(service) ? unverified : []);
+            const checked = await verification.verify(unverified.length > 0 && registry.isAvailable(service) ? unverified : [], signal);
             for(const action of checked.delivered) {
                 result.executed++;
                 recordedSent(action);
             }
 
             for(const action of [...open, ...checked.requeued]) {
+                // The lane is stopping: the send in hand has been recorded; claim nothing more.
+                if(signal.aborted) {
+                    break;
+                }
                 if(action.state !== 'approved') {
                     continue;
                 }
@@ -409,14 +435,16 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
 
     return {
         start: () => {
+            stopped = false;
             for(const lane of lanes) {
                 lane.start();
             }
         },
-        stop: () => {
-            for(const lane of lanes) {
-                lane.stop();
-            }
+        stop: async () => {
+            stopped = true;
+            // Stryker disable next-line PromiseCombinatorSwap: a lane's stop() awaits Promise.allSettled and never rejects, so all and allSettled settle identically.
+            await Promise.all(lanes.map(async lane => lane.stop()));
+            await lateResolutions;
         },
         wake: () => {
             for(const lane of lanes) {

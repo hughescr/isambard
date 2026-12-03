@@ -1,113 +1,40 @@
 /**
  * Admin script to mark Discord channels as well-known.
  *
+ * Writes to the existing SQLite database at the configured storage path (`ISAMBARD_DB_PATH`, or the
+ * default under ~/Library/Application Support/Isambard); it never creates one and refuses a missing
+ * file. It may run while Izzy runs. A running Izzy keeps its cached copy of the channels until its
+ * channel-registry cache is next warmed (at start, or after a Discord reconnect). A channel that
+ * is already stored keeps its mute setting; a role has one holder, so the previous holder loses it.
+ *
  * Usage:
- *   sst shell -- bun run scripts/mark-well-known-channels.ts <channelId> <guildId> <type>
+ *   bun run scripts/mark-well-known-channels.ts <channelId> <guildId> <type>
  *
  * Types: general, catch-up, perch-time, fallback
  *
  * Examples:
  *   # Mark a channel as the default general channel
- *   sst shell -- bun run scripts/mark-well-known-channels.ts 1451694736166359197 1451694736166359196 general
+ *   bun run scripts/mark-well-known-channels.ts 1451694736166359197 1451694736166359196 general
  *
  *   # Mark a channel for catch-up session routing
- *   sst shell -- bun run scripts/mark-well-known-channels.ts 1451694736166359198 1451694736166359196 catch-up
+ *   bun run scripts/mark-well-known-channels.ts 1451694736166359198 1451694736166359196 catch-up
  *
  *   # Mark a channel for perch session routing
- *   sst shell -- bun run scripts/mark-well-known-channels.ts 1451694736166359199 1451694736166359196 perch-time
+ *   bun run scripts/mark-well-known-channels.ts 1451694736166359199 1451694736166359196 perch-time
  *
  *   # Mark a channel for fallback routing
- *   sst shell -- bun run scripts/mark-well-known-channels.ts 1451694736166359200 1451694736166359196 fallback
+ *   bun run scripts/mark-well-known-channels.ts 1451694736166359200 1451694736166359196 fallback
+ *
+ * The logic lives in ./mark-well-known-channels-core.ts; this file only wires the real bindings.
  */
 
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { logger } from '@hughescr/logger';
-import { Resource } from 'sst';
-import { loadDynamoDBConfig } from '../src/config/loader';
-import { ChannelRegistryBackend } from '../src/integrations/discord/channel-registry/backend';
-import { type WellKnownChannel, WELL_KNOWN_CHANNELS } from '../src/integrations/discord/channel-registry/types';
-import { createChannelId, createGuildId, type ChannelId, type GuildId } from '../src/integrations/discord/types';
+import { loadStorageDbPath } from '../src/config/loader';
+import { openExistingDatabase, selectSqliteLibrary } from '../src/storage';
+import { run } from './mark-well-known-channels-core';
 
-class UsageError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = 'UsageError';
-    }
-}
-
-async function main() {
-    const args = process.argv.slice(2);
-
-    if(args.length < 3) {
-        throw new UsageError(
-            'Usage: sst shell -- bun run scripts/mark-well-known-channels.ts <channelId> <guildId> <type>\n\n'
-            + 'Types: general, catch-up, perch-time, fallback'
-        );
-    }
-
-    const channelId = createChannelId(args[0]);
-    const guildId = createGuildId(args[1]);
-    const type = args[2] as WellKnownChannel;
-
-    if(!WELL_KNOWN_CHANNELS.includes(type)) {
-        throw new UsageError(`Invalid type: ${type}. Must be one of: ${WELL_KNOWN_CHANNELS.join(', ')}`);
-    }
-
-    // Load DynamoDB config from SST resources
-    const dynamoConfig = loadDynamoDBConfig(Resource);
-
-    logger.info({ tableName: dynamoConfig.tableName, msg: 'Connecting to DynamoDB' });
-
-    // Create DynamoDB client with default configuration
-    const client = new DynamoDBClient({
-        maxAttempts: 3,
-    });
-    const docClient = DynamoDBDocumentClient.from(client, {
-        marshallOptions: {
-            removeUndefinedValues:     true,
-            convertClassInstanceToMap: true,
-        },
-        unmarshallOptions: {
-            wrapNumbers: false,
-        },
-    });
-    const backend = new ChannelRegistryBackend(docClient, dynamoConfig.tableName);
-
-    await markChannel(backend, channelId, guildId, type);
-}
-
-async function markChannel(
-    backend: ChannelRegistryBackend,
-    channelId: ChannelId,
-    guildId: GuildId,
-    type: WellKnownChannel
-): Promise<void> {
-    logger.info({ channelId, guildId, type, msg: 'Pre-registering channel as well-known' });
-
-    // Create channel storage record with well-known designation
-    const now = new Date().toISOString();
-    const record = {
-        channelId,
-        guildId,
-        isMuted:     false,
-        isWellKnown: type,
-        createdAt:   now,
-        updatedAt:   now,
-    };
-
-    // Upsert directly (will create if not exists, update if exists)
-    await backend.upsertChannel(record);
-    logger.info({ type, channelId, guildId, msg: 'Successfully pre-registered channel as well-known' });
-}
-
-try {
-    await main();
-} catch (error: unknown) {
-    if(error instanceof UsageError) {
-        logger.error({ msg: error.message });
-    } else {
-        logger.error({ error, msg: 'Unexpected error' });
-    }
-    throw error;
-}
+process.exitCode = await run(process.argv.slice(2), {
+    loadStorageDbPath,
+    selectSqliteLibrary,
+    openExistingDatabase,
+    log: (line) => { process.stdout.write(`${line}\n`); },
+});

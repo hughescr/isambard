@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { epochSecondsSchema, type EpochSeconds } from '../repositories/types';
+import type { EpochSeconds } from '../expiry';
 
 export const CONTENT_PREVIEW_MAX_LENGTH = 100;
 
@@ -7,7 +7,7 @@ export const CONTENT_PREVIEW_MAX_LENGTH = 100;
  * MemoryPath is a branded type representing a valid filesystem-like path.
  * Paths must:
  * - Start with `/`
- * - Not contain `//`
+ * - Not contain `//` or NUL (U+0000)
  * - Not be root `/` or end with `/`
  */
 export const memoryPathSchema = z
@@ -24,6 +24,9 @@ export const memoryPathSchema = z
     })
     .refine(path => !path.endsWith('/'), {
         message: 'Path cannot end with /',
+    })
+    .refine(path => !path.includes('\u0000'), {
+        message: 'Path cannot contain a NUL character (U+0000)',
     })
     .brand<'MemoryPath'>();
 
@@ -81,73 +84,17 @@ const memoryMetadataSchema = z.record(z.string(), z.unknown());
  */
 export const memoryToolItemSchema = z.object({
     path:           memoryPathSchema,
-    content:        z.string().min(1).max(300_000), // 300KB limit for DynamoDB
+    content:        z.string().min(1).max(300_000), // the 300,000-character limit on a memory
     contentType:    contentTypeSchema,
     metadata:       memoryMetadataSchema.default({}),
     createdAt:      z.iso.datetime(),
     // "Last touched" — updated on both content edits and deliberate memory access
     updatedAt:      z.iso.datetime(),
     tags:           z.custom<Set<string>>(val => val instanceof Set).optional(),
-    contentPreview: z.string().max(CONTENT_PREVIEW_MAX_LENGTH).optional(), // First 100 chars of content for tag index preview
+    contentPreview: z.string().max(CONTENT_PREVIEW_MAX_LENGTH).optional(), // First 100 chars of content, derived on read
 });
 
 export type MemoryToolItemData = z.infer<typeof memoryToolItemSchema>;
-
-/**
- * DynamoDB item structure with keys.
- */
-export interface MemoryToolItem extends MemoryToolItemData {
-    PK:     string   // DIR#{parentPath} - groups files by directory
-    SK:     string   // FILE#{filename}
-    GSI1PK: string   // LAYER#{layer} - allows lookup by layer
-    GSI1SK: string   // UPDATED#{timestamp} - time-based sorting within layer
-}
-
-/** DynamoDB may still contain legacy rows with absent or null metadata. */
-export type StoredMemoryToolItem = Omit<MemoryToolItem, 'metadata'> & { metadata?: Record<string, unknown> | null };
-
-/**
- * Validates a raw DynamoDB record as a full memory tool row before it is trusted. Extends
- * {@link memoryToolItemSchema} with the DynamoDB key fields (always present on a real row) and
- * the raw `TTL` attribute (optional, epoch seconds) — `TTL` is a DDB-level attribute, not part
- * of the domain {@link MemoryToolItemData} shape, but must survive validation rather than being
- * silently stripped: {@link MemoryToolBackendCore.update} reads it back off an already-decoded
- * row to preserve TTL across an update.
- */
-export const storedMemoryToolItemSchema = memoryToolItemSchema.extend({
-    PK:     z.string(),
-    SK:     z.string(),
-    GSI1PK: z.string(),
-    GSI1SK: z.string(),
-    TTL:    epochSecondsSchema.optional(),
-});
-
-/** Apply only the schema's metadata default at the DynamoDB read boundary, on a raw record. */
-export function normalizeStoredMemoryToolItem(item: Record<string, unknown>): Record<string, unknown> {
-    return { ...item, metadata: item.metadata ?? {} };
-}
-
-/**
- * DynamoDB item structure for tag index entries.
- * Fat pointer carrying preview data to enable search results without fetching full items.
- */
-export interface TagIndexItem {
-    PK:             string       // TAG#tagname
-    SK:             string       // PATH#memoryPath
-    memoryPath:     string
-    layer:          IndexLayer   // classifyMemoryPath(memoryPath).namespace
-    updatedAt:      string       // ISO 8601
-    tags:           Set<string>  // Full normalized tags set
-    contentPreview: string       // First 100 chars of content
-    TTL?:           EpochSeconds // Copied from memory; absent rows are permanent and counted
-}
-
-/**
- * A tag row as read back from DynamoDB. Legacy rows may predate the content preview field, and
- * `/users/` rows written before #58 carry `layer: 'unknown'`, so a read `layer` is an untrusted
- * string until compared against the classified path.
- */
-export type TagIndexReadItem = Omit<TagIndexItem, 'contentPreview' | 'layer'> & { contentPreview?: string, layer: string };
 
 /**
  * Creates a validated MemoryPath from a string.
@@ -173,8 +120,8 @@ export const SELF_LAYER_NAME_VALUES = ['identity', 'state'] as const;
 export const SEARCHABLE_NAMESPACE_VALUES = [...LAYER_NAME_VALUES, 'users'] as const;
 
 /**
- * The first segment of a memory path — what the GSI1 key, the tag index and the vector index
- * actually store as their `layer`. It is not necessarily a cognitive layer (`/users/…` is not).
+ * The first segment of a memory path — what the `memories.namespace` column and the vector table
+ * store. It is not necessarily a cognitive layer (`/users/…` is not).
  */
 export const pathNamespaceSchema = z
     .string()
@@ -207,8 +154,6 @@ export const LAYER_NAMES: readonly LayerName[] = LAYER_NAME_VALUES.map(name => l
 
 export const searchableNamespaceSchema = z.enum(SEARCHABLE_NAMESPACE_VALUES).brand<'PathNamespace'>();
 export type SearchableNamespace = z.infer<typeof searchableNamespaceSchema>;
-/** Every indexed namespace the vector backfill walks: three layers plus `users`. */
-export const SEARCHABLE_NAMESPACES: readonly SearchableNamespace[] = SEARCHABLE_NAMESPACE_VALUES.map(name => searchableNamespaceSchema.parse(name));
 
 /**
  * Creates a validated SearchableNamespace from a string.
@@ -263,7 +208,7 @@ export interface CreateMemoryToolItemInput {
     contentType: ContentType
     metadata?:   Record<string, unknown>
     tags?:       Set<string>
-    ttl?:        EpochSeconds   // DynamoDB TTL attribute. When set, the item will be expired by DDB.
+    ttl?:        EpochSeconds   // Expiry (epoch seconds). When set, the memory disappears at that time and the expiry job deletes it.
 }
 
 export interface UpdateMemoryToolItemInput {
@@ -271,7 +216,7 @@ export interface UpdateMemoryToolItemInput {
     metadata?:          Record<string, unknown>
     tags?:              Set<string>
     preserveUpdatedAt?: boolean
-    ttl?:               EpochSeconds   // DynamoDB TTL attribute. When set, overrides the existing TTL (or adds one if absent). When omitted, existing TTL is preserved.
+    ttl?:               EpochSeconds   // Expiry (epoch seconds). When set, overrides the existing expiry (or adds one if absent). When omitted, the existing expiry is preserved.
 }
 
 export interface ListOptions {
@@ -284,15 +229,6 @@ export interface ListOptions {
 export interface ListResult<T> {
     items:       T[]
     nextCursor?: string
-}
-
-/** A GSI1 namespace page plus the read capacity DynamoDB charged for it. */
-export interface IndexNamespacePage extends ListResult<MemoryToolItemData> {
-    /**
-     * `ConsumedCapacity.CapacityUnits` for the query — every row read, including rows dropped
-     * from `items` as malformed — or undefined when DynamoDB did not report it.
-     */
-    consumedReadUnits: number | undefined
 }
 
 export interface ScoredMemoryItem {

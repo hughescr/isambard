@@ -9,7 +9,7 @@
  * conversation and perch conductors, so it is not itself scoped to either role's journal — the
  * composition root passes whichever role's already-constructed {@link
  * import('./ports').SessionJournal} it has in hand (its `readSince`/`append` are journaled to
- * that role's own DynamoDB partition, but a snapshot's content carries no role-specific data, so
+ * that role's own journal rows, but a snapshot's content carries no role-specific data, so
  * either role's journal instance can hold it).
  *
  * @module agent/session/cost-ceiling-store

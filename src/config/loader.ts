@@ -1,6 +1,6 @@
 import env from 'env-var';
 import { Resource, type Resource as SstResource  } from 'sst';
-import { configSchema, dynamoDBConfigSchema, storageConfigSchema, type Config, type DynamoDBConfig } from './schemas';
+import { configSchema, storageConfigSchema, type Config } from './schemas';
 import { ConfigValidationError } from '@/errors';
 import { resolveTimezone } from '@/utils';
 
@@ -23,13 +23,6 @@ type ValueOf<T> = T extends { value: infer V } ? { value: V | undefined } : { va
 export type SstResources = {
     [K in ConfigKeys]: ValueOf<SstResource[K]>
 };
-
-/**
- * Subset of Resource needed for DynamoDB config.
- */
-export interface DynamoDBResources {
-    IsambardMemory: { name: string }
-}
 
 /** An env var's value, with an empty string counted as unset. */
 function nonEmptyEnv(name: string): string | undefined {
@@ -186,7 +179,6 @@ export function loadConfig(resources: SstResources = Resource): Config {
         // Vector index config: provide env-var overrides or let Zod fill in all defaults.
         vectorIndex: {
             enabled:    env.get('VECTOR_INDEX_ENABLED').default('true').asBool(),
-            dbPath:     env.get('VECTOR_INDEX_DB_PATH').asString(),
             modelSlug:  env.get('VECTOR_INDEX_MODEL_SLUG').asString() as '0.6b' | '4b' | undefined,
             modelQuant: env.get('VECTOR_INDEX_MODEL_QUANT').asString() as 'Q8_0' | 'Q4_K_M' | undefined,
         },
@@ -218,21 +210,6 @@ export function loadConfig(resources: SstResources = Resource): Config {
             };
         });
         throw new ConfigValidationError('Config validation failed', safeErrors);
-    }
-
-    return result.data;
-}
-
-export function loadDynamoDBConfig(resources: DynamoDBResources): DynamoDBConfig {
-    const rawConfig = {
-        tableName: resources.IsambardMemory.name,
-    };
-
-    const result = dynamoDBConfigSchema.safeParse(rawConfig);
-
-    if(!result.success) {
-        // dynamoDBConfigSchema has one flat field; every issue belongs to tableName.
-        throw new ConfigValidationError('DynamoDB config validation failed', result.error.issues.map(issue => ({ path: 'tableName', message: issue.message })));
     }
 
     return result.data;

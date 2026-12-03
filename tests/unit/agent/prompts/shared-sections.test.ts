@@ -5,9 +5,14 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { assertPromptHygiene } from '../../../helpers/prompt-hygiene';
-import { MANAGING_QUOTA_SECTION } from '@/agent/prompts/shared-sections';
+import { DURABLE_MEMORY_RULE, MANAGING_QUOTA_SECTION, SERVICE_HEALTH_RULE } from '@/agent/prompts/shared-sections';
 
 describe('shared-sections', () => {
+    test('names SQLite as the durable memory store and lists only current health integrations', () => {
+        expect(DURABLE_MEMORY_RULE).toBe('Anything that must outlive this context — a finding, a decision, a fact about someone — has to be written to SQLite memory (the identity, state, user and event layers). Nothing else you hold is durable.');
+        expect(SERVICE_HEALTH_RULE).toBe('Call `getServiceHealth` any time to see which integrations (Discord, email, Bluesky, CalDAV, etc) are currently online — it answers even during an outage.');
+    });
+
     describe('MANAGING_QUOTA_SECTION', () => {
         test('opens with its own "## Managing quota" heading', () => {
             expect(MANAGING_QUOTA_SECTION.startsWith('## Managing quota\n')).toBe(true);

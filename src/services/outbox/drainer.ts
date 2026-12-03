@@ -74,12 +74,20 @@ export interface DrainResult {
 
 export interface OutboxDrainer {
     drain(service: OutboxService): Promise<DrainResult>
-    stop(): void
+    /**
+     * Stops draining: no new drain, no retry timer, and no further item from the drain in
+     * flight. Resolves once that drain has settled, so the item it was delivering has had its
+     * outcome written; a failure of that drain goes to its own caller, not to `stop()`. Every
+     * call returns the same promise.
+     */
+    stop(): Promise<void>
 }
 
 const DEFAULT_BATCH_SIZE = 10;
 const DEFAULT_DRAIN_INTERVAL = 1000;
 const DEFAULT_MAX_ATTEMPTS = 10;
+
+const ignore = (): void => undefined;
 
 export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     const { outboxBackend, registry, deliverFn, logger } = deps;
@@ -93,6 +101,9 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     let drainRequested = false;
     let pendingTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingAt: number | undefined;
+    /** The drain in flight, or the last one; `stop()` waits for it to settle. */
+    let activeDrain: Promise<unknown> = Promise.resolve();
+    let stopping: Promise<void> | undefined;
 
     function retryAt(item: OutboxItem): string {
         const delay = Math.min(drainIntervalMs * 2 ** item.progress.attemptCount, 60_000);
@@ -100,6 +111,10 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     }
 
     function schedule(service: OutboxService, delay: number): void {
+        // A disposition that finishes after stop() (a deferral, a retry) must not re-arm a timer.
+        if(stopped) {
+            return;
+        }
         const scheduledAt = now() + delay;
         if(pendingAt === undefined || scheduledAt < pendingAt) {
             clearTimeout(pendingTimer);
@@ -173,167 +188,175 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         return true;
     }
 
-    // eslint-disable-next-line complexity -- sequential send, retry, discard and acknowledgement have distinct failure contracts
     async function drain(service: OutboxService): Promise<DrainResult> {
-        const result: DrainResult = { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         if(stopped) {
-            return result;
+            return { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         }
         if(draining) {
             // A request that arrives mid-drain (a retry timer firing, an enqueue wakeup) may concern
             // a row the active scan already passed over, so it runs once that drain settles.
             drainRequested = true;
-            return result;
+            return { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         }
         draining = true;
-        try {
-            if(!registry.isAvailable(service)) {
-                return result;
+        const run = drainBatch(service).finally(() => {
+            draining = false;
+            if(drainRequested) {
+                drainRequested = false;
+                schedule(service, drainIntervalMs);
             }
-            const currentEpoch = registry.getEntry(service).epoch;
-            // schedule() keeps only its earliest timer, so a shorter continuation can displace a
-            // retry deadline; every scan re-arms the deadlines of the rows it skipped as not yet due.
-            const items = await outboxBackend.dequeue(service, batchSize, (nextAttemptAt) => {
-                scheduleAt(service, nextAttemptAt);
-            });
-            let dispositionError = false;
-            for(const item of items) {
-                if(!registry.isAvailable(service)) {
-                    logger.info({ service }, 'Service went offline mid-drain, stopping');
-                    break;
+        });
+        activeDrain = run;
+        return run;
+    }
+
+    // eslint-disable-next-line complexity -- sequential send, retry, discard and acknowledgement have distinct failure contracts
+    async function drainBatch(service: OutboxService): Promise<DrainResult> {
+        const result: DrainResult = { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
+        if(!registry.isAvailable(service)) {
+            return result;
+        }
+        const currentEpoch = registry.getEntry(service).epoch;
+        // schedule() keeps only its earliest timer, so a shorter continuation can displace a
+        // retry deadline; every scan re-arms the deadlines of the rows it skipped as not yet due.
+        const items = await outboxBackend.dequeue(service, batchSize, (nextAttemptAt) => {
+            scheduleAt(service, nextAttemptAt);
+        });
+        let dispositionError = false;
+        for(const item of items) {
+            // stop() waits for this drain: finish the item in hand, start no other.
+            if(stopped) {
+                break;
+            }
+            if(!registry.isAvailable(service)) {
+                logger.info({ service }, 'Service went offline mid-drain, stopping');
+                break;
+            }
+            const reason = terminalReason(item, currentEpoch);
+            if(reason !== undefined) {
+                try {
+                    // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
+                    if(await reportThenDiscard(service, item, reason)) {
+                        result.discarded += 1;
+                    }
+                } catch (error: unknown) {
+                    dispositionError = true;
+                    logger.error({ service, itemId: item.id, reason, attemptCount: item.progress.attemptCount, error }, 'Failed to discard outbox item');
                 }
-                const reason = terminalReason(item, currentEpoch);
-                if(reason !== undefined) {
+                continue;
+            }
+            try {
+                // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
+                await deliverFn(item);
+            } catch (err: unknown) {
+                const message = err instanceof Error ? err.message : String(err);
+                if(err instanceof OutboxDiscardRequestedError) {
                     try {
-                        // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
-                        if(await reportThenDiscard(service, item, reason)) {
-                            result.discarded += 1;
-                        }
+                        // eslint-disable-next-line no-await-in-loop -- discard must complete before continuing with later work
+                        await outboxBackend.discard(item, err.reason);
+                        result.discarded += 1;
                     } catch (error: unknown) {
                         dispositionError = true;
-                        logger.error({ service, itemId: item.id, reason, attemptCount: item.progress.attemptCount, error }, 'Failed to discard outbox item');
+                        logger.error({ service, itemId: item.id, reason: err.reason, error }, 'Failed to discard outbox item');
                     }
                     continue;
                 }
-                try {
-                    // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
-                    await deliverFn(item);
-                } catch (err: unknown) {
-                    const message = err instanceof Error ? err.message : String(err);
-                    if(err instanceof OutboxDiscardRequestedError) {
-                        try {
-                            // eslint-disable-next-line no-await-in-loop -- discard must complete before continuing with later work
-                            await outboxBackend.discard(item, err.reason);
-                            result.discarded += 1;
-                        } catch (error: unknown) {
-                            dispositionError = true;
-                            logger.error({ service, itemId: item.id, reason: err.reason, error }, 'Failed to discard outbox item');
-                        }
-                        continue;
-                    }
-                    if(err instanceof OutboxDeliveryDeferredError) {
-                        const deferredUntil = deferredRetryAt();
-                        try {
-                            // eslint-disable-next-line no-await-in-loop -- persist the deferral before processing later work
-                            await outboxBackend.defer(item, message, deferredUntil);
-                            scheduleAt(service, deferredUntil);
-                        } catch (error: unknown) {
-                            dispositionError = true;
-                            logger.error({ service, itemId: item.id, error }, 'Failed to defer outbox item');
-                        }
-                        continue;
-                    }
-                    const nextAttemptAt = retryAt(item);
-                    if(err instanceof OutboxVerificationPendingError) {
-                        try {
-                            // eslint-disable-next-line no-await-in-loop -- persist the safe verification state before processing later work
-                            await outboxBackend.markUnknown(item, message, nextAttemptAt);
-                            scheduleAt(service, nextAttemptAt);
-                        } catch (error: unknown) {
-                            logger.error({ service, itemId: item.id, error }, 'Failed to persist indeterminate outbox verification');
-                        }
-                        continue;
-                    }
-                    const details = typeof err === 'object' && err !== null ? err as { status?: unknown, code?: unknown } : {};
-                    const knownRejection = typeof details.status === 'number' || typeof details.code === 'number';
-                    const classification = knownRejection && failureClassifier !== undefined
-                        // eslint-disable-next-line no-await-in-loop -- a classification belongs to this item and must precede its disposition
-                        ? await failureClassifier.classify({ message, ...(typeof details.status === 'number' ? { status: details.status } : {}), ...(typeof details.code === 'number' ? { code: details.code } : {}) })
-                        : OUTBOX_FAILURE_FALLBACK;
-                    // What a discard report says about this failure. The outcome is left as delivery
-                    // left it: the replay settles an unknown outcome only once it has checked history,
-                    // so a failure before that (a channel lookup) is still reported as unconfirmed.
-                    const rejected: OutboxItem = { ...item, progress: { ...item.progress, lastError: message } };
-                    if(classification.disposition === 'abandon') {
-                        try {
-                            // eslint-disable-next-line no-await-in-loop -- discard must complete before continuing with later work
-                            if(await reportThenDiscard(service, rejected, 'classified_abandon')) {
-                                logger.warn({ service, itemId: item.id, decision: classification.disposition, confidence: classification.confidence }, 'Discarded classified outbox delivery failure');
-                                result.discarded += 1;
-                            }
-                        } catch (error: unknown) {
-                            logger.error({ service, itemId: item.id, reason: 'classified_abandon', error }, 'Failed to discard classified outbox item');
-                        }
-                        result.failed += 1;
-                        continue;
-                    }
-                    const retryable = item.progress.attemptCount + 1 < maxAttempts;
-                    logger.error({ service, itemId: item.id, error: message }, 'Failed to deliver outbox item');
-                    // The loss is reported before a final failure is discarded. While it cannot be,
-                    // the row is kept as an exhausted marker that a later pass reports and discards.
-                    const unreported = !retryable && deps.reportDiscard?.(rejected, 'permanent_error') === false;
-                    const keep = retryable || unreported;
-                    const keepUntil = unreported ? deferredRetryAt() : nextAttemptAt;
+                if(err instanceof OutboxDeliveryDeferredError) {
+                    const deferredUntil = deferredRetryAt();
                     try {
-                        // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
-                        await outboxBackend.markFailed(item, message, { retryable: keep, ...(keep ? { nextAttemptAt: keepUntil } : {}) });
-                        if(keep) {
-                            scheduleAt(service, keepUntil);
-                        } else {
+                        // eslint-disable-next-line no-await-in-loop -- persist the deferral before processing later work
+                        await outboxBackend.defer(item, message, deferredUntil);
+                        scheduleAt(service, deferredUntil);
+                    } catch (error: unknown) {
+                        dispositionError = true;
+                        logger.error({ service, itemId: item.id, error }, 'Failed to defer outbox item');
+                    }
+                    continue;
+                }
+                const nextAttemptAt = retryAt(item);
+                if(err instanceof OutboxVerificationPendingError) {
+                    try {
+                        // eslint-disable-next-line no-await-in-loop -- persist the safe verification state before processing later work
+                        await outboxBackend.markUnknown(item, message, nextAttemptAt);
+                        scheduleAt(service, nextAttemptAt);
+                    } catch (error: unknown) {
+                        logger.error({ service, itemId: item.id, error }, 'Failed to persist indeterminate outbox verification');
+                    }
+                    continue;
+                }
+                const details = typeof err === 'object' && err !== null ? err as { status?: unknown, code?: unknown } : {};
+                const knownRejection = typeof details.status === 'number' || typeof details.code === 'number';
+                const classification = knownRejection && failureClassifier !== undefined
+                    // eslint-disable-next-line no-await-in-loop -- a classification belongs to this item and must precede its disposition
+                    ? await failureClassifier.classify({ message, ...(typeof details.status === 'number' ? { status: details.status } : {}), ...(typeof details.code === 'number' ? { code: details.code } : {}) })
+                    : OUTBOX_FAILURE_FALLBACK;
+                // What a discard report says about this failure. The outcome is left as delivery
+                // left it: the replay settles an unknown outcome only once it has checked history,
+                // so a failure before that (a channel lookup) is still reported as unconfirmed.
+                const rejected: OutboxItem = { ...item, progress: { ...item.progress, lastError: message } };
+                if(classification.disposition === 'abandon') {
+                    try {
+                        // eslint-disable-next-line no-await-in-loop -- discard must complete before continuing with later work
+                        if(await reportThenDiscard(service, rejected, 'classified_abandon')) {
+                            logger.warn({ service, itemId: item.id, decision: classification.disposition, confidence: classification.confidence }, 'Discarded classified outbox delivery failure');
                             result.discarded += 1;
                         }
                     } catch (error: unknown) {
-                        logger.error({ service, itemId: item.id, reason: retryable ? 'retry' : 'permanent_error', attemptCount: item.progress.attemptCount + 1, error }, 'Failed to record outbox delivery failure');
+                        logger.error({ service, itemId: item.id, reason: 'classified_abandon', error }, 'Failed to discard classified outbox item');
                     }
                     result.failed += 1;
                     continue;
                 }
+                const retryable = item.progress.attemptCount + 1 < maxAttempts;
+                logger.error({ service, itemId: item.id, error: message }, 'Failed to deliver outbox item');
+                // The loss is reported before a final failure is discarded. While it cannot be,
+                // the row is kept as an exhausted marker that a later pass reports and discards.
+                const unreported = !retryable && deps.reportDiscard?.(rejected, 'permanent_error') === false;
+                const keep = retryable || unreported;
+                const keepUntil = unreported ? deferredRetryAt() : nextAttemptAt;
                 try {
                     // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
-                    await outboxBackend.acknowledgeDelivered(item);
-                    result.delivered += 1;
+                    await outboxBackend.markFailed(item, message, { retryable: keep, ...(keep ? { nextAttemptAt: keepUntil } : {}) });
+                    if(keep) {
+                        scheduleAt(service, keepUntil);
+                    } else {
+                        result.discarded += 1;
+                    }
                 } catch (error: unknown) {
-                    logger.error({ service, itemId: item.id, attemptCount: item.progress.attemptCount, error }, 'Outbox item delivered but unacknowledged');
-                    result.unacknowledged += 1;
+                    logger.error({ service, itemId: item.id, reason: retryable ? 'retry' : 'permanent_error', attemptCount: item.progress.attemptCount + 1, error }, 'Failed to record outbox delivery failure');
                 }
+                result.failed += 1;
+                continue;
             }
-            // No immediate retry of a failure or uncertain acknowledgement: a full batch of
-            // failures otherwise exhausts attempts (or duplicates sends) in seconds.
-            // Dequeue caps the batch at batchSize; a full batch may have more work queued.
-            const batchFull = items.length >= batchSize;
-            // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- stop() can run between awaits
-            if(batchFull && result.failed === 0 && result.unacknowledged === 0 && !dispositionError && registry.isAvailable(service) && !stopped) {
-                schedule(service, drainIntervalMs);
-            }
-            return result;
-        } finally {
-            // eslint-disable-next-line eslint-core/require-atomic-updates -- single-threaded guard
-            draining = false;
-            // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- stop() can run between awaits
-            if(drainRequested && !stopped) {
-                drainRequested = false;
-                schedule(service, drainIntervalMs);
+            try {
+                // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
+                await outboxBackend.acknowledgeDelivered(item);
+                result.delivered += 1;
+            } catch (error: unknown) {
+                logger.error({ service, itemId: item.id, attemptCount: item.progress.attemptCount, error }, 'Outbox item delivered but unacknowledged');
+                result.unacknowledged += 1;
             }
         }
+        // No immediate retry of a failure or uncertain acknowledgement: a full batch of
+        // failures otherwise exhausts attempts (or duplicates sends) in seconds.
+        // Dequeue caps the batch at batchSize; a full batch may have more work queued.
+        const batchFull = items.length >= batchSize;
+        if(batchFull && result.failed === 0 && result.unacknowledged === 0 && !dispositionError && registry.isAvailable(service)) {
+            schedule(service, drainIntervalMs);
+        }
+        return result;
     }
 
     return {
         drain,
-        stop(): void {
-            stopped = true;
-            clearTimeout(pendingTimer);
-            pendingTimer = undefined;
-            pendingAt = undefined;
+        stop(): Promise<void> {
+            if(stopping === undefined) {
+                stopped = true;
+                clearTimeout(pendingTimer);
+                // The drain's own caller handles its failure; stop() only waits for it to settle.
+                stopping = Promise.allSettled([activeDrain]).then(ignore);
+            }
+            return stopping;
         },
     };
 }

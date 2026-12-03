@@ -1,1435 +1,887 @@
-import { describe, test, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
-import {
-    DynamoDBDocumentClient,
-    GetCommand,
-    PutCommand,
-    DeleteCommand,
-    QueryCommand,
-    BatchWriteCommand,
-    UpdateCommand
-} from '@aws-sdk/lib-dynamodb';
-import { mockClient } from 'aws-sdk-client-mock';
-import { settleWithFakeTimers } from '../../../helpers/settle-with-fake-timers';
+import type { Database } from 'bun:sqlite';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
-import { ItemNotFoundError, ValidationError } from '@/errors/storage';
-import { MemoryToolBackend } from '@/storage/memory-tool/backend';
-import type { MemoryToolItem, MemoryPath, ContentType, LayerName as _LayerName } from '@/storage/memory-tool/types';
-import { createEpochSeconds } from '@/storage/repositories/types';
+import { ItemNotFoundError, ValidationError } from '@/errors';
+import { createEpochSeconds, type EpochSeconds } from '@/storage/expiry';
+import {
+    MEMORY_ROW_COLUMNS,
+    NOT_EXPIRED_SQL,
+    MemoryToolBackend,
+    epochSecondsOf,
+    memoriesFromRows,
+    type DeleteMemoryVector,
+    type MemoryRow,
+    type MemoryToolBackendDeps
+} from '@/storage/memory-tool/backend';
+import { createMemoryPath, type ContentType, type MemoryPath } from '@/storage/memory-tool/types';
+import { contentHash } from '@/storage/sqlite/content-hash';
+
+const T0 = '2026-12-02T10:00:00.000Z';
+const T1 = '2026-12-02T11:00:00.000Z';
+const T2 = '2026-12-02T12:00:00.000Z';
+const T0_SECONDS = Date.parse(T0) / 1000;
+const TEXT: ContentType = 'text/plain';
+const MARKDOWN: ContentType = 'text/markdown';
+
+const STATE = createMemoryPath('/state/focus');
+const IDENTITY = createMemoryPath('/identity/values');
+const EVENTS = createMemoryPath('/events/2026/day');
+
+interface RawRow {
+    id:               number
+    path:             string
+    dir:              string
+    namespace:        string
+    content:          string
+    content_type:     string
+    content_hash:     string
+    metadata:         string
+    access_count:     number
+    last_accessed_at: string | null
+    created_at:       string
+    updated_at:       string
+    expires_at:       number | null
+}
+
+function seconds(value: number): EpochSeconds {
+    return createEpochSeconds(value);
+}
 
 describe('MemoryToolBackend', () => {
-    const ddbMock = mockClient(DynamoDBDocumentClient);
+    let db: Database;
+    let clock: Date;
     let backend: MemoryToolBackend;
-    let dateNowSpy: { mockRestore: () => void } | null = null;
+    let onIdentityWrite: ReturnType<typeof mock<() => void>>;
+    let wakeEmbeddingWorker: ReturnType<typeof mock<() => void>>;
+    let deleteMemoryVector: ReturnType<typeof mock<DeleteMemoryVector>>;
+
+    function build(deps: MemoryToolBackendDeps = {}): MemoryToolBackend {
+        return new MemoryToolBackend(db, {
+            now: () => clock,
+            onIdentityWrite,
+            wakeEmbeddingWorker,
+            deleteMemoryVector,
+            ...deps,
+        });
+    }
+
+    function raw(path: string): RawRow | null {
+        return db.query<RawRow, [string]>('SELECT * FROM memories WHERE path = ?').get(path);
+    }
+
+    function tagRows(path: string): string[] {
+        return db.query<{ tag: string }, [string]>('SELECT tag FROM memory_tags WHERE memory_id = (SELECT id FROM memories WHERE path = ?) ORDER BY tag')
+            .all(path).map(row => row.tag);
+    }
+
+    function count(table: string): number {
+        return (db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+    }
+
+    function insertRaw(path: string, columns: { contentType?: string, metadata?: string, accessCount?: number, lastAccessedAt?: string | null, expiresAt?: number | null } = {}): number {
+        return Number(db.run(
+            'INSERT INTO memories (path, content, content_type, content_hash, metadata, access_count, last_accessed_at, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [path, 'raw content', columns.contentType ?? TEXT, 'h', columns.metadata ?? '{}', columns.accessCount ?? 0, columns.lastAccessedAt ?? null, T0, T0, columns.expiresAt ?? null]
+        ).lastInsertRowid);
+    }
+
+    function failTagInserts(): void {
+        db.run("CREATE TRIGGER fail_tags BEFORE INSERT ON memory_tags BEGIN SELECT RAISE(ABORT, 'tag insert refused'); END");
+    }
+
+    function failMemoryUpdatesAt(path: string): void {
+        db.run(`CREATE TRIGGER fail_update BEFORE UPDATE ON memories WHEN NEW.path = '${path}' BEGIN SELECT RAISE(ABORT, 'memory update refused'); END`);
+    }
+
+    function failMemoryDeletes(): void {
+        db.run("CREATE TRIGGER fail_delete BEFORE DELETE ON memories BEGIN SELECT RAISE(ABORT, 'memory delete refused'); END");
+    }
+
+    interface AfterCommitObservation {
+        inTransaction: boolean
+        content:       string | undefined
+        tags:          string[]
+    }
+
+    /**
+     * Makes `callback` record what it sees. Production catches a throwing wake callback, so an assertion
+     * inside one would be swallowed; the caller asserts on the returned observations after the awaited call.
+     */
+    function observeAfterCommit(callback: ReturnType<typeof mock<() => void>>, path: string): AfterCommitObservation[] {
+        const observed: AfterCommitObservation[] = [];
+        callback.mockImplementation(() => {
+            observed.push({ inTransaction: db.inTransaction, content: raw(path)?.content, tags: tagRows(path) });
+        });
+        return observed;
+    }
 
     beforeEach(() => {
-        ddbMock.reset();
+        db = createTestDatabase();
+        clock = new Date(T0);
+        onIdentityWrite = mock(() => undefined);
+        wakeEmbeddingWorker = mock(() => undefined);
+        deleteMemoryVector = mock((_db: Database, _id: number) => undefined);
+        backend = build();
         mockLogger.warn.mockClear();
-        backend = new MemoryToolBackend(
-            ddbMock as unknown as DynamoDBDocumentClient,
-            'TestTable'
-        );
-        // Mock BatchWriteCommand and UpdateCommand for tag index operations
-        ddbMock.on(BatchWriteCommand).resolves({});
-        ddbMock.on(UpdateCommand).resolves({});
+        mockLogger.debug.mockClear();
     });
 
     afterEach(() => {
-        jest.useRealTimers();
-        ddbMock.reset();
-        if(dateNowSpy) {
-            dateNowSpy.mockRestore();
-            dateNowSpy = null;
-        }
+        mockLogger.warn.mockClear();
+        mockLogger.debug.mockClear();
+        db.close();
     });
 
     describe('create', () => {
-        test('should create a new memory tool item', async () => {
-            ddbMock.on(PutCommand).resolves({});
+        test('writes every column and returns the domain item without tags or access stats', async () => {
+            const item = await backend.create({ path: STATE, content: 'hello', contentType: TEXT });
 
+            expect(item).toStrictEqual({
+                path: STATE, content: 'hello', contentType: TEXT, metadata: {}, createdAt: T0, updatedAt: T0, contentPreview: 'hello',
+            });
+            expect(raw(STATE)).toEqual({
+                id:               1,
+                path:             STATE,
+                dir:              '/state',
+                namespace:        'state',
+                content:          'hello',
+                content_type:     TEXT,
+                content_hash:     contentHash(STATE, 'hello'),
+                metadata:         '{}',
+                access_count:     0,
+                last_accessed_at: null,
+                created_at:       T0,
+                updated_at:       T0,
+                expires_at:       null,
+            });
+            expect(count('memory_tags')).toBe(0);
+        });
+
+        test('stores tags lower-case and de-duplicated, the expiry, and metadata as a JSON object', async () => {
+            const metadata = { a: 1, nested: { b: [1, 'two'] } };
             const item = await backend.create({
-                path:        '/test/file.md' as MemoryPath,
-                content:     'Test content',
-                contentType: 'text/markdown',
+                path: EVENTS, content: 'x', contentType: MARKDOWN, metadata, tags: new Set(['Work', 'Urgent', 'urgent']), ttl: seconds(T0_SECONDS + 60),
             });
 
-            expect(item.path).toBe('/test/file.md' as MemoryPath);
-            expect(item.content).toBe('Test content');
-            expect(item.contentType).toBe('text/markdown');
+            expect(item.tags).toEqual(new Set(['work', 'urgent']));
+            expect(item.metadata).toStrictEqual(metadata);
+            expect(tagRows(EVENTS)).toEqual(['urgent', 'work']);
+            expect(raw(EVENTS)).toMatchObject({ metadata: '{"a":1,"nested":{"b":[1,"two"]}}', expires_at: T0_SECONDS + 60, content_type: MARKDOWN });
+            expect(await backend.get(EVENTS)).toStrictEqual(item);
         });
 
-        test('should throw ValidationError on empty content', async () => {
-            await expect(
-                backend.create({
-                    path:        '/test/file.md' as MemoryPath,
-                    content:     '',
-                    contentType: 'text/markdown',
-                })
-            ).rejects.toThrow(ValidationError);
-        });
-
-        test('should throw ValidationError on invalid content type', async () => {
-            await expect(
-                backend.create({
-                    path:        '/test/file.md' as MemoryPath,
-                    content:     'Test content',
-                    contentType: 'invalid/type' as unknown as ContentType,
-                })
-            ).rejects.toThrow(ValidationError);
-        });
-
-        test('should set default empty metadata', async () => {
-            ddbMock.on(PutCommand).resolves({});
-
+        test('ignores the two access keys in caller-supplied metadata', async () => {
             const item = await backend.create({
-                path:        '/test/file.md' as MemoryPath,
-                content:     'Test content',
-                contentType: 'text/markdown',
+                path: STATE, content: 'x', contentType: TEXT, metadata: { accessCount: 7, lastAccessed: T1, keep: true },
             });
 
-            expect(item.metadata).toEqual({});
+            expect(item.metadata).toStrictEqual({ keep: true });
+            expect(raw(STATE)).toMatchObject({ metadata: '{"keep":true}', access_count: 0, last_accessed_at: null });
         });
 
-        test('should NOT create GSI2 keys (tag index handles tags instead)', async () => {
-            ddbMock.on(PutCommand).resolves({});
+        test('returns the metadata as stored, equal to what get returns, and leaves the caller object alone', async () => {
+            const stamp = new Date(T1);
+            const list = [1, undefined, 3];
+            const metadata = { gone: undefined, list, nested: { when: stamp, unset: undefined }, accessCount: 5 };
 
-            await backend.create({
-                path:        '/identity/core-values.md' as MemoryPath,
-                content:     'Test content',
-                contentType: 'text/markdown',
-                tags:        new Set(['beliefs', 'philosophy']),
-            });
+            const item = await backend.create({ path: STATE, content: 'x', contentType: TEXT, metadata });
 
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls.length).toBeGreaterThanOrEqual(1);
-            const item = calls[0].args[0].input.Item as MemoryToolItem;
-            // Tag index items are created separately - primary item has no tag-specific keys
-            expect(item.PK).toBe('DIR#/identity');
-            expect(item.SK).toBe('FILE#core-values.md');
+            expect(item.metadata).toStrictEqual({ list: [1, null, 3], nested: { when: T1 } });
+            expect(await backend.get(STATE)).toStrictEqual(item);
+            expect(Object.keys(metadata)).toEqual(['gone', 'list', 'nested', 'accessCount']);
+            expect(metadata.list).toBe(list);
+            expect(list).toEqual([1, undefined, 3]);
+            expect(metadata.nested.when).toBe(stamp);
+            expect(metadata.accessCount).toBe(5);
         });
 
-        test('should not create GSI2 keys when no tags provided', async () => {
-            ddbMock.on(PutCommand).resolves({});
+        test('previews the first 100 characters of the content', async () => {
+            const content = `${'a'.repeat(100)}b`;
+            const item = await backend.create({ path: STATE, content, contentType: TEXT });
 
-            await backend.create({
-                path:        '/identity/core-values.md' as MemoryPath,
-                content:     'Test content',
-                contentType: 'text/markdown',
+            expect(item.contentPreview).toBe('a'.repeat(100));
+        });
+
+        test('rejects false metadata instead of storing it as omitted', async () => {
+            const metadata = false as unknown as Record<string, unknown>;
+            await expect(backend.create({ path: STATE, content: 'x', contentType: TEXT, metadata })).rejects.toBeInstanceOf(ValidationError);
+            expect(count('memories')).toBe(0);
+        });
+
+        test('an empty tag set stores no tags', async () => {
+            const item = await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set() });
+
+            expect('tags' in item).toBe(false);
+            expect(count('memory_tags')).toBe(0);
+        });
+
+        test.each([
+            ['empty content', { path: STATE, content: '', contentType: TEXT }],
+            ['an unknown content type', { path: STATE, content: 'x', contentType: 'image/png' as ContentType }],
+            ['an invalid path', { path: '/state/' as MemoryPath, content: 'x', contentType: TEXT }],
+        ])('rejects %s with ValidationError and writes nothing', async (_label, input) => {
+            await expect(backend.create(input)).rejects.toThrow(ValidationError);
+
+            expect(count('memories')).toBe(0);
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
+        });
+
+        test('over an existing path replaces every writable column and the tags, resets the counters and keeps the id', async () => {
+            await backend.create({ path: STATE, content: 'old', contentType: TEXT, metadata: { old: 1 }, tags: new Set(['old', 'shared']), ttl: seconds(T0_SECONDS + 999) });
+            await backend.recordMemoryAccess([STATE], new Date(T0));
+            clock = new Date(T1);
+
+            const item = await backend.create({ path: STATE, content: 'new', contentType: MARKDOWN, metadata: { fresh: 2 }, tags: new Set(['Shared', 'new']) });
+
+            expect(item).toStrictEqual({
+                path: STATE, content: 'new', contentType: MARKDOWN, metadata: { fresh: 2 }, createdAt: T1, updatedAt: T1, contentPreview: 'new', tags: new Set(['shared', 'new']),
             });
+            expect(raw(STATE)).toMatchObject({
+                id:               1, content:          'new', content_type:     MARKDOWN, content_hash:     contentHash(STATE, 'new'), metadata:         '{"fresh":2}',
+                access_count:     0, last_accessed_at: null, created_at:       T1, updated_at:       T1, expires_at:       null,
+            });
+            expect(tagRows(STATE)).toEqual(['new', 'shared']);
+            expect(count('memories')).toBe(1);
+        });
 
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const item = calls[0].args[0].input.Item as MemoryToolItem;
-            // No tags, no tag index items created
-            expect(item.PK).toBe('DIR#/identity');
-            expect(item.SK).toBe('FILE#core-values.md');
+        test('overwrites an expired row that is not yet pruned', async () => {
+            insertRaw(STATE, { expiresAt: T0_SECONDS });
+            db.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('stale', 1)");
+
+            const item = await backend.create({ path: STATE, content: 'alive', contentType: TEXT });
+
+            expect(await backend.get(STATE)).toStrictEqual(item);
+            expect(tagRows(STATE)).toEqual([]);
+            expect(raw(STATE)?.expires_at).toBeNull();
+        });
+
+        test('a failing tag write rolls the whole create back and runs no after-commit effect', async () => {
+            failTagInserts();
+
+            await expect(backend.create({ path: IDENTITY, content: 'x', contentType: TEXT, tags: new Set(['t']) })).rejects.toThrow('tag insert refused');
+
+            expect(count('memories')).toBe(0);
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
+            expect(onIdentityWrite).not.toHaveBeenCalled();
+        });
+
+        test('uses the real clock when none is injected', async () => {
+            const plain = new MemoryToolBackend(db);
+            const before = Date.now();
+            const item = await plain.create({ path: STATE, content: 'x', contentType: TEXT });
+
+            expect(Date.parse(item.createdAt)).toBeGreaterThanOrEqual(before);
+            expect(Date.parse(item.createdAt)).toBeLessThanOrEqual(Date.now());
         });
     });
 
     describe('get', () => {
-        const testPath = '/test/file.md' as MemoryPath;
-
-        test('should return item when found', async () => {
-            const mockItem: MemoryToolItem = {
-                PK:          'DIR#/test',
-                SK:          'FILE#file.md',
-                GSI1PK:      'LAYER#test',
-                GSI1SK:      'UPDATED#2024-01-01T00:00:00.000Z',
-                path:        testPath,
-                content:     'Test content',
-                contentType: 'text/markdown',
-                metadata:    {},
-
-                createdAt: '2024-01-01T00:00:00.000Z',
-                updatedAt: '2024-01-01T00:00:00.000Z',
-            };
-            ddbMock.on(GetCommand).resolves({ Item: mockItem });
-
-            const result = await backend.get(testPath);
-
-            expect(result).toBeDefined();
-            expect(result?.path).toBe(testPath);
-            expect(result?.content).toBe('Test content');
+        test('returns undefined for an absent path', async () => {
+            expect(await backend.get(STATE)).toBeUndefined();
         });
 
-        test('should return undefined when not found', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: undefined });
+        test('an expired row reads as absent exactly at its expiry second', async () => {
+            insertRaw(STATE, { expiresAt: T0_SECONDS });
+            insertRaw(EVENTS, { expiresAt: T0_SECONDS + 1 });
 
-            const result = await backend.get('/nonexistent/file.md' as MemoryPath);
+            expect(await backend.get(STATE)).toBeUndefined();
+            const live = await backend.get(EVENTS);
+            expect(live?.content).toBe('raw content');
+        });
 
-            expect(result).toBeUndefined();
+        test('compares expiry against the current time floored to whole seconds', async () => {
+            insertRaw(STATE, { expiresAt: T0_SECONDS + 1 });
+            clock = new Date(T0_SECONDS * 1000 + 999);
+
+            expect(await backend.get(STATE)).toBeDefined();
+        });
+
+        test('a never-accessed memory reads back without accessCount or lastAccessed', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, metadata: { a: 1 } });
+
+            const item = await backend.get(STATE);
+            expect(item?.metadata).toStrictEqual({ a: 1 });
+        });
+
+        test('adds accessCount alone when the count is set but no access time is', async () => {
+            insertRaw(STATE, { accessCount: 3 });
+            insertRaw(EVENTS, { accessCount: 1, metadata: '{"keep":true}' });
+
+            const item = await backend.get(STATE);
+            expect(item?.metadata).toStrictEqual({ accessCount: 3 });
+            const counted = await backend.get(EVENTS);
+            expect(counted?.metadata).toStrictEqual({ keep: true, accessCount: 1 });
+        });
+
+        test('adds both access keys when an access time is set, even with a zero count', async () => {
+            insertRaw(STATE, { lastAccessedAt: T1 });
+
+            const item = await backend.get(STATE);
+            expect(item?.metadata).toStrictEqual({ accessCount: 0, lastAccessed: T1 });
+        });
+
+        test('reads tags from the tag rows in tag order', async () => {
+            insertRaw(STATE);
+            db.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('zeta', 1), ('alpha', 1)");
+
+            const item = await backend.get(STATE);
+            expect([...item?.tags ?? []]).toEqual(['alpha', 'zeta']);
+        });
+
+        test('a row that fails schema validation reads as absent and is logged', async () => {
+            insertRaw(STATE, { contentType: 'image/png' });
+
+            expect(await backend.get(STATE)).toBeUndefined();
+            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn.mock.calls[0]?.[0]).toMatchObject({ path: STATE });
+            expect(mockLogger.warn.mock.calls[0]?.[1]).toBe('MemoryToolBackend: stored row failed schema validation, skipping');
+        });
+
+        test('a row whose metadata is not JSON reads as absent and is logged', async () => {
+            db.run('PRAGMA ignore_check_constraints = ON');
+            insertRaw(STATE, { metadata: 'not json' });
+
+            expect(await backend.get(STATE)).toBeUndefined();
+            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         });
     });
 
     describe('update', () => {
-        const testPath = '/test/file.md' as MemoryPath;
-        const existingItem: MemoryToolItem = {
-            PK:          'DIR#/test',
-            SK:          'FILE#file.md',
-            GSI1PK:      'LAYER#test',
-            GSI1SK:      'UPDATED#2024-01-01T00:00:00.000Z',
-            path:        testPath,
-            content:     'Original content',
-            contentType: 'text/markdown',
-            metadata:    {},
+        test('throws ItemNotFoundError for an absent path', async () => {
+            await expect(backend.update(STATE, { content: 'x' })).rejects.toThrow(new ItemNotFoundError(STATE));
+        });
 
-            createdAt: '2024-01-01T00:00:00.000Z',
-            updatedAt: '2024-01-01T00:00:00.000Z',
-        };
+        test('throws ItemNotFoundError for an expired row and leaves it unchanged', async () => {
+            insertRaw(STATE, { expiresAt: T0_SECONDS });
 
-        test('should update existing item', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
-            ddbMock.on(PutCommand).resolves({}); // Main item
+            await expect(backend.update(STATE, { content: 'x' })).rejects.toThrow(ItemNotFoundError);
+            expect(raw(STATE)?.content).toBe('raw content');
+        });
 
-            const result = await backend.update(testPath, {
-                content: 'Updated content',
+        test('a content update rewrites content, hash and updatedAt and keeps everything else', async () => {
+            await backend.create({ path: STATE, content: 'old', contentType: MARKDOWN, metadata: { m: 1 }, tags: new Set(['keep']), ttl: seconds(T0_SECONDS + 86_400) });
+            await backend.recordMemoryAccess([STATE], new Date(T1));
+            clock = new Date(T2);
+
+            const item = await backend.update(STATE, { content: 'new' });
+
+            expect(item).toStrictEqual({
+                path:           STATE, content:        'new', contentType:    MARKDOWN, metadata:       { m: 1, accessCount: 1, lastAccessed: T1 },
+                createdAt:      T0, updatedAt:      T2, contentPreview: 'new', tags:           new Set(['keep']),
             });
-
-            expect(result.content).toBe('Updated content');
-        });
-
-        test('should throw ItemNotFoundError if item does not exist', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: undefined });
-
-            await expect(
-                backend.update('/nonexistent/file.md' as MemoryPath, { content: 'New' })
-            ).rejects.toThrow(ItemNotFoundError);
-        });
-
-        test('should support partial updates (content, metadata, or tags independently)', async () => {
-            const itemWithAllFields = {
-                ...existingItem,
-                metadata: { key: 'original' },
-                tags:     new Set(['tag1']),
-            };
-            ddbMock.on(GetCommand).resolves({ Item: itemWithAllFields });
-            ddbMock.on(PutCommand).resolves({}); // Main item
-
-            // Test 1: Update only content
-            const result1 = await backend.update(testPath, {
-                content: 'New content',
+            expect(raw(STATE)).toMatchObject({
+                content:          'new', content_type:     MARKDOWN, content_hash:     contentHash(STATE, 'new'), metadata:         '{"m":1}',
+                access_count:     1, last_accessed_at: T1, created_at:       T0, updated_at:       T2, expires_at:       T0_SECONDS + 86_400,
             });
-            expect(result1.content).toBe('New content');
-            expect(result1.metadata).toEqual({ key: 'original' }); // unchanged
-            expect(result1.tags).toEqual(new Set(['tag1'])); // unchanged
-
-            // Reset mocks for next test
-            ddbMock.reset();
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
-            ddbMock.on(PutCommand).resolves({});
-
-            // Test 2: Update only metadata
-            const result2 = await backend.update(testPath, {
-                metadata: { key: 'new' },
-            });
-            expect(result2.content).toBe('Original content'); // unchanged
-            expect(result2.metadata).toEqual({ key: 'new' });
-
-            // Reset mocks for next test
-            ddbMock.reset();
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
-            ddbMock.on(PutCommand).resolves({});
-
-            // Test 3: Update only tags
-            const result3 = await backend.update(testPath, {
-                tags: new Set(['newtag']),
-            });
-            expect(result3.content).toBe('Original content'); // unchanged
-            expect(result3.tags).toEqual(new Set(['newtag']));
+            expect(tagRows(STATE)).toEqual(['keep']);
+            expect(await backend.get(STATE)).toStrictEqual(item);
         });
 
-        test('should NOT create GSI2 keys when tags are added in update', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
-            ddbMock.on(PutCommand).resolves({}); // Main item update succeeds
+        test('preserveUpdatedAt keeps the stored updatedAt', async () => {
+            await backend.create({ path: STATE, content: 'old', contentType: TEXT });
+            clock = new Date(T1);
 
-            await backend.update(testPath, {
-                tags: new Set(['important', 'work']),
-            });
+            const item = await backend.update(STATE, { content: 'new', preserveUpdatedAt: true });
 
-            const calls = ddbMock.commandCalls(PutCommand);
-            // After refactor: only 1 PutCommand (main item), no version snapshot
-            expect(calls).toHaveLength(1);
-            const item = calls[0].args[0].input.Item as MemoryToolItem;
-            // Tag index items are created separately via BatchWriteCommand
-            expect(item.PK).toBe('DIR#/test');
-            expect(item.SK).toBe('FILE#file.md');
+            expect(item.updatedAt).toBe(T0);
+            expect(raw(STATE)?.updated_at).toBe(T0);
         });
 
-        test('should throw ValidationError on invalid update data', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
+        test('a given expiry replaces the stored one, zero included', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, ttl: seconds(T0_SECONDS + 500) });
 
-            await expect(
-                backend.update(testPath, { content: '' }) // Empty content
-            ).rejects.toThrow(ValidationError);
-        });
-    });
+            await backend.update(STATE, { ttl: seconds(T0_SECONDS + 900) });
+            expect(raw(STATE)?.expires_at).toBe(T0_SECONDS + 900);
 
-    describe('delete propagates core delete failures', () => {
-        const testPath = '/test/file.md' as MemoryPath;
-        const existingItem: MemoryToolItem = {
-            PK:          'DIR#/test',
-            SK:          'FILE#file.md',
-            GSI1PK:      'LAYER#test',
-            GSI1SK:      'UPDATED#2024-01-01T00:00:00.000Z',
-            path:        testPath,
-            content:     'Content',
-            contentType: 'text/markdown',
-            metadata:    {},
-
-            createdAt: '2024-01-01T00:00:00.000Z',
-            updatedAt: '2024-01-01T00:00:00.000Z',
-        };
-
-        test('rejects when the underlying delete fails, instead of resolving with tag cleanup only', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
-            ddbMock.on(DeleteCommand).rejects(new Error('DynamoDB delete failed'));
-
-            await expect(backend.delete(testPath)).rejects.toThrow('DynamoDB delete failed');
-        });
-    });
-
-    describe('optional chaining for undefined options', () => {
-        test('should NOT throw TypeError with undefined options (kills options?.startDate/endDate mutants in getDateBounds)', async () => {
-            // CRITICAL: This test targets mutants on backend-query.ts:42,44 (lines with optional chaining)
-            //
-            // CONTEXT: The getDateBounds() function has defensive optional chaining:
-            //   startDate: options?.startDate ?? MIN_DATE
-            //   endDate: options?.endDate ?? MAX_DATE
-            //
-            // These are protected by Stryker disable comments but mutants may still be generated.
-            // The optional chaining is defensive programming - in normal execution, the callers
-            // (lines 56, 173) also use optional chaining which prevents undefined from reaching getDateBounds.
-            //
-            // HOWEVER, the defense-in-depth approach means getDateBounds itself should be safe even
-            // if called with undefined options (e.g., during refactoring or if guards are removed).
-            //
-            // This test verifies that the public API methods handle undefined options correctly,
-            // which indirectly verifies that the optional chaining throughout the call chain works.
-            // If the mutants remove optional chaining at lines 56/173/42/44, these calls would throw.
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-            // Test all paths that could potentially reach getDateBounds or use options?.startDate/endDate
-            const result1 = await backend.listByLayer('events' as _LayerName, undefined);
-            expect(result1).toBeDefined();
-            expect(result1.items).toBeInstanceOf(Array);
-
-            const result2 = await backend.searchByTags(new Set(['test-tag']), 'events' as _LayerName, undefined);
-            expect(result2).toBeDefined();
-            expect(result2.items).toBeInstanceOf(Array);
-
-            const result3 = await backend.searchByTags(new Set(['test-tag']), undefined, undefined);
-            expect(result3).toBeDefined();
-            expect(result3.items).toBeInstanceOf(Array);
-
-            // If optional chaining were removed from lines 42 or 44 (or from the calling code at lines 56/173),
-            // one of these calls would throw: TypeError: Cannot read properties of undefined
-            // The test passing proves the optional chaining is necessary and working.
-        });
-    });
-    describe('contentPreview mutation-killing tests', () => {
-        const existingItem: MemoryToolItem = {
-            PK:          'DIR#/state',
-            SK:          'FILE#preview-test',
-            GSI1PK:      'LAYER#state',
-            GSI1SK:      'UPDATED#2024-01-01T00:00:00.000Z',
-            path:        '/state/preview-test' as MemoryPath,
-            content:     'Original content for preview testing',
-            contentType: 'text/plain',
-            metadata:    {},
-
-            createdAt:      '2024-01-01T00:00:00.000Z',
-            updatedAt:      '2024-01-01T00:00:00.000Z',
-            contentPreview: 'Original content for preview testing',
-        };
-
-        test('should regenerate contentPreview when content is updated', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.update('/state/preview-test' as MemoryPath, {
-                content: 'New content that should have new preview',
-            });
-
-            const putCalls = ddbMock.commandCalls(PutCommand);
-            expect(putCalls.length).toBeGreaterThanOrEqual(1);
-
-            const mainItem = putCalls[0].args[0].input.Item;
-            expect(mainItem?.contentPreview).toBe('New content that should have new preview');
+            await backend.update(STATE, { ttl: seconds(0) });
+            expect(raw(STATE)?.expires_at).toBe(0);
         });
 
-        test('should preserve existing contentPreview when content is NOT updated', async () => {
-            ddbMock.on(GetCommand).resolves({ Item: existingItem });
-            ddbMock.on(PutCommand).resolves({});
+        test('a memory without an expiry keeps none', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
 
-            // Update only metadata, not content
-            await backend.update('/state/preview-test' as MemoryPath, {
-                metadata: { key: 'value' },
-            });
+            await backend.update(STATE, { content: 'y' });
 
-            const putCalls = ddbMock.commandCalls(PutCommand);
-            expect(putCalls.length).toBeGreaterThanOrEqual(1);
+            expect(raw(STATE)?.expires_at).toBeNull();
+        });
 
-            const mainItem = putCalls[0].args[0].input.Item;
-            // Should preserve the original preview
-            expect(mainItem?.contentPreview).toBe('Original content for preview testing');
+        test('given tags replace the tag rows, lower-cased', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a', 'b']) });
+
+            const item = await backend.update(STATE, { tags: new Set(['B', 'C']) });
+
+            expect(item.tags).toEqual(new Set(['b', 'c']));
+            expect(tagRows(STATE)).toEqual(['b', 'c']);
+        });
+
+        test('an empty tag set clears the tags', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a']) });
+
+            const item = await backend.update(STATE, { tags: new Set() });
+
+            expect('tags' in item).toBe(false);
+            expect(tagRows(STATE)).toEqual([]);
+            expect('tags' in (await backend.get(STATE) ?? {})).toBe(false);
+        });
+
+        test('new metadata replaces the stored metadata, keeps the counters and ignores the access keys', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, metadata: { old: true } });
+            await backend.recordMemoryAccess([STATE, STATE], new Date(T1));
+
+            const item = await backend.update(STATE, { metadata: { fresh: 1, accessCount: 99, lastAccessed: T0 } });
+
+            expect(item.metadata).toStrictEqual({ fresh: 1, accessCount: 2, lastAccessed: T1 });
+            expect(raw(STATE)).toMatchObject({ metadata: '{"fresh":1}', access_count: 2, last_accessed_at: T1 });
+        });
+
+        test('returns the metadata as stored, equal to what get returns, and leaves the caller object alone', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+            await backend.recordMemoryAccess([STATE], new Date(T1));
+            const stamp = new Date(T2);
+            const list = [undefined, 2];
+            const metadata = { gone: undefined, list, nested: { when: stamp }, lastAccessed: 'ignored' };
+
+            const item = await backend.update(STATE, { metadata });
+
+            expect(item.metadata).toStrictEqual({ list: [null, 2], nested: { when: T2 }, accessCount: 1, lastAccessed: T1 });
+            expect(await backend.get(STATE)).toStrictEqual(item);
+            expect(Object.keys(metadata)).toEqual(['gone', 'list', 'nested', 'lastAccessed']);
+            expect(list).toEqual([undefined, 2]);
+            expect(metadata.nested.when).toBe(stamp);
+            expect(metadata.lastAccessed).toBe('ignored');
         });
 
         test.each([
-            {
-                operation:      'update',
-                contentLength:  150,
-                'char':         'x',
-                expectedLength: 100
-            },
-            {
-                operation:      'create',
-                contentLength:  200,
-                'char':         'a',
-                expectedLength: 100
-            },
-        ])('should truncate contentPreview to 100 chars on $operation when content is long', async ({ operation, contentLength, char, expectedLength }) => {
-            if(operation === 'update') {
-                ddbMock.on(GetCommand).resolves({ Item: existingItem });
+            ['empty content', { content: '' }],
+            ['non-object metadata', { metadata: false as unknown as Record<string, unknown> }],
+        ])('rejects %s with ValidationError and leaves the row unchanged', async (_label, input) => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+            clock = new Date(T1);
+
+            await expect(backend.update(STATE, input)).rejects.toThrow(ValidationError);
+            expect(raw(STATE)).toMatchObject({ content: 'x', metadata: '{}', updated_at: T0 });
+        });
+
+        test('an update without tags does not rewrite the tag rows', async () => {
+            await backend.create({ path: STATE, content: 'old', contentType: TEXT, tags: new Set(['keep']) });
+            failTagInserts();
+
+            const item = await backend.update(STATE, { content: 'new' });
+
+            expect(item.tags).toEqual(new Set(['keep']));
+            expect(tagRows(STATE)).toEqual(['keep']);
+        });
+
+        test('a failing tag write rolls the content change back', async () => {
+            await backend.create({ path: STATE, content: 'old', contentType: TEXT });
+            failTagInserts();
+            wakeEmbeddingWorker.mockClear();
+
+            await expect(backend.update(STATE, { content: 'new', tags: new Set(['t']) })).rejects.toThrow('tag insert refused');
+            expect(raw(STATE)?.content).toBe('old');
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('delete', () => {
+        test('returns the prior item and removes the row and its tags', async () => {
+            const created = await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a', 'b']) });
+
+            expect(await backend.delete(STATE)).toStrictEqual(created);
+            expect(count('memories')).toBe(0);
+            expect(count('memory_tags')).toBe(0);
+        });
+
+        test('calls deleteMemoryVector inside the transaction, before the row delete, with its id', async () => {
+            await backend.create({ path: EVENTS, content: 'first', contentType: TEXT });
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+            const seen: { inTransaction: boolean, present: boolean }[] = [];
+            deleteMemoryVector.mockImplementation((hookDb: Database, _id: number) => {
+                seen.push({ inTransaction: hookDb.inTransaction, present: raw(STATE) !== null });
+                return undefined;
+            });
+
+            await backend.delete(STATE);
+
+            expect(deleteMemoryVector).toHaveBeenCalledTimes(1);
+            expect(deleteMemoryVector.mock.calls[0]).toEqual([db, 2]);
+            expect(seen).toEqual([{ inTransaction: true, present: true }]);
+        });
+
+        test('a throwing vector hook rolls the delete back', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a']) });
+            deleteMemoryVector.mockImplementation(() => {
+                throw new ItemNotFoundError('vector');
+            });
+
+            await expect(backend.delete(STATE)).rejects.toThrow('Item not found: vector');
+            expect(raw(STATE)?.content).toBe('x');
+            expect(tagRows(STATE)).toEqual(['a']);
+        });
+
+        test('returns undefined for an absent path without calling the vector hook', async () => {
+            expect(await backend.delete(STATE)).toBeUndefined();
+            expect(deleteMemoryVector).not.toHaveBeenCalled();
+        });
+
+        test('deletes an expired row with its tags and vector, returning undefined', async () => {
+            const id = insertRaw(STATE, { expiresAt: T0_SECONDS - 5 });
+            db.run('INSERT INTO memory_tags (tag, memory_id) VALUES (\'stale\', ?)', [id]);
+
+            expect(await backend.delete(STATE)).toBeUndefined();
+            expect(deleteMemoryVector).toHaveBeenCalledTimes(1);
+            expect(deleteMemoryVector.mock.calls[0]).toEqual([db, id]);
+            expect(raw(STATE)).toBeNull();
+            expect(count('memory_tags')).toBe(0);
+        });
+
+        test('treats a row as expired exactly at its expiry second and as live one second before', async () => {
+            const expiredId = insertRaw(STATE, { expiresAt: T0_SECONDS });
+            insertRaw(EVENTS, { expiresAt: T0_SECONDS + 1 });
+
+            expect(await backend.delete(STATE)).toBeUndefined();
+            expect(deleteMemoryVector).toHaveBeenCalledTimes(1);
+            expect(deleteMemoryVector.mock.calls[0]).toEqual([db, expiredId]);
+            expect(raw(STATE)).toBeNull();
+
+            const live = await backend.delete(EVENTS);
+            expect(live?.content).toBe('raw content');
+            expect(deleteMemoryVector).toHaveBeenCalledTimes(2);
+            expect(raw(EVENTS)).toBeNull();
+        });
+
+        test('a throwing vector hook leaves an expired row and its tags in place', async () => {
+            const id = insertRaw(STATE, { expiresAt: T0_SECONDS });
+            db.run('INSERT INTO memory_tags (tag, memory_id) VALUES (\'stale\', ?)', [id]);
+            deleteMemoryVector.mockImplementation(() => {
+                throw new ItemNotFoundError('vector');
+            });
+
+            await expect(backend.delete(STATE)).rejects.toThrow('Item not found: vector');
+            expect(raw(STATE)?.expires_at).toBe(T0_SECONDS);
+            expect(tagRows(STATE)).toEqual(['stale']);
+        });
+
+        test('deletes a row that fails validation and returns undefined', async () => {
+            insertRaw(STATE, { contentType: 'image/png' });
+
+            expect(await backend.delete(STATE)).toBeUndefined();
+            expect(count('memories')).toBe(0);
+            expect(deleteMemoryVector).toHaveBeenCalledTimes(1);
+        });
+
+        test('runs no vector statement when no hook is supplied', async () => {
+            const plain = new MemoryToolBackend(db, { now: () => clock });
+            await plain.create({ path: STATE, content: 'x', contentType: TEXT });
+
+            const deleted = await plain.delete(STATE);
+            expect(deleted?.content).toBe('x');
+            expect(count('memories')).toBe(0);
+        });
+    });
+
+    describe('recordMemoryAccess', () => {
+        test('increments the count and sets lastAccessed and updatedAt to now', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, metadata: { a: 1 } });
+
+            await backend.recordMemoryAccess([STATE], new Date(T1));
+
+            expect(raw(STATE)).toMatchObject({ access_count: 1, last_accessed_at: T1, updated_at: T1, created_at: T0, metadata: '{"a":1}' });
+            const item = await backend.get(STATE);
+            expect(item?.metadata).toStrictEqual({ a: 1, accessCount: 1, lastAccessed: T1 });
+        });
+
+        test('a path listed twice counts twice', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+
+            await backend.recordMemoryAccess([STATE, STATE], new Date(T1));
+
+            expect(raw(STATE)?.access_count).toBe(2);
+        });
+
+        test('skips an absent path with a debug log and still records the others', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+
+            await backend.recordMemoryAccess([IDENTITY, STATE], new Date(T1));
+
+            expect(raw(STATE)?.access_count).toBe(1);
+            expect(mockLogger.debug).toHaveBeenCalledTimes(1);
+            expect(mockLogger.debug).toHaveBeenCalledWith({ path: IDENTITY, msg: 'Memory access skipped: item no longer exists' });
+        });
+
+        test('skips a row expired at the given time and leaves it unchanged', async () => {
+            insertRaw(STATE, { expiresAt: T0_SECONDS + 10 });
+
+            await backend.recordMemoryAccess([STATE], new Date((T0_SECONDS + 10) * 1000));
+            expect(raw(STATE)).toMatchObject({ access_count: 0, last_accessed_at: null, updated_at: T0 });
+
+            await backend.recordMemoryAccess([STATE], new Date((T0_SECONDS + 9) * 1000 + 999));
+            expect(raw(STATE)?.access_count).toBe(1);
+        });
+
+        test('rolls back every increment when a middle path fails, and rejects', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+            await backend.create({ path: EVENTS, content: 'x', contentType: TEXT });
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT });
+            failMemoryUpdatesAt(EVENTS);
+
+            await expect(backend.recordMemoryAccess([STATE, EVENTS, IDENTITY], new Date(T1))).rejects.toThrow('memory update refused');
+
+            for(const path of [STATE, EVENTS, IDENTITY]) {
+                expect(raw(path)).toMatchObject({ access_count: 0, last_accessed_at: null, updated_at: T0 });
             }
-            ddbMock.on(PutCommand).resolves({});
-
-            const longContent = char.repeat(contentLength);
-
-            if(operation === 'update') {
-                await backend.update('/state/preview-test' as MemoryPath, { content: longContent });
-                const putCalls = ddbMock.commandCalls(PutCommand);
-                const mainItem = putCalls[0].args[0].input.Item;
-                expect(mainItem?.contentPreview).toBe(char.repeat(expectedLength));
-                expect(mainItem?.contentPreview as string).toHaveLength(expectedLength);
-            } else {
-                const item = await backend.create({
-                    path:        '/state/long-preview' as MemoryPath,
-                    content:     longContent,
-                    contentType: 'text/plain',
-                });
-                expect(item.contentPreview).toBe(char.repeat(expectedLength));
-            }
+            expect(mockLogger.debug).not.toHaveBeenCalled();
         });
 
-        test('should create contentPreview on new item creation', async () => {
-            ddbMock.on(PutCommand).resolves({});
+        test('records nothing for an empty batch', async () => {
+            await backend.recordMemoryAccess([], new Date(T1));
 
-            const item = await backend.create({
-                path:        '/state/new-preview' as MemoryPath,
-                content:     'Content for new item',
-                contentType: 'text/plain',
-            });
-
-            expect(item.contentPreview).toBe('Content for new item');
+            expect(mockLogger.debug).not.toHaveBeenCalled();
         });
     });
 
-    /**
-     * Tag index integration tests
-     *
-     * Tests that verify tag index items are created/updated/deleted alongside main memory items.
-     * Tag index operations are best-effort - failures are logged but don't fail the main operation.
-     */
-    describe('tag index integration', () => {
-        const testPath = '/state/test-file.md' as MemoryPath;
+    describe('updateTags', () => {
+        test('adds and removes tags case-insensitively, keeping content and updatedAt', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['Urgent', 'keep']) });
+            clock = new Date(T1);
 
-        describe('create with tags', () => {
-            test('uses the first namespace for a valid path outside cognitive layers', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const path = '/other/note.md' as MemoryPath;
+            const result = await backend.updateTags(STATE, { addTags: ['New', 'KEEP'], removeTags: ['urgent'] });
 
-                await backend.create({
-                    path,
-                    content:     'Unclassified memory',
-                    contentType: 'text/markdown',
-                    tags:        new Set(['important']),
-                });
-
-                const request = ddbMock.commandCalls(BatchWriteCommand)[0]?.args[0].input.RequestItems?.TestTable[0];
-                expect(request?.PutRequest?.Item?.layer).toBe('other');
-            });
-
-            test('labels a /users memory users in both its GSI1 key and its tag rows', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const path = '/users/alice/name' as MemoryPath;
-
-                await backend.create({
-                    path,
-                    content:     'Alice',
-                    contentType: 'text/plain',
-                    tags:        new Set(['person']),
-                });
-
-                expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.GSI1PK).toBe('LAYER#users');
-                const request = ddbMock.commandCalls(BatchWriteCommand)[0]?.args[0].input.RequestItems?.TestTable[0];
-                expect(request?.PutRequest?.Item?.layer).toBe('users');
-            });
-
-            test('preserves the memory write and reports malformed tag-index retries', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                ddbMock.on(BatchWriteCommand).resolves({
-                    UnprocessedItems: { TestTable: [{ PutRequest: { Item: { PK: 123 } } }] },
-                });
-
-                jest.useFakeTimers();
-                const result = await settleWithFakeTimers(backend.create({
-                    path:        testPath,
-                    content:     'Body to preserve',
-                    contentType: 'text/markdown',
-                    tags:        new Set(['important']),
-                }));
-
-                expect(result.content).toBe('Body to preserve');
-                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-                    path:  testPath,
-                    msg:   'Failed to create tag index items',
-                    error: expect.objectContaining({ context: { location: 'failedTagFromRequest', invariant: expect.any(String) } }),
-                }));
-            });
-
-            test('should create tag index items when tags are present', async () => {
-                ddbMock.on(PutCommand).resolves({});
-
-                await backend.create({
-                    path:        testPath,
-                    content:     'Test content with tags',
-                    contentType: 'text/markdown',
-                    tags:        new Set(['important', 'work']),
-                });
-
-                const putCalls = ddbMock.commandCalls(PutCommand);
-                // Should have: 1) main item only (tags via BatchWriteCommand)
-                expect(putCalls).toHaveLength(1);
-
-                // Verify BatchWriteCommand was called for tag index items
-                const batchWriteCalls = ddbMock.commandCalls(BatchWriteCommand);
-                expect(batchWriteCalls.length).toBeGreaterThanOrEqual(1);
-
-                // Verify UpdateCommand was called for tag count increments
-                const updateCalls = ddbMock.commandCalls(UpdateCommand);
-                expect(updateCalls.length).toBeGreaterThanOrEqual(2); // One for each tag
-
-                // Verify structure of tag index items in BatchWriteCommand
-                const batchWrite = batchWriteCalls[0].args[0].input;
-                const putRequests = batchWrite.RequestItems?.TestTable.filter(item => item.PutRequest);
-                expect(putRequests?.length).toBe(2); // One for each tag
-                expect(putRequests?.map(request => request.PutRequest?.Item?.contentPreview)).toEqual([
-                    'Test content with tags',
-                    'Test content with tags',
-                ]);
-                expect(putRequests?.map(request => request.PutRequest?.Item?.layer)).toEqual(['state', 'state']);
-                const mainItem = putCalls[0].args[0].input.Item;
-                expect(putRequests?.map(request => request.PutRequest?.Item?.updatedAt)).toEqual([
-                    mainItem?.updatedAt,
-                    mainItem?.updatedAt,
-                ]);
-            });
-
-            test('propagates the creation result timestamp into tag index rows', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                // Luxon does not use Date.prototype.toISOString, so this detects a
-                // stray native clock read instead of the core create timestamp.
-                const isoSpy = spyOn(Date.prototype, 'toISOString').mockReturnValue('1999-12-31T23:59:59.999Z');
-                try {
-                    const result = await backend.create({
-                        path:        testPath,
-                        content:     'Timestamp propagation',
-                        contentType: 'text/markdown',
-                        tags:        new Set(['important']),
-                    });
-                    const putRequests = ddbMock.commandCalls(BatchWriteCommand)
-                        .flatMap(call => call.args[0].input.RequestItems?.TestTable ?? [])
-                        .filter(item => item.PutRequest);
-                    expect(putRequests).toHaveLength(1);
-                    expect(putRequests[0]?.PutRequest?.Item?.updatedAt).toBe(result.updatedAt);
-                    expect(putRequests[0]?.PutRequest?.Item?.updatedAt).not.toBe('1999-12-31T23:59:59.999Z');
-                } finally {
-                    isoSpy.mockRestore();
-                }
-            });
-
-            test('should NOT create tag index items when no tags', async () => {
-                ddbMock.on(PutCommand).resolves({});
-
-                await backend.create({
-                    path:        testPath,
-                    content:     'Test content without tags',
-                    contentType: 'text/markdown',
-                });
-
-                const putCalls = ddbMock.commandCalls(PutCommand);
-                const tagIndexCalls = putCalls.filter(call =>
-                    (call.args[0].input.Item!.PK as string).startsWith('TAG#'));
-                expect(tagIndexCalls).toHaveLength(0);
-            });
-
-            test('should log warning but not fail if tag index creation fails', async () => {
-                const originalSetTimeout = globalThis.setTimeout;
-                globalThis.setTimeout = ((callback: () => void) => {
-                    callback();
-                    return 0;
-                }) as unknown as typeof setTimeout;
-                try {
-                    // Main item succeeds, tag index fails all retries
-                    ddbMock.on(PutCommand)
-                        .resolvesOnce({}) // Main item succeeds
-                        .rejects(new Error('DynamoDB error')); // Tag index fails (all attempts)
-
-                    // Should not throw
-                    const result = await backend.create({
-                        path:        testPath,
-                        content:     'Test content',
-                        contentType: 'text/markdown',
-                        tags:        new Set(['test']),
-                    });
-
-                    expect(result.path).toBe(testPath);
-                } finally {
-                    // eslint-disable-next-line eslint-core/require-atomic-updates -- test teardown: single-threaded, restoring original setTimeout
-                    globalThis.setTimeout = originalSetTimeout;
-                }
-            });
+            expect(result).toEqual({ before: new Set(['keep', 'urgent']), after: new Set(['keep', 'new']) });
+            expect(tagRows(STATE)).toEqual(['keep', 'new']);
+            expect(raw(STATE)).toMatchObject({ content: 'x', updated_at: T0 });
         });
 
-        describe('update with tags', () => {
-            const existingItem: MemoryToolItem = {
-                PK:          'DIR#/state',
-                SK:          'FILE#test-file.md',
-                GSI1PK:      'LAYER#state',
-                GSI1SK:      'UPDATED#2024-01-01T00:00:00.000Z',
-                path:        testPath,
-                content:     'Original content',
-                contentType: 'text/markdown',
-                metadata:    {},
-                tags:        new Set(['oldtag']),
+        test('removes an upper-case request for a tag', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['urgent']) });
 
-                createdAt: '2024-01-01T00:00:00.000Z',
-                updatedAt: '2024-01-01T00:00:00.000Z',
-            };
+            const result = await backend.updateTags(STATE, { removeTags: ['URGENT'] });
 
-            test('preserves the first namespace when refreshing a non-cognitive memory', async () => {
-                const path = '/other/test-file.md' as MemoryPath;
-                ddbMock.on(GetCommand).resolves({ Item: {
-                    ...existingItem,
-                    PK:     'DIR#/other',
-                    GSI1PK: 'LAYER#other',
-                    path,
-                } });
-                ddbMock.on(PutCommand).resolves({});
-
-                await backend.update(path, { content: 'Updated content' });
-
-                const requests = ddbMock.commandCalls(BatchWriteCommand).flatMap(call => call.args[0].input.RequestItems?.TestTable ?? []);
-                expect(requests.some(request => request.PutRequest?.Item?.layer === 'other')).toBe(true);
-            });
-
-            test('rewrites a /users memory tag row as users on update', async () => {
-                const path = '/users/alice/name' as MemoryPath;
-                ddbMock.on(GetCommand).resolves({ Item: {
-                    ...existingItem,
-                    PK:     'DIR#/users/alice',
-                    GSI1PK: 'LAYER#users',
-                    path,
-                } });
-                ddbMock.on(PutCommand).resolves({});
-
-                await backend.update(path, { content: 'Alice Smith' });
-
-                const layers = ddbMock.commandCalls(BatchWriteCommand)
-                    .flatMap(call => call.args[0].input.RequestItems?.TestTable ?? [])
-                    .flatMap(request => (request.PutRequest ? [request.PutRequest.Item?.layer] : []));
-                expect(layers.length).toBeGreaterThan(0);
-                expect(new Set(layers)).toEqual(new Set(['users']));
-            });
-
-            test('preserves an updated memory and reports malformed tag-index retries', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItem });
-                ddbMock.on(PutCommand).resolves({});
-                ddbMock.on(BatchWriteCommand).resolves({
-                    UnprocessedItems: { TestTable: [{ PutRequest: { Item: { PK: 123 } } }] },
-                });
-
-                jest.useFakeTimers();
-                const result = await settleWithFakeTimers(backend.update(testPath, { tags: new Set(['newtag']) }));
-
-                expect(result.tags).toEqual(new Set(['newtag']));
-                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-                    path:  testPath,
-                    msg:   'Failed to update tag index items',
-                    error: expect.any(Error),
-                }));
-            });
-
-            test('should update tag index items when tags change', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItem });
-                ddbMock.on(PutCommand).resolves({});
-                ddbMock.on(DeleteCommand).resolves({});
-
-                await backend.update(testPath, {
-                    tags: new Set(['newtag']),
-                });
-
-                // Verify tag index operations
-                const putCalls = ddbMock.commandCalls(PutCommand);
-                // Should have: 1) main item only
-                expect(putCalls).toHaveLength(1);
-
-                // Should have BatchWriteCommand for both deletes (old tags) and puts (new tags)
-                const batchWriteCalls = ddbMock.commandCalls(BatchWriteCommand);
-                expect(batchWriteCalls.length).toBeGreaterThanOrEqual(1);
-
-                // Should have UpdateCommand for tag count changes (decrement oldtag, increment newtag)
-                const updateCalls = ddbMock.commandCalls(UpdateCommand);
-                expect(updateCalls.length).toBeGreaterThanOrEqual(2);
-            });
-
-            test('should refresh tag index items when content changes (even without tag changes)', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItem });
-                ddbMock.on(PutCommand).resolves({});
-
-                await backend.update(testPath, {
-                    content: 'Updated content',
-                });
-
-                // Should refresh tag index with new content preview
-                const putCalls = ddbMock.commandCalls(PutCommand);
-                // Should have: 1) main item only
-                expect(putCalls).toHaveLength(1);
-
-                // Should have BatchWriteCommand to refresh tag index items
-                const batchWriteCalls = ddbMock.commandCalls(BatchWriteCommand);
-                expect(batchWriteCalls.length).toBeGreaterThanOrEqual(1);
-
-                // Verify the tag index item was refreshed with new content preview
-                const batchWrite = batchWriteCalls[0].args[0].input;
-                const putRequests = batchWrite.RequestItems?.TestTable.filter(item => item.PutRequest);
-                expect(putRequests?.length).toBeGreaterThanOrEqual(1);
-            });
-
-            test('refreshes tag index items with the new content preview, not an empty string', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItem });
-                ddbMock.on(PutCommand).resolves({});
-
-                await backend.update(testPath, {
-                    content: 'Refreshed content for tag index preview',
-                });
-
-                const batchWriteCalls = ddbMock.commandCalls(BatchWriteCommand);
-                const putRequests = batchWriteCalls
-                    .flatMap(call => call.args[0].input.RequestItems?.TestTable ?? [])
-                    .filter(item => item.PutRequest);
-                expect(putRequests.length).toBeGreaterThanOrEqual(1);
-                for(const request of putRequests) {
-                    expect(request.PutRequest?.Item?.contentPreview).toBe('Refreshed content for tag index preview');
-                }
-            });
-
-            test('refreshes tag index items with the update result updatedAt, not a freshly generated timestamp', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItem });
-                ddbMock.on(PutCommand).resolves({});
-
-                // Distinguish luxon's DateTime.utc().toISO() (used to compute result.updatedAt)
-                // from a mutant `new Date().toISOString()` call site: Date.prototype.toISOString
-                // is not part of luxon's own ISO formatting, so forcing it to a sentinel only
-                // affects a stray `new Date().toISOString()` call, not the real updatedAt.
-                const isoSpy = spyOn(Date.prototype, 'toISOString').mockReturnValue('1999-12-31T23:59:59.999Z');
-                try {
-                    const result = await backend.update(testPath, {
-                        content: 'Content for updatedAt propagation check',
-                    });
-
-                    const batchWriteCalls = ddbMock.commandCalls(BatchWriteCommand);
-                    const putRequests = batchWriteCalls
-                        .flatMap(call => call.args[0].input.RequestItems?.TestTable ?? [])
-                        .filter(item => item.PutRequest);
-                    expect(putRequests.length).toBeGreaterThanOrEqual(1);
-                    for(const request of putRequests) {
-                        expect(request.PutRequest?.Item?.updatedAt).toBe(result.updatedAt);
-                        expect(request.PutRequest?.Item?.updatedAt).not.toBe('1999-12-31T23:59:59.999Z');
-                    }
-                } finally {
-                    isoSpy.mockRestore();
-                }
-            });
-
-            test('should NOT update tag index items for metadata-only updates (even when item has tags)', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItem });
-                ddbMock.on(PutCommand).resolves({});
-
-                await backend.update(testPath, {
-                    metadata: { accessCount: 5, lastAccessed: '2024-06-01T00:00:00.000Z' },
-                });
-
-                // Should have: 1) main item only - no tag index operations
-                const putCalls = ddbMock.commandCalls(PutCommand);
-                expect(putCalls).toHaveLength(1);
-
-                // Should NOT have any BatchWriteCommand (tag index writes)
-                const batchWriteCalls = ddbMock.commandCalls(BatchWriteCommand);
-                expect(batchWriteCalls).toHaveLength(0);
-
-                // Should NOT have any UpdateCommand (tag count changes)
-                const updateCalls = ddbMock.commandCalls(UpdateCommand);
-                expect(updateCalls).toHaveLength(0);
-            });
-
-            test('should log warning but not fail if tag index update fails', async () => {
-                const originalSetTimeout = globalThis.setTimeout;
-                globalThis.setTimeout = ((callback: () => void) => {
-                    callback();
-                    return 0;
-                }) as unknown as typeof setTimeout;
-                try {
-                    ddbMock.on(GetCommand).resolves({ Item: existingItem });
-                    ddbMock.on(PutCommand)
-                        .resolvesOnce({}) // Version snapshot succeeds
-                        .resolvesOnce({}) // Main item succeeds
-                        .rejects(new Error('Tag index failure')); // Tag index fails (all attempts)
-
-                    // Should not throw
-                    const result = await backend.update(testPath, {
-                        content: 'New content',
-                    });
-
-                    expect(result.content).toBe('New content');
-                } finally {
-                    // eslint-disable-next-line eslint-core/require-atomic-updates -- test teardown: single-threaded, restoring original setTimeout
-                    globalThis.setTimeout = originalSetTimeout;
-                }
-            });
+            expect(result?.after).toEqual(new Set());
+            expect('tags' in (await backend.get(STATE) ?? {})).toBe(false);
         });
 
-        describe('delete with tags', () => {
-            const existingWithTags: MemoryToolItem = {
-                PK:          'DIR#/state',
-                SK:          'FILE#test-file.md',
-                GSI1PK:      'LAYER#state',
-                GSI1SK:      'UPDATED#2024-01-01T00:00:00.000Z',
-                path:        testPath,
-                content:     'Content',
-                contentType: 'text/markdown',
-                metadata:    {},
-                tags:        new Set(['tag1', 'tag2']),
+        test('a tag both added and removed ends up removed', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
 
-                createdAt: '2024-01-01T00:00:00.000Z',
-                updatedAt: '2024-01-01T00:00:00.000Z',
-            };
+            const result = await backend.updateTags(STATE, { addTags: ['both'], removeTags: ['Both'] });
 
-            test('returns the deleted memory and reports malformed tag-index retries', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingWithTags });
-                ddbMock.on(DeleteCommand).resolves({});
-                ddbMock.on(BatchWriteCommand).resolves({
-                    UnprocessedItems: { TestTable: [{ DeleteRequest: { Key: { PK: 123 } } }] },
-                });
-
-                jest.useFakeTimers();
-                const result = await settleWithFakeTimers(backend.delete(testPath));
-
-                expect(result?.path).toBe(testPath);
-                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-                    path:  testPath,
-                    msg:   'Failed to delete tag index items',
-                    error: expect.any(Error),
-                }));
-            });
-
-            test('should delete tag index items when memory is deleted', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingWithTags });
-                ddbMock.on(DeleteCommand).resolves({});
-
-                await backend.delete(testPath);
-
-                const deleteCalls = ddbMock.commandCalls(DeleteCommand);
-                // Should have deleted main item only
-                expect(deleteCalls).toHaveLength(1);
-
-                // Tag deletes via BatchWriteCommand
-                const batchWriteCalls = ddbMock.commandCalls(BatchWriteCommand);
-                expect(batchWriteCalls.length).toBeGreaterThanOrEqual(1);
-
-                // Verify UpdateCommand for tag count decrements
-                const updateCalls = ddbMock.commandCalls(UpdateCommand);
-                expect(updateCalls.length).toBeGreaterThanOrEqual(2); // One for each tag
-            });
-
-            test('should NOT delete tag index items when no tags', async () => {
-                const existingNoTags: MemoryToolItem = {
-                    ...existingWithTags,
-                    tags: undefined,
-                };
-
-                ddbMock.on(GetCommand).resolves({ Item: existingNoTags });
-                ddbMock.on(DeleteCommand).resolves({});
-
-                await backend.delete(testPath);
-
-                const deleteCalls = ddbMock.commandCalls(DeleteCommand);
-                const tagDeletes = deleteCalls.filter(call =>
-                    (call.args[0].input.Key!.PK as string).startsWith('TAG#'));
-                expect(tagDeletes).toHaveLength(0);
-            });
-
-            test('should log warning but not fail if tag index delete fails', async () => {
-                const originalSetTimeout = globalThis.setTimeout;
-                globalThis.setTimeout = ((callback: () => void) => {
-                    callback();
-                    return 0;
-                }) as unknown as typeof setTimeout;
-                try {
-                    ddbMock.on(GetCommand).resolves({ Item: existingWithTags });
-                    // Main item delete succeeds, tag index deletes fail (all attempts)
-                    ddbMock.on(DeleteCommand)
-                        .resolvesOnce({}) // Main item succeeds
-                        .rejects(new Error('Tag index failure')); // Tag index deletes fail (all attempts)
-
-                    // Should not throw - tag index failures are best-effort
-                    // Should return existing item data despite tag cleanup failure
-                    const result = await backend.delete(testPath);
-                    expect(result).toMatchObject({
-                        path:        testPath,
-                        content:     'Content',
-                        contentType: 'text/markdown',
-                        tags:        new Set(['tag1', 'tag2']),
-                    });
-                } finally {
-                    // eslint-disable-next-line eslint-core/require-atomic-updates -- test teardown: single-threaded, restoring original setTimeout
-                    globalThis.setTimeout = originalSetTimeout;
-                }
-            });
-
-            test('should return existing item data on successful delete', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingWithTags });
-                ddbMock.on(DeleteCommand).resolves({});
-
-                const result = await backend.delete(testPath);
-
-                expect(result).toMatchObject({
-                    path:        testPath,
-                    content:     'Content',
-                    contentType: 'text/markdown',
-                    tags:        new Set(['tag1', 'tag2']),
-                });
-            });
-
-            test('should return undefined when item does not exist', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: undefined });
-                ddbMock.on(DeleteCommand).resolves({});
-
-                const result = await backend.delete(testPath);
-
-                expect(result).toBeUndefined();
-            });
+            expect(result).toEqual({ before: new Set(), after: new Set() });
         });
 
-        describe('searchByTags', () => {
-            test('should delegate to queryOps.searchByTags', async () => {
-                // Mock tag index query results
-                ddbMock.on(QueryCommand).resolves({
-                    Items: [
-                        {
-                            PK:             'TAG#important',
-                            SK:             'PATH#/state/test.md',
-                            memoryPath:     '/state/test.md',
-                            layer:          'state',
-                            updatedAt:      '2024-01-01T00:00:00.000Z',
-                            tags:           new Set(['important', 'work']),
-                            contentPreview: 'Test content',
-                        },
-                    ],
-                });
+        test('returns undefined for an absent or expired memory and writes nothing', async () => {
+            insertRaw(IDENTITY, { expiresAt: T0_SECONDS });
 
-                const result = await backend.searchByTags(new Set(['important', 'work']));
+            expect(await backend.updateTags(IDENTITY, { addTags: ['a'] })).toBeUndefined();
+            expect(await backend.updateTags(STATE, { addTags: ['a'] })).toBeUndefined();
+            expect(count('memory_tags')).toBe(0);
+            expect(onIdentityWrite).not.toHaveBeenCalled();
+        });
 
-                expect(result.items).toHaveLength(1);
-                expect(result.items[0].memoryPath).toBe('/state/test.md');
-                expect(result.items[0].tags).toEqual(new Set(['important', 'work']));
-                expect(result.items[0].contentPreview).toBe('Test content');
-            });
+        test('fires onIdentityWrite after commit for an identity memory, and never wakes the worker', async () => {
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT });
+            onIdentityWrite.mockClear();
+            wakeEmbeddingWorker.mockClear();
+            const observed = observeAfterCommit(onIdentityWrite, IDENTITY);
 
-            test('should support layer filtering', async () => {
-                ddbMock.on(QueryCommand).resolves({ Items: [] });
+            await backend.updateTags(IDENTITY, { addTags: ['a'] });
 
-                const result = await backend.searchByTags(new Set(['test']), 'identity' as _LayerName);
+            expect(observed).toEqual([{ inTransaction: false, content: 'x', tags: ['a'] }]);
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
+        });
 
-                expect(result.items).toHaveLength(0);
-                // Verify QueryCommand was called with layer filter
-                const queryCalls = ddbMock.commandCalls(QueryCommand);
-                expect(queryCalls.length).toBeGreaterThanOrEqual(1);
-            });
+        test('a failed tag change does not fire onIdentityWrite', async () => {
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT });
+            onIdentityWrite.mockClear();
+            failTagInserts();
 
-            test('should support pagination options', async () => {
-                ddbMock.on(QueryCommand).resolves({
-                    Items:            [],
-                    LastEvaluatedKey: { PK: 'TAG#test', SK: 'PATH#/test.md' },
-                });
+            await expect(backend.updateTags(IDENTITY, { addTags: ['a'] })).rejects.toThrow('tag insert refused');
 
-                const result = await backend.searchByTags(new Set(['test']), undefined, {
-                    limit:  10,
-                    cursor: Buffer.from(JSON.stringify({ PK: 'TAG#test', SK: 'PATH#/prev.md' })).toString('base64'),
-                });
+            expect(onIdentityWrite).not.toHaveBeenCalled();
+        });
 
-                expect(result.nextCursor).toBeDefined();
-            });
+        test('does not fire onIdentityWrite for another layer', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+
+            await backend.updateTags(STATE, { addTags: ['a'] });
+
+            expect(onIdentityWrite).not.toHaveBeenCalled();
         });
     });
 
-    describe('indexer integration', () => {
-        let enqueueMock: ReturnType<typeof mock>;
+    describe('onIdentityWrite', () => {
+        test('fires once after commit on an identity create, not for other layers', async () => {
+            const observed = observeAfterCommit(onIdentityWrite, IDENTITY);
 
-        beforeEach(() => {
-            enqueueMock = mock(() => {});
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT, tags: new Set(['a']) });
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+            await backend.create({ path: EVENTS, content: 'x', contentType: TEXT });
+
+            expect(observed).toEqual([{ inTransaction: false, content: 'x', tags: ['a'] }]);
         });
 
-        afterEach(() => {
-            mock.restore();
+        test('fires after commit on an identity update of content or of tags, not of metadata only', async () => {
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT });
+            onIdentityWrite.mockClear();
+            const observed = observeAfterCommit(onIdentityWrite, IDENTITY);
+
+            await backend.update(IDENTITY, { content: 'y' });
+            expect(observed).toEqual([{ inTransaction: false, content: 'y', tags: [] }]);
+            await backend.update(IDENTITY, { tags: new Set(['t']) });
+            expect(observed).toEqual([{ inTransaction: false, content: 'y', tags: [] }, { inTransaction: false, content: 'y', tags: ['t'] }]);
+            await backend.update(IDENTITY, { metadata: { m: 1 } });
+            expect(observed).toHaveLength(2);
         });
 
-        function makeBackendWithIndexer(): MemoryToolBackend {
-            return new MemoryToolBackend(
-                ddbMock as unknown as DynamoDBDocumentClient,
-                'TestTable',
-                { enqueue: enqueueMock as (job: unknown) => void }
-            );
-        }
+        test('a failed identity update fires nothing', async () => {
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT });
+            onIdentityWrite.mockClear();
+            failTagInserts();
 
-        /** The source version the index should carry: epoch ms of the updatedAt the item PutItem persisted. */
-        function putVersion(): number {
-            const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item as { updatedAt: string };
-            return Date.parse(item.updatedAt);
-        }
+            await expect(backend.update(IDENTITY, { content: 'y', tags: new Set(['t']) })).rejects.toThrow('tag insert refused');
+            expect(raw(IDENTITY)?.content).toBe('x');
 
-        describe('create', () => {
-            test('indexes a non-cognitive path under its first namespace', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithIndexer = makeBackendWithIndexer();
-
-                await backendWithIndexer.create({
-                    path:        '/other/note.md' as MemoryPath,
-                    content:     'Unclassified memory',
-                    contentType: 'text/markdown',
-                });
-
-                expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({
-                    kind:  'upsert',
-                    layer: 'other',
-                    path:  '/other/note.md',
-                }));
-            });
-
-            test('indexes a /users memory as users, matching the backfill label', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithIndexer = makeBackendWithIndexer();
-
-                await backendWithIndexer.create({
-                    path:        '/users/alice/name' as MemoryPath,
-                    content:     'Alice',
-                    contentType: 'text/plain',
-                });
-
-                expect(enqueueMock).toHaveBeenCalledWith({
-                    kind:            'upsert',
-                    layer:           'users',
-                    path:            '/users/alice/name',
-                    content:         'Alice',
-                    sourceUpdatedAt: putVersion(),
-                });
-            });
-
-            test('calls indexer.enqueue with upsert job after successful create', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithIndexer = makeBackendWithIndexer();
-                await backendWithIndexer.create({
-                    path:        '/identity/foo' as MemoryPath,
-                    content:     'hello world',
-                    contentType: 'text/plain',
-                });
-                expect(enqueueMock).toHaveBeenCalledTimes(1);
-                expect(enqueueMock.mock.calls[0][0]).toEqual({
-                    kind: 'upsert', path: '/identity/foo', content: 'hello world', layer: 'identity', sourceUpdatedAt: putVersion(),
-                });
-                // The persisted updatedAt is a real ISO timestamp, so the version is a finite epoch-ms number.
-                expect(Number.isFinite(putVersion())).toBe(true);
-            });
-
-            test('does not call indexer.enqueue when no indexer is provided', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                await backend.create({
-                    path:        '/identity/foo' as MemoryPath,
-                    content:     'hello world',
-                    contentType: 'text/plain',
-                });
-                // enqueueMock was not passed to this backend instance
-                expect(enqueueMock).not.toHaveBeenCalled();
-            });
-
-            test('does not propagate indexer.enqueue error', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                enqueueMock.mockImplementation(() => {
-                    throw new Error('indexer failure');
-                });
-                const backendWithIndexer = makeBackendWithIndexer();
-                // Should not throw even though indexer throws
-                const createPromise = backendWithIndexer.create({
-                    path:        '/identity/foo' as MemoryPath,
-                    content:     'hello world',
-                    contentType: 'text/plain',
-                });
-                await expect(createPromise).resolves.toBeDefined();
-                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-                    msg:   'MemoryToolBackend: indexer.enqueue failed, ignoring',
-                    error: expect.objectContaining({ message: 'indexer failure' }),
-                }));
-            });
+            expect(onIdentityWrite).not.toHaveBeenCalled();
         });
 
-        describe('update', () => {
-            const existingItemForUpdate: MemoryToolItem = {
-                PK:             'DIR#/identity',
-                SK:             'FILE#foo',
-                GSI1PK:         'LAYER#identity',
-                GSI1SK:         'UPDATED#2024-01-01T00:00:00.000Z',
-                path:           '/identity/foo' as MemoryPath,
-                content:        'old content',
-                contentType:    'text/plain',
-                metadata:       {},
-                contentPreview: 'old content',
-                createdAt:      '2024-01-01T00:00:00.000Z',
-                updatedAt:      '2024-01-01T00:00:00.000Z',
-            };
+        test('a failed identity create fires nothing', async () => {
+            failTagInserts();
 
-            test('calls indexer.enqueue with upsert job after successful content update', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItemForUpdate });
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithIndexer = makeBackendWithIndexer();
-                await backendWithIndexer.update('/identity/foo' as MemoryPath, { content: 'new content' });
-                expect(enqueueMock).toHaveBeenCalledTimes(1);
-                expect(enqueueMock.mock.calls[0][0]).toEqual({
-                    kind: 'upsert', path: '/identity/foo', layer: 'identity', content: 'new content', sourceUpdatedAt: putVersion(),
-                });
-                // The update's fresh updatedAt, not the stored item's 2024 one.
-                expect(putVersion()).toBeGreaterThan(Date.parse(existingItemForUpdate.updatedAt));
-            });
+            await expect(backend.create({ path: IDENTITY, content: 'x', contentType: TEXT, tags: new Set(['t']) })).rejects.toThrow('tag insert refused');
 
-            test('does not propagate indexer.enqueue error on update', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItemForUpdate });
-                ddbMock.on(PutCommand).resolves({});
-                enqueueMock.mockImplementation(() => {
-                    throw new Error('indexer failure');
-                });
-                const backendWithIndexer = makeBackendWithIndexer();
-                const updatePromise = backendWithIndexer.update('/identity/foo' as MemoryPath, { content: 'new content' });
-                await expect(updatePromise).resolves.toBeDefined();
-            });
-
-            describe('TTL reaches the vector index (#129)', () => {
-                const ttlJob = (content: string, ttl: number | undefined) => ({ kind: 'upsert', layer: 'identity', path: '/identity/foo', content, ttl, sourceUpdatedAt: putVersion() });
-                const putTtl = (): unknown => (ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item as Record<string, unknown> | undefined)?.TTL;
-
-                test('create enqueues the TTL it wrote', async () => {
-                    ddbMock.on(PutCommand).resolves({});
-                    await makeBackendWithIndexer().create({
-                        path: '/identity/foo' as MemoryPath, content: 'hello', contentType: 'text/plain', ttl: createEpochSeconds(1_800_000_000),
-                    });
-                    expect(enqueueMock.mock.calls).toEqual([[ttlJob('hello', 1_800_000_000)]]);
-                    expect('ttl' in (enqueueMock.mock.calls[0][0] as object)).toBe(true);
-                });
-
-                test('a content update with no new TTL enqueues the stored TTL it carried forward', async () => {
-                    ddbMock.on(GetCommand).resolves({ Item: { ...existingItemForUpdate, TTL: 1_800_000_000 } });
-                    ddbMock.on(PutCommand).resolves({});
-                    await makeBackendWithIndexer().update('/identity/foo' as MemoryPath, { content: 'new content' });
-                    expect(putTtl()).toBe(1_800_000_000);
-                    expect(enqueueMock.mock.calls).toEqual([[ttlJob('new content', 1_800_000_000)]]);
-                });
-
-                test('a content update with a new TTL enqueues the new TTL', async () => {
-                    ddbMock.on(GetCommand).resolves({ Item: { ...existingItemForUpdate, TTL: 1_800_000_000 } });
-                    ddbMock.on(PutCommand).resolves({});
-                    await makeBackendWithIndexer().update('/identity/foo' as MemoryPath, { content: 'new content', ttl: createEpochSeconds(1_900_000_000) });
-                    expect(enqueueMock.mock.calls).toEqual([[ttlJob('new content', 1_900_000_000)]]);
-                });
-
-                test('enqueues the TTL the core write persisted, not the facade\'s earlier read', async () => {
-                    ddbMock.on(GetCommand)
-                        .resolvesOnce({ Item: { ...existingItemForUpdate, TTL: 1_700_000_000 } })
-                        .resolvesOnce({ Item: { ...existingItemForUpdate, TTL: 1_800_000_000 } });
-                    ddbMock.on(PutCommand).resolves({});
-                    await makeBackendWithIndexer().update('/identity/foo' as MemoryPath, { content: 'new content' });
-                    expect(putTtl()).toBe(1_800_000_000);
-                    expect(enqueueMock.mock.calls).toEqual([[ttlJob('new content', 1_800_000_000)]]);
-                });
-
-                test('a TTL-only refresh enqueues an upsert of the stored content without an identity reload', async () => {
-                    const onIdentityWrite = mock(() => {});
-                    ddbMock.on(GetCommand).resolves({ Item: existingItemForUpdate });
-                    ddbMock.on(PutCommand).resolves({});
-                    const backendWithIndexer = new MemoryToolBackend(
-                        ddbMock as unknown as DynamoDBDocumentClient,
-                        'TestTable',
-                        { enqueue: enqueueMock as (job: unknown) => void },
-                        onIdentityWrite
-                    );
-                    await backendWithIndexer.update('/identity/foo' as MemoryPath, { ttl: createEpochSeconds(1_900_000_000) });
-                    expect(enqueueMock.mock.calls).toEqual([[ttlJob('old content', 1_900_000_000)]]);
-                    expect(onIdentityWrite).not.toHaveBeenCalled();
-                    // The index pre-read and core update read both occur for a TTL-only change.
-                    expect(ddbMock.commandCalls(GetCommand)).toHaveLength(2);
-                });
-
-                test('a metadata-only update enqueues nothing', async () => {
-                    ddbMock.on(GetCommand).resolves({ Item: existingItemForUpdate });
-                    ddbMock.on(PutCommand).resolves({});
-                    await makeBackendWithIndexer().update('/identity/foo' as MemoryPath, { metadata: { note: 'x' } });
-                    expect(enqueueMock).not.toHaveBeenCalled();
-                });
-
-                test('a content update to an identity memory still triggers the identity reload', async () => {
-                    const onIdentityWrite = mock(() => {});
-                    ddbMock.on(GetCommand).resolves({ Item: existingItemForUpdate });
-                    ddbMock.on(PutCommand).resolves({});
-                    const backendWithIndexer = new MemoryToolBackend(
-                        ddbMock as unknown as DynamoDBDocumentClient,
-                        'TestTable',
-                        { enqueue: enqueueMock as (job: unknown) => void },
-                        onIdentityWrite
-                    );
-                    await backendWithIndexer.update('/identity/foo' as MemoryPath, { content: 'new content' });
-                    expect(onIdentityWrite).toHaveBeenCalledTimes(1);
-                });
-            });
+            expect(onIdentityWrite).not.toHaveBeenCalled();
         });
 
-        describe('delete', () => {
-            const existingItemForDelete: MemoryToolItem = {
-                PK:             'DIR#/identity',
-                SK:             'FILE#foo',
-                GSI1PK:         'LAYER#identity',
-                GSI1SK:         'UPDATED#2024-01-01T00:00:00.000Z',
-                path:           '/identity/foo' as MemoryPath,
-                content:        'some content',
-                contentType:    'text/plain',
-                metadata:       {},
-                contentPreview: 'some content',
-                createdAt:      '2024-01-01T00:00:00.000Z',
-                updatedAt:      '2024-01-01T00:00:00.000Z',
-            };
+        test('a failed identity delete fires nothing', async () => {
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT });
+            onIdentityWrite.mockClear();
+            failMemoryDeletes();
 
-            describe('delete job version stamping (#134)', () => {
-                const FIXED_NOW = 1_700_000_000_000;
+            await expect(backend.delete(IDENTITY)).rejects.toThrow('memory delete refused');
 
-                beforeEach(() => {
-                    jest.useFakeTimers();
-                    jest.setSystemTime(FIXED_NOW);
-                });
+            expect(onIdentityWrite).not.toHaveBeenCalled();
+        });
 
-                afterEach(() => {
-                    jest.useRealTimers();
-                });
+        test('does not fire on an update of another layer', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
 
-                test('calls indexer.enqueue with delete job after successful delete, stamped with the delete\'s own version', async () => {
-                    ddbMock.on(GetCommand).resolves({ Item: existingItemForDelete });
-                    ddbMock.on(DeleteCommand).resolves({});
-                    const backendWithIndexer = makeBackendWithIndexer();
-                    await backendWithIndexer.delete('/identity/foo' as MemoryPath);
-                    expect(enqueueMock).toHaveBeenCalledTimes(1);
-                    expect(enqueueMock.mock.calls[0][0]).toEqual({ kind: 'delete', path: '/identity/foo', sourceUpdatedAt: FIXED_NOW });
-                });
-            });
+            await backend.update(STATE, { content: 'y', tags: new Set(['t']) });
 
-            test('does not propagate indexer.enqueue error on delete', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingItemForDelete });
-                ddbMock.on(DeleteCommand).resolves({});
-                enqueueMock.mockImplementation(() => {
-                    throw new Error('indexer failure');
-                });
-                const backendWithIndexer = makeBackendWithIndexer();
-                await expect(backendWithIndexer.delete('/identity/foo' as MemoryPath)).resolves.toBeDefined();
-            });
+            expect(onIdentityWrite).not.toHaveBeenCalled();
+        });
+
+        test('fires after commit on an identity delete, even when the path is absent', async () => {
+            await backend.create({ path: IDENTITY, content: 'x', contentType: TEXT, tags: new Set(['a']) });
+            onIdentityWrite.mockClear();
+            const observed = observeAfterCommit(onIdentityWrite, IDENTITY);
+
+            await backend.delete(IDENTITY);
+            expect(observed).toEqual([{ inTransaction: false, content: undefined, tags: [] }]);
+            await backend.delete(IDENTITY);
+            expect(observed).toEqual([{ inTransaction: false, content: undefined, tags: [] }, { inTransaction: false, content: undefined, tags: [] }]);
+        });
+
+        test('does not fire on a delete of another layer', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+
+            await backend.delete(STATE);
+
+            expect(onIdentityWrite).not.toHaveBeenCalled();
+        });
+
+        test('nothing is required when no callback is configured', async () => {
+            const plain = new MemoryToolBackend(db, { now: () => clock });
+
+            await plain.create({ path: IDENTITY, content: 'x', contentType: TEXT });
+            await plain.update(IDENTITY, { content: 'y' });
+            await plain.updateTags(IDENTITY, { addTags: ['a'] });
+
+            expect(await plain.delete(IDENTITY)).toBeDefined();
+            expect(mockLogger.warn).not.toHaveBeenCalled();
         });
     });
 
-    describe('onIdentityWrite callback', () => {
-        let onIdentityWriteMock: ReturnType<typeof mock>;
+    describe('wakeEmbeddingWorker', () => {
+        test('is called once after commit by a create', async () => {
+            const observed = observeAfterCommit(wakeEmbeddingWorker, STATE);
 
-        beforeEach(() => {
-            onIdentityWriteMock = mock(() => {});
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a']) });
+
+            expect(observed).toEqual([{ inTransaction: false, content: 'x', tags: ['a'] }]);
         });
 
-        afterEach(() => {
-            mock.restore();
+        test('is not called by a create that fails', async () => {
+            failTagInserts();
+
+            await expect(backend.create({ path: STATE, content: 'x', contentType: TEXT, tags: new Set(['a']) })).rejects.toThrow('tag insert refused');
+
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
         });
 
-        function makeBackendWithCallback(): MemoryToolBackend {
-            return new MemoryToolBackend(
-                ddbMock as unknown as DynamoDBDocumentClient,
-                'TestTable',
-                undefined,
-                onIdentityWriteMock as () => void
-            );
-        }
+        test('is called after commit by an update that changes the content, and only then', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+            wakeEmbeddingWorker.mockClear();
+            const observed = observeAfterCommit(wakeEmbeddingWorker, STATE);
 
-        const existingIdentityItem: MemoryToolItem = {
-            PK:             'DIR#/identity',
-            SK:             'FILE#foo',
-            GSI1PK:         'LAYER#identity',
-            GSI1SK:         'UPDATED#2024-01-01T00:00:00.000Z',
-            path:           '/identity/foo' as MemoryPath,
-            content:        'old content',
-            contentType:    'text/plain',
-            metadata:       {},
-            contentPreview: 'old content',
-            createdAt:      '2024-01-01T00:00:00.000Z',
-            updatedAt:      '2024-01-01T00:00:00.000Z',
-        };
+            await backend.update(STATE, { content: 'x', tags: new Set(['t']) });
+            await backend.update(STATE, { metadata: { m: 1 }, ttl: seconds(T0_SECONDS + 5) });
+            expect(observed).toEqual([]);
 
-        const existingStateItem: MemoryToolItem = {
-            PK:             'DIR#/state',
-            SK:             'FILE#bar',
-            GSI1PK:         'LAYER#state',
-            GSI1SK:         'UPDATED#2024-01-01T00:00:00.000Z',
-            path:           '/state/bar' as MemoryPath,
-            content:        'old state',
-            contentType:    'text/plain',
-            metadata:       {},
-            contentPreview: 'old state',
-            createdAt:      '2024-01-01T00:00:00.000Z',
-            updatedAt:      '2024-01-01T00:00:00.000Z',
-        };
-
-        describe('create', () => {
-            test('fires callback when creating an identity-layer item', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
-
-                await backendWithCallback.create({
-                    path:        '/identity/foo' as MemoryPath,
-                    content:     'hello world',
-                    contentType: 'text/plain',
-                });
-
-                expect(onIdentityWriteMock).toHaveBeenCalledTimes(1);
-            });
-
-            test('does not fire callback when creating a non-identity-layer item (state)', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
-
-                await backendWithCallback.create({
-                    path:        '/state/bar' as MemoryPath,
-                    content:     'hello world',
-                    contentType: 'text/plain',
-                });
-
-                expect(onIdentityWriteMock).not.toHaveBeenCalled();
-            });
-
-            test('does not fire callback when creating a non-identity-layer item (events)', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
-
-                await backendWithCallback.create({
-                    path:        '/events/entry' as MemoryPath,
-                    content:     'an event happened',
-                    contentType: 'text/plain',
-                });
-
-                expect(onIdentityWriteMock).not.toHaveBeenCalled();
-            });
+            await backend.update(STATE, { content: 'y' });
+            expect(observed).toEqual([{ inTransaction: false, content: 'y', tags: ['t'] }]);
         });
 
-        describe('update', () => {
-            test('fires callback when updating content of an identity-layer item', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingIdentityItem });
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
+        test('is not called by delete or recordMemoryAccess', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT });
+            wakeEmbeddingWorker.mockClear();
 
-                await backendWithCallback.update('/identity/foo' as MemoryPath, { content: 'new content' });
+            await backend.recordMemoryAccess([STATE], new Date(T1));
+            await backend.delete(STATE);
 
-                expect(onIdentityWriteMock).toHaveBeenCalledTimes(1);
-            });
-
-            test('fires callback when updating tags of an identity-layer item', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingIdentityItem });
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
-
-                await backendWithCallback.update('/identity/foo' as MemoryPath, { tags: new Set(['core', 'values']) });
-
-                expect(onIdentityWriteMock).toHaveBeenCalledTimes(1);
-            });
-
-            test('does NOT fire callback for metadata-only update on identity-layer item', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingIdentityItem });
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
-
-                await backendWithCallback.update('/identity/foo' as MemoryPath, { metadata: { lastReadAt: '2025-01-01T00:00:00.000Z' } });
-
-                expect(onIdentityWriteMock).not.toHaveBeenCalled();
-            });
-
-            test('does not fire callback when updating content of a non-identity-layer item', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingStateItem });
-                ddbMock.on(PutCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
-
-                await backendWithCallback.update('/state/bar' as MemoryPath, { content: 'new state' });
-
-                expect(onIdentityWriteMock).not.toHaveBeenCalled();
-            });
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
         });
 
-        describe('delete', () => {
-            test('fires callback when deleting an identity-layer item', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingIdentityItem });
-                ddbMock.on(DeleteCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
-
-                await backendWithCallback.delete('/identity/foo' as MemoryPath);
-
-                expect(onIdentityWriteMock).toHaveBeenCalledTimes(1);
+        test('a throwing wake is logged and does not fail the write', async () => {
+            const failure = new ItemNotFoundError('wake');
+            wakeEmbeddingWorker.mockImplementation(() => {
+                throw failure;
             });
 
-            test('does not fire callback when deleting a non-identity-layer item', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingStateItem });
-                ddbMock.on(DeleteCommand).resolves({});
-                const backendWithCallback = makeBackendWithCallback();
+            const item = await backend.create({ path: STATE, content: 'x', contentType: TEXT });
 
-                await backendWithCallback.delete('/state/bar' as MemoryPath);
+            expect(item.content).toBe('x');
+            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn).toHaveBeenCalledWith({ error: failure, path: STATE }, 'MemoryToolBackend: waking the embedding worker failed, ignoring');
+        });
+    });
 
-                expect(onIdentityWriteMock).not.toHaveBeenCalled();
-            });
+    describe('shared read helpers', () => {
+        test('memoriesFromRows maps a batch with each row\'s own tags and drops undecodable rows', async () => {
+            await backend.create({ path: STATE, content: 's', contentType: TEXT, tags: new Set(['s1', 's2']) });
+            await backend.create({ path: EVENTS, content: 'e', contentType: TEXT, tags: new Set(['e1']) });
+            insertRaw('/state/bad', { contentType: 'image/png' });
+            await backend.create({ path: IDENTITY, content: 'i', contentType: TEXT });
+            const rows = db.query<MemoryRow, []>(`SELECT ${MEMORY_ROW_COLUMNS} FROM memories ORDER BY id`).all();
+
+            const items = memoriesFromRows(db, rows);
+
+            expect(items.map(item => [item.path, item.tags])).toEqual([[STATE, new Set(['s1', 's2'])], [EVENTS, new Set(['e1'])], [IDENTITY, undefined]]);
         });
 
-        describe('no callback configured', () => {
-            test('create on identity-layer does not throw when onIdentityWrite is undefined', async () => {
-                ddbMock.on(PutCommand).resolves({});
-                // backend in outer beforeEach has no onIdentityWrite
-                await expect(
-                    backend.create({
-                        path:        '/identity/no-callback' as MemoryPath,
-                        content:     'some identity text',
-                        contentType: 'text/plain',
-                    })
-                ).resolves.toBeDefined();
-            });
+        test('NOT_EXPIRED_SQL keeps rows without an expiry or expiring after now', () => {
+            insertRaw('/state/forever');
+            insertRaw('/state/past', { expiresAt: T0_SECONDS });
+            insertRaw('/state/future', { expiresAt: T0_SECONDS + 1 });
 
-            test('update content on identity-layer does not throw when onIdentityWrite is undefined', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingIdentityItem });
-                ddbMock.on(PutCommand).resolves({});
-                // backend in outer beforeEach has no onIdentityWrite
-                await expect(
-                    backend.update('/identity/foo' as MemoryPath, { content: 'updated' })
-                ).resolves.toBeDefined();
-            });
+            const paths = db.query<{ path: string }, { nowSeconds: number }>(`SELECT path FROM memories WHERE ${NOT_EXPIRED_SQL} ORDER BY path`)
+                .all({ nowSeconds: epochSecondsOf(new Date(T0)) }).map(row => row.path);
 
-            test('delete on identity-layer does not throw when onIdentityWrite is undefined', async () => {
-                ddbMock.on(GetCommand).resolves({ Item: existingIdentityItem });
-                ddbMock.on(DeleteCommand).resolves({});
-                // backend in outer beforeEach has no onIdentityWrite
-                await expect(
-                    backend.delete('/identity/foo' as MemoryPath)
-                ).resolves.toBeDefined();
-            });
+            expect(paths).toEqual(['/state/forever', '/state/future']);
+        });
+
+        test('epochSecondsOf floors to whole seconds', () => {
+            expect(epochSecondsOf(new Date(T0_SECONDS * 1000 + 999))).toBe(T0_SECONDS);
         });
     });
 });

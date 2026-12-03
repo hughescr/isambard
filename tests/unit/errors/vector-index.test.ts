@@ -1,23 +1,36 @@
 import { describe, test, expect } from 'bun:test';
+import * as errorsBarrel from '@/errors';
 import { IsambardError } from '@/errors/base';
 import { ErrorCode } from '@/errors/codes';
 import { StorageError } from '@/errors/storage';
-import { VectorCrossCheckError, VectorIndexError } from '@/errors/vector-index';
+import * as vectorIndexErrors from '@/errors/vector-index';
+import { VectorIndexError } from '@/errors/vector-index';
+import * as storage from '@/storage';
+import * as memoryVecStore from '@/storage/memory-vec-store';
 
-describe('VectorCrossCheckError', () => {
-    test.each([
-        'mass_absence' as const,
-        'unprocessed_keys_exhausted' as const,
-        'requeue_not_converged' as const,
-    ])('is a VectorIndexError carrying its own code and the %s reason', (reason) => {
-        const error = new VectorCrossCheckError('cross-check failed', reason);
-        expect(error).toBeInstanceOf(VectorCrossCheckError);
-        expect(error).toBeInstanceOf(VectorIndexError);
+describe('vector-index error module surface', () => {
+    test('exports exactly one vector-index error class', () => {
+        expect(Object.keys(vectorIndexErrors)).toEqual(['VectorIndexError']);
+    });
+
+    test.each([errorsBarrel, storage, memoryVecStore])('the barrels export VectorIndexError and no retired vector error', (barrel) => {
+        expect(barrel.VectorIndexError).toBe(VectorIndexError);
+        expect(Object.keys(barrel).filter(key => key.startsWith('Vector') && key.endsWith('Error'))).toEqual(['VectorIndexError']);
+    });
+});
+
+describe('VectorIndexError', () => {
+    test('is a StorageError carrying the vector-index code by default and its context', () => {
+        const error = new VectorIndexError('boom', undefined, { why: 'x' });
         expect(error).toBeInstanceOf(StorageError);
         expect(error).toBeInstanceOf(IsambardError);
-        expect(error.name).toBe('VectorCrossCheckError');
-        expect(error.code).toBe(ErrorCode.VECTOR_CROSS_CHECK_ERROR);
-        expect(error.message).toBe('cross-check failed');
-        expect(error.context).toEqual({ reason });
+        expect(error.name).toBe('VectorIndexError');
+        expect(error.code).toBe(ErrorCode.VECTOR_INDEX_ERROR);
+        expect(error.message).toBe('boom');
+        expect(error.context).toEqual({ why: 'x' });
+    });
+
+    test('keeps an explicit code', () => {
+        expect(new VectorIndexError('boom', ErrorCode.STORAGE_ERROR).code).toBe(ErrorCode.STORAGE_ERROR);
     });
 });

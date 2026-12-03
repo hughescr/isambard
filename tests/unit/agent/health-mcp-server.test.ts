@@ -34,7 +34,7 @@ describe('createHealthMCPServer', () => {
         const server = createHealthMCPServer({ healthRegistry: makeHealthRegistry() });
         const tool = getTool(server, 'getServiceHealth');
         expect(tool).toBeDefined();
-        expect(tool.description).toBe('Get the current health status of every integrated service (Discord, email, Bluesky, CalDAV, DynamoDB, etc). Returns per-service state, epoch, and last error, plus a human-readable summary when there is anything to report. Answers even during an outage.');
+        expect(tool.description).toBe('Get the current health status of every integrated service (Discord, email, Bluesky, CalDAV, etc). Returns per-service state, epoch, and last error, plus a human-readable summary when there is anything to report. Answers even during an outage.');
     });
 
     describe('getServiceHealth tool', () => {
@@ -112,7 +112,6 @@ describe('createHealthMCPServer', () => {
                     email:                      makeHealthEntry({ state: 'offline' }),
                     bsky:                       makeHealthEntry({ state: 'disabled' }),
                     caldav:                     makeHealthEntry({ state: 'offline' }),
-                    dynamodb:                   makeHealthEntry({ state: 'disabled' }),
                 },
             });
             const server = createHealthMCPServer({ healthRegistry: registry });
@@ -124,7 +123,18 @@ describe('createHealthMCPServer', () => {
             const parsed = JSON.parse(textContent(result.content[0])) as { services: Record<string, { state: string }> };
             expect(parsed.services.discord.state).toBe('offline');
             expect(parsed.services.bsky.state).toBe('disabled');
-            expect(parsed.services.dynamodb.state).toBe('disabled');
+            expect(Object.keys(parsed.services)).toEqual(['discord', 'discord-channel-registry', 'email', 'bsky', 'caldav']);
+            expect(parsed.services).not.toHaveProperty('dynamodb');
+        });
+
+        test('reports exactly the registered services, in registry order, with no DynamoDB entry', async () => {
+            const server = createHealthMCPServer({ healthRegistry: makeHealthRegistry() });
+            const tool   = getTool(server, 'getServiceHealth');
+
+            const result = await tool.handler({});
+
+            const parsed = JSON.parse(textContent(result.content[0])) as { services: Record<string, { state: string }> };
+            expect(Object.keys(parsed.services)).toEqual(['discord', 'discord-channel-registry', 'email', 'bsky', 'caldav']);
         });
 
         test('has readOnlyHint true and destructiveHint false, with no health guard blocking it', () => {

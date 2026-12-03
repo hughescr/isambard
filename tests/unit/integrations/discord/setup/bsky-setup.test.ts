@@ -8,11 +8,12 @@
  *
  * The `_deps.sleep` override eliminates retryAsync backoff delays in tests.
  */
+import type { Database } from 'bun:sqlite';
 import { describe, it, expect, mock, beforeEach, jest, afterEach } from 'bun:test';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Client } from 'discord.js';
 import { makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
+import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import { createChannelId } from '@/agent/types';
@@ -23,11 +24,6 @@ import { setupBsky, type BskySetupOptions } from '@/integrations/discord/setup/b
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 
-/** Build a mock DynamoDB document client whose send() always returns {} (empty item). */
-function makeMockDocClient(): DynamoDBDocumentClient {
-    return { send: mock(async () => ({})) } as unknown as DynamoDBDocumentClient;
-}
-
 /** No-op sleep for instant retry in tests. */
 async function noopSleep(_ms: number): Promise<void> {
     // no-op: eliminates retryAsync backoff delays in tests
@@ -35,13 +31,14 @@ async function noopSleep(_ms: number): Promise<void> {
 
 describe('setupBsky — isSendableChannel type guard', () => {
     let options: BskySetupOptions;
+    let db: Database;
 
     beforeEach(() => {
         mockLogger.info.mockClear();
+        db = createTestDatabase();
         options = {
             bskyClient:            { getPost: mock(async () => { throw new Error('no post'); }) } as unknown as BlueskyClient,
-            docClient:             makeMockDocClient(),
-            tableName:             'test-table',
+            db,
             client:                {} as unknown as Client,
             adminDiscordChannelId: createChannelId('admin-channel-id'),
             approvedActions:       {} as unknown as ApprovedOutboundActionBackend,
@@ -64,6 +61,10 @@ describe('setupBsky — isSendableChannel type guard', () => {
             notify:                mock((_params: NotifyParams) => true),
             _deps:                 { sleep: noopSleep },
         };
+    });
+
+    afterEach(() => {
+        db.close();
     });
 
     it('throws ChannelNotAccessibleError when channel.fetch returns a non-object (string)', async () => {
@@ -219,20 +220,38 @@ describe('setupBsky — isSendableChannel type guard', () => {
 
         expect(mockLogger.info).toHaveBeenCalledWith({ msg: 'Bluesky integration initialized' });
     });
+
+    it('builds the rejection backend on the database it was given', async () => {
+        const { rejectionBackend } = await setupBsky(options);
+
+        await rejectionBackend.recordRejection({
+            type:             'dm',
+            uuid:             'aaaaaaaa-1111-4222-8333-444444444444',
+            text:             'hello',
+            recipientHandles: ['@first.bsky.social'],
+            convoId:          'convo',
+            reason:           'too forward',
+            rejectedAt:       '2026-01-01T00:00:00.000Z',
+        });
+
+        expect(db.query('SELECT uuid FROM bsky_rejections').all()).toEqual([{ uuid: 'aaaaaaaa-1111-4222-8333-444444444444' }]);
+        expect(await rejectionBackend.listRejections()).toHaveLength(1);
+    });
 });
 
 describe('setupBsky — Q8 DM poller and notify threading', () => {
     let options: BskySetupOptions;
+    let db: Database;
 
     beforeEach(() => {
         jest.useFakeTimers();
+        db = createTestDatabase();
         options = {
             bskyClient: {
                 getPost:           mock(async () => { throw new Error('no post'); }),
                 listConversations: mock(async () => ({ conversations: [] })),
             } as unknown as BlueskyClient,
-            docClient:             makeMockDocClient(),
-            tableName:             'test-table',
+            db,
             client:                {} as unknown as Client,
             adminDiscordChannelId: createChannelId('admin-channel-id'),
             approvedActions:       {} as unknown as ApprovedOutboundActionBackend,
@@ -259,6 +278,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
 
     afterEach(() => {
         jest.useRealTimers();
+        db.close();
     });
 
     it('returns a dmPoller that is not already started', async () => {

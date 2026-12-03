@@ -361,9 +361,10 @@ describe('WildDuckListener', () => {
             const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
 
             const startup = listener.start();
-            await listener.stop();
+            const stopping = listener.stop();
             resolveFirst([]);
             await startup;
+            await stopping;
 
             expect(listener.running).toBe(false);
             expect(jest.getTimerCount()).toBe(0);
@@ -381,9 +382,10 @@ describe('WildDuckListener', () => {
             const { processor, processEmail } = makeProcessor();
             const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
             const startup = listener.start();
-            await listener.stop();
+            const stopping = listener.stop();
             resolveList([makeSummary(1)]);
             await startup;
+            await stopping;
             expect(getFullMessage).not.toHaveBeenCalled();
             expect(processEmail).not.toHaveBeenCalled();
             expect(jest.getTimerCount()).toBe(0);
@@ -408,9 +410,10 @@ describe('WildDuckListener', () => {
             await listener.start();
             const fetch = listener as unknown as FetchingListener;
             const batch = fetch.fetchAndProcess();
-            await listener.stop();
+            const stopping = listener.stop();
             resolveList(Array.from({ length: 21 }, (_, i) => makeSummary(i + 1)));
             expect(await batch).toBe(false);
+            await stopping;
             expect(getFullMessage).not.toHaveBeenCalled();
         });
 
@@ -428,9 +431,10 @@ describe('WildDuckListener', () => {
             const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
             const startup = listener.start();
             await waitFor(() => fetchStarted, 'full-message request started');
-            await listener.stop();
+            const stopping = listener.stop();
             resolveEmail(makeEmail(1));
             await startup;
+            await stopping;
             expect(processEmail).not.toHaveBeenCalled();
         });
 
@@ -452,7 +456,7 @@ describe('WildDuckListener', () => {
             const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
 
             const oldStart = listener.start();
-            await listener.stop();
+            const stopping = listener.stop();
             const newStart = listener.start();
             expect(listener.running).toBe(true);
             expect(jest.getTimerCount()).toBe(0);
@@ -461,6 +465,7 @@ describe('WildDuckListener', () => {
             resolveFirst([]);
             await oldStart;
             await newStart;
+            await stopping;
             expect(listener.running).toBe(true);
             expect(jest.getTimerCount()).toBe(1);
             expect(listMessages).toHaveBeenCalledTimes(2);
@@ -484,11 +489,12 @@ describe('WildDuckListener', () => {
             const { processor } = makeProcessor();
             const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
             const oldStart = listener.start().catch((error: unknown) => error);
-            await listener.stop();
+            const stopping = listener.stop();
             const newStart = listener.start();
             rejectOld(new Error('old generation failed'));
             expect(await oldStart).toEqual(new Error('old generation failed'));
             await newStart;
+            await stopping;
             expect(listener.running).toBe(true);
             expect(jest.getTimerCount()).toBe(1);
             await listener.stop();
@@ -519,7 +525,7 @@ describe('WildDuckListener', () => {
 
             const oldStart = listener.start();
             await waitFor(() => activeProcessors === 1, 'first email processing is awaiting classification');
-            await listener.stop();
+            const stopping = listener.stop();
             const newStart = listener.start();
             expect(listener.running).toBe(true);
             expect(listMessages).toHaveBeenCalledTimes(1);
@@ -529,6 +535,7 @@ describe('WildDuckListener', () => {
             finishClassification();
             await oldStart;
             await newStart;
+            await stopping;
             expect(listMessages).toHaveBeenCalledTimes(2);
             expect(processEmail).toHaveBeenCalledTimes(1);
             expect(maxActiveProcessors).toBe(1);
@@ -559,13 +566,13 @@ describe('WildDuckListener', () => {
             await waitFor(() => finish.size === 5, 'a freed worker admitted one more email');
             expect(getFullMessage).toHaveBeenCalledTimes(5);
 
-            await listener.stop();
+            const stopping = listener.stop();
             const newStart = listener.start();
             expect(listCount).toBe(1);
             for(const complete of finish.values()) {
                 complete();
             }
-            await Promise.all([oldStart, newStart]);
+            await Promise.all([oldStart, newStart, stopping]);
 
             expect(listCount).toBe(2);
             expect(getFullMessage).toHaveBeenCalledTimes(5);
@@ -617,7 +624,7 @@ describe('WildDuckListener', () => {
             await waitFor(() => completed.has(2), 'second worker completed after the batch failure');
             expect(getFullMessage).toHaveBeenCalledTimes(4);
 
-            await listener.stop();
+            const stopping = listener.stop();
             const restarted = listener.start();
             expect(listCount).toBe(1);
             finish.get(3)?.();
@@ -626,6 +633,7 @@ describe('WildDuckListener', () => {
             finish.get(4)?.();
             expect(await oldOutcome).toBeInstanceOf(TypeError);
             await restarted;
+            await stopping;
             expect(listCount).toBe(2);
             expect(getFullMessage).toHaveBeenCalledTimes(4);
             await listener.stop();
@@ -751,6 +759,39 @@ describe('WildDuckListener', () => {
             expect(listener.running).toBe(false);
             expect((listener as unknown as { generation: number }).generation).toBe(generation);
             expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('stop(), and a repeated stop(), wait for the emails in flight and start no email still queued', async () => {
+            const listMessages = mock(async () => Array.from({ length: 5 }, (_, index) => makeSummary(index + 1)));
+            const getFullMessage = mock(async (_folder: string, uid: number) => makeEmail(uid));
+            const { client } = makeWildDuckClient({ listMessages, getFullMessage });
+            const processing: PromiseWithResolvers<undefined>[] = [];
+            let completed = 0;
+            const processEmail = mock(async () => {
+                const gate = Promise.withResolvers<undefined>();
+                processing.push(gate);
+                await gate.promise;
+                completed++;
+                return { verdict: null, destinationFolder: EmailFolder.CleanInbox, allowlistBypassed: true };
+            });
+            const listener = new WildDuckListener(client, { processEmail } as unknown as EmailProcessor, DEFAULT_CONFIG);
+            const starting = listener.start();
+            await waitFor(() => processing.length === 4, 'four emails are being processed');
+
+            const completedAtStop: number[] = [];
+            const stopping = listener.stop().then(() => completedAtStop.push(completed));
+            const repeated = listener.stop().then(() => completedAtStop.push(completed));
+            await flushAsync();
+            expect(completedAtStop).toEqual([]);
+
+            for(const gate of processing) {
+                gate.resolve(undefined);
+            }
+            await Promise.all([stopping, repeated, starting]);
+
+            expect(completedAtStop).toEqual([4, 4]);
+            expect(processEmail).toHaveBeenCalledTimes(4);
+            expect(getFullMessage.mock.calls.map(([, uid]) => uid)).toEqual([1, 2, 3, 4]);
         });
 
         test('stop() before start(): does not set running to false spuriously (remains false)', async () => {
@@ -1259,13 +1300,14 @@ describe('WildDuckListener', () => {
             const oldPoll = nextPoll();
             await waitFor(() => calls === 2, 'old poll listMessages call');
 
-            await listener.stop();
+            const stopping = listener.stop();
             const newStart = listener.start();
             expect(jest.getTimerCount()).toBe(0);
             expect(listMessages).toHaveBeenCalledTimes(2);
             resolveOldPoll([]);
             await oldPoll;
             await newStart;
+            await stopping;
             expect(listener.running).toBe(true);
             expect(jest.getTimerCount()).toBe(1);
 
@@ -1351,9 +1393,10 @@ describe('WildDuckListener', () => {
             jest.advanceTimersByTime(DEFAULT_CONFIG.pollFallbackMs);
             const poll = nextPoll();
             await waitFor(() => calls === 2, 'late poll list started');
-            await listener.stop();
+            const stopping = listener.stop();
             resolvePoll([]);
             await poll;
+            await stopping;
             expect(sendEvent).not.toHaveBeenCalledWith('email', { type: 'CONNECT_SUCCESS' });
         });
 
@@ -1380,10 +1423,11 @@ describe('WildDuckListener', () => {
             jest.advanceTimersByTime(DEFAULT_CONFIG.pollFallbackMs);
             const poll = nextPoll();
             await waitFor(() => calls === 2, 'late poll list started');
-            await listener.stop();
+            const stopping = listener.stop();
             mockLogger.warn.mockClear();
             rejectPoll(new Error('late failure'));
             await poll;
+            await stopping;
             expect(mockLogger.warn).not.toHaveBeenCalledWith(expect.objectContaining({ msg: 'Poll cycle failed, will retry' }));
             expect(sendEvent).not.toHaveBeenCalledWith('email', expect.objectContaining({ type: 'CONNECTION_LOST' }));
         });
@@ -1893,9 +1937,10 @@ describe('WildDuckListener', () => {
             const { processor } = makeProcessor();
             const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
             const startup = listener.start();
-            await listener.stop();
+            const stopping = listener.stop();
             resolveList([]);
             await startup;
+            await stopping;
             expect(fakeEventSourceInstances).toHaveLength(0);
             expect((listener as unknown as { sseReconnectLoop: unknown }).sseReconnectLoop).toBeNull();
         });

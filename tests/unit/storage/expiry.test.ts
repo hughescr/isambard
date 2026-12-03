@@ -2,13 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import * as storage from '@/storage';
 import { createEpochSeconds, epochSecondsSchema, expiresAt, isEpochSeconds } from '@/storage/expiry';
-import * as repositoryTypes from '@/storage/repositories/types';
 
 describe('storage/expiry', () => {
-    test('is the one definition: the repository types and the storage barrel re-export it', () => {
-        expect(repositoryTypes.epochSecondsSchema).toBe(epochSecondsSchema);
-        expect(repositoryTypes.createEpochSeconds).toBe(createEpochSeconds);
-        expect(repositoryTypes.isEpochSeconds).toBe(isEpochSeconds);
+    test('re-exports the expiry helpers from the storage barrel', () => {
         expect(storage.epochSecondsSchema).toBe(epochSecondsSchema);
         expect(storage.createEpochSeconds).toBe(createEpochSeconds);
         expect(storage.isEpochSeconds).toBe(isEpochSeconds);
@@ -34,7 +30,7 @@ describe('storage/expiry', () => {
     });
 
     describe('expiresAt', () => {
-        const base = new Date('2024-01-01T00:00:00.000Z');
+        const base = new Date('2024-01-01T00:00:00.999Z');
 
         test('adds days * 86400 to a Date base in seconds', () => {
             expect(expiresAt(base, { days: 30 })).toBe(createEpochSeconds(1_704_067_200 + 30 * 86_400));

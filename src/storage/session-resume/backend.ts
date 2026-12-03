@@ -1,24 +1,25 @@
+import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
-import { DateTime } from 'luxon';
-import { DynamoTableAccess } from '../repositories/base';
-import { type SessionId, type SessionResumeItem, sessionResumeItemSchema } from './types';
+import { type SessionId, sessionResumeItemSchema } from './types';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- type-only import (erased at compile time, no runtime edge): SessionRole is owned solely by src/agent/session/types.ts (plan amendment A1 / P8 gap override (a)); storage must not redeclare it
 import type { SessionRole } from '@/agent';
 
-/**
- * Key for the role-keyed session id record, for the two long-lived conductor sessions (P8).
- * The `TASK_SESSION#` prefix is historical (predates the session-resume rename) and is kept
- * unchanged for physical-key compatibility with existing DynamoDB rows.
- */
-function roleKey(role: SessionRole): { PK: string, SK: string } {
-    const key = `TASK_SESSION#${role}`;
-    return { PK: key, SK: key };
+/** What a stored row must satisfy to be trusted: the id and the time of the existing item schema. */
+const storedRowSchema = sessionResumeItemSchema.pick({ sessionId: true, updatedAt: true });
+
+/** One `session_resume` row, as `getSessionIdForRole` selects it. */
+interface ResumeRow {
+    session_id: string
+    updated_at: string
 }
 
 /**
- * DynamoDB backend for session-resume persistence, keyed by conductor role.
+ * Session-resume persistence (`session_resume`, design 5.5): one row per conductor role, written
+ * by upsert.
  */
-export class SessionResumeBackend extends DynamoTableAccess {
+export class SessionResumeBackend {
+    constructor(private readonly db: Database, private readonly now: () => Date = () => new Date()) {}
+
     /**
      * Get the resumable session ID stored for `role`.
      * A malformed stored row is logged and treated as "no stored session" rather than thrown —
@@ -26,11 +27,13 @@ export class SessionResumeBackend extends DynamoTableAccess {
      * @returns SessionId if found and valid, undefined otherwise
      */
     async getSessionIdForRole(role: SessionRole): Promise<SessionId | undefined> {
-        const item = await this.getItem(roleKey(role));
-        if(!item) {
+        const row = this.db.query<ResumeRow, { role: string }>(
+            'SELECT session_id, updated_at FROM session_resume WHERE role = $role'
+        ).get({ role });
+        if(row === null) {
             return undefined;
         }
-        const parsed = sessionResumeItemSchema.safeParse(item);
+        const parsed = storedRowSchema.safeParse({ sessionId: row.session_id, updatedAt: row.updated_at });
         if(!parsed.success) {
             logger.warn({ role, issues: parsed.error.issues }, 'SessionResumeBackend.getSessionIdForRole: stored row failed validation');
             return undefined;
@@ -39,23 +42,21 @@ export class SessionResumeBackend extends DynamoTableAccess {
     }
 
     /**
-     * Set the resumable session ID for `role`.
+     * Set the resumable session ID for `role`, replacing any earlier one.
      * @param role The conductor role this session id belongs to
      * @param sessionId The session ID to store
      */
     async setSessionIdForRole(role: SessionRole, sessionId: SessionId): Promise<void> {
-        const item: SessionResumeItem = {
-            ...roleKey(role),
-            sessionId,
-            updatedAt: DateTime.utc().toISO(),
-        };
-        await this.putItem(item);
+        this.db.query<unknown, { role: string, sessionId: string, updatedAt: string }>(
+            `INSERT INTO session_resume (role, session_id, updated_at) VALUES ($role, $sessionId, $updatedAt)
+             ON CONFLICT (role) DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at`
+        ).run({ role, sessionId, updatedAt: this.now().toISOString() });
     }
 
     /**
      * Clear the resumable session ID stored for `role`.
      */
     async clearSessionIdForRole(role: SessionRole): Promise<void> {
-        await this.deleteItem(roleKey(role));
+        this.db.query<unknown, { role: string }>('DELETE FROM session_resume WHERE role = $role').run({ role });
     }
 }

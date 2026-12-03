@@ -1,119 +1,159 @@
-import { type BatchWriteCommandInput, type BatchWriteCommandOutput, BatchWriteCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
-import pLimit from 'p-limit';
-import { z } from 'zod';
-import { DynamoTableAccess } from '../repositories/base';
-import { ContactKeyGenerator } from './key-generator';
+import type { Database } from 'bun:sqlite';
+import { immediateTransaction } from '../sqlite';
 import {
     contactIdentifierKey,
+    contactIdentifierSchema,
     contactSchema,
+    createPersonId,
+    normalizeIdentifierValue,
     type Contact,
     type ContactIdentifier,
-    type ContactIdentifierKey,
-    type ContactProfileItem,
     type PersonId,
     type PlatformType
 } from './types';
-import { BatchWriteExhaustedError, ContactLastIdentifierError, ContactNoIdentifiersError, ContactNotFoundError } from '@/errors';
+import { generatePersonId } from './utils';
+import { ContactLastIdentifierError, ContactNoIdentifiersError, ContactNotFoundError } from '@/errors';
 
-const skOnlyRowSchema = z.object({ SK: z.string() });
-
-/** Native SDK request and retry response shapes. */
-type BatchWriteRequest = NonNullable<NonNullable<BatchWriteCommandInput['RequestItems']>[string]>[number];
-type BatchWriteItems = NonNullable<BatchWriteCommandInput['RequestItems']>;
-
-/**
- * Optional dependency injection for batchWriteWithRetry and callers.
- */
-export interface ContactBackendDeps {
-    /** Override the sleep function (default: setTimeout-based delay) */
-    sleep?: (ms: number) => Promise<void>
+/** One contact-identifier pair as the join below returns it: contact columns repeat on every row. */
+export interface ContactRow {
+    person_id:    string
+    display_name: string
+    notes:        string | null
+    internal:     string | null
+    created_at:   string
+    updated_at:   string
+    platform:     string
+    value:        string
 }
 
 /**
- * DynamoDB hard limit for items in a single BatchWriteItem call.
+ * The join every contact read shares (contacts × their identifiers). A contact always has at
+ * least one identifier (putContact refuses none and removeIdentifier keeps the last), so the
+ * inner join drops no contact.
  */
-const DYNAMO_BATCH_WRITE_LIMIT = 25;
+export const CONTACT_SELECT = `SELECT c.person_id, c.display_name, c.notes, c.internal, c.created_at, c.updated_at, i.platform, i.value
+FROM contacts c JOIN contact_identifiers i ON i.person_id = c.person_id`;
+
+/** The order of {@link CONTACT_SELECT}: by person id, each contact's identifiers in stored order. */
+export const CONTACT_ORDER = 'ORDER BY c.person_id, i.position';
 
 /**
- * Maximum number of BatchWrite retry attempts for unprocessed items.
+ * Assembles contacts from joined rows ordered by {@link CONTACT_ORDER}, validating each with the
+ * contact schema.
  */
-const BATCH_WRITE_MAX_RETRIES = 3;
-
-/**
- * Base delay in ms for BatchWrite retry backoff.
- */
-const BATCH_WRITE_BASE_DELAY_MS = 100;
-
-/** Bound independent writes and contact fetches to avoid overwhelming DynamoDB. */
-const CONTACT_IO_CONCURRENCY = 4;
-
-const DEFAULT_SLEEP = (ms: number): Promise<void> =>
-    new Promise((resolve) => { setTimeout(resolve, ms); });
-
-/**
- * Splits an array into chunks of the given size.
- */
-function splitIntoBatches<T>(items: T[], size: number): T[][] {
-    // Stryker disable next-line llm: binding slice is identical here; the sole caller passes an integer size, and multiplication order is equivalent.
-    return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+export function contactsFromRows(rows: readonly ContactRow[]): Contact[] {
+    const grouped = new Map<string, { row: ContactRow, identifiers: { platform: string, value: string }[] }>();
+    for(const row of rows) {
+        const entry = grouped.get(row.person_id) ?? { row, identifiers: [] };
+        entry.identifiers.push({ platform: row.platform, value: row.value });
+        grouped.set(row.person_id, entry);
+    }
+    return [...grouped.values()].map(({ row, identifiers }) => contactSchema.parse({
+        personId:    row.person_id,
+        displayName: row.display_name,
+        identifiers,
+        ...(row.notes === null ? {} : { notes: row.notes }),
+        // ast-grep-ignore: no-unwrapped-json-parse -- the column's CHECK (json_valid) guarantees the text is valid JSON.
+        ...(row.internal === null ? {} : { _internal: JSON.parse(row.internal) as unknown }),
+        createdAt:   row.created_at,
+        updatedAt:   row.updated_at,
+    }));
 }
 
+const INSERT_CONTACT = `INSERT INTO contacts (person_id, display_name, notes, internal, created_at, updated_at)
+VALUES ($personId, $displayName, $notes, $internal, $createdAt, $updatedAt)`;
+
+const UPSERT_CONTACT = `${INSERT_CONTACT}
+ON CONFLICT(person_id) DO UPDATE SET
+  display_name = excluded.display_name,
+  notes        = excluded.notes,
+  internal     = excluded.internal,
+  created_at   = excluded.created_at,
+  updated_at   = excluded.updated_at`;
+
+const DELETE_IDENTIFIERS = 'DELETE FROM contact_identifiers WHERE person_id = $personId';
+
+const INSERT_IDENTIFIER = `INSERT INTO contact_identifiers (person_id, position, platform, value, normalized_value)
+VALUES ($personId, $position, $platform, $value, $normalizedValue)`;
+
+const MATCHING_PERSON_IDS = `SELECT person_id FROM contact_identifiers
+WHERE platform = $platform AND normalized_value = $normalizedValue`;
+
 /**
- * DynamoDB backend for contact/address book storage.
- *
- * Key structure:
- *   Profile:  PK=CONTACT#{personId}          SK=PROFILE
- *   Lookup:   PK and SK from ContactKeyGenerator.createLookupKeys (identifier → personId)
+ * Score a contact against an already lower-cased, trimmed query.
+ * 3 = exact match, 2 = prefix match, 1 = substring match, 0 = no match.
  */
-export class ContactBackend extends DynamoTableAccess {
-    /**
-     * Executes a batch of write requests with retry for UnprocessedItems.
-     * Throws if items remain unprocessed after all retries.
-     *
-     * @param deps - Optional dependency injection (sleep override)
-     * @throws if DynamoDB returns unprocessed items after BATCH_WRITE_MAX_RETRIES attempts
-     */
-    private async batchWriteWithRetry(
-        requests: BatchWriteRequest[],
-        deps?: ContactBackendDeps
-    ): Promise<void> {
-        // Stryker disable next-line llm: deps.sleep is always a function or undefined, so ?? and || are equivalent here.
-        const sleep = deps?.sleep ?? DEFAULT_SLEEP;
-        let pending: BatchWriteItems = { [this.tableName]: requests };
-
-        for(let attempt = 0; attempt < BATCH_WRITE_MAX_RETRIES; attempt++) {
-            // eslint-disable-next-line no-await-in-loop -- sequential: retry loop for unprocessed items
-            const result: BatchWriteCommandOutput = await this.docClient.send(new BatchWriteCommand({
-                RequestItems: pending,
-            }));
-
-            const hasUnprocessed = result.UnprocessedItems && Object.keys(result.UnprocessedItems).length > 0;
-
-            if(!hasUnprocessed) {
-                return;
-            }
-
-            if(attempt < BATCH_WRITE_MAX_RETRIES - 1) {
-                const delay = BATCH_WRITE_BASE_DELAY_MS * 2 ** attempt;
-                // eslint-disable-next-line no-await-in-loop -- sequential: retry backoff delay between batch write attempts
-                await sleep(delay);
-            }
-
-            const nextPending: BatchWriteItems = {};
-            for(const table of Object.keys(result.UnprocessedItems ?? {})) {
-                const unprocessed = result.UnprocessedItems?.[table];
-                if(unprocessed !== undefined) {
-                    nextPending[table] = unprocessed;
-                }
-            }
-            // Stryker disable next-line llm: nextPending and UnprocessedItems are structurally identical for a valid DynamoDB response.
-            pending = nextPending;
+function scoreContact(contact: Contact, query: string): number {
+    const candidates = [
+        contact.displayName,
+        ...contact.identifiers.map(id => id.value),
+    ];
+    // Stryker disable next-line NumberLiteralValue: an unmatched score is filtered out whether initialized to 0 or -1.
+    let best = 0;
+    for(const candidate of candidates) {
+        const lowered = candidate.toLowerCase();
+        if(lowered === query) {
+            // Stryker disable next-line NumberLiteralValue: only rank is observable, and both 3 and 4 rank above the other tiers.
+            return 3;
         }
+        if(lowered.startsWith(query)) {
+            best = Math.max(best, 2);
+        } else if(lowered.includes(query)) {
+            best = Math.max(best, 1);
+        }
+    }
+    return best;
+}
 
-        // Budget exhausted — throw so the caller knows the write is incomplete
-        // Stryker disable next-line llm: pending values are defined arrays by construction, so the optional fallback is unreachable.
-        const remainingCount = Object.values(pending).reduce((count, items) => count + items.length, 0);
-        throw new BatchWriteExhaustedError('ContactBackend.batchWriteWithRetry', remainingCount, BATCH_WRITE_MAX_RETRIES);
+/**
+ * Contact/address book storage (#155, design §5.2): the SQLite tables `contacts` and
+ * `contact_identifiers`.
+ */
+export class ContactBackend {
+    constructor(private readonly db: Database) {}
+
+    /** Every contact in `where` (a fixed SQL fragment), in person-id order. */
+    private readContacts(where: string, params: Record<string, string>): Contact[] {
+        const rows = this.db.query<ContactRow, Record<string, string>>(`${CONTACT_SELECT} ${where} ${CONTACT_ORDER}`).all(params);
+        return contactsFromRows(rows);
+    }
+
+    private readContact(personId: PersonId): Contact | undefined {
+        return this.readContacts('WHERE c.person_id = $personId', { personId })[0];
+    }
+
+    /** Writes the contact row and its identifiers. Only an upsert may replace existing identifiers. */
+    private writeContact(contact: Contact, mode: 'upsert' | 'insert' = 'upsert'): void {
+        const personId = contact.personId;
+        this.db.query(mode === 'upsert' ? UPSERT_CONTACT : INSERT_CONTACT).run({
+            personId,
+            displayName: contact.displayName,
+            notes:       contact.notes ?? null,
+            // Stryker disable next-line ConditionalExpression: JSON.stringify(undefined) is undefined, which bun:sqlite binds as NULL, exactly like the explicit null.
+            internal:    contact._internal === undefined ? null : JSON.stringify(contact._internal),
+            createdAt:   contact.createdAt,
+            updatedAt:   contact.updatedAt,
+        });
+        if(mode === 'upsert') {
+            this.db.query(DELETE_IDENTIFIERS).run({ personId });
+        }
+        const insert = this.db.query(INSERT_IDENTIFIER);
+        for(const [position, identifier] of contact.identifiers.entries()) {
+            insert.run({
+                personId,
+                position,
+                platform:        identifier.platform,
+                value:           identifier.value,
+                normalizedValue: normalizeIdentifierValue(identifier.value),
+            });
+        }
+    }
+
+    private static requireIdentifier(contact: Contact): void {
+        // Stryker disable next-line llm: an array length cannot be negative, so === 0 and <= 0 are equivalent.
+        if(contact.identifiers.length === 0) {
+            throw new ContactNoIdentifiersError(contact.personId);
+        }
     }
 
     /**
@@ -121,213 +161,49 @@ export class ContactBackend extends DynamoTableAccess {
      * Returns undefined if not found.
      */
     async getContact(personId: PersonId): Promise<Contact | undefined> {
-        const keys = ContactKeyGenerator.createProfileKeys(personId);
-        const item = await this.getItem(keys);
-        if(!item) {
-            return undefined;
-        }
-        // Strip DynamoDB keys before parsing
-        const { PK: _pk, SK: _sk, ...rest } = item;
-        return contactSchema.parse(rest);
-    }
-
-    /** Splits requests at DynamoDB's hard limit and writes independent batches with bounded concurrency. */
-    private async batchWriteAll(requests: BatchWriteRequest[], deps?: ContactBackendDeps): Promise<void> {
-        const batches = splitIntoBatches(requests, DYNAMO_BATCH_WRITE_LIMIT);
-        const limit = pLimit(CONTACT_IO_CONCURRENCY);
-        const outcomes = await Promise.allSettled(batches.map(batch =>
-            limit(async () => this.batchWriteWithRetry(batch, deps))
-        ));
-        for(const outcome of outcomes) {
-            if(outcome.status === 'rejected') {
-                throw outcome.reason;
-            }
-        }
+        return this.readContact(personId);
     }
 
     /**
-     * Builds put requests for new lookup rows (identifiers not in oldSet).
-     */
-    private buildNewLookupRequests(contact: Contact, oldSet: Set<ContactIdentifierKey>): BatchWriteRequest[] {
-        const requests: BatchWriteRequest[] = [];
-        // Stryker disable next-line llm: Contact.identifiers is a required array (putContact already read its length), so the nullish fallback is unreachable.
-        for(const identifier of contact.identifiers) {
-            if(!oldSet.has(contactIdentifierKey(identifier.platform, identifier.value))) {
-                const lookupKeys = ContactKeyGenerator.createLookupKeys(
-                    // Stryker disable next-line llm: ContactIdentifier.platform is a required enum value.
-                    identifier.platform,
-                    // Stryker disable next-line llm: createLookupKeys already lowercases identifier values.
-                    identifier.value,
-                    contact.personId
-                );
-                const lookupItem = { ...lookupKeys, personId: contact.personId, createdAt: new Date().toISOString() };
-                requests.push({ PutRequest: { Item: lookupItem } });
-            }
-        }
-        return requests;
-    }
-
-    /**
-     * Builds delete requests for lookup rows that were removed (exist in existing but not in newSet).
-     */
-    private buildDeleteRequests(existing: Contact, newSet: Set<ContactIdentifierKey>): BatchWriteRequest[] {
-        const requests: BatchWriteRequest[] = [];
-        // Stryker disable next-line llm: existing comes from getContact's contactSchema.parse, so every identifier has a required platform.
-        for(const identifier of existing.identifiers) {
-            if(!newSet.has(contactIdentifierKey(identifier.platform, identifier.value))) {
-                const { PK, SK } = ContactKeyGenerator.createLookupKeys(
-                    identifier.platform,
-                    identifier.value,
-                    existing.personId
-                );
-                // DeleteRequest.Key must only contain the primary key attributes (PK + SK); GSI keys are not allowed
-                // Stryker disable next-line llm: DynamoDB key property declaration order is unobservable.
-                requests.push({ DeleteRequest: { Key: { PK, SK } } });
-            }
-        }
-        return requests;
-    }
-
-    /**
-     * Write a contact and all its lookup items using batched independent writes.
-     * Replaces any existing contact with the same personId.
-     * When updating, only deletes removed lookup items and only creates added lookup items.
-     * Unchanged identifiers are left alone to avoid unnecessary churn.
+     * Write a contact and its identifiers in one transaction.
+     * Replaces any existing contact with the same personId; its allowlist membership is kept.
      *
-     * Write order (for failure-safety):
-     *   1. Write new lookup rows first — so new identifiers are resolvable before the profile is updated.
-     *   2. Write the profile — atomically advances the profile to the new state.
-     *   3. Delete removed lookup rows — orphan tolerance is acceptable; a stale lookup left by a
-     *      failed delete points at a profile that no longer claims the identifier, and
-     *      resolveIdentifier ignores it.
-     *
-     * At every intermediate failure point, all identifiers claimed by the profile are resolvable,
-     * and stale lookups at worst point to a profile that no longer claims them, which
-     * resolveIdentifier ignores.
-     *
-     * Atomicity note: writes are not transactional. Race conditions between concurrent
-     * updates are not a concern for this use case — partial writes land correct data.
-     *
-     * @param deps - Optional dependency injection (sleep override for testing)
      * @throws {ContactNoIdentifiersError} if the contact has no identifiers
      */
-    async putContact(contact: Contact, deps?: ContactBackendDeps): Promise<void> {
+    async putContact(contact: Contact): Promise<void> {
         // Fail fast: a contact with no identifiers is unreachable via resolveIdentifier
-        // Stryker disable next-line llm: an array length cannot be negative, so === 0 and <= 0 are equivalent.
-        if(contact.identifiers.length === 0) {
-            throw new ContactNoIdentifiersError(contact.personId);
-        }
-
-        const profileKeys = ContactKeyGenerator.createProfileKeys(contact.personId);
-
-        // If an existing contact has different identifiers, we need to delete the old lookups.
-        // We'll get the existing contact's identifiers and include deletes for any that are
-        // being removed.
-        const existing = await this.getContact(contact.personId);
-
-        // Compute normalized key sets to detect unchanged identifiers; contactIdentifierKey is the
-        // same equivalence ContactKeyGenerator.createLookupKeys() persists.
-        // Stryker disable next-line llm: Set treats undefined as empty, and map does not mutate its source, making both rewrites inert.
-        const oldSet = new Set(existing?.identifiers.map(id => contactIdentifierKey(id.platform, id.value)));
-        const newSet = new Set(contact.identifiers.map(id => contactIdentifierKey(id.platform, id.value)));
-
-        // ── Step 1: Write new lookup rows ──────────────────────────────────────────
-        // Write only new lookup items (exist in new but not in old).
-        // Must be written before the profile so new identifiers are resolvable
-        // even if the profile write fails.
-        const newLookupRequests = this.buildNewLookupRequests(contact, oldSet);
-        await this.batchWriteAll(newLookupRequests, deps);
-
-        // ── Step 2: Write the profile ──────────────────────────────────────────────
-        const collectionKeys = ContactKeyGenerator.createCollectionKeys(contact.personId);
-        const profileItem: ContactProfileItem = {
-            ...contact,
-            ...profileKeys,
-            ...collectionKeys,
-        };
-        await this.batchWriteWithRetry([{ PutRequest: { Item: { ...profileItem } } }], deps);
-
-        // ── Step 3: Delete removed lookup rows ────────────────────────────────────
-        // Delete only lookup items that were removed (exist in old but not in new).
-        // Orphan tolerance is acceptable here — a stale lookup left by a failed delete points
-        // at a profile that no longer claims the identifier, so resolveIdentifier ignores it.
-        if(existing) {
-            const deleteRequests = this.buildDeleteRequests(existing, newSet);
-            await this.batchWriteAll(deleteRequests, deps);
-        }
+        ContactBackend.requireIdentifier(contact);
+        immediateTransaction(this.db, () => {
+            this.writeContact(contact);
+        });
     }
 
     /**
-     * Delete a contact and all its lookup items using batched writes.
-     * Deletes profile first, then lookup items in batches.
+     * Delete a contact; its identifiers and allowlist membership go with it by cascade.
      *
-     * Ordering: profile is deleted first so that a partial failure leaves orphan lookup rows
-     * (which are harmless — resolveIdentifier skips contacts whose profile is missing)
-     * rather than leaving a contact with phantom-deleted identifiers.
-     *
-     * Atomicity note: writes are not transactional. A contact with more than 24 identifiers
-     * cannot be deleted atomically via DynamoDB's 25-item TX limit; this batched approach
-     * handles any number of identifiers.
-     *
-     * @param deps - Optional dependency injection (sleep override for testing)
      * @throws {ContactNotFoundError} if the contact does not exist
-     * @throws if DynamoDB returns unprocessed items after all retries
      */
-    async deleteContact(personId: PersonId, deps?: ContactBackendDeps): Promise<void> {
-        const existing = await this.getContact(personId);
-        if(!existing) {
+    async deleteContact(personId: PersonId): Promise<void> {
+        const { changes } = this.db.query('DELETE FROM contacts WHERE person_id = $personId').run({ personId });
+        if(changes < 1) {
             throw new ContactNotFoundError(personId);
         }
-
-        // Delete the profile first so partial failures leave orphan lookups rather than
-        // a contact with phantom-deleted identifiers
-        const profileKeys = ContactKeyGenerator.createProfileKeys(personId);
-        // Stryker disable next-line llm: profileKeys is a fresh {PK, SK} object used once, so spreading it or passing it directly produces identical input.
-        await this.batchWriteWithRetry([{ DeleteRequest: { Key: { ...profileKeys } } }], deps);
-
-        // Delete all lookup items in batches
-        const lookupDeleteRequests: BatchWriteRequest[] = existing.identifiers.map((identifier) => {
-            const { PK, SK } = ContactKeyGenerator.createLookupKeys(
-                identifier.platform,
-                identifier.value,
-                personId
-            );
-            // DeleteRequest.Key must only contain the primary key attributes (PK + SK); GSI keys are not allowed
-            return { DeleteRequest: { Key: { PK, SK } } };
-        });
-
-        await this.batchWriteAll(lookupDeleteRequests, deps);
     }
 
     /**
-     * Resolve a platform+value to matching contacts.
-     * Returns an array (may be multiple for common names).
-     *
-     * A lookup row is only trusted when its profile still claims the identifier (compared
-     * with {@link contactIdentifierKey}, so case and whitespace variants match). Two kinds of
-     * leftover row are ignored: orphans whose profile is gone (a failed lookup delete in
-     * deleteContact) and strays whose profile has dropped the identifier (a failed lookup
-     * delete in putContact, including via removeIdentifier). The check reuses the profile
-     * already fetched, so it costs no extra reads.
+     * Resolve a platform+value to matching contacts, case- and whitespace-insensitively.
+     * Returns an array (may be multiple for common names), ordered by person id.
      */
     async resolveIdentifier(platform: PlatformType, value: string): Promise<Contact[]> {
-        const wanted = contactIdentifierKey(platform, value);
-        const lookupItems = await this.query({
-            KeyConditionExpression:    '#pk = :pk',
-            ExpressionAttributeNames:  { '#pk': 'PK' },
-            ExpressionAttributeValues: {
-                ':pk': ContactKeyGenerator.createLookupPK(platform, value),
-            },
-        });
+        return this.resolveContacts(platform, value);
+    }
 
-        const limit = pLimit(CONTACT_IO_CONCURRENCY);
-        const contacts = await Promise.all(lookupItems.map((item) => {
-            const { SK } = skOnlyRowSchema.parse(item);
-            const personId = ContactKeyGenerator.parsePersonIdFromLookupSK(SK);
-            return limit(async () => this.getContact(personId));
-        }));
-        return contacts.filter((contact): contact is Contact =>
-            contact?.identifiers.some(id => contactIdentifierKey(id.platform, id.value) === wanted) ?? false);
+    /** Every contact holding the identifier (normalized), in person-id order, each decoded and validated. */
+    private resolveContacts(platform: PlatformType, value: string): Contact[] {
+        return this.readContacts(
+            `WHERE c.person_id IN (${MATCHING_PERSON_IDS})`,
+            { platform, normalizedValue: normalizeIdentifierValue(value) }
+        );
     }
 
     /**
@@ -335,22 +211,23 @@ export class ContactBackend extends DynamoTableAccess {
      * Silently skips if the identifier already exists (case-insensitive).
      * @throws {ContactNotFoundError} if the contact does not exist
      */
-    async addIdentifier(personId: PersonId, identifier: ContactIdentifier, deps?: ContactBackendDeps): Promise<void> {
-        const existing = await this.getContact(personId);
-        if(!existing) {
-            throw new ContactNotFoundError(personId);
-        }
-        // Skip if this identifier already exists (case-insensitive, trimmed)
-        const newKey = contactIdentifierKey(identifier.platform, identifier.value);
-        if(existing.identifiers.some(id => contactIdentifierKey(id.platform, id.value) === newKey)) {
-            return;
-        }
-        const updated: Contact = {
-            ...existing,
-            identifiers: [...existing.identifiers, identifier],
-            updatedAt:   new Date().toISOString(),
-        };
-        await this.putContact(updated, deps);
+    async addIdentifier(personId: PersonId, identifier: ContactIdentifier): Promise<void> {
+        immediateTransaction(this.db, () => {
+            const existing = this.readContact(personId);
+            if(!existing) {
+                throw new ContactNotFoundError(personId);
+            }
+            const newKey = contactIdentifierKey(identifier.platform, identifier.value);
+            // Skip if this identifier already exists (case-insensitive, trimmed)
+            if(existing.identifiers.some(id => contactIdentifierKey(id.platform, id.value) === newKey)) {
+                return;
+            }
+            this.writeContact({
+                ...existing,
+                identifiers: [...existing.identifiers, identifier],
+                updatedAt:   new Date().toISOString(),
+            });
+        });
     }
 
     /**
@@ -358,52 +235,31 @@ export class ContactBackend extends DynamoTableAccess {
      * @throws {ContactNotFoundError} if the contact does not exist
      * @throws {ContactLastIdentifierError} if removing would leave no identifiers
      */
-    async removeIdentifier(personId: PersonId, platform: PlatformType, value: string, deps?: ContactBackendDeps): Promise<void> {
-        const existing = await this.getContact(personId);
-        if(!existing) {
-            throw new ContactNotFoundError(personId);
-        }
-        // Same platform and same normalized value, as one key: no PlatformType contains '#'.
-        const target = contactIdentifierKey(platform, value);
-        const remaining = existing.identifiers.filter(
-            id => contactIdentifierKey(id.platform, id.value) !== target
-        );
-        if(remaining.length === 0) {
-            throw new ContactLastIdentifierError(personId);
-        }
-        const updated: Contact = {
-            ...existing,
-            identifiers: remaining,
-            updatedAt:   new Date().toISOString(),
-        };
-        await this.putContact(updated, deps);
+    async removeIdentifier(personId: PersonId, platform: PlatformType, value: string): Promise<void> {
+        immediateTransaction(this.db, () => {
+            const existing = this.readContact(personId);
+            if(!existing) {
+                throw new ContactNotFoundError(personId);
+            }
+            const target = contactIdentifierKey(platform, value);
+            const remaining = existing.identifiers.filter(
+                id => contactIdentifierKey(id.platform, id.value) !== target
+            );
+            // Stryker disable next-line llm: an array length cannot be negative, so === 0 and <= 0 are equivalent.
+            if(remaining.length === 0) {
+                throw new ContactLastIdentifierError(personId);
+            }
+            this.writeContact({
+                ...existing,
+                identifiers: remaining,
+                updatedAt:   new Date().toISOString(),
+            });
+        });
     }
 
-    /**
-     * List all contacts using a GSI2 query instead of a full table scan.
-     * GSI2PK='CONTACTS' covers all contact profile items efficiently.
-     * Paginates through all DynamoDB pages to avoid silently dropping contacts
-     * if the result set exceeds 1 MB.
-     */
+    /** List all contacts, ordered by person id. */
     async listContacts(): Promise<Contact[]> {
-        const allItems: Record<string, unknown>[] = [];
-        let lastKey: Record<string, unknown> | undefined;
-        do {
-            // eslint-disable-next-line no-await-in-loop -- sequential pagination: each page depends on LastEvaluatedKey from the prior page
-            const result = await this.docClient.send(new QueryCommand({
-                TableName:                 this.tableName,
-                IndexName:                 'GSI2',
-                KeyConditionExpression:    'GSI2PK = :pk',
-                ExpressionAttributeValues: { ':pk': 'CONTACTS' },
-                ExclusiveStartKey:         lastKey,
-            }));
-            allItems.push(...(result.Items ?? []) as Record<string, unknown>[]);
-            lastKey = result.LastEvaluatedKey;
-        } while(lastKey);
-        return allItems.map((item) => {
-            const { PK: _pk, SK: _sk, GSI2PK: _gsi2pk, GSI2SK: _gsi2sk, ...rest } = item;
-            return contactSchema.parse(rest);
-        });
+        return this.readContacts('', {});
     }
 
     /**
@@ -414,44 +270,90 @@ export class ContactBackend extends DynamoTableAccess {
     async fuzzyLookup(query: string): Promise<Contact[]> {
         const all = await this.listContacts();
         const q = query.toLowerCase().trim();
-
-        /**
-         * Score a contact against the query.
-         * 3 = exact match, 2 = prefix match, 1 = substring match, 0 = no match
-         */
-        function scoreContact(contact: Contact): number {
-            const candidates = [
-                contact.displayName,
-                ...contact.identifiers.map(id => id.value),
-            ];
-            // Stryker disable next-line NumberLiteralValue: an unmatched score is filtered out whether initialized to 0 or -1.
-            let best = 0;
-            for(const candidate of candidates) {
-                const c = candidate.toLowerCase();
-                // Stryker disable next-line llm: c and q are strings, so strict and loose equality are equivalent.
-                if(c === q) {
-                    // Stryker disable next-line NumberLiteralValue: only rank is observable, and both 3 and 4 rank above the other tiers.
-                    return 3;
-                }
-                // Stryker disable next-line llm: q is already lowercase, so lowercasing it again is inert.
-                if(c.startsWith(q)) {
-                    best = Math.max(best, 2);
-                } else if(
-                    // Stryker disable next-line llm: q is already lowercase, so lowercasing it again is inert.
-                    c.includes(q)
-                ) {
-                    best = Math.max(best, 1);
-                }
-            }
-            return best;
-        }
-
         const scored = all
-            .map(contact => ({ contact, score: scoreContact(contact) }))
+            .map(contact => ({ contact, score: scoreContact(contact, q) }))
             .filter(({ score }) => score > 0);
 
         scored.sort((a, b) => b.score - a.score);
 
         return scored.map(({ contact }) => contact);
+    }
+
+    /**
+     * Resolve an identifier to an existing contact, or create a new contact if none exists, in
+     * one transaction: the lookup, the choice of a free person id and the write cannot interleave
+     * with another writer.
+     *
+     * @param platform - The platform type of the identifier (e.g., 'email', 'bsky')
+     * @param value - The identifier value (e.g., 'alice@example.com')
+     * @param displayName - Display name for the new contact (used only if creating)
+     * @param opts - Optional notes for the new contact
+     * @returns The personId of the existing (first by person id) or newly created contact
+     */
+    async findOrCreate(
+        platform: PlatformType,
+        value: string,
+        displayName: string,
+        opts?: { notes?: string }
+    ): Promise<PersonId> {
+        const identifier = contactIdentifierSchema.parse({ platform, value });
+        const personId = immediateTransaction(this.db, () => {
+            // Every matched contact is read through the validating reader, so a malformed match fails the call.
+            const [match] = this.resolveContacts(identifier.platform, identifier.value);
+            if(match) {
+                return match.personId;
+            }
+
+            const now = new Date().toISOString();
+            const created = this.freePersonId(generatePersonId(displayName));
+            this.writeContact({
+                personId:    created,
+                displayName,
+                identifiers: [identifier],
+                notes:       opts?.notes,
+                createdAt:   now,
+                updatedAt:   now,
+            }, 'insert');
+            return created;
+        });
+        return personId;
+    }
+
+    /**
+     * The first free person id among `baseId`, `baseId-2`, `baseId-3`, …; call inside a
+     * transaction. A contact row occupies its id even if it has no identifiers. A candidate id
+     * must be valid; an occupied id with readable identifier rows must pass contact validation.
+     */
+    private freePersonId(baseId: string): PersonId {
+        const occupied = this.db.query('SELECT 1 FROM contacts WHERE person_id = $personId');
+        let personId = createPersonId(baseId);
+        let suffix = 2;
+        while(occupied.get({ personId })) {
+            // Preserve validation of existing joined contact records; occupancy does not depend on it.
+            this.readContact(personId);
+            personId = createPersonId(`${baseId}-${suffix}`);
+            suffix++;
+        }
+        return personId;
+    }
+
+    /**
+     * Stores a new contact under the first free person id among `baseId`, `baseId-2`, `baseId-3`,
+     * …, choosing the id and writing the contact and its identifiers in one transaction, so a
+     * concurrent writer cannot take the id in between. Unlike {@link findOrCreate} it never looks
+     * the identifiers up: an explicitly created contact may share an identifier with another.
+     *
+     * @returns The person id the contact was stored under
+     * @throws {ContactNoIdentifiersError} if the contact has no identifiers
+     * @throws {ZodError} if a candidate id is not a valid person id, or the contact holding one is malformed
+     */
+    createWithFreeId(baseId: string, fields: Omit<Contact, 'personId'>): PersonId {
+        const candidate = { ...fields, personId: createPersonId(baseId) };
+        ContactBackend.requireIdentifier(candidate);
+        return immediateTransaction(this.db, () => {
+            const personId = this.freePersonId(baseId);
+            this.writeContact({ ...candidate, personId }, 'insert');
+            return personId;
+        });
     }
 }

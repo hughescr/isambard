@@ -31,8 +31,6 @@ classDiagram
     StorageError <|-- TransactionRollbackFailedError
     StorageError <|-- VectorIndexError
 
-    VectorIndexError <|-- VectorIndexClosedError
-    VectorIndexError <|-- VectorIndexUnavailableError
     VectorIndexError <|-- VectorCrossCheckError
 
 

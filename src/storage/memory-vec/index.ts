@@ -27,5 +27,5 @@ export {
     ModelFileNotFoundError
 } from '@/errors';
 
-// Path utility — so callers know where the GGUF should be placed
-export { ggufPath } from './paths.js';
+// Path utilities — so callers know where the GGUF should be placed, and which model a vector came from
+export { ggufFilename, ggufPath } from './paths.js';

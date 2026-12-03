@@ -1,2 +1,2 @@
-export { journalEntrySchema, type SessionJournalItem } from './types';
+export { journalEntrySchema } from './types';
 export { SessionJournalBackend } from './backend';

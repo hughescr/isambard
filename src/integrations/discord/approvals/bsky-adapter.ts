@@ -107,7 +107,7 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
     }
 
     protected buildRejectionFailedLog(err: unknown, uuid: string): Record<string, unknown> {
-        return { err, uuid, msg: 'Failed to persist Bluesky rejection to DynamoDB — Discord message left active for retry' };
+        return { err, uuid, msg: 'Failed to persist Bluesky rejection to the database — Discord message left active for retry' };
     }
 
     protected async performRejection(

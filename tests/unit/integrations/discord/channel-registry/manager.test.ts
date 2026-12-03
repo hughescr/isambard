@@ -60,16 +60,18 @@ describe('ChannelRegistryManager', () => {
         mockLogger.warn.mockClear();
         // Create mock backend
         backend = {
-            getAllChannels:      mock(() => Promise.resolve([])),
-            getChannel:          mock(() => Promise.resolve(null)),
-            upsertChannel:       mock(() => Promise.resolve()),
-            deleteChannel:       mock(() => Promise.resolve()),
-            getChannelsByScope:  mock(() => Promise.resolve([])),
-            getWellKnownChannel: mock(() => Promise.resolve(null)),
-            muteChannel:         mock(() => Promise.resolve()),
-            unmuteChannel:       mock(() => Promise.resolve()),
-            markAsWellKnown:     mock(() => Promise.resolve()),
-            unmarkAsWellKnown:   mock(() => Promise.resolve()),
+            getAllChannels:          mock(() => Promise.resolve([])),
+            getChannel:              mock(() => Promise.resolve(null)),
+            upsertChannel:           mock(() => Promise.resolve()),
+            refreshChannelMetadata:  mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
+            getAllWellKnownChannels: mock(() => Promise.resolve([])),
+            deleteChannel:           mock(() => Promise.resolve()),
+            getChannelsByScope:      mock(() => Promise.resolve([])),
+            getWellKnownChannel:     mock(() => Promise.resolve(null)),
+            muteChannel:             mock(() => Promise.resolve()),
+            unmuteChannel:           mock(() => Promise.resolve()),
+            markAsWellKnown:         mock(() => Promise.resolve()),
+            unmarkAsWellKnown:       mock(() => Promise.resolve()),
         } as unknown as ChannelRegistryBackend;
 
         // Create mock Discord client
@@ -404,6 +406,7 @@ describe('ChannelRegistryManager', () => {
         it('should remove well-known channel from well-known cache', async () => {
             const wellKnown = createMockChannel({ isWellKnown: 'general' });
             mockDiscordChannels([wellKnown]);
+            backend.getAllWellKnownChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
             backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord({ channelId: wellKnown.channelId, guildId: wellKnown.guildId, isMuted: wellKnown.isMuted, isWellKnown: wellKnown.isWellKnown })]));
             await manager.warmCache();
 
@@ -468,6 +471,7 @@ describe('ChannelRegistryManager', () => {
         it('should clear the well-known cache', async () => {
             const wellKnown = createMockChannel({ isWellKnown: 'general' });
             mockDiscordChannels([wellKnown]);
+            backend.getAllWellKnownChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
             backend.getChannelsByScope = mock(() => Promise.resolve([
                 createMockStorageRecord({
                     channelId:   wellKnown.channelId,
@@ -628,15 +632,15 @@ describe('ChannelRegistryManager', () => {
 
             await manager.upsertChannel(channel);
 
-            expect(backend.upsertChannel).toHaveBeenCalledTimes(1);
+            expect(backend.refreshChannelMetadata).toHaveBeenCalledTimes(1);
+            expect(backend.upsertChannel).not.toHaveBeenCalled();
             // Manager converts ChannelMetadata to ChannelStorageRecord for backend
-            expect(backend.upsertChannel).toHaveBeenCalledWith({
-                channelId:   channel.channelId,
-                guildId:     channel.guildId,
-                isMuted:     channel.isMuted,
-                isWellKnown: channel.isWellKnown,
-                createdAt:   channel.discoveredAt,
-                updatedAt:   channel.updatedAt,
+            expect(backend.refreshChannelMetadata).toHaveBeenCalledWith({
+                channelId: channel.channelId,
+                guildId:   channel.guildId,
+                isMuted:   channel.isMuted,
+                createdAt: channel.discoveredAt,
+                updatedAt: channel.updatedAt,
             });
 
             // Verify cache was updated
@@ -644,6 +648,27 @@ describe('ChannelRegistryManager', () => {
             expect(cached?.channelId).toBe(channel.channelId);
             expect(cached?.channelName).toBe(channel.channelName);
             expect(backend.getChannel).not.toHaveBeenCalled(); // Cache hit
+        });
+
+        it('never persists the caller’s role, and caches only the role returned by the backend', async () => {
+            const channel = createMockChannel({ isWellKnown: 'general' });
+            backend.refreshChannelMetadata = mock(input => Promise.resolve({ ...input, isWellKnown: 'fallback' }));
+
+            await manager.upsertChannel(channel);
+
+            // The role is owned by markAsWellKnown/unmarkAsWellKnown: an upsert from a possibly
+            // out-of-date cached copy must not write one, so the record has no isWellKnown key at all.
+            const [record] = (backend.refreshChannelMetadata as ReturnType<typeof mock>).mock.calls[0] as [Record<string, unknown>];
+            expect(record).toStrictEqual({
+                channelId: channel.channelId,
+                guildId:   channel.guildId,
+                isMuted:   channel.isMuted,
+                createdAt: channel.discoveredAt,
+                updatedAt: channel.updatedAt,
+            });
+            expect(Object.keys(record)).not.toContain('isWellKnown');
+            expect(await manager.getWellKnownChannel('general')).toBeNull();
+            expect(await manager.getWellKnownChannel('fallback')).toMatchObject({ channelId: channel.channelId, isWellKnown: 'fallback' });
         });
 
         it('should update name index on upsert', async () => {
@@ -676,17 +701,17 @@ describe('ChannelRegistryManager', () => {
             expect(cachedChannel?.channelName).toBe('new-name');
         });
 
-        it('should remove old well-known status when updating channel', async () => {
-            const channel = createMockChannel({ isWellKnown: 'general' });
+        it('should replace the cached role when a metadata refresh returns a different stored role', async () => {
+            const channel = createMockChannel();
             await manager.upsertChannel(channel);
+            await manager.markAsWellKnown(channel.channelId, 'general');
 
             // Verify well-known is cached
             let result = await manager.getWellKnownChannel('general');
             expect(result?.channelId).toBe(channel.channelId);
 
-            // Update to different well-known type
-            const updated = { ...channel, isWellKnown: 'catch-up' as const };
-            await manager.upsertChannel(updated);
+            backend.refreshChannelMetadata = mock(input => Promise.resolve({ ...input, isWellKnown: 'catch-up' }));
+            await manager.upsertChannel(channel);
 
             // Old well-known should not resolve (fallback to backend which returns null)
             backend.getWellKnownChannel = mock(() => Promise.resolve(null));
@@ -920,6 +945,7 @@ describe('ChannelRegistryManager', () => {
             const wellKnown = createMockChannel({ isWellKnown: 'general' });
 
             mockDiscordChannels([wellKnown]);
+            backend.getAllWellKnownChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
             backend.getChannelsByScope = mock(() => Promise.resolve([
                 createMockStorageRecord({ channelId: wellKnown.channelId, guildId: wellKnown.guildId, isMuted: wellKnown.isMuted, isWellKnown: wellKnown.isWellKnown }),
             ]));
@@ -1284,8 +1310,9 @@ describe('ChannelRegistryManager', () => {
 
     describe('unmarkAsWellKnown', () => {
         it('should successfully unmark a well-known channel', async () => {
-            const channel = createMockChannel({ isWellKnown: 'general' });
+            const channel = createMockChannel();
             await manager.upsertChannel(channel);
+            await manager.markAsWellKnown(channel.channelId, 'general');
 
             // Mock the backend method
             backend.unmarkAsWellKnown = mock(() => Promise.resolve());
@@ -1301,8 +1328,9 @@ describe('ChannelRegistryManager', () => {
         });
 
         it('should clear well-known cache when unmarking', async () => {
-            const channel = createMockChannel({ isWellKnown: 'general' });
+            const channel = createMockChannel();
             await manager.upsertChannel(channel);
+            await manager.markAsWellKnown(channel.channelId, 'general');
 
             // Mock the backend method
             backend.unmarkAsWellKnown = mock(() => Promise.resolve());
@@ -1346,8 +1374,9 @@ describe('ChannelRegistryManager', () => {
         });
 
         it('should invalidate cache when backend fails', async () => {
-            const channel = createMockChannel({ isWellKnown: 'general' });
+            const channel = createMockChannel();
             await manager.upsertChannel(channel);
+            await manager.markAsWellKnown(channel.channelId, 'general');
 
             // Verify channel is in cache
             const cached = await manager.getChannel(channel.channelId);
@@ -1367,8 +1396,9 @@ describe('ChannelRegistryManager', () => {
         });
 
         it('should re-throw error after cache invalidation', async () => {
-            const channel = createMockChannel({ isWellKnown: 'general' });
+            const channel = createMockChannel();
             await manager.upsertChannel(channel);
+            await manager.markAsWellKnown(channel.channelId, 'general');
 
             // Make backend fail
             const error = new Error('DynamoDB timeout');

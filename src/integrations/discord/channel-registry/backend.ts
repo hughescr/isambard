@@ -1,340 +1,203 @@
-import { type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
-import { z } from 'zod';
-import { createChannelId, type ChannelId, type ChannelScope } from '../types';
-import { ChannelRegistryKeyGenerator, type ChannelRegistryKeys } from './key-generator';
-import {
-    type ChannelStorageRecord,
-    type WellKnownChannel,
-    channelStorageRecordSchema,
-    WELL_KNOWN_CHANNELS
-} from './types';
+import type { ChannelId, ChannelScope } from '../types';
+import { channelStorageRecordSchema, type ChannelStorageRecord, WELL_KNOWN_CHANNELS, type WellKnownChannel } from './types';
 import { InvariantViolationError, ItemNotFoundError, ValidationError } from '@/errors';
-import { DynamoTableAccess, type DynamoDBClientHolder, stripDynamoKeys } from '@/storage';
+import { immediateTransaction } from '@/storage';
 
-const pkOnlyRowSchema = z.object({ PK: z.string() });
+interface ChannelRow {
+    channelId: string
+    guildId:   string
+    isMuted:   number
+    wellKnown: string | null
+    createdAt: string
+    updatedAt: string
+}
 
-/**
- * DynamoDB backend for Discord channel registry.
- * Provides CRUD operations for channel metadata with well-known channel support.
- */
-export class ChannelRegistryBackend extends DynamoTableAccess {
-    constructor(
-        docClient: DynamoDBDocumentClient | DynamoDBClientHolder,
-        tableName: string,
-        timeoutMs = 10_000
-    ) {
-        super(docClient, tableName, timeoutMs);
+const CHANNEL_COLUMNS = `channel_id AS channelId, scope AS guildId, is_muted AS isMuted,
+    well_known AS wellKnown, created_at AS createdAt, updated_at AS updatedAt`;
+const SELECT_CHANNELS = `SELECT ${CHANNEL_COLUMNS} FROM discord_channels`;
+
+/** A channel record without the role: what {@link ChannelRegistryBackend.refreshChannelMetadata} accepts. */
+const channelMetadataRefreshSchema = channelStorageRecordSchema.omit({ isWellKnown: true });
+
+function channelFields(row: ChannelRow) {
+    return {
+        channelId: row.channelId,
+        guildId:   row.guildId,
+        isMuted:   row.isMuted === 1,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        ...(row.wellKnown === null ? {} : { isWellKnown: row.wellKnown }),
+    };
+}
+
+function decodeChannel(row: ChannelRow): ChannelStorageRecord | null {
+    const parsed = channelStorageRecordSchema.safeParse(channelFields(row));
+    if(!parsed.success) {
+        logger.warn({ channelId: row.channelId, issues: parsed.error.issues }, 'ChannelRegistryBackend: stored row failed validation');
+        return null;
     }
+    return parsed.data;
+}
+
+/** Stores Izzy-specific Discord channel metadata in SQLite. */
+export class ChannelRegistryBackend {
+    constructor(
+        private readonly db:  Database,
+        private readonly now: () => Date = () => new Date()
+    ) {}
 
     /**
-     * Upserts a channel (create or update).
-     * Generates all necessary DynamoDB keys and stores the minimal metadata.
-     * Note: Only stores Izzy-specific data (mute status, well-known designation).
-     *
-     * @param record - Channel storage record (minimal data)
-     * @throws {ValidationError} If record is invalid
+     * Creates or updates a channel as a whole-record write (its creation time is never rewritten).
+     * A record with a well-known role takes that role from any other channel in the same
+     * transaction; a record without one clears the channel's stored role. Writers that hold
+     * only channel metadata, not the role, use {@link refreshChannelMetadata} instead.
      */
     async upsertChannel(record: ChannelStorageRecord): Promise<void> {
-        // Validate storage record
-        const validationResult = channelStorageRecordSchema.safeParse(record);
-        if(!validationResult.success) {
-            throw new ValidationError(validationResult.error.issues);
+        const result = channelStorageRecordSchema.safeParse(record);
+        if(!result.success) {
+            throw new ValidationError(result.error.issues);
         }
 
-        const validated = validationResult.data;
-
-        // Generate keys
-        const keys = ChannelRegistryKeyGenerator.createKeys(
-            validated.channelId,
-            validated.guildId
-        );
-
-        // Add well-known keys if applicable
-        let item: ChannelStorageRecord & ChannelRegistryKeys = {
-            ...validated,
-            ...keys,
-        };
-
-        if(validated.isWellKnown) {
-            const wellKnownKeys = ChannelRegistryKeyGenerator.createWellKnownKeys(validated.isWellKnown);
-            item = {
-                ...item,
-                ...wellKnownKeys,
-            };
-        }
-
-        // boundary cast: DynamoTableAccess.putItem requires Record<string,unknown> but ChannelStorageItem carries branded ChannelId/GuildId; runtime shapes are compatible
-        await this.putItem(item as unknown as Record<string, unknown>, 'ChannelRegistry.upsertChannel');
+        const { channelId, guildId, isMuted, isWellKnown, createdAt, updatedAt } = result.data;
+        immediateTransaction(this.db, () => {
+            if(isWellKnown !== undefined) {
+                this.#clearPreviousHolder(channelId, isWellKnown, updatedAt);
+            }
+            this.db.query(`
+                INSERT INTO discord_channels (channel_id, scope, is_muted, well_known, created_at, updated_at)
+                VALUES ($channelId, $guildId, $isMuted, $wellKnown, $createdAt, $updatedAt)
+                ON CONFLICT (channel_id) DO UPDATE SET scope = excluded.scope,
+                    is_muted = excluded.is_muted, well_known = excluded.well_known, updated_at = excluded.updated_at
+            `).run({ channelId, guildId, isMuted: isMuted ? 1 : 0, wellKnown: isWellKnown ?? null, createdAt, updatedAt });
+        });
     }
 
     /**
-     * Gets a channel storage record by ID.
-     * Returns minimal stored data (mute status, well-known designation).
-     * Manager layer is responsible for merging with Discord API data.
-     *
-     * @param channelId - Discord channel ID
-     * @returns Channel storage record or null if not found
+     * Refreshes a channel's metadata (scope, mute flag, update time) for a writer that does not own
+     * the well-known role, such as channel discovery or the DM tracker working from its cached copy.
+     * An absent channel is inserted with no role; an existing channel keeps its role and creation
+     * time. A role on the input is ignored. Returns the record written by this transaction.
      */
+    async refreshChannelMetadata(record: Omit<ChannelStorageRecord, 'isWellKnown'>): Promise<ChannelStorageRecord> {
+        const result = channelMetadataRefreshSchema.safeParse(record);
+        if(!result.success) {
+            throw new ValidationError(result.error.issues);
+        }
+
+        const { channelId, guildId, isMuted, createdAt, updatedAt } = result.data;
+        return immediateTransaction(this.db, () => {
+            const row = this.db.query<ChannelRow, Record<string, string | number>>(`
+                INSERT INTO discord_channels (channel_id, scope, is_muted, well_known, created_at, updated_at)
+                VALUES ($channelId, $guildId, $isMuted, NULL, $createdAt, $updatedAt)
+                ON CONFLICT (channel_id) DO UPDATE SET scope = excluded.scope,
+                    is_muted = excluded.is_muted, updated_at = excluded.updated_at
+                RETURNING ${CHANNEL_COLUMNS}
+            `).get({ channelId, guildId, isMuted: isMuted ? 1 : 0, createdAt, updatedAt });
+            if(row === null) {
+                throw new InvariantViolationError('ChannelRegistryBackend.refreshChannelMetadata', 'metadata write returned no channel');
+            }
+            return channelStorageRecordSchema.parse(channelFields(row));
+        });
+    }
+
+    /**
+     * Gives a channel a well-known role, creating the channel when it is absent (unmuted, created
+     * now). An existing channel keeps its mute flag and creation time. The role's previous holder
+     * loses it in the same transaction, which is rolled back if the channel cannot be written.
+     * This is what the admin script uses to pre-register a channel before Izzy has seen it.
+     */
+    async assignWellKnownChannel(channelId: ChannelId, guildId: ChannelScope, wellKnown: WellKnownChannel): Promise<void> {
+        const now = this.now().toISOString();
+        immediateTransaction(this.db, () => {
+            this.#clearPreviousHolder(channelId, wellKnown, now);
+            this.db.query(`
+                INSERT INTO discord_channels (channel_id, scope, is_muted, well_known, created_at, updated_at)
+                VALUES ($channelId, $guildId, 0, $wellKnown, $now, $now)
+                ON CONFLICT (channel_id) DO UPDATE SET scope = excluded.scope,
+                    well_known = excluded.well_known, updated_at = excluded.updated_at
+            `).run({ channelId, guildId, wellKnown, now });
+        });
+    }
+
     async getChannel(channelId: ChannelId): Promise<ChannelStorageRecord | null> {
-        const key = {
-            PK: `CHANNEL#${channelId}`,
-            SK: 'METADATA',
-        };
-
-        const result = await this.getItem(key, 'ChannelRegistry.getChannel');
-
-        if(!result) {
-            return null;
-        }
-
-        const parsed = channelStorageRecordSchema.safeParse(stripDynamoKeys(result));
-        if(!parsed.success) {
-            logger.warn({ channelId, issues: parsed.error.issues }, 'ChannelRegistryBackend.getChannel: stored row failed validation');
-            return null;
-        }
-        return parsed.data;
+        const row = this.db.query<ChannelRow, { channelId: string }>(`${SELECT_CHANNELS} WHERE channel_id = $channelId`).get({ channelId });
+        return row === null ? null : decodeChannel(row);
     }
 
-    /**
-     * Gets all channel storage records in a channel scope.
-     * Uses GSI1 to query by scope.
-     * Manager layer is responsible for merging with Discord API data.
-     *
-     * @param scope - Discord guild or direct-message scope
-     * @returns Array of channel storage records
-     */
     async getChannelsByScope(scope: ChannelScope): Promise<ChannelStorageRecord[]> {
-        const items = await this.query(
-            {
-                IndexName:                 'GSI1',
-                KeyConditionExpression:    'GSI1PK = :scopePk AND begins_with(GSI1SK, :channelPrefix)',
-                ExpressionAttributeValues: {
-                    ':scopePk':       `GUILD#${scope}`,
-                    ':channelPrefix': 'CHANNEL#',
-                },
-            },
-            'ChannelRegistry.getChannelsByScope'
-        );
-
-        const results: ChannelStorageRecord[] = [];
-        for(const item of items) {
-            const parsed = channelStorageRecordSchema.safeParse(stripDynamoKeys(item));
-            if(parsed.success) {
-                results.push(parsed.data);
-            } else {
-                logger.warn({ scope, issues: parsed.error.issues }, 'ChannelRegistryBackend.getChannelsByScope: skipping invalid row');
-            }
-        }
-        return results;
+        const rows = this.db.query<ChannelRow, { scope: string }>(`${SELECT_CHANNELS} WHERE scope = $scope ORDER BY channel_id`).all({ scope });
+        return rows.map(row => decodeChannel(row)).filter(row => row !== null);
     }
 
-    /**
-     * Gets a well-known channel storage record by type.
-     * Uses GSI2 for efficient lookup, then fetches full record from main table.
-     * Manager layer is responsible for merging with Discord API data.
-     *
-     * @param type - Well-known channel type
-     * @returns Channel storage record or null if not found
-     */
     async getWellKnownChannel(type: WellKnownChannel): Promise<ChannelStorageRecord | null> {
-        // Step 1: Query GSI2 to find the channel PK
-        const items = await this.query(
-            {
-                IndexName:                 'GSI2',
-                KeyConditionExpression:    'GSI2PK = :wellKnownPk AND GSI2SK = :channelSk',
-                ExpressionAttributeValues: {
-                    ':wellKnownPk': `WELLKNOWN#${type}`,
-                    ':channelSk':   'CHANNEL',
-                },
-                Limit: 1, // Should only be one well-known channel of each type
-            },
-            'ChannelRegistry.getWellKnownChannel.gsi2Query'
-        );
-
-        if(items.length === 0) {
-            return null;
-        }
-
-        // Step 2: Extract channelId from PK and fetch full record
-        const firstItem = items[0];
-        if(firstItem === undefined) {
-            // Stryker disable next-line StringLiteral: invariant violation message — debug context only
-            throw new InvariantViolationError('getWellKnownChannelByType', 'items[0] undefined despite items.length !== 0');
-        }
-        const pkResult = pkOnlyRowSchema.safeParse(firstItem);
-        if(!pkResult.success) {
-            logger.warn({ type, issues: pkResult.error.issues }, 'ChannelRegistryBackend.getWellKnownChannel: GSI2 row failed validation');
-            return null;
-        }
-        const channelId = createChannelId(pkResult.data.PK.replace('CHANNEL#', ''));
-
-        return this.getChannel(channelId);
+        const row = this.db.query<ChannelRow, { type: string }>(`${SELECT_CHANNELS} WHERE well_known = $type`).get({ type });
+        return row === null ? null : decodeChannel(row);
     }
 
-    /**
-     * Gets all well-known channel storage records.
-     * Uses GSI2 scan to find all well-known channels, then BatchGetItem to fetch full records.
-     * Manager layer is responsible for merging with Discord API data.
-     *
-     * @returns Array of well-known channel storage records
-     */
     async getAllWellKnownChannels(): Promise<ChannelStorageRecord[]> {
-        const results = await Promise.all(
-            WELL_KNOWN_CHANNELS.map(type => this.getWellKnownChannel(type))
-        );
-        return results.filter((item): item is ChannelStorageRecord => item !== null);
+        const rows = this.db.query<ChannelRow, []>(`${SELECT_CHANNELS} WHERE well_known IS NOT NULL`).all();
+        const byRole = new Map(rows.map(row => [row.wellKnown, row]));
+        return WELL_KNOWN_CHANNELS.flatMap((role) => {
+            const row = byRole.get(role);
+            const record = row === undefined ? null : decodeChannel(row);
+            return record === null ? [] : [record];
+        });
     }
 
-    /**
-     * Mutes a channel.
-     *
-     * @param channelId - Discord channel ID
-     * @throws {ItemNotFoundError} If channel doesn't exist
-     */
     async muteChannel(channelId: ChannelId): Promise<void> {
-        const now = new Date().toISOString();
-
-        try {
-            await this.updateItem(
-                {
-                    Key: {
-                        PK: `CHANNEL#${channelId}`,
-                        SK: 'METADATA',
-                    },
-                    UpdateExpression:          'SET isMuted = :muted, updatedAt = :now',
-                    ExpressionAttributeValues: {
-                        ':muted': true,
-                        ':now':   now,
-                    },
-                    ConditionExpression: 'attribute_exists(PK)', // Ensure channel exists
-                },
-                'ChannelRegistry.muteChannel'
-            );
-        } catch (error) {
-            if(typeof error === 'object' && error !== null && 'name' in error && error.name === 'ConditionalCheckFailedException') {
-                throw new ItemNotFoundError(channelId);
-            }
-            throw error;
-        }
+        this.#setMuted(channelId, 1);
     }
 
-    /**
-     * Unmutes a channel.
-     *
-     * @param channelId - Discord channel ID
-     * @throws {ItemNotFoundError} If channel doesn't exist
-     */
     async unmuteChannel(channelId: ChannelId): Promise<void> {
-        const now = new Date().toISOString();
-
-        try {
-            await this.updateItem(
-                {
-                    Key: {
-                        PK: `CHANNEL#${channelId}`,
-                        SK: 'METADATA',
-                    },
-                    UpdateExpression:          'SET isMuted = :muted, updatedAt = :now',
-                    ExpressionAttributeValues: {
-                        ':muted': false,
-                        ':now':   now,
-                    },
-                    ConditionExpression: 'attribute_exists(PK)', // Ensure channel exists
-                },
-                'ChannelRegistry.unmuteChannel'
-            );
-        } catch (error) {
-            if(typeof error === 'object' && error !== null && 'name' in error && error.name === 'ConditionalCheckFailedException') {
-                throw new ItemNotFoundError(channelId);
-            }
-            throw error;
-        }
+        this.#setMuted(channelId, 0);
     }
 
-    /**
-     * Marks a channel as well-known (admin operation).
-     * Updates both the isWellKnown attribute and adds GSI2 keys.
-     *
-     * @param channelId - Discord channel ID
-     * @param type - Well-known channel type
-     * @throws {ItemNotFoundError} If channel doesn't exist
-     */
     async markAsWellKnown(channelId: ChannelId, type: WellKnownChannel): Promise<void> {
-        const now = new Date().toISOString();
-        const wellKnownKeys = ChannelRegistryKeyGenerator.createWellKnownKeys(type);
-
-        try {
-            await this.updateItem(
-                {
-                    Key: {
-                        PK: `CHANNEL#${channelId}`,
-                        SK: 'METADATA',
-                    },
-                    UpdateExpression:          'SET isWellKnown = :type, GSI2PK = :gsi2pk, GSI2SK = :gsi2sk, updatedAt = :now',
-                    ExpressionAttributeValues: {
-                        ':type':   type,
-                        ':gsi2pk': wellKnownKeys.GSI2PK,
-                        ':gsi2sk': wellKnownKeys.GSI2SK,
-                        ':now':    now,
-                    },
-                    ConditionExpression: 'attribute_exists(PK)', // Ensure channel exists
-                },
-                'ChannelRegistry.markAsWellKnown'
-            );
-        } catch (error) {
-            if(typeof error === 'object' && error !== null && 'name' in error && error.name === 'ConditionalCheckFailedException') {
-                throw new ItemNotFoundError(channelId);
-            }
-            throw error;
-        }
+        this.#setWellKnown(channelId, type);
     }
 
-    /**
-     * Removes well-known designation from a channel (admin operation).
-     * Removes the isWellKnown attribute and GSI2 keys.
-     *
-     * @param channelId - Discord channel ID
-     * @throws {ItemNotFoundError} If channel doesn't exist
-     */
     async unmarkAsWellKnown(channelId: ChannelId): Promise<void> {
-        const now = new Date().toISOString();
-
-        try {
-            await this.updateItem(
-                {
-                    Key: {
-                        PK: `CHANNEL#${channelId}`,
-                        SK: 'METADATA',
-                    },
-                    UpdateExpression:          'REMOVE isWellKnown, GSI2PK, GSI2SK SET updatedAt = :now',
-                    ExpressionAttributeValues: {
-                        ':now': now,
-                    },
-                    ConditionExpression: 'attribute_exists(PK)', // Ensure channel exists
-                },
-                'ChannelRegistry.unmarkAsWellKnown'
-            );
-        } catch (error) {
-            if(typeof error === 'object' && error !== null && 'name' in error && error.name === 'ConditionalCheckFailedException') {
-                throw new ItemNotFoundError(channelId);
-            }
-            throw error;
-        }
+        this.#setWellKnown(channelId, null);
     }
 
-    /**
-     * Deletes a channel (for cleanup).
-     *
-     * @param channelId - Discord channel ID
-     */
     async deleteChannel(channelId: ChannelId): Promise<void> {
-        await this.deleteItem(
-            {
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            },
-            { operation: 'ChannelRegistry.deleteChannel' }
-        );
+        immediateTransaction(this.db, () => {
+            this.db.query('DELETE FROM discord_channels WHERE channel_id = $channelId').run({ channelId });
+        });
+    }
+
+    #setMuted(channelId: ChannelId, isMuted: 0 | 1): void {
+        immediateTransaction(this.db, () => {
+            const { changes } = this.db.query(`
+                UPDATE discord_channels SET is_muted = $isMuted, updated_at = $updatedAt WHERE channel_id = $channelId
+            `).run({ channelId, isMuted, updatedAt: this.now().toISOString() });
+            if(changes === 0) {
+                throw new ItemNotFoundError(channelId);
+            }
+        });
+    }
+
+    #setWellKnown(channelId: ChannelId, wellKnown: WellKnownChannel | null): void {
+        immediateTransaction(this.db, () => {
+            const updatedAt = this.now().toISOString();
+            if(wellKnown !== null) {
+                this.#clearPreviousHolder(channelId, wellKnown, updatedAt);
+            }
+            const { changes } = this.db.query(`
+                UPDATE discord_channels SET well_known = $wellKnown, updated_at = $updatedAt WHERE channel_id = $channelId
+            `).run({ channelId, wellKnown, updatedAt });
+            if(changes === 0) {
+                throw new ItemNotFoundError(channelId);
+            }
+        });
+    }
+
+    #clearPreviousHolder(channelId: ChannelId, wellKnown: WellKnownChannel, updatedAt: string): void {
+        this.db.query(`
+            UPDATE discord_channels SET well_known = NULL, updated_at = $updatedAt
+            WHERE well_known = $wellKnown AND channel_id <> $channelId
+        `).run({ channelId, wellKnown, updatedAt });
     }
 }

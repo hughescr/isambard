@@ -30,7 +30,11 @@ export const BUSY_TIMEOUT_MS = 5000;
 
 export interface OpenDatabaseOptions {
     /** The schema steps to apply; the shipped schema when absent. Tests inject their own. */
-    readonly steps?: readonly SchemaStep[]
+    readonly steps?:          readonly SchemaStep[]
+    /** Refuse to open an existing file, even if it appears just before the reservation. */
+    readonly exclusive?:      true
+    /** Called after this open exclusively creates the file, before SQLite setup can fail. */
+    readonly onFileReserved?: () => void
 }
 
 interface ForeignKeyViolationRow {
@@ -55,23 +59,34 @@ function refuseUnlessPrivate(file: string, target: string, privateMode: string):
 }
 
 /**
- * Creates the parent directory (0700) and the file (0600, exclusively) when absent, leaving
- * existing ones as they are, then refuses the open when the directory, the file or an existing
- * side file is open to other users.
+ * Creates the parent directory (0700) and reserves the file (0600, exclusively), leaving
+ * existing ones as they are.
  */
-function prepareFile(file: string): void {
+function prepareFile(file: string, { exclusive, onFileReserved }: OpenDatabaseOptions): void {
     const directory = path.dirname(file);
     // eslint-disable-next-line n/no-sync -- bun:sqlite opens synchronously; the directory must exist first
     mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if(exclusive) {
+        refuseUnlessPrivate(file, directory, '700');
+    }
     try {
         // eslint-disable-next-line n/no-sync -- as above: the file must exist, with its mode, before SQLite opens it
-        closeSync(openSync(file, 'wx', 0o600));
+        const fd = openSync(file, 'wx', 0o600);
+        try {
+            onFileReserved?.();
+        } finally {
+            // eslint-disable-next-line n/no-sync -- close the reservation before SQLite takes over
+            closeSync(fd);
+        }
     } catch (error) {
-        if((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        if(exclusive || (error as NodeJS.ErrnoException).code !== 'EEXIST') {
             throw error;
         }
     }
-    refuseUnlessPrivate(file, directory, '700');
+}
+
+function checkFilePermissions(file: string): void {
+    refuseUnlessPrivate(file, path.dirname(file), '700');
     for(const target of [file, `${file}-wal`, `${file}-shm`]) {
         refuseUnlessPrivate(file, target, '600');
     }
@@ -134,18 +149,33 @@ function closeOnFailure(db: Database, setup: () => void): Database {
 
 /**
  * Opens (creating when absent) the read-write database at `file`, configured, checked and at the
- * newest schema version. A refused open closes its connection before throwing. The caller closes
- * the returned database.
+ * newest schema version. Exclusive creation checks the parent before reserving the file and
+ * notifies the caller as soon as it owns the reservation. A refused open closes its connection
+ * before throwing. The caller closes the returned database.
  */
 export function openDatabase(file: string, options: OpenDatabaseOptions = {}): Database {
     if(file !== MEMORY_DATABASE_PATH) {
-        prepareFile(file);
+        prepareFile(file, options);
+        checkFilePermissions(file);
     }
-    const db = new Database(file, { strict: true });
+    return finishOpen(new Database(file, { strict: true }), file, options.steps);
+}
+
+/** Opens a database read-write without creating its parent or reserving a file. */
+export function openExistingDatabase(file: string): Database {
+    // eslint-disable-next-line n/no-sync -- bun:sqlite opens synchronously; diagnose an absent file before opening it
+    if(statSync(file, { throwIfNoEntry: false }) === undefined) {
+        throw new DatabaseOpenRefusedError(file, 'missing-file', 'the file does not exist; for the cutover it is created by tools/migrate-dynamodb-to-sqlite.ts; for a new or reset instance run: bun tools/storage-init.ts');
+    }
+    checkFilePermissions(file);
+    return finishOpen(new Database(file, { readwrite: true, create: false, strict: true }), file);
+}
+
+function finishOpen(db: Database, file: string, steps?: readonly SchemaStep[]): Database {
     return closeOnFailure(db, () => {
         configureConnection(db, file);
         verifyDatabase(db, file);
-        migrate(db, file, options.steps);
+        migrate(db, file, steps);
     });
 }
 

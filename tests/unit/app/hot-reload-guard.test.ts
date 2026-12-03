@@ -320,6 +320,82 @@ describe('launchHotReloadInstance', () => {
         expect(old.stop).toHaveBeenCalledTimes(1);
         expect(logger.warn).toHaveBeenCalledWith({ error: 'start failed', msg: 'Hot reload: previous start had failed; tearing down anyway' });
     });
+
+    test('a failed start is torn down, and its parked handle cleared, before the start failure propagates', async () => {
+        const host: Record<string, unknown> = {};
+        const failure = new Error('start failed');
+        const stopping = deferred();
+        const instance = makeInstance();
+        instance.start.mockImplementation(async () => {
+            throw failure;
+        });
+        instance.stop.mockImplementation(() => stopping.promise);
+        const logger = makeLogger();
+        let settled = false;
+        const launching = launchHotReloadInstance({ host, logger, create: async () => instance }).catch((error: unknown) => {
+            settled = true;
+            return error;
+        });
+        await flush();
+
+        expect(instance.stop).toHaveBeenCalledTimes(1);
+        expect(host[HOT_RELOAD_KEY]).toBeUndefined();
+        expect(settled).toBe(false);
+        stopping.resolve();
+        expect(await launching).toBe(failure);
+        expect(instance.stop).toHaveBeenCalledTimes(1);
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    test.each([new Error('close failed'), 'close failed'])('a teardown failure %s after a failed start is logged on its own, and the start failure still propagates', async (cleanupFailure) => {
+        const failure = new Error('start failed');
+        const instance = makeInstance();
+        instance.start.mockImplementation(async () => {
+            throw failure;
+        });
+        instance.stop.mockImplementation(async () => {
+            throw cleanupFailure;
+        });
+        const logger = makeLogger();
+
+        await expect(launchHotReloadInstance({ host: {}, logger, create: async () => instance })).rejects.toBe(failure);
+
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+        expect(logger.warn).toHaveBeenCalledWith({ error: 'close failed', msg: 'Hot reload: teardown after a failed start failed' });
+    });
+
+    test('a start that fails after a reload took its parked handle waits for that teardown instead of stopping twice', async () => {
+        const host = {};
+        const failure = new Error('start failed');
+        const starting = deferred();
+        const stopping = deferred();
+        const old = makeInstance();
+        old.start.mockImplementation(async () => {
+            await starting.promise;
+            throw failure;
+        });
+        old.stop.mockImplementation(() => stopping.promise);
+        const logger = makeLogger();
+        let settled = false;
+        const first = launchHotReloadInstance({ host, logger, create: async () => old }).catch((error: unknown) => {
+            settled = true;
+            return error;
+        });
+        await flush();
+        const next = makeInstance();
+        const second = launchHotReloadInstance({ host, logger, create: async () => next });
+        await flush();
+
+        starting.resolve();
+        await flush();
+        expect(old.stop).toHaveBeenCalledTimes(1);
+        expect(settled).toBe(false);
+        stopping.resolve();
+        expect(await first).toBe(failure);
+        jest.advanceTimersByTime(1000);
+        expect(await second).toBe(next);
+        expect(old.stop).toHaveBeenCalledTimes(1);
+    });
 });
 
 function makeEntryLogger() {
@@ -397,6 +473,28 @@ describe('launchHotReloadDetached', () => {
         await launchHotReloadDetached({ host: {}, logger, create: async () => instance, onLaunched: mock(() => undefined), exit });
 
         expect(logger.error).toHaveBeenCalledWith({ error: 'start failed', stack: undefined, msg: 'Fatal: hot-reload launch failed' });
+        expect(exit).toHaveBeenCalledWith(1);
+    });
+
+    test('a failed start exits 1 only once its teardown has finished, logging the start failure', async () => {
+        const failure = new Error('start failed');
+        const stopping = deferred();
+        const logger = makeEntryLogger();
+        const exit = mock((_code: number) => undefined);
+        const instance = makeInstance();
+        instance.start.mockImplementation(async () => {
+            throw failure;
+        });
+        instance.stop.mockImplementation(() => stopping.promise);
+
+        const launched = launchHotReloadDetached({ host: {}, logger, create: async () => instance, onLaunched: mock(() => undefined), exit });
+        await flush();
+        expect(instance.stop).toHaveBeenCalledTimes(1);
+        expect(exit).not.toHaveBeenCalled();
+
+        stopping.resolve();
+        await launched;
+        expect(logger.error).toHaveBeenCalledWith({ error: 'start failed', stack: failure.stack, msg: 'Fatal: hot-reload launch failed' });
         expect(exit).toHaveBeenCalledWith(1);
     });
 

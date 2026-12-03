@@ -35,7 +35,11 @@ interface ReportOnceResult {
 
 export interface ApprovedActionOutcomeReporter {
     start(): void
-    stop(): void
+    /**
+     * Stops reporting: the report in hand finishes (its marker cleared), no further row is
+     * reported, and nothing is scheduled. Resolves once the pass in flight has settled.
+     */
+    stop(): Promise<void>
     /** Report as soon as possible — called after each outcome is recorded and when Discord comes back. */
     wake(): void
     reportOnce(): Promise<ReportOnceResult>
@@ -61,12 +65,16 @@ export interface ApprovedActionOutcomeReporter {
 export function createApprovedActionOutcomeReporter(deps: ApprovedActionOutcomeReporterDeps): ApprovedActionOutcomeReporter {
     const { backend, deliver, logger, now = Date.now } = deps;
 
-    async function reportPending(): Promise<ReportOnceResult> {
+    async function reportPending(signal: AbortSignal): Promise<ReportOnceResult> {
         const result: ReportOnceResult = { delivered: 0, pending: 0 };
 
         const escalateBefore = new Date(now() - ESCALATE_AFTER_MS).toISOString();
         const listed = await backend.listOutcomeReportWork(escalateBefore);
         for(const candidate of listed) {
+            // The reporter is stopping: the report in hand has been recorded; start no other.
+            if(signal.aborted) {
+                break;
+            }
             let action = candidate;
             // Due by age and episode alone — whether or not its interim report was delivered yet.
             if(candidate.state === 'unverified' && candidate.escalated !== true && candidate.updatedAt <= escalateBefore) {

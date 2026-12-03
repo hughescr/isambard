@@ -95,7 +95,7 @@ export function createCostCeiling(params: CreateCostCeilingParams): CostCeiling 
     // that leaves the bucket untouched (the overwhelming majority — createLedgerStore notifies on
     // every phase transition, task frame, envelope_queued/turn_submitted and tick, not only on a
     // cumulativeUsd change) never re-writes a byte-identical row (finding: unconditional persist()
-    // amplifies every ledger event into a DynamoDB PutItem).
+    // amplifies every ledger event into a journal write).
     let lastPersisted: CostCeilingSnapshot | undefined;
 
     function persist(): void {

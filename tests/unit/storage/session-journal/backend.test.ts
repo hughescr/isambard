@@ -1,349 +1,337 @@
+import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
-import {
-    DynamoDBDocumentClient,
-    PutCommand,
-    QueryCommand
-} from '@aws-sdk/lib-dynamodb';
-import { mockClient } from 'aws-sdk-client-mock';
+import { z } from 'zod';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { SessionJournalBackend } from '@/storage/session-journal/backend';
-import { journalEntrySchema } from '@/storage/session-journal/types';
+import type { JournalEntry } from '@/storage/session-journal/types';
+
+interface StoredRow {
+    id:         number
+    role:       string
+    at:         string
+    type:       string
+    entry:      string
+    expires_at: number
+}
+
+const NOW = new Date('2026-09-05T10:00:00.999Z');
+const AT = new Date('2026-09-05T10:00:00.000Z');
+const SINCE = '2026-09-01T00:00:00.000Z';
+const DAY = 86_400;
 
 describe('SessionJournalBackend', () => {
-    let ddbMock: ReturnType<typeof mockClient>;
+    let db: Database;
     let backend: SessionJournalBackend;
 
+    function insertRaw(role: string, at: string, type: string, entry: string): void {
+        db.query('INSERT INTO session_journal (role, at, type, entry, expires_at) VALUES ($role, $at, $type, $entry, 1)').run({
+            role, at, type, entry,
+        });
+    }
+
+    function rows(): StoredRow[] {
+        return db.query<StoredRow, []>('SELECT * FROM session_journal ORDER BY id').all();
+    }
+
     beforeEach(() => {
-        ddbMock = mockClient(DynamoDBDocumentClient);
-        backend = new SessionJournalBackend(ddbMock as unknown as DynamoDBDocumentClient, 'TestTable');
+        db = createTestDatabase();
+        backend = new SessionJournalBackend(db, () => NOW);
         mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
-        ddbMock.restore();
+        db.close();
         jest.restoreAllMocks();
         jest.useRealTimers();
     });
 
-    describe('journal entry schema', () => {
-        const responseDelivered = {
-            at: new Date('2026-09-05T10:00:00.000Z'), type: 'response_delivered', envelopeId: 'e1', channelId: 'chan-1', messageIds: ['m1'],
-        } as const;
-
-        test.each(['sent', 'queued'] as const)('accepts response_delivered disposition %s', (disposition) => {
-            expect(journalEntrySchema.safeParse({ ...responseDelivered, disposition }).success).toBe(true);
-        });
-
-        test('rejects an unknown response_delivered disposition', () => {
-            expect(journalEntrySchema.safeParse({ ...responseDelivered, disposition: 'delayed' }).success).toBe(false);
-        });
-
-        const sessionOpenedBase = {
-            at: '2026-09-05T10:00:00.000Z', type: 'session_opened', role: 'conversation', sessionId: 'sess-1',
-        } as const;
-
-        test('a session_opened row with outcome and cause parses to that outcome and cause', () => {
-            expect(journalEntrySchema.parse({ ...sessionOpenedBase, outcome: 'resumed', cause: 'crash_reopen' })).toEqual({
-                type: 'session_opened', at: new Date('2026-09-05T10:00:00.000Z'), role: 'conversation', sessionId: 'sess-1', outcome: 'resumed', cause: 'crash_reopen',
-            });
-        });
-
-        test.each(['fresh', 'resumed', 'resume_fallback'] as const)('accepts session_opened outcome %s', (outcome) => {
-            expect(journalEntrySchema.safeParse({ ...sessionOpenedBase, outcome, cause: 'boot' }).success).toBe(true);
-        });
-
-        test.each(['boot', 'crash_reopen', 'requested_reopen'] as const)('accepts session_opened cause %s', (cause) => {
-            expect(journalEntrySchema.safeParse({ ...sessionOpenedBase, outcome: 'fresh', cause }).success).toBe(true);
-        });
-
-        test('rejects an unknown session_opened outcome', () => {
-            expect(journalEntrySchema.safeParse({ ...sessionOpenedBase, outcome: 'reopened', cause: 'boot' }).success).toBe(false);
-        });
-
-        test('rejects an unknown session_opened cause', () => {
-            expect(journalEntrySchema.safeParse({ ...sessionOpenedBase, outcome: 'fresh', cause: 'restart' }).success).toBe(false);
-        });
-
-        test('rejects a new-shape session_opened row with no cause', () => {
-            expect(journalEntrySchema.safeParse({ ...sessionOpenedBase, outcome: 'fresh' }).success).toBe(false);
-        });
-
-        test.each(['completed', 'failed', 'stopped'] as const)('accepts task_finished outcome %s', (outcome) => {
-            expect(journalEntrySchema.parse({
-                at: '2026-09-05T10:00:00.000Z', type: 'task_finished', taskId: 't1', description: 'd', outcome,
-            })).toEqual({ type: 'task_finished', at: new Date('2026-09-05T10:00:00.000Z'), taskId: 't1', description: 'd', outcome });
-        });
-
-        test('rejects a task_finished row with an unknown or missing outcome', () => {
-            const row = { at: '2026-09-05T10:00:00.000Z', type: 'task_finished', taskId: 't1' };
-            expect(journalEntrySchema.safeParse({ ...row, outcome: 'running' }).success).toBe(false);
-            expect(journalEntrySchema.safeParse(row).success).toBe(false);
-        });
-
-        const envelopeSubmittedBase = {
-            at: '2026-09-05T10:00:00.000Z', type: 'envelope_submitted', envelopeId: 'e1',
-        } as const;
-
-        test('rejects the pre-#76 envelope_submitted kind \'resume\'', () => {
-            expect(journalEntrySchema.safeParse({ ...envelopeSubmittedBase, kind: 'resume' }).success).toBe(false);
-        });
-
-        test('an envelope_submitted row with kind: \'continuation\' parses unchanged', () => {
-            expect(journalEntrySchema.parse({ ...envelopeSubmittedBase, kind: 'continuation' })).toEqual({
-                type: 'envelope_submitted', at: new Date('2026-09-05T10:00:00.000Z'), envelopeId: 'e1', kind: 'continuation',
-            });
-        });
-
-        test('rejects an unknown envelope_submitted kind', () => {
-            expect(journalEntrySchema.safeParse({ ...envelopeSubmittedBase, kind: 'bogus' }).success).toBe(false);
-        });
-    });
-
     describe('append', () => {
-        test('writes PK/SK/TTL shape with no GSI1PK/GSI1SK', async () => {
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.append('conversation', { type: 'shutdown', at: new Date('2026-09-05T10:00:00.000Z') });
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const item = calls[0].args[0].input.Item as Record<string, unknown>;
-            expect(item.PK).toBe('SESSION_JOURNAL#conversation');
-            expect(item.SK).toBe('2026-09-05T10:00:00.000Z#000000');
-            expect(typeof item.TTL).toBe('number');
-            expect(item.GSI1PK).toBeUndefined();
-            expect(item.GSI1SK).toBeUndefined();
-            expect(item.type).toBe('shutdown');
-            expect(item.at).toBe('2026-09-05T10:00:00.000Z');
-        });
-
-        test('pads seq to 6 digits and increments across successive appends to the same role', async () => {
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.append('conversation', { type: 'shutdown', at: new Date('2026-09-05T10:00:00.000Z') });
-            await backend.append('conversation', { type: 'shutdown', at: new Date('2026-09-05T10:00:00.000Z') });
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            const firstItem = calls[0].args[0].input.Item as Record<string, unknown>;
-            const secondItem = calls[1].args[0].input.Item as Record<string, unknown>;
-            expect(firstItem.SK).toBe('2026-09-05T10:00:00.000Z#000000');
-            expect(secondItem.SK).toBe('2026-09-05T10:00:00.000Z#000001');
-        });
-
-        test('honors an explicit ttlDays', async () => {
-            ddbMock.on(PutCommand).resolves({});
-            const nowSeconds = Math.floor(Date.now() / 1000);
-
-            await backend.append('perch', { type: 'shutdown', at: new Date() }, 7);
-
-            const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item as Record<string, unknown>;
-            const ttl = item.TTL as number;
-            expect(ttl).toBeGreaterThanOrEqual(nowSeconds + 6 * 86_400);
-            expect(ttl).toBeLessThanOrEqual(nowSeconds + 8 * 86_400);
-        });
-
-        test('TTL defaults to exactly 30 days out when ttlDays is omitted', async () => {
-            const now = new Date('2026-09-05T10:00:00.000Z');
-            jest.useFakeTimers();
-            jest.setSystemTime(now);
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.append('perch', { type: 'shutdown', at: now });
-
-            const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item as Record<string, unknown>;
-            expect(item.TTL).toBe(Math.floor(now.getTime() / 1000) + 30 * 86_400);
-        });
-
-        test('carries entry-specific fields onto the stored item', async () => {
-            ddbMock.on(PutCommand).resolves({});
-
+        test('writes role, the entry\'s own at and type, the whole entry as JSON and the default 30-day expiry', async () => {
             await backend.append('conversation', {
-                type: 'response_delivered', at: new Date('2026-09-05T10:00:00.000Z'), envelopeId: 'e1', channelId: 'chan-1', messageIds: ['m1'],
+                type: 'response_delivered', at: AT, envelopeId: 'e1', channelId: 'chan-1', messageIds: ['m1'],
             });
 
-            const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item as Record<string, unknown>;
-            expect(item.envelopeId).toBe('e1');
-            expect(item.channelId).toBe('chan-1');
-            expect(item.messageIds).toEqual(['m1']);
+            expect(rows()).toEqual([{
+                id:         1,
+                role:       'conversation',
+                at:         '2026-09-05T10:00:00.000Z',
+                type:       'response_delivered',
+                entry:      '{"type":"response_delivered","at":"2026-09-05T10:00:00.000Z","envelopeId":"e1","channelId":"chan-1","messageIds":["m1"]}',
+                expires_at: Math.floor(NOW.getTime() / 1000) + 30 * DAY,
+            }]);
+        });
+
+        test('expires_at floors the clock to whole seconds and honours an explicit ttlDays', async () => {
+            await backend.append('perch', { type: 'shutdown', at: AT }, 7);
+
+            expect(rows()[0]?.expires_at).toBe(1_788_602_400 + 7 * DAY);
+            expect(Math.floor(NOW.getTime() / 1000)).toBe(1_788_602_400);
+        });
+
+        test('uses the system clock when no clock is injected', async () => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2026-10-01T00:00:00.500Z'));
+            const defaultClock = new SessionJournalBackend(db);
+
+            await defaultClock.append('conversation', { type: 'shutdown', at: AT });
+
+            expect(rows()[0]?.expires_at).toBe(Math.floor(Date.parse('2026-10-01T00:00:00.000Z') / 1000) + 30 * DAY);
+        });
+
+        test('the expiry follows the clock, not the entry\'s own time', async () => {
+            await backend.append('conversation', { type: 'shutdown', at: new Date('2020-01-01T00:00:00.000Z') });
+
+            expect(rows()[0]?.expires_at).toBe(1_788_602_400 + 30 * DAY);
+        });
+
+        test('rejects with the database error when the write fails', async () => {
+            db.close();
+
+            await expect(backend.append('conversation', { type: 'shutdown', at: AT })).rejects.toThrow();
+        });
+
+        test('rejects and writes nothing when the entry\'s time is not a valid date', async () => {
+            await expect(backend.append('conversation', { type: 'shutdown', at: new Date('nope') })).rejects.toThrow(RangeError);
+
+            expect(rows()).toEqual([]);
+        });
+
+        test.each([['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY], ['-Infinity', Number.NEGATIVE_INFINITY]])(
+            'rejects with the zod error and writes nothing when totalUsd is %s (JSON.stringify would store null)',
+            async (_label, totalUsd) => {
+                const entry: JournalEntry = {
+                    type: 'cost_ceiling_snapshot', at: AT, dateKey: '2026-09-05', totalUsd, paused: false,
+                };
+
+                await expect(backend.append('conversation', entry)).rejects.toBeInstanceOf(z.ZodError);
+
+                expect(rows()).toEqual([]);
+            }
+        );
+
+        test('rejects with the zod error and writes nothing when the entry does not match its type\'s schema', async () => {
+            // The compiler forbids this entry; the write path must still refuse it.
+            const entry = { type: 'task_started', at: AT, taskId: 't1' } as unknown as JournalEntry;
+
+            await expect(backend.append('conversation', entry)).rejects.toBeInstanceOf(z.ZodError);
+
+            expect(rows()).toEqual([]);
+        });
+
+        test('a rejected append does not disturb the rows already stored, and the next valid append succeeds', async () => {
+            await backend.append('conversation', { type: 'shutdown', at: AT });
+            const bad: JournalEntry = {
+                type: 'cost_ceiling_snapshot', at: AT, dateKey: 'd', totalUsd: Number.NaN, paused: false,
+            };
+            await expect(backend.append('conversation', bad)).rejects.toBeInstanceOf(z.ZodError);
+            await backend.append('conversation', { type: 'compaction_completed', at: AT });
+
+            expect(rows().map(row => [row.id, row.type])).toEqual([[1, 'shutdown'], [2, 'compaction_completed']]);
+        });
+
+        test('a fractional totalUsd is stored and validated as written', async () => {
+            const entry: JournalEntry = {
+                type: 'cost_ceiling_snapshot', at: AT, dateKey: '2026-09-05', totalUsd: 0.1234, paused: false,
+            };
+
+            await backend.append('conversation', entry);
+
+            expect(await backend.readSince('conversation', SINCE)).toEqual([entry]);
         });
     });
 
     describe('readSince', () => {
-        test('queries ascending with KeyConditionExpression #pk = :pk AND #sk >= :since', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
+        test('returns entries appended in the same millisecond in append order', async () => {
+            const first: JournalEntry = {
+                type: 'task_started', at: AT, taskId: 'c', description: 'first',
+            };
+            const second: JournalEntry = {
+                type: 'task_started', at: AT, taskId: 'a', description: 'second',
+            };
+            const third: JournalEntry = {
+                type: 'task_started', at: AT, taskId: 'b', description: 'third',
+            };
+            const entries = [first, second, third];
+            await backend.append('conversation', first);
+            await backend.append('conversation', second);
+            await backend.append('conversation', third);
 
-            await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
-            const calls = ddbMock.commandCalls(QueryCommand);
-            expect(calls).toHaveLength(1);
-            const input = calls[0].args[0].input;
-            expect(input.KeyConditionExpression).toBe('#pk = :pk AND #sk >= :since');
-            expect(input.ExpressionAttributeNames).toEqual({ '#pk': 'PK', '#sk': 'SK' });
-            expect(input.ExpressionAttributeValues).toEqual({ ':pk': 'SESSION_JOURNAL#conversation', ':since': '2026-09-01T00:00:00.000Z' });
-            expect(input.ScanIndexForward).toBe(true);
+            expect(await backend.readSince('conversation', SINCE)).toEqual(entries);
+            expect(rows().map(row => row.id)).toEqual([1, 2, 3]);
         });
 
-        test('follows LastEvaluatedKey across two pages and concatenates results in order', async () => {
-            const rowA = {
-                PK: 'SESSION_JOURNAL#conversation', SK: 'a', TTL: 1, type: 'shutdown', at: '2026-09-05T10:00:00.000Z',
-            };
-            const rowB = {
-                PK: 'SESSION_JOURNAL#conversation', SK: 'b', TTL: 1, type: 'shutdown', at: '2026-09-05T10:00:01.000Z',
-            };
-            ddbMock.on(QueryCommand)
-                .resolvesOnce({ Items: [rowA], LastEvaluatedKey: { PK: 'x', SK: 'a' } })
-                .resolvesOnce({ Items: [rowB] });
+        test('orders by time first and by append order only within the same time', async () => {
+            const late: JournalEntry = { type: 'shutdown', at: new Date('2026-09-05T10:00:02.000Z') };
+            const early: JournalEntry = { type: 'compaction_completed', at: new Date('2026-09-05T10:00:01.000Z') };
+            const alsoEarly: JournalEntry = { type: 'compaction_started', at: new Date('2026-09-05T10:00:01.000Z') };
+            await backend.append('conversation', late);
+            await backend.append('conversation', early);
+            await backend.append('conversation', alsoEarly);
 
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
-            expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(2);
-            expect(entries.map(entry => entry.at.toISOString())).toEqual(['2026-09-05T10:00:00.000Z', '2026-09-05T10:00:01.000Z']);
+            expect(await backend.readSince('conversation', SINCE)).toEqual([early, alsoEarly, late]);
         });
 
-        test('skips a row that fails journalEntrySchema with exactly one logger.warn, keeping the rest', async () => {
-            const badRow = {
-                PK: 'SESSION_JOURNAL#conversation', SK: 'bad', TTL: 1, type: 'not_a_real_kind',
-            };
-            const goodRow = {
-                PK: 'SESSION_JOURNAL#conversation', SK: 'good', TTL: 1, type: 'shutdown', at: '2026-09-05T10:00:00.000Z',
-            };
-            ddbMock.on(QueryCommand).resolves({ Items: [badRow, goodRow] });
+        test('the order comes from ORDER BY: with unordered scans reversed, insertion order that differs from time order still reads in time order', async () => {
+            db.run('PRAGMA reverse_unordered_selects = ON');
+            const t3: JournalEntry = { type: 'shutdown', at: new Date('2026-09-05T10:00:03.000Z') };
+            const t1a: JournalEntry = { type: 'compaction_started', at: new Date('2026-09-05T10:00:01.000Z') };
+            const t2: JournalEntry = { type: 'compaction_completed', at: new Date('2026-09-05T10:00:02.000Z') };
+            const t1b: JournalEntry = { type: 'compaction_failed', at: new Date('2026-09-05T10:00:01.000Z'), error: 'x' };
+            await backend.append('conversation', t3);
+            await backend.append('conversation', t1a);
+            await backend.append('conversation', t2);
+            await backend.append('conversation', t1b);
 
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
-            expect(entries).toHaveLength(1);
-            expect(entries[0]?.type).toBe('shutdown');
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
-                role:  'conversation',
-                raw:   badRow,
-                error: expect.anything(),
-                msg:   'SessionJournalBackend.readSince(): skipping malformed journal row',
-            }));
+            expect(await backend.readSince('conversation', SINCE)).toEqual([t1a, t1b, t2, t3]);
         });
 
-        // Every JournalEntry['type'] member round-trips through journalEntrySchema, exercising
-        // every z.enum member list on the way (envelopeKind, sessionRole, compaction trigger) —
-        // `satisfies z.ZodType<JournalEntry>` cannot catch a schema whose output union is merely a
-        // SUBSET of JournalEntry (e.g. a deleted union member, or an enum narrowed to fewer
-        // values), so this table is the runtime guarantee that gap leaves open.
-        const BASE = { PK: 'SESSION_JOURNAL#conversation', TTL: 1, at: '2026-09-05T10:00:00.000Z' };
-        const ALL_ENTRY_ROWS: Record<string, unknown>[] = [
+        test('the bound is inclusive: an entry exactly at sinceIso is returned, one millisecond earlier is not', async () => {
+            const before: JournalEntry = { type: 'shutdown', at: new Date('2026-09-05T09:59:59.999Z') };
+            const exact: JournalEntry = { type: 'compaction_completed', at: AT };
+            const after: JournalEntry = { type: 'compaction_started', at: new Date('2026-09-05T10:00:00.001Z') };
+            await backend.append('conversation', before);
+            await backend.append('conversation', exact);
+            await backend.append('conversation', after);
+
+            expect(await backend.readSince('conversation', '2026-09-05T10:00:00.000Z')).toEqual([exact, after]);
+        });
+
+        test('returns only the entries of the asked role', async () => {
+            const mine: JournalEntry = { type: 'shutdown', at: AT };
+            await backend.append('conversation', mine);
+            await backend.append('perch', { type: 'compaction_completed', at: AT });
+
+            expect(await backend.readSince('conversation', SINCE)).toEqual([mine]);
+            expect(await backend.readSince('perch', SINCE)).toEqual([{ type: 'compaction_completed', at: AT }]);
+        });
+
+        test('returns an empty list when the role has no entries', async () => {
+            await expect(backend.readSince('conversation', SINCE)).resolves.toEqual([]);
+            expect(mockLogger.warn).not.toHaveBeenCalled();
+        });
+
+        test('does not filter on expires_at (the hourly job deletes expired rows)', async () => {
+            await backend.append('conversation', { type: 'shutdown', at: AT }, 0);
+            db.run('UPDATE session_journal SET expires_at = 0');
+
+            await expect(backend.readSince('conversation', SINCE)).resolves.toHaveLength(1);
+        });
+
+        const BASE = { at: AT };
+        const ALL_ENTRIES: JournalEntry[] = [
             {
-                ...BASE, SK: 'a', type: 'envelope_submitted', envelopeId: 'e1', kind: 'discord', channelId: 'chan-1',
+                ...BASE, type: 'envelope_submitted', envelopeId: 'e1', kind: 'discord', channelId: 'chan-1',
             },
             {
-                ...BASE, SK: 'b', type: 'response_delivered', envelopeId: 'e1', channelId: 'chan-1', messageIds: ['m1'],
+                ...BASE, type: 'response_delivered', envelopeId: 'e1', channelId: 'chan-1', messageIds: ['m1'], disposition: 'queued',
             },
             {
-                ...BASE, SK: 'c', type: 'turn_completed', envelopeId: 'e1', kind: 'catchup', responseText: 'hi', truncated: false,
+                ...BASE, type: 'turn_completed', envelopeId: 'e1', kind: 'catchup', responseText: 'hi', truncated: false,
             },
             {
-                ...BASE, SK: 'd', type: 'turn_failed', envelopeId: 'e1', kind: 'perch', error: 'boom',
+                ...BASE, type: 'turn_failed', envelopeId: 'e1', kind: 'perch', error: 'boom',
             },
             {
-                ...BASE, SK: 'e', type: 'task_started', taskId: 't1', description: 'do the thing',
+                ...BASE, type: 'task_started', taskId: 't1', description: 'do the thing',
             },
             {
-                ...BASE, SK: 'f', type: 'task_finished', taskId: 't1', description: 'do the thing', outcome: 'failed',
-            },
-            { ...BASE, SK: 'g', type: 'task_lost', taskId: 't1', description: 'do the thing' },
-            { ...BASE, SK: 'h', type: 'compaction_started', trigger: 'manual' },
-            { ...BASE, SK: 'i', type: 'compaction_completed' },
-            { ...BASE, SK: 'j', type: 'compaction_failed', error: 'timeout' },
-            {
-                ...BASE, SK: 'k', type: 'session_opened', role: 'perch', sessionId: 'sess-1', outcome: 'resume_fallback', cause: 'requested_reopen',
-            },
-            { ...BASE, SK: 'l', type: 'session_ended', sessionId: 'sess-1' },
-            { ...BASE, SK: 'm', type: 'shutdown' },
-            {
-                ...BASE, SK: 'n', type: 'cost_ceiling_snapshot', dateKey: '2026-09-05', totalUsd: 1.23, paused: true,
+                ...BASE, type: 'task_finished', taskId: 't1', description: 'do the thing', outcome: 'failed',
             },
             {
-                ...BASE, SK: 'o', type: 'task_launched', taskId: 'task-1', toolUseId: 'tool-1', toolName: 'Agent', envelopeId: 'e2', kind: 'discord', channelId: 'chan-1', authorId: 'user-1', description: 'do background work',
+                ...BASE, type: 'task_lost', taskId: 't1', description: 'do the thing',
+            },
+            { ...BASE, type: 'compaction_started', trigger: 'manual' },
+            { ...BASE, type: 'compaction_completed' },
+            { ...BASE, type: 'compaction_failed', error: 'timeout' },
+            {
+                ...BASE, type: 'session_opened', role: 'perch', sessionId: 'sess-1', outcome: 'resume_fallback', cause: 'requested_reopen',
+            },
+            { ...BASE, type: 'session_ended', sessionId: 'sess-1' },
+            { ...BASE, type: 'shutdown' },
+            {
+                ...BASE, type: 'cost_ceiling_snapshot', dateKey: '2026-09-05', totalUsd: 1.23, paused: true,
             },
             {
-                ...BASE, SK: 'p', type: 'turn_completed', envelopeId: 'e3', kind: 'task', responseText: 'done',
+                ...BASE, type: 'task_launched', taskId: 'task-1', toolUseId: 'tool-1', toolName: 'Agent', envelopeId: 'e2', kind: 'discord', channelId: 'chan-1', authorId: 'user-1', description: 'do background work',
             },
             {
-                ...BASE, SK: 'q', type: 'session_reopen_requested', role: 'conversation', reason: 'an identity change',
+                ...BASE, type: 'session_reopen_requested', role: 'conversation', reason: 'an identity change',
             },
         ];
 
-        test('every JournalEntry member round-trips through readSince with no malformed rows', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: ALL_ENTRY_ROWS });
+        test.each(ALL_ENTRIES.map(entry => [entry.type, entry] as const))('a %s entry round-trips with every field intact and no warning', async (type, entry) => {
+            await backend.append('conversation', entry);
 
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
+            expect(rows().map(row => [row.type, row.at])).toEqual([[type, '2026-09-05T10:00:00.000Z']]);
+            expect(await backend.readSince('conversation', SINCE)).toEqual([entry]);
             expect(mockLogger.warn).not.toHaveBeenCalled();
-            expect(entries.map(entry => entry.type as string)).toEqual(ALL_ENTRY_ROWS.map(row => row.type as string));
-            expect(entries).toHaveLength(ALL_ENTRY_ROWS.length);
         });
 
-        test('a pre-change response_delivered row without disposition still parses', async () => {
-            const legacyRow = ALL_ENTRY_ROWS.find(row => row.type === 'response_delivered')!;
-            ddbMock.on(QueryCommand).resolves({ Items: [legacyRow] });
+        test('a response_delivered entry without disposition reads back without one', async () => {
+            const entry: JournalEntry = {
+                type: 'response_delivered', at: AT, envelopeId: 'e1', channelId: '', messageIds: ['m1'],
+            };
+            await backend.append('conversation', entry);
 
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
+            const [read] = await backend.readSince('conversation', SINCE);
 
-            expect(entries).toHaveLength(1);
-            expect(entries[0]).toMatchObject({
-                type: 'response_delivered', envelopeId: 'e1', channelId: 'chan-1', messageIds: ['m1'],
+            expect(read).toEqual(entry);
+            expect('disposition' in read).toBe(false);
+        });
+
+        test('skips a row that fails the schema with one warning naming the role and the stored text, keeping the rest', async () => {
+            const badText = '{"type":"not_a_real_kind","at":"2026-09-05T10:00:00.000Z"}';
+            insertRaw('conversation', '2026-09-05T10:00:00.000Z', 'not_a_real_kind', badText);
+            await backend.append('conversation', { type: 'shutdown', at: AT });
+
+            const entries = await backend.readSince('conversation', SINCE);
+
+            expect(entries).toEqual([{ type: 'shutdown', at: AT }]);
+            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn).toHaveBeenCalledWith({
+                role:  'conversation',
+                raw:   badText,
+                error: expect.anything(),
+                msg:   'SessionJournalBackend.readSince(): skipping malformed journal row',
             });
-            expect('disposition' in entries[0]).toBe(false);
-            expect(mockLogger.warn).not.toHaveBeenCalled();
-        });
-
-        test('a legacy response_delivered row with an empty channelId still parses', async () => {
-            const legacyRow = ALL_ENTRY_ROWS.find(row => row.type === 'response_delivered')!;
-            ddbMock.on(QueryCommand).resolves({ Items: [{ ...legacyRow, channelId: '' }] });
-
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
-            expect(entries).toHaveLength(1);
-            expect(entries[0]).toEqual({
-                type: 'response_delivered', at: new Date(BASE.at), envelopeId: 'e1', channelId: '', messageIds: ['m1'],
-            });
-            expect(mockLogger.warn).not.toHaveBeenCalled();
-        });
-
-        test.each(ALL_ENTRY_ROWS.map(row => [row.type as string, row] as const))('%s parses to its own type with fields intact', async (type, row) => {
-            ddbMock.on(QueryCommand).resolves({ Items: [row] });
-            const { PK: _pk, SK: _sk, TTL: _ttl, ...expectedFields } = row;
-
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
-            expect(mockLogger.warn).not.toHaveBeenCalled();
-            expect(entries).toHaveLength(1);
-            expect(entries[0]).toMatchObject({ ...expectedFields, at: expect.any(Date) as Date });
-            expect(entries[0]?.type as string).toBe(type);
         });
 
         test('skips legacy task_completed and session_opened rows while retaining a current row', async () => {
-            const legacyTaskCompleted = { ...BASE, SK: 'r1', type: 'task_completed', taskId: 't1' };
-            const legacySessionOpened = {
-                ...BASE, SK: 'r2', type: 'session_opened', role: 'conversation', sessionId: 'sess-1', resumed: false, fallback: true,
-            };
-            const currentRow = { ...BASE, SK: 'r3', type: 'shutdown' };
-            ddbMock.on(QueryCommand).resolves({ Items: [legacyTaskCompleted, legacySessionOpened, currentRow] });
+            insertRaw('conversation', '2026-09-05T10:00:00.000Z', 'task_completed', '{"type":"task_completed","at":"2026-09-05T10:00:00.000Z","taskId":"t1"}');
+            insertRaw('conversation', '2026-09-05T10:00:00.000Z', 'session_opened', '{"type":"session_opened","at":"2026-09-05T10:00:00.000Z","role":"conversation","sessionId":"sess-1","resumed":false,"fallback":true}');
+            await backend.append('conversation', { type: 'shutdown', at: AT });
 
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
-            expect(entries).toEqual([{ type: 'shutdown', at: new Date('2026-09-05T10:00:00.000Z') }]);
+            expect(await backend.readSince('conversation', SINCE)).toEqual([{ type: 'shutdown', at: AT }]);
             expect(mockLogger.warn).toHaveBeenCalledTimes(2);
-            expect(mockLogger.warn).toHaveBeenNthCalledWith(1, expect.objectContaining({ raw: legacyTaskCompleted }));
-            expect(mockLogger.warn).toHaveBeenNthCalledWith(2, expect.objectContaining({ raw: legacySessionOpened }));
         });
 
-        test('a session_reopen_requested row with no reason is rejected as malformed', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [{
-                ...BASE, SK: 'r', type: 'session_reopen_requested', role: 'conversation',
-            }] });
+        test('skips a row whose entry is not valid JSON with a warning carrying the SyntaxError', async () => {
+            db.run('PRAGMA ignore_check_constraints = ON');
+            insertRaw('conversation', '2026-09-05T10:00:00.000Z', 'shutdown', '{oops');
+            await backend.append('conversation', { type: 'compaction_completed', at: AT });
 
-            const entries = await backend.readSince('conversation', '2026-09-01T00:00:00.000Z');
-
-            expect(entries).toHaveLength(0);
+            expect(await backend.readSince('conversation', SINCE)).toEqual([{ type: 'compaction_completed', at: AT }]);
             expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn).toHaveBeenCalledWith({
+                role:  'conversation',
+                raw:   '{oops',
+                error: expect.any(SyntaxError),
+                msg:   'SessionJournalBackend.readSince(): skipping malformed journal row',
+            });
+        });
+
+        test('a malformed row of another role is neither returned nor warned about', async () => {
+            insertRaw('perch', '2026-09-05T10:00:00.000Z', 'bogus', '{"type":"bogus"}');
+
+            await expect(backend.readSince('conversation', SINCE)).resolves.toEqual([]);
+            expect(mockLogger.warn).not.toHaveBeenCalled();
+        });
+
+        test('rejects with the database error when the read fails', async () => {
+            db.close();
+
+            await expect(backend.readSince('conversation', SINCE)).rejects.toThrow();
         });
     });
 });

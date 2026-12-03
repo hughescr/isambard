@@ -15,8 +15,8 @@
  * @module tools/migrate/legacy/memory
  */
 import { z } from 'zod';
+import { MemoryToolKeyGenerator } from './production-shapes/memory-key-generator';
 import { invalidRow, type LegacyKeys } from './shared';
-import { MemoryToolKeyGenerator } from '@/storage';
 import {
     memoryAccessStatsSchema,
     memoryPathSchema,

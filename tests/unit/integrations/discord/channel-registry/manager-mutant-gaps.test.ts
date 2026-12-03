@@ -48,16 +48,18 @@ describe('ChannelRegistryManager mutation contracts', () => {
 
     beforeEach(() => {
         backend = {
-            getAllChannels:      mock(() => Promise.resolve([])),
-            getChannel:          mock(() => Promise.resolve(null)),
-            upsertChannel:       mock(() => Promise.resolve()),
-            deleteChannel:       mock(() => Promise.resolve()),
-            getChannelsByScope:  mock(() => Promise.resolve([])),
-            getWellKnownChannel: mock(() => Promise.resolve(null)),
-            muteChannel:         mock(() => Promise.resolve()),
-            unmuteChannel:       mock(() => Promise.resolve()),
-            markAsWellKnown:     mock(() => Promise.resolve()),
-            unmarkAsWellKnown:   mock(() => Promise.resolve()),
+            getAllChannels:          mock(() => Promise.resolve([])),
+            getChannel:              mock(() => Promise.resolve(null)),
+            upsertChannel:           mock(() => Promise.resolve()),
+            refreshChannelMetadata:  mock((input: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(input)),
+            getAllWellKnownChannels: mock(() => Promise.resolve([])),
+            deleteChannel:           mock(() => Promise.resolve()),
+            getChannelsByScope:      mock(() => Promise.resolve([])),
+            getWellKnownChannel:     mock(() => Promise.resolve(null)),
+            muteChannel:             mock(() => Promise.resolve()),
+            unmuteChannel:           mock(() => Promise.resolve()),
+            markAsWellKnown:         mock(() => Promise.resolve()),
+            unmarkAsWellKnown:       mock(() => Promise.resolve()),
         } as unknown as ChannelRegistryBackend;
         client = {
             channels: {
@@ -109,7 +111,7 @@ describe('ChannelRegistryManager mutation contracts', () => {
 
     test.each([
         ['upsert', (gate: ReturnType<typeof deferred<void>>) => {
-            backend.upsertChannel = mock(() => gate.promise);
+            backend.refreshChannelMetadata = mock(input => gate.promise.then(() => input));
             return manager.upsertChannel(metadata());
         }],
         ['delete', (gate: ReturnType<typeof deferred<void>>) => {

@@ -1,195 +1,251 @@
-import { QueryCommand } from '@aws-sdk/lib-dynamodb';
-import { logger } from '@hughescr/logger';
-import { OutboxKeyGenerator } from './key-generator';
-import { outboxItemSchema, type DrainerDiscardReason, type OutboxItem, type OutboxService, type OutboxDiscardReason } from './types';
-import { DynamoTableAccess, type DeleteItemOptions } from '@/storage';
+import type { Database } from 'bun:sqlite';
+import { logger as defaultLogger } from '@hughescr/logger';
+import { z } from 'zod';
+import type { ServiceLogger } from '../types';
+import { outboxItemSchema, type DrainerDiscardReason, type OutboxDiscardReason, type OutboxItem, type OutboxPriority, type OutboxService } from './types';
+import { expiresAt, immediateTransaction, type DeleteExpiredOutbox } from '@/storage';
 
-// DynamoDB removes expired rows asynchronously; expiry is not an application discard disposition,
-// and it cannot be hooked, so a TTL deletion is never reported to Izzy. The drainer deliberately
-// does not treat a row as terminal shortly before its TTL (#141): every retry, unknown outcome,
-// deferral and pending discard rewrites the TTL below, and attempts are bounded (see the drainer),
-// so a row the drainer processes reaches a reported terminal disposition within minutes. TTL can
-// only fire on a row nothing processed for 24 hours, i.e. Discord or the process was down that
-// whole time, when no drainer-side check could run anyway.
 const TTL_HOURS = 24;
+const PRIORITY: Record<OutboxPriority, number> = { high: 0, medium: 1, low: 2 };
 
-/**
- * DynamoDB backend for the persistent outbox.
- *
- * Items are stored under PK=OUTBOX#discord, with SK sorted by priority then
- * dedupe key. ScanIndexForward=true processes high priority first; within each
- * tier the dedupe key, not insertion time, determines order.
- */
-export class OutboxBackend extends DynamoTableAccess {
-    /**
-     * Enqueue an outbox item. Idempotent — re-enqueuing the same item
-     * (same id) overwrites any existing record.
-     */
+type ItemKey = Pick<OutboxItem, 'service' | 'priority' | 'dedupeKey'>;
+
+interface StoredItem {
+    service:    string
+    priority:   number
+    dedupe_key: string
+    item:       string
+}
+
+interface QueuedItem extends StoredItem {
+    seq:             number
+    next_attempt_at: string | null
+}
+
+// Expiry logs whatever identity fields survived a malformed row, without logging the payload.
+const expiryIdentitySchema = z.object({ id: z.unknown().optional(), type: z.unknown().optional() });
+
+function itemKey(item: ItemKey): { service: OutboxService, priority: number, dedupeKey: string } {
+    return { service: item.service, priority: PRIORITY[item.priority], dedupeKey: item.dedupeKey };
+}
+
+function decodeItem(item: string): { success: true, data: unknown } | { success: false, error: unknown } {
+    try {
+        const data: unknown = JSON.parse(item);
+        return { success: true, data };
+    } catch (error: unknown) {
+        return { success: false, error };
+    }
+}
+
+function parseItem(item: string) {
+    const decoded = decodeItem(item);
+    return decoded.success ? outboxItemSchema.safeParse(decoded.data) : decoded;
+}
+
+/** Outbox persistence in priority and insertion order; successful dequeues leave items queued. */
+export class OutboxBackend {
+    /** The shared expiry utility, as a static for callers that compute an outbox row's expiry. */
+    static readonly expiresAt = expiresAt;
+
+    constructor(
+        private readonly db: Database,
+        private readonly logger: Pick<ServiceLogger, 'warn' | 'error'> = defaultLogger,
+        private readonly now: () => number = Date.now
+    ) {}
+
+    /** Insert or overwrite the same logical item without changing its queue position. */
     async enqueue(item: OutboxItem): Promise<void> {
-        await this.putItem(this.createPersistedRow(item));
+        this.persist(item);
     }
 
-    private createPersistedRow(item: OutboxItem): Record<string, unknown> {
-        const keys = OutboxKeyGenerator.createKeys(item);
-        const ttl = item.ttl ?? OutboxBackend.expiresAt(Date.now(), { hours: TTL_HOURS });
-        return {
-            ...keys,
-            ...item,
-            TTL:                 ttl,
-            outboxRowGeneration: crypto.randomUUID(),
-        };
+    private persist(item: OutboxItem): void {
+        immediateTransaction(this.db, () => {
+            this.upsert(item);
+        });
     }
 
-    private static malformedRowDeleteCondition(raw: Record<string, unknown>): DeleteItemOptions['condition'] {
-        const names = { '#generation': 'outboxRowGeneration' };
-        if(typeof raw.outboxRowGeneration === 'string') {
-            return {
-                ConditionExpression:       '#generation = :generation',
-                ExpressionAttributeNames:  names,
-                ExpressionAttributeValues: { ':generation': raw.outboxRowGeneration },
-            };
-        }
-        return {
-            ConditionExpression:      'attribute_not_exists(#generation)',
-            ExpressionAttributeNames: names,
-        };
+    /** Used inside a transaction, including for retries of items whose row no longer exists. */
+    private upsert(item: OutboxItem): void {
+        const validated = outboxItemSchema.parse(item);
+        this.db.query(`
+            INSERT INTO outbox(service, priority, dedupe_key, next_attempt_at, item, expires_at)
+            VALUES ($service, $priority, $dedupeKey, $nextAttemptAt, $item, $expiresAt)
+            ON CONFLICT(service, priority, dedupe_key) DO UPDATE SET
+                next_attempt_at = excluded.next_attempt_at,
+                item = excluded.item,
+                expires_at = excluded.expires_at
+        `).run({
+            ...itemKey(validated),
+            nextAttemptAt: validated.progress.nextAttemptAt ?? null,
+            item:          JSON.stringify(validated),
+            expiresAt:     validated.ttl ?? expiresAt(this.now(), { hours: TTL_HOURS }),
+        });
     }
 
-    private async cleanupMalformedItem(raw: Record<string, unknown>, service: OutboxService, parseError: unknown): Promise<void> {
-        try {
-            await this.deleteItem(
-                { PK: raw.PK as string, SK: raw.SK as string },
-                { condition: OutboxBackend.malformedRowDeleteCondition(raw) }
-            );
-            logger.warn({ service, pk: raw.PK, sk: raw.SK, error: parseError }, 'Deleted malformed outbox item');
-        } catch (error: unknown) {
-            if(error instanceof Error && error.name === 'ConditionalCheckFailedException') {
-                logger.debug({ service, pk: raw.PK, sk: raw.SK }, 'Preserved malformed outbox item rewritten before cleanup');
-                return;
-            }
-            logger.error({ service, pk: raw.PK, sk: raw.SK, error }, 'Failed to delete malformed outbox item');
-        }
-    }
-
-    /**
-     * Returns the next `limit` valid items in key order (priority, then dedupe key).
-     * Valid items remain in the outbox; malformed rows are deleted after validation fails.
-     * `onDeferred` receives the `nextAttemptAt` of every scanned row that is not yet due, so the
-     * drainer can re-arm a retry timer that an earlier, shorter timer displaced.
-     */
+    /** Report each scanned future deadline after commit so the drainer can rearm its timer. */
     async dequeue(service: OutboxService, limit = 10, onDeferred?: (nextAttemptAt: string) => void): Promise<OutboxItem[]> {
         const valid: OutboxItem[] = [];
-        let cursor: Record<string, unknown> | undefined;
-        do {
-            // eslint-disable-next-line no-await-in-loop -- each query must use the preceding page's cursor
-            const page = await this.docClient.send(new QueryCommand({
-                TableName:                 this.tableName,
-                KeyConditionExpression:    '#pk = :pk',
-                ExpressionAttributeNames:  { '#pk': 'PK' },
-                ExpressionAttributeValues: { ':pk': OutboxKeyGenerator.createServicePK(service) },
-                ScanIndexForward:          true,
-                Limit:                     limit - valid.length,
-                ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
-            }));
-            for(const item of page.Items ?? []) {
-                const raw: Record<string, unknown> = item;
-                const parsed = outboxItemSchema.safeParse(raw);
-                if(parsed.success) {
-                    const nextAttemptAt = parsed.data.progress.nextAttemptAt;
-                    if(nextAttemptAt === undefined || new Date(nextAttemptAt).getTime() <= Date.now()) {
-                        valid.push(parsed.data);
-                    } else {
-                        onDeferred?.(nextAttemptAt);
-                    }
-                } else {
-                    // eslint-disable-next-line no-await-in-loop -- malformed rows are deleted before advancing the paginated read loop
-                    await this.cleanupMalformedItem(raw, service, parsed.error);
+        const deferred: string[] = [];
+        const malformed: { row: QueuedItem, error: unknown }[] = [];
+        const now = this.now();
+        const cleanups = immediateTransaction(this.db, () => {
+            if(limit < 1) {
+                return [];
+            }
+            const rows = this.db.query<QueuedItem, { service: OutboxService }>(`
+                SELECT seq, service, priority, dedupe_key, next_attempt_at, item
+                FROM outbox WHERE service = $service ORDER BY priority, seq
+            `);
+            for(const row of rows.iterate({ service })) {
+                const parsed = parseItem(row.item);
+                if(!parsed.success) {
+                    malformed.push({ row, error: parsed.error });
+                    continue;
+                }
+                if(row.next_attempt_at !== null && Date.parse(row.next_attempt_at) > now) {
+                    deferred.push(row.next_attempt_at);
+                    continue;
+                }
+                valid.push(parsed.data);
+                if(valid.length >= limit) {
+                    break;
                 }
             }
-            cursor = page.LastEvaluatedKey;
-        } while(cursor !== undefined && valid.length < limit);
-        return valid.slice(0, limit);
+            // SQLite does not guarantee how a live cursor sees writes to the table it is reading.
+            // Release it before deleting any malformed rows, still under the same write lock.
+            return malformed.map(({ row, error }) => this.cleanupMalformed(row, error));
+        });
+        for(const cleanup of cleanups) {
+            if(cleanup.deleted) {
+                this.logger.warn(cleanup.details, 'Deleted malformed outbox item');
+            } else {
+                this.logger.error(cleanup.details, 'Failed to delete malformed outbox item');
+            }
+        }
+        for(const nextAttemptAt of deferred) {
+            onDeferred?.(nextAttemptAt);
+        }
+        return valid;
     }
 
-    private async remove(item: OutboxItem): Promise<void> {
-        await this.deleteItem(OutboxKeyGenerator.createKeys(item));
+    private cleanupMalformed(row: QueuedItem, parseError: unknown) {
+        const key = { service: row.service, priority: row.priority, dedupeKey: row.dedupe_key };
+        try {
+            this.db.query('DELETE FROM outbox WHERE seq = $seq').run({ seq: row.seq });
+            return { deleted: true, details: { ...key, error: parseError } };
+        } catch (error: unknown) {
+            // Some SQLite errors roll back the whole transaction rather than just this statement.
+            if(!this.db.inTransaction) {
+                throw error;
+            }
+            return { deleted: false, details: { ...key, error } };
+        }
     }
 
-    /** Delete an item only after an external send succeeds; a failed delete leaves its outcome uncertain. */
+    private remove(item: OutboxItem): void {
+        this.db.query(`
+            DELETE FROM outbox WHERE service = $service AND priority = $priority AND dedupe_key = $dedupeKey
+        `).run(itemKey(item));
+    }
+
+    /** Delete only after delivery succeeds. A failed delete leaves the outcome unacknowledged. */
     async acknowledgeDelivered(item: OutboxItem): Promise<void> {
-        await this.remove(item);
+        immediateTransaction(this.db, () => {
+            this.remove(item);
+        });
     }
 
-    /** Delete without sending and log the application-observed reason (not DynamoDB TTL expiry). */
+    private logDiscard(item: OutboxItem, reason: OutboxDiscardReason): void {
+        this.logger.warn({ itemId: item.id, service: item.service, reason, attemptCount: item.progress.attemptCount }, 'Discarded outbox item');
+    }
+
+    /** Delete without sending, logging only after commit. */
     async discard(item: OutboxItem, reason: OutboxDiscardReason): Promise<void> {
-        await this.remove(item);
-        logger.warn({ itemId: item.id, service: item.service, reason, attemptCount: item.progress.attemptCount }, 'Discarded outbox item');
-    }
-
-    /** Persist retry metadata; a missing item.ttl refreshes the default TTL on a retry. */
-    private async persistFailure(item: OutboxItem): Promise<void> {
-        await this.putItem(this.createPersistedRow(item));
+        await this.acknowledgeDelivered(item);
+        this.logDiscard(item, reason);
     }
 
     async markFailed(item: OutboxItem, error: string, options: { retryable: boolean, nextAttemptAt?: string }): Promise<void> {
         const updated: OutboxItem = {
             ...item,
             progress: {
-                attemptCount:  item.progress.attemptCount + 1,
-                lastError:     error,
-                lastAttemptAt: new Date().toISOString(),
-                // The replay settles an unknown outcome once it has checked history; one it never
-                // settled (the channel fetch failed first) stays unknown, so it is never blind-replayed.
-                outcome:       item.progress.outcome ?? 'retryable',
-                ...(options.nextAttemptAt === undefined ? {} : { nextAttemptAt: options.nextAttemptAt }),
-                // Part boundaries are sized from the delivery token, so a resumed replay must keep
-                // both or it could skip or duplicate text after a partial delivery.
-                ...(item.progress.deliveryToken === undefined ? {} : { deliveryToken: item.progress.deliveryToken }),
-                ...(item.progress.deliveredParts === undefined ? {} : { deliveredParts: item.progress.deliveredParts }),
+                attemptCount:   item.progress.attemptCount + 1,
+                lastError:      error,
+                lastAttemptAt:  new Date(this.now()).toISOString(),
+                // If replay failed before checking history, verification is still required.
+                outcome:        item.progress.outcome ?? 'retryable',
+                nextAttemptAt:  options.nextAttemptAt,
+                deliveryToken:  item.progress.deliveryToken,
+                deliveredParts: item.progress.deliveredParts,
             },
         };
         if(options.retryable) {
-            await this.persistFailure(updated);
+            this.persist(updated);
             return;
         }
-        try {
-            await this.discard(updated, 'permanent_error');
-        } catch (deleteError: unknown) {
-            // A failed terminal delete must leave an exhausted marker, not an item eligible to resend.
-            await this.persistFailure(updated);
-            throw deleteError;
+        const failedDelete = immediateTransaction(this.db, () => {
+            try {
+                this.remove(updated);
+            } catch (deleteError: unknown) {
+                if(!this.db.inTransaction) {
+                    throw deleteError;
+                }
+                // Commit the exhausted marker before rethrowing the original delete failure.
+                this.upsert(updated);
+                return { error: deleteError };
+            }
+        });
+        if(failedDelete !== undefined) {
+            throw failedDelete.error;
         }
+        this.logDiscard(updated, 'permanent_error');
     }
 
-    /**
-     * Postpone an item without spending a delivery attempt: every other progress field
-     * (attemptCount, outcome, deliveryToken, deliveredParts) is kept as it was.
-     */
+    /** Postpone without spending a delivery attempt or losing replay progress. */
     async defer(item: OutboxItem, reason: string, nextAttemptAt: string): Promise<void> {
-        await this.persistFailure({ ...item, progress: { ...item.progress, lastError: reason, nextAttemptAt } });
+        this.persist({ ...item, progress: { ...item.progress, lastError: reason, nextAttemptAt } });
     }
 
-    /**
-     * Keep a row whose discard the drainer decided but could not finish, so it is reported and
-     * discarded on a later pass instead of being resent. The delivery error in `lastError` and every
-     * other progress field are kept, so the eventual notice names the error that caused the discard.
-     */
+    /** Keep a decided discard for a later pass without overwriting the delivery error. */
     async markPendingDiscard(item: OutboxItem, reason: DrainerDiscardReason, nextAttemptAt: string): Promise<void> {
-        await this.persistFailure({ ...item, progress: { ...item.progress, pendingDiscard: reason, nextAttemptAt } });
+        this.persist({ ...item, progress: { ...item.progress, pendingDiscard: reason, nextAttemptAt } });
     }
 
-    /** Persist an ambiguous send outcome; it is never eligible for blind replay. */
+    /** Keep an ambiguous send for verification rather than blind replay. */
     async markUnknown(item: OutboxItem, error: string, nextAttemptAt: string): Promise<void> {
-        await this.persistFailure({
+        this.persist({
             ...item,
             progress: {
                 ...item.progress,
                 attemptCount:  item.progress.attemptCount + 1,
                 lastError:     error,
-                lastAttemptAt: new Date().toISOString(),
+                lastAttemptAt: new Date(this.now()).toISOString(),
                 nextAttemptAt,
                 outcome:       'unknown',
             },
         });
+    }
+
+    /** Hourly expiry hook. Expired items remain visible until this deletes them. */
+    deleteExpired(nowSeconds: Parameters<DeleteExpiredOutbox>[0]): ReturnType<DeleteExpiredOutbox> {
+        const deleted = immediateTransaction(this.db, () => this.db.query<StoredItem, { nowSeconds: number }>(`
+            DELETE FROM outbox WHERE expires_at <= $nowSeconds RETURNING service, priority, dedupe_key, item
+        `).all({ nowSeconds }));
+        for(const row of deleted) {
+            const decoded = decodeItem(row.item);
+            const identity = expiryIdentitySchema.safeParse(decoded.success ? decoded.data : undefined).data;
+            const itemId = outboxItemSchema.shape.id.safeParse(identity?.id).data;
+            const itemType = outboxItemSchema.shape.type.safeParse(identity?.type).data;
+            this.logger.warn({
+                service:   row.service,
+                priority:  row.priority,
+                dedupeKey: row.dedupe_key,
+                itemId,
+                itemType,
+                reason:    'expired',
+            }, 'Expired outbox item');
+        }
+        return deleted.length;
     }
 }

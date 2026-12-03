@@ -46,7 +46,7 @@ const serverFactories: Record<string, () => McpSdkServerConfigWithInstance> = {
     createEmailMCPServer:         () => agent.createEmailMCPServer({} as never),
     createHealthMCPServer:        () => agent.createHealthMCPServer({} as never),
     createMediaMCPServer:         () => agent.createMediaMCPServer(),
-    createMemoryMCPServer:        () => agent.createMemoryMCPServer({} as never, { vectorIndex: {} as never, embedder: {} as never }),
+    createMemoryMCPServer:        () => agent.createMemoryMCPServer({} as never, { vectors: {} as never, embedder: {} as never }),
     createPersonContextMCPServer: () => agent.createPersonContextMCPServer({} as never),
     createWikipediaMCPServer:     () => agent.createWikipediaMCPServer(),
     createZoteroMCPServer:        () => agent.createZoteroMCPServer({} as never),

@@ -1,176 +1,237 @@
+import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import {
     createSessionJournal, createResumeStore, type RoleResumeStore, type SessionJournal,
     type Clock, type SessionRole
 } from '@/agent';
-import type { DynamoDBConfig, VectorIndexConfig } from '@/config';
+import type { StorageConfig, VectorIndexConfig } from '@/config';
+import { TransactionRollbackFailedError } from '@/errors';
+import { OutboxBackend } from '@/services';
 import {
-    DynamoDBClientHolder, createDynamoDBClient, MemoryToolBackend, SessionResumeBackend, ContactBackend, VectorIndex, AsyncIndexer, type EmbedderLike,
-    createVectorPruneScheduler, type VectorPruneScheduler, createVectorCrossCheckScheduler, type VectorCrossCheckScheduler,
-    SessionJournalBackend, OperationalStateBackend, type OperationalStateStore
+    openExistingDatabase, selectSqliteLibrary, createExpiryJob, type ExpiryJob,
+    loadVecExtension, ensureVecTables, deleteMemoryVector, deleteMemoryVectors, createEmbeddingWorker, ggufFilename,
+    MemoryToolBackend, SessionResumeBackend, ContactBackend, SessionJournalBackend, OperationalStateBackend,
+    type OperationalStateStore, type EmbedderLike, type EmbeddingWorker, type Embedder, type VecDatabase
 } from '@/storage';
+
+/** Memories the embedding worker sends to the model in one call. */
+export const EMBEDDING_BATCH_SIZE = 16;
+
+/** The embedder the storage layer needs: the model calls plus the model's name, which picks the active vectors. */
+export type StorageEmbedder = EmbedderLike & Pick<Embedder, 'slug' | 'quant'>;
+
+/** The vector side of the store, present only when the feature is on, an embedder loaded and the extension loaded. */
+export interface StorageVectors {
+    /** The connection with sqlite-vec loaded; semantic search runs on it. */
+    readonly db:          VecDatabase
+    /** The model whose vectors count: `ggufFilename(embedder.slug, embedder.quant)`. */
+    readonly activeModel: string
+    /** Embeds pending memories. Its `close()` finishes the batch in hand and closes the embedder. */
+    readonly worker:      EmbeddingWorker
+}
 
 /**
  * Storage layer components
  */
 export interface StorageLayer {
+    /** The one SQLite connection every store uses. Closed by {@link close}, after the worker stops. */
+    db:                    Database
+    memoryBackend:         MemoryToolBackend
+    contactBackend:        ContactBackend
+    /** The outbox store; the expiry job deletes expired outbox items through it. */
+    outboxBackend:         OutboxBackend
+    /** The session journal store. Prefer {@link createJournal} over constructing a {@link SessionJournal} against this directly. */
+    sessionJournalBackend: SessionJournalBackend
+    /** Builds a {@link SessionJournal} bound to `role`, backed by {@link sessionJournalBackend}. {@link flushJournals} waits on every journal built here. */
+    createJournal:         (role: SessionRole, clock: Clock) => SessionJournal
+    /** Waits for every journal write started so far, on every journal {@link createJournal} built. Never rejects. */
+    flushJournals:         () => Promise<void>
+    /** Operational-state store for integration replay checkpoints. */
+    operationalStateStore: OperationalStateStore
+    /** Builds a role-bound resume store over the shared session-resume store. */
+    createResumeStore:     (role: SessionRole) => RoleResumeStore
+    /** Undefined when the vector feature is off, no embedder loaded, or sqlite-vec failed to load. */
+    vectors?:              StorageVectors
     /**
-     * Live DynamoDB client holder.
-     * Call `holder.swap()` on reconnect to atomically replace the wedged client pair
-     * across all backends without restarting the process.
-     *
-     * @internal
+     * Deletes expired rows now and hourly once started; each pass ends by waking the embedding
+     * worker. Created (not started) here; the app starts it and stops it before {@link close}.
      */
-    holder:                     DynamoDBClientHolder
-    tableName:                  string
-    memoryBackend:              MemoryToolBackend
-    contactBackend:             ContactBackend
-    /** Write-through backend for the SESSION_JOURNAL#<role> partition (P8). Prefer {@link createJournal} over constructing a {@link SessionJournal} against this directly. */
-    sessionJournalBackend:      SessionJournalBackend
-    /** Builds a {@link SessionJournal} bound to `role`, backed by {@link sessionJournalBackend}. */
-    createJournal:              (role: SessionRole, clock: Clock) => SessionJournal
+    expiryJob:             ExpiryJob
     /**
-     * Operational-state store (OPERATIONAL_STATE#<owner> partitions) for integration replay
-     * checkpoints.
+     * Stops the expiry job, stops the embedding worker (which closes the embedder) and then closes
+     * the database. Call it only after every producer has stopped and {@link flushJournals} settled.
      */
-    operationalStateStore:      OperationalStateStore
-    /** Builds a role-bound resume store over the shared `sessionResumeBackend`'s TASK_SESSION#<role> rows. */
-    createResumeStore:          (role: SessionRole) => RoleResumeStore
-    /**
-     * Vector index for semantic search queries.
-     * Undefined when vector indexing is disabled.
-     * @internal
-     */
-    vectorIndex?:               VectorIndex
-    /**
-     * Async indexer for background vector embedding.
-     * Undefined when vector indexing is disabled.
-     * Call `asyncIndexer.close()` on shutdown.
-     * @internal
-     */
-    asyncIndexer?:              AsyncIndexer
-    /**
-     * Hourly local prune of expired vector-index rows (#129). Created (not started) only when
-     * the vector index is open; the app starts it and stops it before closing the index.
-     * @internal
-     */
-    vectorPruneScheduler?:      VectorPruneScheduler
-    vectorCrossCheckScheduler?: VectorCrossCheckScheduler
+    close:                 () => Promise<void>
 }
 
-async function releaseFailedStorage(
-    holder: DynamoDBClientHolder,
-    vectorIndex: VectorIndex | undefined,
-    asyncIndexer: AsyncIndexer | undefined,
-    vectorPruneScheduler: VectorPruneScheduler | undefined,
-    vectorCrossCheckScheduler: VectorCrossCheckScheduler | undefined
-): Promise<void> {
-    // Unwind dependencies in order and attempt every release.
-    // The prune scheduler's stop() only clears a timer and cannot throw.
-    vectorPruneScheduler?.stop();
+/** Options for {@link createStorageLayer}. */
+export interface CreateStorageLayerOptions {
+    storageConfig:                 StorageConfig
+    vectorIndexConfig?:            VectorIndexConfig
+    /** Required for embedding and search, but not for maintaining vector deletes. */
+    embedder?:                     StorageEmbedder
+    onIdentityWrite?:              () => void
+    /** Called just before the embedding worker closes its embedder, so the caller does not close it twice. */
+    onWorkerEmbedderCloseAttempt?: () => void
+}
+
+function createStorageVectors(db: VecDatabase, embedder: StorageEmbedder, onWorkerEmbedderCloseAttempt: (() => void) | undefined): StorageVectors {
+    const activeModel = ggufFilename(embedder.slug, embedder.quant);
+    const workerEmbedder: EmbedderLike = onWorkerEmbedderCloseAttempt === undefined
+        ? embedder
+        : {
+            encode: texts => embedder.encode(texts),
+            close:  () => {
+                onWorkerEmbedderCloseAttempt();
+                return embedder.close();
+            },
+        };
+    const worker = createEmbeddingWorker({
+        db,
+        embedder:   workerEmbedder,
+        activeModel,
+        logger,
+        batchSize:  EMBEDDING_BATCH_SIZE,
+        nowSeconds: () => Math.floor(Date.now() / 1000),
+    });
+    return { db, activeModel, worker };
+}
+
+/** Sets up the tables even without an embedder; only the worker and search need the model. */
+function openVectors(db: Database, embedder: StorageEmbedder | undefined, onWorkerEmbedderCloseAttempt: (() => void) | undefined): {
+    connection: VecDatabase
+    vectors:    StorageVectors | undefined
+} | undefined {
+    const loaded = loadVecExtension(db);
+    if(!loaded.ok) {
+        logger.error({ error: loaded.error, msg: 'sqlite-vec failed to load — semantic search and embedding disabled for this session' });
+        return undefined;
+    }
+    let vectors: StorageVectors | undefined;
     try {
-        await vectorCrossCheckScheduler?.stop();
+        ensureVecTables(loaded, () => {
+            if(embedder) {
+                vectors = createStorageVectors(loaded, embedder, onWorkerEmbedderCloseAttempt);
+            }
+        });
+    } catch (error) {
+        // A failed rollback leaves the shared connection unsafe for ordinary stores.
+        if(error instanceof TransactionRollbackFailedError) {
+            throw error;
+        }
+        logger.error({ error, msg: 'sqlite-vec setup failed — semantic search and embedding disabled for this session' });
+        return undefined;
+    }
+    return { connection: loaded, vectors };
+}
+
+/** Releases what a failed construction already holds, keeping the construction error. */
+async function releaseFailedStorage(db: Database, vectors: StorageVectors | undefined): Promise<void> {
+    try {
+        await vectors?.worker.close();
     } catch{ /* Preserve the construction error and continue cleanup. */ }
     try {
-        await asyncIndexer?.close();
-    } catch{ /* Preserve the construction error and continue cleanup. */ }
-    try {
-        vectorIndex?.close();
-    } catch{ /* Preserve the construction error. */ }
-    try {
-        holder.destroy();
+        db.close();
     } catch{ /* Preserve the construction error. */ }
 }
 
 /**
- * Creates the storage layer with DynamoDB client, memory backend, and task persistence.
+ * Creates the storage layer: opens the existing database at `storage.dbPath` (failing closed),
+ * builds every store on the one connection, sets up vectors when enabled and available, and
+ * creates the expiry job.
  *
- * @param dynamoDBConfig - DynamoDB configuration
- * @param vectorIndexConfig - Optional vector index configuration
- * @param embedder - Optional embedder for vector indexing (required when vectorIndexConfig.enabled is true)
- * @param onIndexerEmbedderCloseAttempt - Called just before the indexer closes its owned embedder
- * @returns Storage layer components
- * @throws Error if DynamoDB client creation or backend initialization fails
+ * @throws DatabaseOpenRefusedError if the database fails a startup check
  */
-export async function createStorageLayer(
-    dynamoDBConfig:               DynamoDBConfig,
-    vectorIndexConfig?:           VectorIndexConfig,
-    embedder?:                    EmbedderLike,
-    onIdentityWrite?:             () => void,
-    onIndexerEmbedderCloseAttempt?: () => void
-): Promise<StorageLayer> {
-    // Create DynamoDB client
-    const { client, docClient, tableName } = createDynamoDBClient(dynamoDBConfig);
+export async function createStorageLayer(options: CreateStorageLayerOptions): Promise<StorageLayer> {
+    const { storageConfig, vectorIndexConfig, embedder, onIdentityWrite, onWorkerEmbedderCloseAttempt } = options;
+    const vectorsEnabled = vectorIndexConfig?.enabled;
+    if(vectorsEnabled) {
+        // The library must be chosen before the first Database is constructed.
+        const library = selectSqliteLibrary();
+        logger.info({ library, msg: 'SQLite library selected' });
+    }
+    const db = openExistingDatabase(storageConfig.dbPath);
 
-    // Wrap in a holder so all backends pick up the live client on every operation.
-    // On DynamoDB reconnect, holder.swap() atomically replaces both client references
-    // without restarting any backend.
-    const holder = new DynamoDBClientHolder(client, docClient);
-
-    // Optionally create vector index and async indexer
-    let vectorIndex:  VectorIndex  | undefined;
-    let asyncIndexer: AsyncIndexer | undefined;
-    let vectorPruneScheduler: VectorPruneScheduler | undefined;
-    let vectorCrossCheckScheduler: VectorCrossCheckScheduler | undefined;
+    let vectors: StorageVectors | undefined;
     try {
-        if(vectorIndexConfig?.enabled && embedder) {
-            vectorIndex = await VectorIndex.open(vectorIndexConfig.dbPath);
-            const indexerEmbedder: EmbedderLike = onIndexerEmbedderCloseAttempt === undefined
-                ? embedder
-                : {
-                    encode: texts => embedder.encode(texts),
-                    close:  () => {
-                        onIndexerEmbedderCloseAttempt();
-                        return embedder.close();
-                    },
-                };
-            asyncIndexer = new AsyncIndexer({
-                vectorIndex,
-                embedder: indexerEmbedder,
-                logger,
-            });
-            vectorPruneScheduler = createVectorPruneScheduler({ vectorIndex, logger });
-            vectorCrossCheckScheduler = createVectorCrossCheckScheduler({ vectorIndex, docClient: holder, tableName, indexer: asyncIndexer, logger });
-            // Stryker disable next-line llm: dbPath only feeds this log message, and pinning its empty-string rendering has no behavioural value.
-            logger.info(`Vector index initialized at ${vectorIndexConfig.dbPath}`);
+        const vectorStorage = vectorsEnabled ? openVectors(db, embedder, onWorkerEmbedderCloseAttempt) : undefined;
+        const connection = vectorStorage?.connection;
+        const ready = vectorStorage?.vectors;
+        const wakeWorker = ready && (() => {
+            ready.worker.wake();
+        });
+        vectors = ready;
+        if(ready) {
+            logger.info({ activeModel: ready.activeModel, msg: 'Vector store ready' });
         }
 
-        const memoryBackend = new MemoryToolBackend(holder, tableName, asyncIndexer, onIdentityWrite);
-
-        // Create contact backend
-        const contactBackend = new ContactBackend(holder, tableName);
-
-        logger.info(`Memory system initialized with DynamoDB: ${tableName}`);
-
-        // Session resume backend: role-keyed resume-store rows (SESSION journal/resume, P8/P13b).
-        const sessionResumeBackend = new SessionResumeBackend(holder, tableName);
-        // P8: write-through session journal (SESSION_JOURNAL#<role> partition) and its role-bound convenience factories
-        const sessionJournalBackend = new SessionJournalBackend(holder, tableName);
-        const createJournal = (role: SessionRole, clock: Clock): SessionJournal => createSessionJournal({
-            backend: sessionJournalBackend, role, clock, logger,
+        const memoryBackend = new MemoryToolBackend(db, {
+            onIdentityWrite,
+            ...(connection && { deleteMemoryVector: deleteMemoryVector(connection) }),
+            ...(wakeWorker && { wakeEmbeddingWorker: wakeWorker }),
         });
+        const contactBackend = new ContactBackend(db);
+        const outboxBackend = new OutboxBackend(db);
+
+        logger.info(`Memory system initialized with SQLite: ${storageConfig.dbPath}`);
+
+        const sessionResumeBackend = new SessionResumeBackend(db);
+        const sessionJournalBackend = new SessionJournalBackend(db);
+        const journals = new Set<SessionJournal>();
+        const createJournal = (role: SessionRole, clock: Clock): SessionJournal => {
+            const journal = createSessionJournal({ backend: sessionJournalBackend, role, clock, logger });
+            journals.add(journal);
+            return journal;
+        };
+        const flushJournals = async (): Promise<void> => {
+            await Promise.allSettled(Array.from(journals, journal => journal.flush()));
+        };
         const createResumeStoreForRole = (role: SessionRole): RoleResumeStore => createResumeStore(sessionResumeBackend, role);
-        // #57: integration checkpoints live in OPERATIONAL_STATE#<owner>
-        const operationalStateStore = new OperationalStateBackend(holder, tableName);
+        // #57: integration checkpoints live in the operational-state store, not in memory.
+        const operationalStateStore = new OperationalStateBackend(db);
+
+        const expiryJob = createExpiryJob({
+            db,
+            now:   () => Date.now(),
+            hooks: {
+                deleteExpiredOutbox: nowSeconds => outboxBackend.deleteExpired(nowSeconds),
+                ...(connection && { deleteMemoryVectors: deleteMemoryVectors(connection) }),
+                ...(wakeWorker && { afterPass: wakeWorker }),
+            },
+            logger,
+        });
+
+        let closing: Promise<void> | undefined;
+        const close = (): Promise<void> => {
+            closing ??= (async () => {
+                expiryJob.stop();
+                try {
+                    await ready?.worker.close();
+                } finally {
+                    db.close();
+                }
+            })();
+            return closing;
+        };
 
         return {
-            holder,
-            tableName,
+            db,
             memoryBackend,
             contactBackend,
+            outboxBackend,
             sessionJournalBackend,
             createJournal,
+            flushJournals,
             operationalStateStore,
             createResumeStore: createResumeStoreForRole,
-            vectorIndex,
-            asyncIndexer,
-            vectorPruneScheduler,
-            vectorCrossCheckScheduler,
+            vectors:           ready,
+            expiryJob,
+            close,
         };
     } catch (error) {
         // The caller has not received ownership yet. Unwind in dependency order,
         // attempting every release while retaining the construction failure.
-        await releaseFailedStorage(holder, vectorIndex, asyncIndexer, vectorPruneScheduler, vectorCrossCheckScheduler);
+        await releaseFailedStorage(db, vectors);
         throw error;
     }
 }

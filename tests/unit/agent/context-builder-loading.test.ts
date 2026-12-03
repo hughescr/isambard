@@ -1,5 +1,4 @@
 import { describe, test, expect, beforeEach, afterEach, mock, setSystemTime } from 'bun:test';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { createContextBuilder, type CalendarService } from '../../../src/agent/context-builder';
 import { createAtUri, createCid, type BlueskyClient } from '../../../src/integrations/bsky';
 import type { BskyRejectionBackend } from '../../../src/integrations/bsky/rejection-backend';
@@ -7,10 +6,11 @@ import type { CalDAVClient, CalendarRegistryBackend, CalendarEventsResult, Calen
 import type { ServiceHealthRegistry } from '../../../src/services';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import { createMemoryPath, type ListResult, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
 
 describe('createContextBuilder loading methods', () => {
-    let mockDocClient: DynamoDBDocumentClient;
+    let db: ReturnType<typeof createTestDatabase>;
     let backend: MemoryToolBackend;
 
     beforeEach(() => {
@@ -20,11 +20,12 @@ describe('createContextBuilder loading methods', () => {
         mockLogger.debug.mockClear();
         mockLogger.warn.mockClear();
 
-        mockDocClient = {} as DynamoDBDocumentClient;
-        backend = new MemoryToolBackend(mockDocClient, 'test-table');
+        db = createTestDatabase();
+        backend = new MemoryToolBackend(db);
     });
 
     afterEach(() => {
+        db.close();
         setSystemTime();
     });
 
@@ -767,14 +768,14 @@ describe('createContextBuilder loading methods', () => {
         test('two items with identical content produce the same fingerprint even when updatedAt differs (a read-only access bump must not register as a content change)', async () => {
             // Two independent backends (rather than reassigning one backend's method between two
             // awaited calls) so neither call risks racing the other's mock.
-            const backendAtFirstTouch = new MemoryToolBackend(mockDocClient, 'test-table');
+            const backendAtFirstTouch = new MemoryToolBackend(db);
             backendAtFirstTouch.getStateItemsScored = mock(async () => [{
                 item: {
                     path: createMemoryPath('/state/a.md'), content: 'unchanged content', contentType: 'text/markdown' as const, metadata: {}, createdAt: '2025-01-15T09:00:00.000Z', updatedAt: '2025-01-15T10:00:00.000Z',
                 },
                 score: 0.9,
             }]);
-            const backendAfterReadOnlyAccess = new MemoryToolBackend(mockDocClient, 'test-table');
+            const backendAfterReadOnlyAccess = new MemoryToolBackend(db);
             backendAfterReadOnlyAccess.getStateItemsScored = mock(async () => [{
                 item: {
                     path: createMemoryPath('/state/a.md'), content: 'unchanged content', contentType: 'text/markdown' as const, metadata: {}, createdAt: '2025-01-15T09:00:00.000Z', updatedAt: '2025-01-15T11:30:00.000Z',

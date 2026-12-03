@@ -1,836 +1,328 @@
-import { describe, test, expect, beforeEach, afterEach, type mock, spyOn } from 'bun:test';
-import {
-    DynamoDBDocumentClient,
-    PutCommand,
-    GetCommand,
-    QueryCommand,
-    UpdateCommand,
-    DeleteCommand
-} from '@aws-sdk/lib-dynamodb';
+import { type Database, SQLiteError } from 'bun:sqlite';
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { logger } from '@hughescr/logger';
-import { mockClient } from 'aws-sdk-client-mock';
-import { ItemNotFoundError, ValidationError } from '@/errors/storage';
+import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
+import { InvariantViolationError, ItemNotFoundError, ValidationError } from '@/errors';
 import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
-import { type ChannelMetadata, type ChannelStorageRecord, WELL_KNOWN_CHANNELS  } from '@/integrations/discord/channel-registry/types';
-import { createChannelId, createGuildId } from '@/integrations/discord/types';
-import * as dynamoRetry from '@/storage/dynamo-retry';
+import { type ChannelStorageRecord } from '@/integrations/discord/channel-registry/types';
+import { createChannelId, createGuildId, DM_SCOPE } from '@/integrations/discord/types';
+
+const CREATED = '2026-01-01T00:00:00.000Z';
+const UPDATED = '2026-01-02T00:00:00.000Z';
+const guildId = createGuildId('111');
+const firstId = createChannelId('100');
+const secondId = createChannelId('20');
+const thirdId = createChannelId('300');
+const first: ChannelStorageRecord = { channelId: firstId, guildId, createdAt: CREATED, updatedAt: CREATED, isMuted: true };
+const second: ChannelStorageRecord = { ...first, channelId: secondId, isMuted: false };
+const third: ChannelStorageRecord = { ...second, channelId: thirdId };
 
 describe('ChannelRegistryBackend', () => {
-    const ddbMock = mockClient(DynamoDBDocumentClient);
+    let db: Database;
     let backend: ChannelRegistryBackend;
-    let withDynamoTimeoutSpy: ReturnType<typeof mock>;
-
-    const tableName = 'test-table';
-    const channelId = createChannelId('123456');
-    const guildId = createGuildId('789012');
-    const channelName = 'general';
-
-    const createStorageRecord = (overrides?: Partial<ChannelStorageRecord>): ChannelStorageRecord => ({
-        channelId,
-        guildId,
-        isMuted:   false,
-        createdAt: '2025-01-01T00:00:00.000Z',
-        updatedAt: '2025-01-01T00:00:00.000Z',
-        ...overrides,
-    });
-
-    const _createMetadata = (overrides?: Partial<ChannelMetadata>): ChannelMetadata => ({
-        channelId,
-        guildId,
-        channelName,
-        isMuted:      false,
-        discoveredAt: '2025-01-01T00:00:00.000Z',
-        lastSeenAt:   '2025-01-01T00:00:00.000Z',
-        updatedAt:    '2025-01-01T00:00:00.000Z',
-        ...overrides,
-    });
 
     beforeEach(() => {
-        ddbMock.reset();
-
-        // Spy on withDynamoTimeout - just pass through to the operation
-        withDynamoTimeoutSpy = spyOn(dynamoRetry, 'withDynamoTimeout').mockImplementation(
-            async (operation) => {
-                // Just execute the operation directly (bypass timeout wrapper for tests)
-                return operation();
-            }
-        );
-
-        backend = new ChannelRegistryBackend(
-            ddbMock as unknown as DynamoDBDocumentClient,
-            tableName
-        );
+        db = createTestDatabase();
+        backend = new ChannelRegistryBackend(db, () => new Date(UPDATED));
     });
 
     afterEach(() => {
-        ddbMock.restore();
-        withDynamoTimeoutSpy.mockRestore();
+        db.close();
+        jest.restoreAllMocks();
+        jest.useRealTimers();
     });
 
-    describe('upsertChannel', () => {
-        test('should upsert a basic channel without well-known designation', async () => {
-            const record = createStorageRecord();
-
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.upsertChannel(record);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.TableName).toBe(tableName);
-            expect(call.args[0].input.Item).toMatchObject({
-                channelId,
-                guildId,
-                isMuted: false,
-                PK:      `CHANNEL#${channelId}`,
-                SK:      'METADATA',
-                GSI1PK:  `GUILD#${guildId}`,
-                GSI1SK:  `CHANNEL#${channelId}`,
-            });
-            // Should not have well-known keys
-            expect(call.args[0].input.Item?.GSI2PK).toBeUndefined();
-            expect(call.args[0].input.Item?.GSI2SK).toBeUndefined();
-
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.upsertChannel' })
-            );
+    test('upserts a new channel, then replaces mutable fields without changing creation time', async () => {
+        expect(await backend.getChannel(firstId)).toBeNull();
+        await backend.upsertChannel(first);
+        expect(await backend.getChannel(firstId)).toStrictEqual(first);
+        expect(db.query('SELECT * FROM discord_channels').get()).toStrictEqual({
+            channel_id: firstId, scope: guildId, is_muted: 1, well_known: null, created_at: CREATED, updated_at: CREATED,
         });
 
-        test('should upsert a well-known channel with GSI2 keys', async () => {
-            const record = createStorageRecord({ isWellKnown: 'general' });
-
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.upsertChannel(record);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.Item).toMatchObject({
-                channelId,
-                guildId,
-                isWellKnown: 'general',
-                PK:          `CHANNEL#${channelId}`,
-                SK:          'METADATA',
-                GSI1PK:      `GUILD#${guildId}`,
-                GSI1SK:      `CHANNEL#${channelId}`,
-                GSI2PK:      'WELLKNOWN#general',
-                GSI2SK:      'CHANNEL',
-            });
-        });
-
-        test('should update an existing channel', async () => {
-            const record = createStorageRecord({ isMuted: true });
-
-            ddbMock.on(PutCommand).resolves({});
-
-            await backend.upsertChannel(record);
-
-            const calls = ddbMock.commandCalls(PutCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.Item?.isMuted).toBe(true);
-        });
-
-        test('should throw ValidationError for invalid metadata', async () => {
-            const invalidRecord = {
-                channelId: '', // Invalid - empty string
-                guildId,
-                isMuted:   false,
-                createdAt: '2025-01-01T00:00:00.000Z',
-                updatedAt: '2025-01-01T00:00:00.000Z',
-            };
-
-            await expect(backend.upsertChannel(invalidRecord as ChannelStorageRecord)).rejects.toThrow(ValidationError);
-            expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
-        });
-
-        test('should propagate PutCommand rejection out of upsertChannel', async () => {
-            const record = createStorageRecord();
-            const putError = new Error('put failed');
-
-            ddbMock.on(PutCommand).rejects(putError);
-
-            await expect(backend.upsertChannel(record)).rejects.toThrow('put failed');
+        const updated = { ...first, guildId: DM_SCOPE, isMuted: false, isWellKnown: 'general' as const, createdAt: UPDATED, updatedAt: UPDATED };
+        await backend.upsertChannel(updated);
+        expect(await backend.getChannel(firstId)).toStrictEqual({ ...updated, createdAt: CREATED });
+        expect(db.query('SELECT * FROM discord_channels').get()).toStrictEqual({
+            channel_id: firstId, scope: DM_SCOPE, is_muted: 0, well_known: 'general', created_at: CREATED, updated_at: UPDATED,
         });
     });
 
-    describe('getChannel', () => {
-        test('should return channel metadata when found', async () => {
-            const storageRecord = createStorageRecord();
-            ddbMock.on(GetCommand).resolves({
-                Item: {
-                    ...storageRecord,
-                    PK:     `CHANNEL#${channelId}`,
-                    SK:     'METADATA',
-                    GSI1PK: `GUILD#${guildId}`,
-                },
-            });
+    test('an upsert that names no role clears the channel\'s stored role (a whole-record write)', async () => {
+        await backend.upsertChannel({ ...first, isWellKnown: 'general' });
+        const roleless = { ...first, isMuted: false, updatedAt: UPDATED };
+        await backend.upsertChannel(roleless);
+        expect(await backend.getChannel(firstId)).toStrictEqual(roleless);
+        expect(await backend.getWellKnownChannel('general')).toBeNull();
+        expect(db.query('SELECT well_known FROM discord_channels').get()).toStrictEqual({ well_known: null });
+    });
 
-            const result = await backend.getChannel(channelId);
+    test('rejects invalid input without changing the existing channel', async () => {
+        await backend.upsertChannel(first);
+        const invalid = { ...first, updatedAt: 'bad timestamp' };
+        await expect(backend.upsertChannel(invalid)).rejects.toBeInstanceOf(ValidationError);
+        await expect(backend.upsertChannel(invalid)).rejects.toThrow(/updatedAt/);
+        expect(await backend.getChannel(firstId)).toStrictEqual(first);
+    });
 
-            expect(result).toEqual(storageRecord);
-            const calls = ddbMock.commandCalls(GetCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.TableName).toBe(tableName);
-            expect(call.args[0].input.Key).toEqual({
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            });
+    test('lists channels in channel ID order within one scope, including DM scope', async () => {
+        const dm = { ...third, guildId: DM_SCOPE };
+        expect(await backend.getChannelsByScope(guildId)).toStrictEqual([]);
+        await backend.upsertChannel(second);
+        await backend.upsertChannel(dm);
+        await backend.upsertChannel(first);
+        expect(await backend.getChannelsByScope(guildId)).toStrictEqual([first, second]);
+        expect(await backend.getChannelsByScope(DM_SCOPE)).toStrictEqual([dm]);
+    });
 
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.getChannel' })
-            );
+    test('mutes and unmutes only the requested channel, using clock timestamps', async () => {
+        let now = '2026-01-03T00:00:00.000Z';
+        const registry = new ChannelRegistryBackend(db, () => new Date(now));
+        await registry.upsertChannel(first);
+        await registry.upsertChannel({ ...second, isWellKnown: 'fallback' });
+        await registry.muteChannel(secondId);
+        expect(await registry.getChannel(secondId)).toStrictEqual({ ...second, isMuted: true, isWellKnown: 'fallback', updatedAt: now });
+        now = UPDATED;
+        await registry.unmuteChannel(secondId);
+        expect(await registry.getChannel(secondId)).toStrictEqual({ ...second, isWellKnown: 'fallback', updatedAt: UPDATED });
+        expect(await registry.getChannel(firstId)).toStrictEqual(first);
+    });
+
+    test('reports missing channels on mute, unmute, and unmark', async () => {
+        await backend.upsertChannel(first);
+        const missing = new ItemNotFoundError(secondId);
+        await expect(backend.muteChannel(secondId)).rejects.toEqual(missing);
+        await expect(backend.unmuteChannel(secondId)).rejects.toBeInstanceOf(ItemNotFoundError);
+        await expect(backend.unmarkAsWellKnown(secondId)).rejects.toThrow(`Item not found: ${secondId}`);
+        expect(await backend.getChannel(firstId)).toStrictEqual(first);
+        expect(await backend.getChannel(secondId)).toBeNull();
+    });
+
+    test('mark moves a role across scopes without touching unrelated roles', async () => {
+        const dm = { ...second, guildId: DM_SCOPE };
+        const unrelated = { ...third, isWellKnown: 'catch-up' as const };
+        await backend.upsertChannel({ ...first, isWellKnown: 'general' });
+        await backend.upsertChannel(dm);
+        await backend.upsertChannel(unrelated);
+        await backend.markAsWellKnown(secondId, 'general');
+        const marked: ChannelStorageRecord = { ...dm, isWellKnown: 'general', updatedAt: UPDATED };
+        expect(await backend.getWellKnownChannel('general')).toStrictEqual(marked);
+        expect(await backend.getChannel(secondId)).toStrictEqual(marked);
+        expect(await backend.getChannel(firstId)).toStrictEqual({ ...first, updatedAt: UPDATED });
+        expect(await backend.getWellKnownChannel('catch-up')).toStrictEqual(unrelated);
+    });
+
+    test('mark on a missing channel rolls back clearing the previous holder', async () => {
+        const holder = { ...first, isWellKnown: 'general' as const };
+        await backend.upsertChannel(holder);
+        await expect(backend.markAsWellKnown(secondId, 'general')).rejects.toBeInstanceOf(ItemNotFoundError);
+        await expect(backend.markAsWellKnown(secondId, 'general')).rejects.toThrow(`Item not found: ${secondId}`);
+        expect(await backend.getWellKnownChannel('general')).toStrictEqual(holder);
+        expect(await backend.getChannel(secondId)).toBeNull();
+    });
+
+    test('upsert transfers a role, and a later upsert that omits the role clears it from the target', async () => {
+        const holder = { ...first, isWellKnown: 'perch-time' as const };
+        const unrelated = { ...third, isWellKnown: 'general' as const };
+        await backend.upsertChannel(holder);
+        await backend.upsertChannel(unrelated);
+        const replacement = { ...second, isWellKnown: 'perch-time' as const, updatedAt: UPDATED };
+        await backend.upsertChannel(replacement);
+        expect(await backend.getWellKnownChannel('perch-time')).toStrictEqual(replacement);
+        expect(await backend.getChannel(firstId)).toStrictEqual({ ...first, updatedAt: UPDATED });
+        await backend.upsertChannel(second);
+        expect(await backend.getWellKnownChannel('perch-time')).toBeNull();
+        expect(await backend.getChannel(secondId)).toStrictEqual(second);
+        expect(await backend.getChannel(firstId)).toStrictEqual({ ...first, updatedAt: UPDATED });
+        expect(await backend.getWellKnownChannel('general')).toStrictEqual(unrelated);
+    });
+
+    test('upsert rolls back moving a role if inserting the target fails', async () => {
+        const holder = { ...first, isWellKnown: 'general' as const };
+        await backend.upsertChannel(holder);
+        db.run(`
+            CREATE TRIGGER reject_channel BEFORE INSERT ON discord_channels
+            WHEN new.channel_id = '20' BEGIN SELECT RAISE(ABORT, 'channel rejected'); END;
+        `);
+        await expect(backend.upsertChannel({ ...second, isWellKnown: 'general' })).rejects.toBeInstanceOf(SQLiteError);
+        expect(await backend.getWellKnownChannel('general')).toStrictEqual(holder);
+    });
+
+    test('unmark clears a role and updates the timestamp from the default clock', async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(UPDATED));
+        const registry = new ChannelRegistryBackend(db);
+        await registry.upsertChannel({ ...first, isWellKnown: 'fallback' });
+        await registry.unmarkAsWellKnown(firstId);
+        expect(await registry.getWellKnownChannel('fallback')).toBeNull();
+        expect(await registry.getChannel(firstId)).toStrictEqual({ ...first, updatedAt: UPDATED });
+    });
+
+    test('lists configured well-known channels in the existing role order', async () => {
+        expect(await backend.getAllWellKnownChannels()).toStrictEqual([]);
+        const fallBack = { ...first, isWellKnown: 'fallback' as const };
+        const general = { ...second, isWellKnown: 'general' as const };
+        await backend.upsertChannel(fallBack);
+        await backend.upsertChannel(general);
+        await backend.upsertChannel(third);
+        expect(await backend.getAllWellKnownChannels()).toStrictEqual([general, fallBack]);
+    });
+
+    test('logs and ignores malformed channel rows in reads', async () => {
+        const warn = spyOn(logger, 'warn');
+        await backend.upsertChannel({ ...first, isWellKnown: 'general' });
+        await backend.upsertChannel(second);
+        db.query('UPDATE discord_channels SET updated_at = $timestamp WHERE channel_id = $channelId').run({ timestamp: 'bad timestamp', channelId: firstId });
+        expect(await backend.getChannel(firstId)).toBeNull();
+        expect(await backend.getWellKnownChannel('general')).toBeNull();
+        expect(await backend.getChannelsByScope(guildId)).toStrictEqual([second]);
+        expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({ channelId: firstId, issues: [expect.objectContaining({ path: ['updatedAt'] })] }),
+            'ChannelRegistryBackend: stored row failed validation'
+        );
+    });
+
+    test('deletes only the requested channel and treats deleting an absent channel as a no-op', async () => {
+        await backend.upsertChannel({ ...first, isWellKnown: 'general' });
+        await backend.upsertChannel(second);
+        await backend.deleteChannel(firstId);
+        await backend.deleteChannel(firstId);
+        expect(await backend.getChannel(firstId)).toBeNull();
+        expect(await backend.getWellKnownChannel('general')).toBeNull();
+        expect(await backend.getChannel(secondId)).toStrictEqual(second);
+    });
+
+    describe('assignWellKnownChannel', () => {
+        test('inserts an absent channel unmuted, with the role, and the clock time as creation and update time', async () => {
+            await backend.assignWellKnownChannel(firstId, guildId, 'general');
+            expect(db.query('SELECT * FROM discord_channels').all()).toStrictEqual([{
+                channel_id: firstId, scope: guildId, is_muted: 0, well_known: 'general', created_at: UPDATED, updated_at: UPDATED,
+            }]);
         });
 
-        test('should return null when channel not found', async () => {
-            ddbMock.on(GetCommand).resolves({});
-
-            const result = await backend.getChannel(channelId);
-
-            expect(result).toBeNull();
+        test('gives an existing channel the role and scope without rewriting its mute flag or creation time', async () => {
+            await backend.upsertChannel({ ...first, guildId: DM_SCOPE });
+            await backend.assignWellKnownChannel(firstId, guildId, 'catch-up');
+            expect(db.query('SELECT * FROM discord_channels').all()).toStrictEqual([{
+                channel_id: firstId, scope: guildId, is_muted: 1, well_known: 'catch-up', created_at: CREATED, updated_at: UPDATED,
+            }]);
         });
 
-        test('should strip DynamoDB keys from response', async () => {
-            const storageRecord = createStorageRecord();
-            ddbMock.on(GetCommand).resolves({
-                Item: {
-                    ...storageRecord,
-                    PK:     `CHANNEL#${channelId}`,
-                    SK:     'METADATA',
-                    GSI1PK: `GUILD#${guildId}`,
-                    GSI2PK: 'WELLKNOWN#general',
-                    GSI2SK: 'CHANNEL',
-                },
-            });
-
-            const result = await backend.getChannel(channelId);
-
-            expect(result).not.toHaveProperty('PK');
-            expect(result).not.toHaveProperty('SK');
-            expect(result).not.toHaveProperty('GSI1PK');
-            expect(result).not.toHaveProperty('GSI1SK');
-            expect(result).not.toHaveProperty('GSI2PK');
-            expect(result).not.toHaveProperty('GSI2SK');
+        test('clears the previous holder of the role in the same call, leaving other channels alone', async () => {
+            const unrelated = { ...third, isWellKnown: 'fallback' as const };
+            await backend.upsertChannel({ ...first, isWellKnown: 'general' });
+            await backend.upsertChannel(unrelated);
+            await backend.assignWellKnownChannel(secondId, guildId, 'general');
+            expect(await backend.getWellKnownChannel('general')).toStrictEqual({ ...second, isWellKnown: 'general', createdAt: UPDATED, updatedAt: UPDATED });
+            expect(await backend.getChannel(firstId)).toStrictEqual({ ...first, updatedAt: UPDATED });
+            expect(await backend.getChannel(thirdId)).toStrictEqual(unrelated);
         });
 
-        test('returns null and logs when the stored row fails schema validation', async () => {
-            const warnSpy = spyOn(logger, 'warn');
-            ddbMock.on(GetCommand).resolves({
-                Item: {
-                    channelId: '', // Invalid — channelIdSchema rejects empty strings
-                    guildId,
-                    isMuted:   false,
-                    createdAt: '2025-01-01T00:00:00.000Z',
-                    updatedAt: '2025-01-01T00:00:00.000Z',
-                    PK:        `CHANNEL#${channelId}`,
-                    SK:        'METADATA',
-                },
-            });
+        test('keeps the role of a channel that already holds it', async () => {
+            const holder = { ...first, isWellKnown: 'general' as const };
+            await backend.upsertChannel(holder);
+            await backend.assignWellKnownChannel(firstId, guildId, 'general');
+            expect(await backend.getWellKnownChannel('general')).toStrictEqual({ ...holder, updatedAt: UPDATED });
+        });
 
-            const result = await backend.getChannel(channelId);
+        test('rolls back clearing the previous holder when the channel cannot be written', async () => {
+            const holder = { ...first, isWellKnown: 'general' as const };
+            await backend.upsertChannel(holder);
+            db.run(`
+                CREATE TRIGGER reject_channel BEFORE INSERT ON discord_channels
+                WHEN new.channel_id = '20' BEGIN SELECT RAISE(ABORT, 'channel rejected'); END;
+            `);
+            await expect(backend.assignWellKnownChannel(secondId, guildId, 'general')).rejects.toBeInstanceOf(SQLiteError);
+            expect(await backend.getWellKnownChannel('general')).toStrictEqual(holder);
+            expect(await backend.getChannel(secondId)).toBeNull();
+        });
 
-            expect(result).toBeNull();
-            expect(warnSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ channelId }),
-                'ChannelRegistryBackend.getChannel: stored row failed validation'
-            );
-
-            warnSpy.mockRestore();
+        test('writes in its own immediate transaction, so it refuses to run inside another', async () => {
+            db.run('BEGIN');
+            const thrown = await backend.assignWellKnownChannel(firstId, guildId, 'general').catch((error: unknown) => error);
+            db.run('ROLLBACK');
+            expect(thrown).toBeInstanceOf(InvariantViolationError);
+            expect((thrown as InvariantViolationError).context.location).toBe('immediateTransaction');
         });
     });
 
-    describe('getChannelsByScope', () => {
-        test('should return all channels in a guild', async () => {
-            const channel1 = createStorageRecord({ channelId: createChannelId('111') });
-            const channel2 = createStorageRecord({ channelId: createChannelId('222') });
+    describe('refreshChannelMetadata', () => {
+        const refreshed = { channelId: firstId, guildId: DM_SCOPE, isMuted: false, createdAt: UPDATED, updatedAt: UPDATED };
 
-            ddbMock.on(QueryCommand).resolves({
-                Items: [
-                    { ...channel1, PK: `CHANNEL#${channel1.channelId}`, SK: 'METADATA', GSI1PK: `GUILD#${guildId}` },
-                    { ...channel2, PK: `CHANNEL#${channel2.channelId}`, SK: 'METADATA', GSI1PK: `GUILD#${guildId}` },
-                ],
+        test('inserts an absent channel with no role and the given creation time', async () => {
+            expect(await backend.refreshChannelMetadata(first)).toStrictEqual(first);
+            expect(db.query('SELECT * FROM discord_channels').all()).toStrictEqual([{
+                channel_id: firstId, scope: guildId, is_muted: 1, well_known: null, created_at: CREATED, updated_at: CREATED,
+            }]);
+        });
+
+        test('updates scope, mute flag and update time of an existing channel, keeping its role and creation time', async () => {
+            await backend.upsertChannel({ ...first, isWellKnown: 'general' });
+            expect(await backend.refreshChannelMetadata(refreshed)).toStrictEqual({ ...refreshed, createdAt: CREATED, isWellKnown: 'general' });
+            expect(db.query('SELECT * FROM discord_channels').all()).toStrictEqual([{
+                channel_id: firstId, scope: DM_SCOPE, is_muted: 0, well_known: 'general', created_at: CREATED, updated_at: UPDATED,
+            }]);
+        });
+
+        test('leaves other channels and their roles alone', async () => {
+            const holder = { ...second, isWellKnown: 'general' as const };
+            await backend.upsertChannel(holder);
+            await backend.refreshChannelMetadata(first);
+            await backend.refreshChannelMetadata({ ...first, updatedAt: UPDATED });
+            expect(await backend.getChannel(secondId)).toStrictEqual(holder);
+            expect(await backend.getWellKnownChannel('general')).toStrictEqual(holder);
+        });
+
+        test('ignores a role on the input: it neither sets one on insert nor changes one on update', async () => {
+            const withRole = { ...first, isWellKnown: 'fallback' } as unknown as Parameters<typeof backend.refreshChannelMetadata>[0];
+            await backend.refreshChannelMetadata(withRole);
+            expect(db.query('SELECT well_known FROM discord_channels').get()).toStrictEqual({ well_known: null });
+
+            await backend.markAsWellKnown(firstId, 'general');
+            await backend.refreshChannelMetadata(withRole);
+            expect(db.query('SELECT well_known FROM discord_channels').get()).toStrictEqual({ well_known: 'general' });
+            expect(await backend.getWellKnownChannel('fallback')).toBeNull();
+        });
+
+        test('does not validate a role on the input, because it never reads one', async () => {
+            const withUnknownRole = { ...first, isWellKnown: 'not-a-role' } as unknown as Parameters<typeof backend.refreshChannelMetadata>[0];
+            await backend.refreshChannelMetadata(withUnknownRole);
+            expect(await backend.getChannel(firstId)).toStrictEqual(first);
+        });
+
+        test('rejects invalid input without changing the existing channel', async () => {
+            await backend.upsertChannel(first);
+            const invalid = { ...first, updatedAt: 'bad timestamp' };
+            await expect(backend.refreshChannelMetadata(invalid)).rejects.toBeInstanceOf(ValidationError);
+            await expect(backend.refreshChannelMetadata(invalid)).rejects.toThrow(/updatedAt/);
+            expect(await backend.getChannel(firstId)).toStrictEqual(first);
+        });
+
+        test('rolls back when the stored creation time cannot be returned as a channel record', async () => {
+            await backend.upsertChannel(first);
+            db.run("UPDATE discord_channels SET created_at = 'bad timestamp'");
+
+            await expect(backend.refreshChannelMetadata(refreshed)).rejects.toThrow(/createdAt/);
+            expect(db.query('SELECT scope, is_muted, updated_at FROM discord_channels').get()).toStrictEqual({
+                scope: guildId, is_muted: 1, updated_at: CREATED,
             });
-
-            const result = await backend.getChannelsByScope(guildId);
-
-            expect(result).toHaveLength(2);
-            expect(result).toEqual(expect.arrayContaining([
-                expect.objectContaining({ channelId: channel1.channelId }),
-                expect.objectContaining({ channelId: channel2.channelId }),
-            ]));
-            // Results must preserve query order (channel1 then channel2), not be reversed
-            expect(result).toEqual([channel1, channel2]);
-
-            const calls = ddbMock.commandCalls(QueryCommand);
-            const call = calls[0];
-            expect(call.args[0].input.IndexName).toBe('GSI1');
-            expect(call.args[0].input.KeyConditionExpression).toBe('GSI1PK = :scopePk AND begins_with(GSI1SK, :channelPrefix)');
-            expect(call.args[0].input.ExpressionAttributeValues).toEqual({
-                ':scopePk':       `GUILD#${guildId}`,
-                ':channelPrefix': 'CHANNEL#',
-            });
-
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.getChannelsByScope' })
-            );
         });
 
-        test('should return empty array when no channels found', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
+        test('refuses to return a record when a trigger suppresses the metadata write', async () => {
+            db.run('CREATE TRIGGER ignore_refresh BEFORE INSERT ON discord_channels BEGIN SELECT RAISE(IGNORE); END');
 
-            const result = await backend.getChannelsByScope(guildId);
-
-            expect(result).toEqual([]);
+            await expect(backend.refreshChannelMetadata(first)).rejects.toThrow(new InvariantViolationError(
+                'ChannelRegistryBackend.refreshChannelMetadata', 'metadata write returned no channel'
+            ));
+            expect(await backend.getChannel(firstId)).toBeNull();
         });
 
-        test('should handle undefined Items in response', async () => {
-            ddbMock.on(QueryCommand).resolves({});
-
-            const result = await backend.getChannelsByScope(guildId);
-
-            expect(result).toEqual([]);
+        test('writes in its own immediate transaction, so it refuses to run inside another', async () => {
+            db.run('BEGIN');
+            const thrown = await backend.refreshChannelMetadata(first).catch((error: unknown) => error);
+            db.run('ROLLBACK');
+            expect(thrown).toBeInstanceOf(InvariantViolationError);
+            expect((thrown as InvariantViolationError).context.location).toBe('immediateTransaction');
         });
-
-        test('skips an invalid row and returns the valid ones', async () => {
-            const warnSpy = spyOn(logger, 'warn');
-            const validChannel = createStorageRecord({ channelId: createChannelId('111') });
-            const invalidChannel = { guildId, isMuted: false, createdAt: '2025-01-01T00:00:00.000Z', updatedAt: '2025-01-01T00:00:00.000Z' }; // missing channelId
-
-            ddbMock.on(QueryCommand).resolves({
-                Items: [
-                    { ...validChannel, PK: `CHANNEL#${validChannel.channelId}`, SK: 'METADATA', GSI1PK: `GUILD#${guildId}` },
-                    { ...invalidChannel, PK: 'CHANNEL#missing', SK: 'METADATA', GSI1PK: `GUILD#${guildId}` },
-                ],
-            });
-
-            const result = await backend.getChannelsByScope(guildId);
-
-            expect(result).toEqual([validChannel]);
-            expect(warnSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ scope: guildId }),
-                'ChannelRegistryBackend.getChannelsByScope: skipping invalid row'
-            );
-
-            warnSpy.mockRestore();
-        });
-    });
-
-    describe('getWellKnownChannel', () => {
-        test('should return well-known channel when found', async () => {
-            const storageRecord = createStorageRecord({ isWellKnown: 'general' });
-
-            // Mock the GSI2 query to return the PK
-            ddbMock.on(QueryCommand).resolves({
-                Items: [
-                    {
-                        ...storageRecord,
-                        PK:     `CHANNEL#${channelId}`,
-                        SK:     'METADATA',
-                        GSI2PK: 'WELLKNOWN#general',
-                        GSI2SK: 'CHANNEL',
-                    },
-                ],
-            });
-
-            // Mock the GetCommand to return the full record
-            ddbMock.on(GetCommand).resolves({
-                Item: {
-                    ...storageRecord,
-                    PK:     `CHANNEL#${channelId}`,
-                    SK:     'METADATA',
-                    GSI1PK: `GUILD#${guildId}`,
-                    GSI2PK: 'WELLKNOWN#general',
-                    GSI2SK: 'CHANNEL',
-                },
-            });
-
-            const result = await backend.getWellKnownChannel('general');
-
-            expect(result).toEqual(storageRecord);
-
-            // Verify GSI2 query
-            const queryCalls = ddbMock.commandCalls(QueryCommand);
-            const queryCall = queryCalls[0];
-            expect(queryCall.args[0].input.IndexName).toBe('GSI2');
-            expect(queryCall.args[0].input.KeyConditionExpression).toBe('GSI2PK = :wellKnownPk AND GSI2SK = :channelSk');
-            expect(queryCall.args[0].input.ExpressionAttributeValues).toEqual({
-                ':wellKnownPk': 'WELLKNOWN#general',
-                ':channelSk':   'CHANNEL',
-            });
-            expect(queryCall.args[0].input.Limit).toBe(1);
-
-            // Verify GetCommand was called with correct key
-            const getCalls = ddbMock.commandCalls(GetCommand);
-            expect(getCalls).toHaveLength(1);
-            const getCall = getCalls[0];
-            expect(getCall.args[0].input.Key).toEqual({
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            });
-
-            // Verify operation names passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.getWellKnownChannel.gsi2Query' })
-            );
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.getChannel' })
-            );
-        });
-
-        test('should return null when well-known channel not found', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-            const result = await backend.getWellKnownChannel('catch-up');
-
-            expect(result).toBeNull();
-        });
-
-        test('returns null and logs when the GSI2 row has no PK', async () => {
-            const warnSpy = spyOn(logger, 'warn');
-            ddbMock.on(QueryCommand).resolves({
-                Items: [{ GSI2PK: 'WELLKNOWN#general', GSI2SK: 'CHANNEL' }], // missing PK
-            });
-
-            const result = await backend.getWellKnownChannel('general');
-
-            expect(result).toBeNull();
-            expect(warnSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ type: 'general' }),
-                'ChannelRegistryBackend.getWellKnownChannel: GSI2 row failed validation'
-            );
-
-            warnSpy.mockRestore();
-        });
-
-        test('should return null when Items is undefined', async () => {
-            ddbMock.on(QueryCommand).resolves({});
-
-            const result = await backend.getWellKnownChannel('catch-up');
-
-            expect(result).toBeNull();
-        });
-
-        test('should report a sparse query result as an invariant violation', async () => {
-            ddbMock.on(QueryCommand).resolves({ Items: Array.from({ length: 1 }) });
-
-            await expect(backend.getWellKnownChannel('general')).rejects.toThrow(
-                'Invariant violated in getWellKnownChannelByType: items[0] undefined despite items.length !== 0'
-            );
-            expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0);
-        });
-    });
-
-    describe('getAllWellKnownChannels', () => {
-        test('should return empty array when no well-known channels exist', async () => {
-            // All 4 well-known types return null (not configured)
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-            const result = await backend.getAllWellKnownChannels();
-
-            expect(result).toEqual([]);
-
-            // Verify QueryCommand called once per well-known type (4 types)
-            const queryCalls = ddbMock.commandCalls(QueryCommand);
-            expect(queryCalls).toHaveLength(WELL_KNOWN_CHANNELS.length);
-        });
-
-        test('should call getWellKnownChannel for each well-known type', async () => {
-            // All return null (not configured)
-            ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-            await backend.getAllWellKnownChannels();
-
-            // Verify QueryCommand is called for each well-known channel type
-            const queryCalls = ddbMock.commandCalls(QueryCommand);
-            expect(queryCalls).toHaveLength(WELL_KNOWN_CHANNELS.length);
-
-            // Each call should query GSI2 for a specific well-known type
-            const queriedTypes = queryCalls.map(call =>
-                call.args[0].input.ExpressionAttributeValues?.[':wellKnownPk'] as string);
-            for(const type of WELL_KNOWN_CHANNELS) {
-                expect(queriedTypes).toContain(`WELLKNOWN#${type}`);
-            }
-        });
-
-        test('should return records for configured well-known channels', async () => {
-            const generalChannel = createStorageRecord({
-                channelId:   createChannelId('111'),
-                isWellKnown: 'general'
-            });
-            const catchUpChannel = createStorageRecord({
-                channelId:   createChannelId('222'),
-                isWellKnown: 'catch-up'
-            });
-
-            // Spy on getWellKnownChannel to control what it returns per type
-            const getWellKnownSpy = spyOn(backend, 'getWellKnownChannel').mockImplementation(
-                async (type) => {
-                    if(type === 'general') {
-                        return generalChannel;
-                    }
-                    if(type === 'catch-up') {
-                        return catchUpChannel;
-                    }
-                    return null;
-                }
-            );
-
-            const result = await backend.getAllWellKnownChannels();
-
-            expect(result).toHaveLength(2);
-            expect(result).toEqual(expect.arrayContaining([
-                expect.objectContaining({ channelId: generalChannel.channelId }),
-                expect.objectContaining({ channelId: catchUpChannel.channelId }),
-            ]));
-
-            // Verify getWellKnownChannel was called for each type
-            expect(getWellKnownSpy).toHaveBeenCalledTimes(WELL_KNOWN_CHANNELS.length);
-            for(const type of WELL_KNOWN_CHANNELS) {
-                expect(getWellKnownSpy).toHaveBeenCalledWith(type);
-            }
-
-            getWellKnownSpy.mockRestore();
-        });
-
-        test('should filter out null results for unconfigured well-known types', async () => {
-            const generalChannel = createStorageRecord({
-                channelId:   createChannelId('111'),
-                isWellKnown: 'general'
-            });
-
-            // Spy: only 'general' returns a record; others return null
-            const getWellKnownSpy = spyOn(backend, 'getWellKnownChannel').mockImplementation(
-                async (type) => {
-                    if(type === 'general') {
-                        return generalChannel;
-                    }
-                    return null;
-                }
-            );
-
-            const result = await backend.getAllWellKnownChannels();
-
-            expect(result).toHaveLength(1);
-            expect(result[0]).toEqual(generalChannel);
-
-            getWellKnownSpy.mockRestore();
-        });
-    });
-
-    describe('muteChannel', () => {
-        test('should mute a channel', async () => {
-            ddbMock.on(UpdateCommand).resolves({});
-
-            await backend.muteChannel(channelId);
-
-            const calls = ddbMock.commandCalls(UpdateCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.TableName).toBe(tableName);
-            expect(call.args[0].input.Key).toEqual({
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            });
-            expect(call.args[0].input.UpdateExpression).toBe('SET isMuted = :muted, updatedAt = :now');
-            expect(call.args[0].input.ExpressionAttributeValues?.[':muted']).toBe(true);
-            expect(call.args[0].input.ExpressionAttributeValues?.[':now']).toBeDefined();
-            expect(call.args[0].input.ConditionExpression).toBe('attribute_exists(PK)');
-
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.muteChannel' })
-            );
-        });
-
-        test('should throw ItemNotFoundError when channel does not exist', async () => {
-            const conditionalCheckError = new Error('ConditionalCheckFailedException');
-            (conditionalCheckError as { name: string }).name = 'ConditionalCheckFailedException';
-            ddbMock.on(UpdateCommand).rejects(conditionalCheckError);
-
-            await expect(backend.muteChannel(channelId)).rejects.toThrow(ItemNotFoundError);
-        });
-
-        test('should propagate other errors', async () => {
-            const otherError = new Error('Network error');
-            ddbMock.on(UpdateCommand).rejects(otherError);
-
-            await expect(backend.muteChannel(channelId)).rejects.toThrow('Network error');
-        });
-    });
-
-    describe('unmuteChannel', () => {
-        test('should unmute a channel', async () => {
-            ddbMock.on(UpdateCommand).resolves({});
-
-            await backend.unmuteChannel(channelId);
-
-            const calls = ddbMock.commandCalls(UpdateCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.TableName).toBe(tableName);
-            expect(call.args[0].input.Key).toEqual({
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            });
-            expect(call.args[0].input.UpdateExpression).toBe('SET isMuted = :muted, updatedAt = :now');
-            expect(call.args[0].input.ExpressionAttributeValues?.[':muted']).toBe(false);
-            expect(call.args[0].input.ExpressionAttributeValues?.[':now']).toBeDefined();
-            expect(call.args[0].input.ConditionExpression).toBe('attribute_exists(PK)');
-
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.unmuteChannel' })
-            );
-        });
-
-        test('should record an ISO 8601 updatedAt timestamp', async () => {
-            ddbMock.on(UpdateCommand).resolves({});
-
-            const before = new Date().toISOString();
-            await backend.unmuteChannel(channelId);
-            const after = new Date().toISOString();
-
-            const calls = ddbMock.commandCalls(UpdateCommand);
-            const command = calls[0].args[0].input;
-            const updatedAt = command.ExpressionAttributeValues?.[':now'] as string | undefined;
-
-            expect(updatedAt).toBeDefined();
-            expect(updatedAt! >= before).toBe(true);
-            expect(updatedAt! <= after).toBe(true);
-        });
-
-        test('should throw ItemNotFoundError when channel does not exist', async () => {
-            const conditionalCheckError = new Error('ConditionalCheckFailedException');
-            (conditionalCheckError as { name: string }).name = 'ConditionalCheckFailedException';
-            ddbMock.on(UpdateCommand).rejects(conditionalCheckError);
-
-            await expect(backend.unmuteChannel(channelId)).rejects.toThrow(ItemNotFoundError);
-        });
-
-        test('should propagate other errors', async () => {
-            const otherError = new Error('Network error');
-            ddbMock.on(UpdateCommand).rejects(otherError);
-
-            await expect(backend.unmuteChannel(channelId)).rejects.toThrow('Network error');
-        });
-    });
-
-    describe('markAsWellKnown', () => {
-        test('should mark channel as well-known and add GSI2 keys', async () => {
-            ddbMock.on(UpdateCommand).resolves({});
-
-            await backend.markAsWellKnown(channelId, 'general');
-
-            const calls = ddbMock.commandCalls(UpdateCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.TableName).toBe(tableName);
-            expect(call.args[0].input.Key).toEqual({
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            });
-            expect(call.args[0].input.UpdateExpression).toBe('SET isWellKnown = :type, GSI2PK = :gsi2pk, GSI2SK = :gsi2sk, updatedAt = :now');
-            expect(call.args[0].input.ExpressionAttributeValues).toMatchObject({
-                ':type':   'general',
-                ':gsi2pk': 'WELLKNOWN#general',
-                ':gsi2sk': 'CHANNEL',
-            });
-            expect(call.args[0].input.ExpressionAttributeValues?.[':now']).toBeDefined();
-            expect(call.args[0].input.ConditionExpression).toBe('attribute_exists(PK)');
-
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.markAsWellKnown' })
-            );
-        });
-
-        test('should record an ISO 8601 updatedAt timestamp', async () => {
-            ddbMock.on(UpdateCommand).resolves({});
-
-            const before = new Date().toISOString();
-            await backend.markAsWellKnown(channelId, 'general');
-            const after = new Date().toISOString();
-
-            const calls = ddbMock.commandCalls(UpdateCommand);
-            const command = calls[0].args[0].input;
-            const updatedAt = command.ExpressionAttributeValues?.[':now'] as string | undefined;
-
-            expect(updatedAt).toBeDefined();
-            expect(updatedAt! >= before).toBe(true);
-            expect(updatedAt! <= after).toBe(true);
-        });
-
-        test('should throw ItemNotFoundError when channel does not exist', async () => {
-            const conditionalCheckError = new Error('ConditionalCheckFailedException');
-            (conditionalCheckError as { name: string }).name = 'ConditionalCheckFailedException';
-            ddbMock.on(UpdateCommand).rejects(conditionalCheckError);
-
-            await expect(backend.markAsWellKnown(channelId, 'general')).rejects.toThrow(ItemNotFoundError);
-        });
-
-        test('should propagate other errors', async () => {
-            const otherError = new Error('Network error');
-            ddbMock.on(UpdateCommand).rejects(otherError);
-
-            await expect(backend.markAsWellKnown(channelId, 'general')).rejects.toThrow('Network error');
-        });
-    });
-
-    describe('unmarkAsWellKnown', () => {
-        test('should remove well-known designation and GSI2 keys', async () => {
-            ddbMock.on(UpdateCommand).resolves({});
-
-            await backend.unmarkAsWellKnown(channelId);
-
-            const calls = ddbMock.commandCalls(UpdateCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.TableName).toBe(tableName);
-            expect(call.args[0].input.Key).toEqual({
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            });
-
-            // Should use REMOVE expression for GSI2 keys and isWellKnown
-            expect(call.args[0].input.UpdateExpression).toContain('REMOVE');
-            expect(call.args[0].input.UpdateExpression).toContain('GSI2PK');
-            expect(call.args[0].input.UpdateExpression).toContain('GSI2SK');
-            expect(call.args[0].input.UpdateExpression).toContain('isWellKnown');
-
-            // Should SET updatedAt timestamp
-            expect(call.args[0].input.UpdateExpression).toContain('SET');
-            expect(call.args[0].input.UpdateExpression).toContain('updatedAt');
-            expect(call.args[0].input.ExpressionAttributeValues?.[':now']).toBeDefined();
-
-            // Should have condition to ensure channel exists
-            expect(call.args[0].input.ConditionExpression).toBe('attribute_exists(PK)');
-
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.unmarkAsWellKnown' })
-            );
-        });
-
-        test('should throw ItemNotFoundError when channel does not exist', async () => {
-            const conditionalCheckError = new Error('ConditionalCheckFailedException');
-            (conditionalCheckError as { name: string }).name = 'ConditionalCheckFailedException';
-            ddbMock.on(UpdateCommand).rejects(conditionalCheckError);
-
-            await expect(backend.unmarkAsWellKnown(channelId)).rejects.toThrow(ItemNotFoundError);
-        });
-
-        test('should propagate other errors', async () => {
-            const otherError = new Error('Network error');
-            ddbMock.on(UpdateCommand).rejects(otherError);
-
-            await expect(backend.unmarkAsWellKnown(channelId)).rejects.toThrow('Network error');
-        });
-
-        test('should include updatedAt timestamp', async () => {
-            ddbMock.on(UpdateCommand).resolves({});
-
-            const before = new Date().toISOString();
-            await backend.unmarkAsWellKnown(channelId);
-            const after = new Date().toISOString();
-
-            const calls = ddbMock.commandCalls(UpdateCommand);
-            const command = calls[0].args[0].input;
-            const updatedAt = command.ExpressionAttributeValues?.[':now'] as string | undefined;
-
-            expect(updatedAt).toBeDefined();
-            expect(updatedAt! >= before).toBe(true);
-            expect(updatedAt! <= after).toBe(true);
-        });
-    });
-
-    describe('deleteChannel', () => {
-        test('should delete a channel', async () => {
-            ddbMock.on(DeleteCommand).resolves({});
-
-            await backend.deleteChannel(channelId);
-
-            const calls = ddbMock.commandCalls(DeleteCommand);
-            expect(calls).toHaveLength(1);
-            const call = calls[0];
-            expect(call.args[0].input.TableName).toBe(tableName);
-            expect(call.args[0].input.Key).toEqual({
-                PK: `CHANNEL#${channelId}`,
-                SK: 'METADATA',
-            });
-
-            // Verify operation name passed to withDynamoTimeout
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ operation: 'ChannelRegistry.deleteChannel' })
-            );
-        });
-
-        test('should not throw error when channel does not exist', async () => {
-            ddbMock.on(DeleteCommand).resolves({});
-
-            await expect(backend.deleteChannel(channelId)).resolves.toBeUndefined();
-        });
-
-        test('should propagate DeleteCommand rejection out of deleteChannel', async () => {
-            const deleteError = new Error('delete failed');
-
-            ddbMock.on(DeleteCommand).rejects(deleteError);
-
-            await expect(backend.deleteChannel(channelId)).rejects.toThrow('delete failed');
-        });
-    });
-
-    describe('timeout configuration', () => {
-        test('should use a 10000ms default timeout when not specified', async () => {
-            const defaultBackend = new ChannelRegistryBackend(
-                ddbMock as unknown as DynamoDBDocumentClient,
-                tableName
-            );
-
-            ddbMock.on(PutCommand).resolves({});
-            await defaultBackend.upsertChannel(createStorageRecord());
-
-            expect(withDynamoTimeoutSpy).toHaveBeenCalledWith(
-                expect.any(Function),
-                expect.objectContaining({ timeoutMs: 10_000, operation: 'ChannelRegistry.upsertChannel' })
-            );
-        });
-
-        test('should use custom timeout when specified', () => {
-            const customBackend = new ChannelRegistryBackend(
-                ddbMock as unknown as DynamoDBDocumentClient,
-                tableName,
-                5000
-            );
-
-            expect(customBackend).toBeDefined();
-        });
-    });
-
-    test('includes schema issues in invalid-record errors', async () => {
-        const invalidRecord = createStorageRecord({ channelId: '' as ReturnType<typeof createChannelId> });
-
-        try {
-            await backend.upsertChannel(invalidRecord);
-            throw new Error('Expected validation failure');
-        } catch (error) {
-            expect(error).toBeInstanceOf(ValidationError);
-            expect((error as ValidationError).context.issues).toHaveLength(1);
-        }
     });
 });

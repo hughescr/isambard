@@ -7,7 +7,7 @@ import { countOrphanVectors, countPendingEmbeddings, createEmbeddingWorker } fro
 
 const model = ggufFilename('0.6b', 'Q8_0');
 const alternate = ggufFilename('0.6b', 'Q4_K_M');
-const STOPPED = 'Memory embedding is failing for every item of a batch; stopped the pass, the items stay pending until the next wake';
+const FAILURE_SUMMARY = 'Some memories failed to embed; they stay pending until the next wake';
 function vectors(texts: readonly string[]): { data: Uint8Array } {
     // Each slot is distinct, so an off-by-one slice or a reused backing buffer is detectable.
     const data = new Uint8Array(texts.length * 128);
@@ -131,7 +131,7 @@ describe('database-backed embedding worker', () => {
         embedder.encode.mockImplementation(texts => (texts.includes('/state/bad\nbad') ? Promise.reject(error) : Promise.resolve(vectors(texts))));
         await worker.runPass();
         expect(indexed()).toEqual([expected(1, '/state/good', 'ok'), expected(3, '/state/end', 'ok')]);
-        expect(logger.error.mock.calls).toEqual([[{ id: 2, path: '/state/bad', error, msg: 'Memory embedding failed' }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: 'bad text', msg: FAILURE_SUMMARY }]]);
         expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
         embedder.encode.mockImplementation(texts => Promise.resolve(vectors(texts)));
         expect(() => worker.wake()).not.toThrow();
@@ -140,12 +140,22 @@ describe('database-backed embedding worker', () => {
         expect(countPendingEmbeddings(ready, model, 100)).toBe(0);
     });
 
+    it('logs a non-Error model rejection as text', async () => {
+        add('/state/a', 'a');
+        embedder.encode.mockRejectedValueOnce('embedding backend unavailable');
+
+        await worker.runPass();
+
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [1], error: 'embedding backend unavailable', msg: FAILURE_SUMMARY }]]);
+        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+    });
+
     it.each([127, 129])('logs and skips malformed output of %i bytes', async (length) => {
         add('/state/a', 'a');
         embedder.encode.mockResolvedValueOnce({ data: new Uint8Array(length) });
         await worker.runPass();
         expect(indexed()).toEqual([]);
-        expect(logger.error.mock.calls).toEqual([[{ id: 1, path: '/state/a', failed: 1, error: expect.objectContaining({ message: `Expected 128 embedding bytes; got ${length}` }), msg: STOPPED }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [1], error: `Expected 128 embedding bytes; got ${length}`, msg: FAILURE_SUMMARY }]]);
     });
 
     it.each([
@@ -161,7 +171,7 @@ describe('database-backed embedding worker', () => {
         await three.runPass();
         await three.close();
         expect(embedder.encode.mock.calls.map(([batch]) => batch)).toEqual(calls);
-        expect(logger.error.mock.calls).toEqual([[{ id: badId, path: '/state/bad', error: bad, msg: 'Memory embedding failed' }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [badId], error: 'bad text', msg: FAILURE_SUMMARY }]]);
         expect(indexed()).toHaveLength(2);
     });
 
@@ -187,23 +197,40 @@ describe('database-backed embedding worker', () => {
         expect(indexed()).toEqual([expected(1, '/state/a', 'a')]);
     });
 
-    it('stops a pass whose first page failed entirely: one summary line, the first page only, all still pending', async () => {
-        const error = new Error('model is down');
+    it('walks all three pages with a broken embedder, logs once, and leaves every item pending', async () => {
+        const error = new RangeError('first failed item');
+        const otherError = new RangeError('model is down');
         for(const name of ['a', 'b', 'c', 'd', 'e']) {
             add(`/state/${name}`, name);
         }
-        embedder.encode.mockRejectedValue(error);
+        embedder.encode.mockImplementation(texts => Promise.reject(texts.length === 1 && texts[0] === '/state/a\na' ? error : otherError));
         await worker.runPass();
-        expect(embedder.encode.mock.calls).toEqual([[['/state/a\na', '/state/b\nb']], [['/state/a\na']], [['/state/b\nb']]]);
-        expect(logger.error.mock.calls).toEqual([[{ id: 1, path: '/state/a', error, failed: 2, msg: STOPPED }]]);
+        const calls: [readonly string[]][] = [[['/state/a\na', '/state/b\nb']], [['/state/a\na']], [['/state/b\nb']],
+            [['/state/c\nc', '/state/d\nd']], [['/state/c\nc']], [['/state/d\nd']], [['/state/e\ne']]];
+        expect(embedder.encode.mock.calls).toEqual(calls);
+        const summary = { failed: 5, firstIds: [1, 2, 3, 4, 5], error: 'first failed item', msg: FAILURE_SUMMARY };
+        expect(logger.error.mock.calls).toEqual([[summary]]);
         expect(indexed()).toEqual([]);
         expect(countPendingEmbeddings(ready, model, 100)).toBe(5);
         await worker.runPass();
-        expect(embedder.encode).toHaveBeenCalledTimes(6);
-        expect(logger.error).toHaveBeenCalledTimes(2);
-        embedder.encode.mockImplementation(texts => Promise.resolve(vectors(texts)));
+        expect(embedder.encode.mock.calls).toEqual([...calls, ...calls]);
+        expect(logger.error.mock.calls).toEqual([[summary], [summary]]);
+    });
+
+    it('embeds a good item after sixteen permanently bad items in the same pass, with capped log IDs', async () => {
+        const error = new RangeError('bad text');
+        for(let index = 1; index <= 16; index++) {
+            add(`/state/bad-${index}`, 'bad');
+        }
+        add('/state/good', 'good');
+        embedder.encode.mockImplementation(texts => (texts[0] === '/state/good\ngood' ? Promise.resolve(vectors(texts)) : Promise.reject(error)));
+        worker = create(model, 16);
         await worker.runPass();
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(0);
+        expect(embedder.encode).toHaveBeenCalledTimes(32);
+        expect(embedder.encode).toHaveBeenLastCalledWith(['/state/good\ngood']);
+        expect(indexed()).toEqual([expected(17, '/state/good', 'good')]);
+        expect(countPendingEmbeddings(ready, model, 100)).toBe(16);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 16, firstIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], error: 'bad text', msg: FAILURE_SUMMARY }]]);
     });
 
     it('continues past a page where only some items failed', async () => {
@@ -213,7 +240,7 @@ describe('database-backed embedding worker', () => {
         const error = new Error('bad text');
         embedder.encode.mockImplementation(texts => (texts.includes('/state/bad\nbad') ? Promise.reject(error) : Promise.resolve(vectors(texts))));
         await worker.runPass();
-        expect(logger.error.mock.calls).toEqual([[{ id: 2, path: '/state/bad', error, msg: 'Memory embedding failed' }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: 'bad text', msg: FAILURE_SUMMARY }]]);
         expect(indexed().map(row => row[0])).toEqual([1, 3, 4, 5]);
         expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
     });

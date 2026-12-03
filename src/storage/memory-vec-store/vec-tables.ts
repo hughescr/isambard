@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { load } from 'sqlite-vec';
-import type { DeleteMemoryVector } from '../memory-tool/sqlite-backend';
+import type { DeleteMemoryVector } from '../memory-tool/backend';
 import { immediateTransaction, type DeleteMemoryVectors } from '../sqlite';
 import { VectorIndexError } from '@/errors';
 
@@ -23,13 +23,15 @@ export function loadVecExtension(db: Database): VecDatabase | { ok: false, error
     }
 }
 
-export function ensureVecTables({ db }: VecDatabase): void {
+/** Creates the tables and runs optional synchronous setup in the same transaction. */
+export function ensureVecTables({ db }: VecDatabase, setup?: () => undefined): void {
     immediateTransaction(db, () => {
         db.run(`CREATE VIRTUAL TABLE IF NOT EXISTS memory_vec USING vec0(
             memory_id INTEGER PRIMARY KEY, namespace TEXT partition key, embedding bit[1024])`);
         db.run(`CREATE TABLE IF NOT EXISTS memory_embeddings (
             memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
             content_hash TEXT NOT NULL, model TEXT NOT NULL) STRICT`);
+        setup?.();
     });
 }
 

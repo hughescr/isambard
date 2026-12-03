@@ -15,9 +15,9 @@ import {
 } from './build-fixtures';
 import { fakeFiles, inMemoryOutput, validArgs } from './fixture';
 import { createContentType, createMemoryPath, createPersonId, type Contact, type MemoryToolItemData, type OperationalStateKey, type OperationalStateSchema } from '@/storage';
-import { SqliteContactBackend } from '@/storage/contacts/sqlite-backend';
-import { SqliteMemoryToolBackend } from '@/storage/memory-tool/sqlite-backend';
-import { SqliteOperationalStateBackend } from '@/storage/operational-state/sqlite-backend';
+import { ContactBackend } from '@/storage/contacts/backend';
+import { MemoryToolBackend } from '@/storage/memory-tool/backend';
+import { OperationalStateBackend } from '@/storage/operational-state/backend';
 
 const ID_D = '44444444-4444-4444-8444-444444444444';
 /** The scan's cutoff: every fixture row with the default TTL is live, every row with EXPIRED is not. */
@@ -221,8 +221,8 @@ describe('migration command: build, then independent verification', () => {
         ['metadata', { metadata: { mood: 'calm', accessCount: 'x', lastAccessed: 'not a time' } }],
         ['contentPreview', { contentPreview: 'stale preview' }],
     ] satisfies [string, Partial<MemoryToolItemData>][])('rejects a backend memory %s difference, even on a normalised path', async (field, alteration) => {
-        const get = SqliteMemoryToolBackend.prototype.get;
-        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockImplementation(async function(this: SqliteMemoryToolBackend, path) {
+        const get = MemoryToolBackend.prototype.get;
+        spyOn(MemoryToolBackend.prototype, 'get').mockImplementation(async function(this: MemoryToolBackend, path) {
             const found = await get.call(this, path);
             return found === undefined ? undefined : { ...found, ...alteration };
         });
@@ -243,8 +243,8 @@ describe('migration command: build, then independent verification', () => {
         ['contentPreview', { contentPreview: 'different preview' }],
     ] satisfies [string, Partial<MemoryToolItemData>][])('does not waive %s on a row not listed for that normalisation', async (field, alteration) => {
         const path = '/state/unchanged';
-        const get = SqliteMemoryToolBackend.prototype.get;
-        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockImplementation(async function(this: SqliteMemoryToolBackend, memoryPath) {
+        const get = MemoryToolBackend.prototype.get;
+        spyOn(MemoryToolBackend.prototype, 'get').mockImplementation(async function(this: MemoryToolBackend, memoryPath) {
             const found = await get.call(this, memoryPath);
             return found?.path === path ? { ...found, ...alteration } : found;
         });
@@ -260,7 +260,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('reports a missing memory, even though the independent verifier found its row', async () => {
-        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockResolvedValue(undefined);
+        spyOn(MemoryToolBackend.prototype, 'get').mockResolvedValue(undefined);
         const { deps, lines } = command(smallTable);
         expect(await run(validArgs, deps)).toBe(3);
         const report = lines();
@@ -277,13 +277,13 @@ describe('migration command: build, then independent verification', () => {
         ['notes', { notes: '' }],
         ['_internal', { _internal: undefined }],
     ] satisfies [string, Partial<Contact>][])('checks contact %s as returned by both the profile and identifier lookups', async (field, alteration) => {
-        const get = SqliteContactBackend.prototype.getContact;
-        const resolve = SqliteContactBackend.prototype.resolveIdentifier;
-        spyOn(SqliteContactBackend.prototype, 'getContact').mockImplementation(async function(this: SqliteContactBackend, id) {
+        const get = ContactBackend.prototype.getContact;
+        const resolve = ContactBackend.prototype.resolveIdentifier;
+        spyOn(ContactBackend.prototype, 'getContact').mockImplementation(async function(this: ContactBackend, id) {
             const found = await get.call(this, id);
             return found === undefined ? undefined : { ...found, ...alteration };
         });
-        spyOn(SqliteContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: SqliteContactBackend, platform, id) {
+        spyOn(ContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: ContactBackend, platform, id) {
             const found = await resolve.call(this, platform, id);
             return found.map(result => ({ ...result, ...alteration }));
         });
@@ -298,11 +298,11 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('resolves all people sharing a normalised handle, and checks identifier reads independently of getContact', async () => {
-        const resolve = SqliteContactBackend.prototype.resolveIdentifier;
+        const resolve = ContactBackend.prototype.resolveIdentifier;
         const rows = [contact('bob', { identifiers: [{ platform: 'name', value: ' Sam ' }] }), contact('ada', { identifiers: [{ platform: 'name', value: 'sam' }] })];
         const clean = command(rows);
         expect(await run(validArgs, clean.deps)).toBe(0);
-        const spy = spyOn(SqliteContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: SqliteContactBackend, platform, id) {
+        const spy = spyOn(ContactBackend.prototype, 'resolveIdentifier').mockImplementation(async function(this: ContactBackend, platform, id) {
             const found = await resolve.call(this, platform, id);
             return found.slice(0, 1);
         });
@@ -315,7 +315,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it.each(['status', 'value', 'reason'] as const)('checks operational-state %s independently of the SQL comparison', async (field) => {
-        spyOn(SqliteOperationalStateBackend.prototype, 'read').mockImplementation(async <T>(_key: OperationalStateKey, schema: OperationalStateSchema<T>) => {
+        spyOn(OperationalStateBackend.prototype, 'read').mockImplementation(async <T>(_key: OperationalStateKey, schema: OperationalStateSchema<T>) => {
             switch(field) {
                 case 'status': {
                     return { status: 'absent' };
@@ -337,7 +337,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('reports backend exceptions as read-back failure, never printing their text, and closes the connection', async () => {
-        spyOn(SqliteMemoryToolBackend.prototype, 'get').mockRejectedValue(new TypeError('private payload'));
+        spyOn(MemoryToolBackend.prototype, 'get').mockRejectedValue(new TypeError('private payload'));
         const { deps, events, lines, closeArguments } = command(smallTable);
         expect(await run(validArgs, deps)).toBe(3);
         expect(lines().slice(-3)).toEqual([
@@ -372,7 +372,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('exits 3 NOT VERIFIED and reports the difference, by hash, when one column changes between the build and the verification', async () => {
-        const get = spyOn(SqliteMemoryToolBackend.prototype, 'get');
+        const get = spyOn(MemoryToolBackend.prototype, 'get');
         const output = inMemoryOutput((db) => {
             db.run('UPDATE discord_channels SET is_muted = 1 - is_muted');
             db.run("UPDATE operational_state SET content = 'altered' WHERE owner = 'bsky'");
@@ -398,7 +398,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('exits 3 NOT VERIFIED when the builder and the verifier name different memories in a normalisation list, even with no difference', async () => {
-        const get = spyOn(SqliteMemoryToolBackend.prototype, 'get');
+        const get = spyOn(MemoryToolBackend.prototype, 'get');
         const { deps, lines } = command(richTable());
         // The verifier re-reads an export in which stored tags, access keys and a preview differ from what the builder decoded, but every row maps the same.
         const written = deps.files.readLines.getMockImplementation();
@@ -474,7 +474,7 @@ describe('migration command: build, then independent verification', () => {
     });
 
     it('refuses the positive verdict when a complete derived line was removed from the export after the build, though no row differs', async () => {
-        const get = spyOn(SqliteMemoryToolBackend.prototype, 'get');
+        const get = spyOn(MemoryToolBackend.prototype, 'get');
         const { deps, lines } = command(richTable());
         const written = deps.files.readLines.getMockImplementation();
         deps.files.readLines.mockImplementation(async function* (path: string) {

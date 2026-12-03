@@ -229,6 +229,45 @@ describe('createDeliveryVerification', () => {
             expect(result.delivered.map(row => row.id)).toEqual([ROW_ID, ROW_ID_2]);
             expect(checks.bsky_reply).toHaveBeenCalledTimes(1);
         });
+
+        test('a signal aborted during the first check lets that check be recorded and starts no second one', async () => {
+            const stop = new AbortController();
+            const first = Promise.withResolvers<DeliveryCheck>();
+            checks.bsky_dm.mockImplementationOnce(async () => first.promise);
+            const verification = build();
+            const pass = verification.verify([unverified(), unverified({ id: ROW_ID_2, type: 'bsky_reply' })], stop.signal);
+            await Promise.resolve();
+            await Promise.resolve();
+
+            stop.abort();
+            first.resolve({ verdict: 'delivered' });
+            const result = await pass;
+
+            expect(result).toEqual({ delivered: [{ ...unverified(), state: 'executed' }], requeued: [] });
+            expect(resolveUnverified.mock.calls.map(([row]) => row.id)).toEqual([ROW_ID]);
+            expect(checks.bsky_reply).not.toHaveBeenCalled();
+
+            // The row left unchecked is still due: a later, unaborted pass checks it.
+            const later = await verification.verify([unverified({ id: ROW_ID_2, type: 'bsky_reply' })]);
+            expect(later.delivered.map(row => row.id)).toEqual([ROW_ID_2]);
+            expect(checks.bsky_reply).toHaveBeenCalledTimes(1);
+        });
+
+        test('a signal already aborted checks nothing', async () => {
+            const stop = new AbortController();
+            stop.abort();
+
+            expect(await build().verify([unverified()], stop.signal)).toEqual({ delivered: [], requeued: [] });
+
+            expect(checks.bsky_dm).not.toHaveBeenCalled();
+            expect(resolveUnverified).not.toHaveBeenCalled();
+        });
+
+        test('a signal never aborted checks every due row', async () => {
+            const result = await build().verify([unverified(), unverified({ id: ROW_ID_2, type: 'bsky_reply' })], new AbortController().signal);
+
+            expect(result.delivered.map(row => row.id)).toEqual([ROW_ID, ROW_ID_2]);
+        });
     });
 
     describe('undecided checks', () => {

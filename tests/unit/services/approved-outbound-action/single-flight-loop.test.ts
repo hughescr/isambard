@@ -15,7 +15,7 @@ async function flush(): Promise<void> {
 
 describe('createSingleFlightLoop', () => {
     let passes: PromiseWithResolvers<number>[];
-    let run: ReturnType<typeof mock<() => Promise<number>>>;
+    let run: ReturnType<typeof mock<(signal: AbortSignal) => Promise<number>>>;
     let logger: ServiceLogger;
     let loop: SingleFlightLoop<number>;
 
@@ -28,7 +28,7 @@ describe('createSingleFlightLoop', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         passes = [];
-        run = mock(() => {
+        run = mock((_signal: AbortSignal) => {
             const pass = Promise.withResolvers<number>();
             passes.push(pass);
             return pass.promise;
@@ -50,10 +50,11 @@ describe('createSingleFlightLoop', () => {
     });
 
     afterEach(async () => {
-        loop.stop();
+        const stopping = loop.stop();
         for(const pass of passes) {
             pass.resolve(0);
         }
+        await stopping;
         await flush();
         jest.restoreAllMocks();
         jest.useRealTimers();
@@ -199,7 +200,7 @@ describe('createSingleFlightLoop', () => {
 
     test('wake() after stop() arms no timer', () => {
         loop.start();
-        loop.stop();
+        void loop.stop();
         loop.wake();
 
         expect(jest.getTimerCount()).toBe(0);
@@ -308,25 +309,78 @@ describe('createSingleFlightLoop', () => {
         jest.advanceTimersByTime(BASE);
         await flush();
         loop.wake();
-        loop.stop();
+        void loop.stop();
 
         await finish(0);
 
         expect(jest.getTimerCount()).toBe(0);
     });
 
+    test('stop() resolves only once the pass in flight has settled', async () => {
+        loop.start();
+        jest.advanceTimersByTime(BASE);
+        await flush();
+        let stopped = false;
+        const stopping = loop.stop().then(() => {
+            stopped = true;
+            return undefined;
+        });
+        await flush();
+        expect(stopped).toBe(false);
+
+        passes[0].resolve(0);
+        await stopping;
+        expect(stopped).toBe(true);
+    });
+
+    test('stop() resolves, without rejecting, once a failing pass in flight has failed', async () => {
+        loop.start();
+        jest.advanceTimersByTime(BASE);
+        await flush();
+        const stopping = loop.stop();
+
+        passes[0].reject(new Error('list failed'));
+
+        await expect(stopping).resolves.toBeUndefined();
+    });
+
+    test('stop() on an idle loop resolves without waiting for a pass', async () => {
+        loop.start();
+
+        await expect(loop.stop()).resolves.toBeUndefined();
+        expect(run).not.toHaveBeenCalled();
+    });
+
+    test('stop() aborts the signal of the pass in flight, and a later pass gets a fresh one', async () => {
+        loop.start();
+        jest.advanceTimersByTime(BASE);
+        await flush();
+        const [firstSignal] = run.mock.calls[0];
+        expect(firstSignal.aborted).toBe(false);
+
+        const stopping = loop.stop();
+        expect(firstSignal.aborted).toBe(true);
+        await finish(0);
+        await stopping;
+
+        void loop.runOnce();
+        await flush();
+        expect(run).toHaveBeenCalledTimes(2);
+        expect(run.mock.calls[1][0].aborted).toBe(false);
+    });
+
     test('timer firing during a pass left over from stop/start defers to a rerun instead of overlapping', async () => {
         loop.start();
         jest.advanceTimersByTime(BASE); // pass 1 in flight
         await flush();
-        loop.stop();
+        void loop.stop();
         loop.start();
         expect(jest.getTimerCount()).toBe(1);
 
         jest.advanceTimersByTime(BASE); // the new timer finds pass 1 still in flight
         await flush();
         expect(run).toHaveBeenCalledTimes(1);
-        loop.stop();
+        void loop.stop();
         loop.start();
         expect(jest.getTimerCount()).toBe(1);
 
@@ -416,7 +470,7 @@ describe('createSingleFlightLoop', () => {
         loop.start();
         jest.advanceTimersByTime(BASE);
         await finish(0);
-        loop.stop();
+        void loop.stop();
         loop.start();
 
         jest.advanceTimersByTime(BASE - 1);

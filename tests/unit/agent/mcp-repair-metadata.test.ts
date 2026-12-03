@@ -71,8 +71,8 @@ test('MCP tool catalog exposes stable descriptions, input help, and annotations'
         media:          serverMetadata(createMediaMCPServer()),
         memory:         serverMetadata(createMemoryMCPServer(unusedBackend)),
         memorySemantic: (serverMetadata(createMemoryMCPServer(unusedBackend, {
-            vectorIndex: unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['vectorIndex'],
-            embedder:    unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['embedder'],
+            vectors:  unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['vectors'],
+            embedder: unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['embedder'],
         })) as { tools: Record<string, unknown> }).tools.semantic_search,
         personContext: serverMetadata(createPersonContextMCPServer({ coordinator: unusedBackend as unknown as Parameters<typeof createPersonContextMCPServer>[0]['coordinator'] })),
         wikipedia:     serverMetadata(createWikipediaMCPServer()),
@@ -103,8 +103,8 @@ test('MCP input schemas enforce the documented nonempty and bounded inputs', () 
     expect(context.getPersonContext.inputSchema.shape.timeRange.safeParse({ startTime: 1 }).success).toBe(false);
 
     const memory = tools(createMemoryMCPServer(unusedBackend, {
-        vectorIndex: unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['vectorIndex'],
-        embedder:    unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['embedder'],
+        vectors:  unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['vectors'],
+        embedder: unusedBackend as unknown as NonNullable<Parameters<typeof createMemoryMCPServer>[1]>['embedder'],
     }));
     const layer = memory.semantic_search.inputSchema.shape.layer;
     expect(layer.safeParse('state').success).toBe(true);

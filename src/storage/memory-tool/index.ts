@@ -12,7 +12,6 @@ export {
     LAYER_NAMES,
     SELF_LAYER_NAME_VALUES,
     SEARCHABLE_NAMESPACE_VALUES,
-    SEARCHABLE_NAMESPACES,
     CONTENT_PREVIEW_MAX_LENGTH,
     type IndexLayer,
     type PathNamespace,
@@ -23,12 +22,16 @@ export {
     type LayerName
 } from './types';
 
-// Physical key generator retained for the vector backfill CLI.
-export {
-    MemoryToolKeyGenerator
-} from './key-generator';
+// Content preview and tag normalization (the migration tool derives both the way the store does)
+export { generateContentPreview, normalizeTags } from './tags';
 
 // Backend
 export {
-    MemoryToolBackend
+    MemoryToolBackend,
+    type MemoryToolBackendDeps,
+    type DeleteMemoryVector,
+    type WakeEmbeddingWorker,
+    type UpdateTagsInput,
+    type UpdateTagsResult
 } from './backend';
+export type { TagSearchItem } from './queries';

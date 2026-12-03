@@ -81,7 +81,7 @@ describe('AllowlistSagaExecutor', () => {
             fuzzyLookup:       jest.fn(async (): Promise<Contact[]> => []),
             addIdentifier:     jest.fn(async () => undefined),
             getContact:        jest.fn(async (): Promise<Contact | undefined> => undefined),
-            putContact:        jest.fn(async () => undefined),
+            findOrCreate:      jest.fn(async (): Promise<PersonId> => ALICE_ID),
             deleteContact:     jest.fn(async () => undefined),
             removeIdentifier:  jest.fn(async () => undefined),
             listContacts:      jest.fn(async (): Promise<Contact[]> => []),
@@ -199,7 +199,7 @@ describe('AllowlistSagaExecutor', () => {
             expect(allowlistSagaBackend.complete).not.toHaveBeenCalled();
             expect(contactBackend.fuzzyLookup).not.toHaveBeenCalled();
             expect(contactBackend.addIdentifier).not.toHaveBeenCalled();
-            expect(contactBackend.putContact).not.toHaveBeenCalled();
+            expect(contactBackend.findOrCreate).not.toHaveBeenCalled();
             expect(personAllowlist.addPerson).not.toHaveBeenCalled();
             expect(personAllowlist.refreshPerson).not.toHaveBeenCalled();
         }
@@ -451,12 +451,9 @@ describe('AllowlistSagaExecutor', () => {
 
             const result = await executor.skipMatch(SAGA_UUID);
 
-            expect(contactBackend.putContact).toHaveBeenCalledWith(expect.objectContaining({
-                personId:    expect.any(String),
-                displayName: expectedName,
-            }));
+            expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', expectedName);
             expect(result).toEqual(expect.objectContaining({ action: 'completed', displayName: expectedName }));
-            expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(persisted, expect.any(String));
+            expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(persisted, ALICE_ID);
         });
 
         test('prefers the admin display name over the caller-supplied hint when no more matches', async () => {
@@ -471,9 +468,7 @@ describe('AllowlistSagaExecutor', () => {
 
             const result = await executor.skipMatch(SAGA_UUID);
 
-            expect(contactBackend.putContact).toHaveBeenCalledWith(expect.objectContaining({
-                displayName: 'Alice Smith',
-            }));
+            expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', 'Alice Smith');
             expect(result).toEqual(expect.objectContaining({ action: 'completed', displayName: 'Alice Smith' }));
         });
     });
@@ -487,8 +482,23 @@ describe('AllowlistSagaExecutor', () => {
             const result = await executor.createNew(SAGA_UUID);
 
             expect(result.action).toBe('completed');
+            expect(contactBackend.findOrCreate).toHaveBeenCalledTimes(1);
             expect(personAllowlist.addPerson).toHaveBeenCalledWith(ALICE_ID, { addedBy: 'outbound-approval' });
             expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(saga, ALICE_ID);
+        });
+
+        test('uses the person id findOrCreate settled on, and the stored contact\'s name when it reads back', async () => {
+            const saga = makePendingName({ displayNameHint: 'Alice Smith' });
+            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
+            jest.spyOn(contactBackend, 'findOrCreate').mockResolvedValue('alice-smith-2' as PersonId);
+            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('alice-smith-2' as PersonId, 'Alice S.'));
+
+            const result = await executor.createNew(SAGA_UUID);
+
+            expect(result).toEqual({ action: 'completed', personId: 'alice-smith-2' as PersonId, displayName: 'Alice S.' });
+            expect(contactBackend.getContact).toHaveBeenCalledWith('alice-smith-2');
+            expect(personAllowlist.addPerson).toHaveBeenCalledWith('alice-smith-2', { addedBy: 'outbound-approval' });
+            expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(saga, 'alice-smith-2');
         });
 
         test('uses adminDisplayName when available', async () => {
@@ -503,7 +513,7 @@ describe('AllowlistSagaExecutor', () => {
             await executor.createNew(SAGA_UUID);
 
             // saga completes successfully with admin-provided display name
-            expect(contactBackend.putContact).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Alice Smith' }));
+            expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', 'Alice Smith');
             expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(saga, ALICE_ID);
         });
 
@@ -514,7 +524,8 @@ describe('AllowlistSagaExecutor', () => {
 
             const result = await executor.createNew(SAGA_UUID);
 
-            expect(result.action).toBe('completed');
+            expect(result).toEqual({ action: 'completed', personId: ALICE_ID, displayName: 'alice@example.com' });
+            expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', 'alice@example.com');
         });
 
         test('creates contact and completes when in pending_name state', async () => {
@@ -536,7 +547,7 @@ describe('AllowlistSagaExecutor', () => {
 
             const result = await executor.createNew(SAGA_UUID);
 
-            expect(contactBackend.putContact).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Alice Smith' }));
+            expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', 'Alice Smith');
             expect(result).toEqual({ action: 'completed', personId: ALICE_ID, displayName: 'Alice Smith' });
         });
     });
@@ -561,7 +572,7 @@ describe('AllowlistSagaExecutor', () => {
                 fuzzyLookup:       jest.fn(async (): Promise<Contact[]> => []),
                 addIdentifier:     jest.fn(async () => undefined),
                 getContact:        jest.fn(async (): Promise<Contact | undefined> => undefined),
-                putContact:        jest.fn(async () => undefined),
+                findOrCreate:      jest.fn(async (): Promise<PersonId> => ALICE_ID),
             } as unknown as ContactBackend;
             const localAllowlist = {
                 addPerson:     jest.fn(async () => undefined),
