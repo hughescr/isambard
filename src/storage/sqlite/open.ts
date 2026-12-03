@@ -1,10 +1,10 @@
 /**
- * Opening the SQLite database (#155, design §4.1–§4.3, §7).
+ * Opening the SQLite database (#155).
  *
  * `openDatabase` creates the parent directory (mode 0700) and the file (mode 0600, exclusively)
  * when absent; SQLite gives the `-wal` and `-shm` files the database file's mode. It then refuses
  * to open when the directory, the file or an existing `-wal`/`-shm` file has any group or other
- * permission bit set (the file holds CalDAV passwords, design §4.1), naming the `chmod` that fixes
+ * permission bit set (the file holds CalDAV passwords), naming the `chmod` that fixes
  * it; it never changes the mode of anything that already existed. Every connection then sets,
  * in this order: `busy_timeout = 5000`, `journal_mode = WAL`, `synchronous = FULL`,
  * `fullfsync = ON` (a real disk flush per commit on macOS), `foreign_keys = ON`. The open fails
@@ -43,6 +43,11 @@ interface ForeignKeyViolationRow {
     parent: string
 }
 
+/** `value` single-quoted for a POSIX shell, so a path with spaces (`Application Support`) or quotes pastes as one argument. */
+function shellQuote(value: string): string {
+    return `'${value.replaceAll("'", String.raw`'\''`)}'`;
+}
+
 /**
  * Refuses `target` (the directory, the file or a side file of the database `file`) when it exists
  * with any group or other permission bit set; `privateMode` is the mode the named fix sets.
@@ -54,7 +59,7 @@ function refuseUnlessPrivate(file: string, target: string, privateMode: string):
     if(stats !== undefined && (stats.mode & 0o077) !== 0) {
         // eslint-disable-next-line no-bitwise -- as above: 0o777 keeps only the permission bits of the mode
         const mode = (stats.mode & 0o777).toString(8).padStart(4, '0');
-        throw new DatabaseOpenRefusedError(file, 'unsafe-permissions', `${target} has mode ${mode}, open to other users; run: chmod ${privateMode} ${target}`);
+        throw new DatabaseOpenRefusedError(file, 'unsafe-permissions', `${target} has mode ${mode}, open to other users; run: chmod ${privateMode} ${shellQuote(target)}`);
     }
 }
 

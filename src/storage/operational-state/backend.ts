@@ -37,7 +37,7 @@ function prefixSuccessor(prefix: string): string | null {
 }
 
 /**
- * The operational-state store (`operational_state`, design 5.6): integration replay cursors keyed
+ * The operational-state store (`operational_state`): integration replay cursors keyed
  * by `(owner, name)`. `content` is stored as the JSON text of the value the caller gives; nothing
  * checks it on write, and a reader reports an unreadable value as `invalid` (./decode.ts). Reads
  * see every committed write (one connection, one writer).

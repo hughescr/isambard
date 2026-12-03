@@ -14,7 +14,7 @@
  */
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
-import { immediateTransaction, isMemoryPath, readUserVersion, SCHEMA_VERSION } from '../src/storage';
+import { immediateTransaction, isMemoryPath, MEMORY_DATABASE_PATH, readUserVersion, SCHEMA_VERSION } from '../src/storage';
 import { DatabaseOpenRefusedError } from '@/errors';
 
 /** The machine bindings the script needs. */
@@ -65,10 +65,15 @@ function parseRequest(argv: readonly string[]): Request | string {
     if(backupFile === '' || backupFile.startsWith('-')) {
         return USAGE;
     }
+    // SQLite opens ':memory:' in memory and reads a 'file:' name as a URI, so neither names the backup copy the operator means.
+    if(backupFile === MEMORY_DATABASE_PATH || backupFile.toLowerCase().startsWith('file:')) {
+        return `The backup must be a plain filesystem path, not ':memory:' or a file: URI: ${backupFile}`;
+    }
     if(!isMemoryPath(memoryPath)) {
         return `Invalid memory path ${JSON.stringify(memoryPath)}: it must start with /, must not be / alone, must not end with / and must not contain //`;
     }
-    return { backupFile, memoryPath };
+    // Absolute once, so the same-file guard, the open and the report name the same file.
+    return { backupFile: path.resolve(backupFile), memoryPath };
 }
 
 /** `1 tag`, `3 tags`. */
@@ -76,14 +81,35 @@ function tagCount(count: number): string {
     return `${count} ${count === 1 ? 'tag' : 'tags'}`;
 }
 
-function describeExpiry(expiresAt: number | null): string {
-    return expiresAt === null ? 'never' : new Date(expiresAt * 1000).toISOString();
+/** The expiry as an ISO time, `never`, or undefined when the epoch seconds are past what a date can hold. */
+function describeExpiry(expiresAt: number | null): string | undefined {
+    if(expiresAt === null) {
+        return 'never';
+    }
+    const expiry = new Date(expiresAt * 1000);
+    return Number.isNaN(expiry.getTime()) ? undefined : expiry.toISOString();
 }
 
-/** What reading the backup found: the row and its tags, or the refusal to print. */
-type SourceResult = { readonly row: SourceRow, readonly tags: readonly string[] } | { readonly refusal: string };
+/**
+ * What reading the backup found: the row and its tags with every line to print after the commit
+ * (formatted here, before the transaction, so nothing can fail once the memory is written), or the
+ * refusal to print.
+ */
+type SourceResult = { readonly row: SourceRow, readonly tags: readonly string[], readonly report: readonly string[] } | { readonly refusal: string };
 
-function readSource(backup: Database, { backupFile, memoryPath }: Request): SourceResult {
+/** The lines printed once the copy has committed. */
+function restoredReport({ backupFile, memoryPath }: Request, dbPath: string, row: SourceRow, tags: readonly string[], expires: string, nowMs: number): string[] {
+    return [
+        `Restored ${memoryPath} from ${backupFile} into ${dbPath}: ${tagCount(tags.length)}, created ${row.created_at}, updated ${row.updated_at}, expires ${expires}.`,
+        ...row.expires_at !== null && row.expires_at * 1000 <= nowMs
+            ? ['Warning: this memory has already expired, so the hourly expiry pass deletes it again. Create it afresh instead if you want to keep it.']
+            : [],
+        'No vector was written. Izzy\'s embedding worker embeds the memory at its next wake (the next memory write or the hourly expiry pass).',
+    ];
+}
+
+function readSource(backup: Database, request: Request, dbPath: string, nowMs: number): SourceResult {
+    const { backupFile, memoryPath } = request;
     const version = readUserVersion(backup);
     if(version !== SCHEMA_VERSION) {
         return { refusal: `The backup ${backupFile} has schema version ${version}, but this code expects ${SCHEMA_VERSION}; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.` };
@@ -95,9 +121,13 @@ function readSource(backup: Database, { backupFile, memoryPath }: Request): Sour
     if(row === null) {
         return { refusal: `Memory ${memoryPath} is not in the backup ${backupFile}; nothing was changed.` };
     }
+    const expires = describeExpiry(row.expires_at);
+    if(expires === undefined) {
+        return { refusal: `Memory ${memoryPath} in the backup ${backupFile} has an expiry (${row.expires_at} epoch seconds) that is not a valid time; nothing was changed.` };
+    }
     const tags = backup.query<{ tag: string }, { id: number }>('SELECT tag FROM memory_tags WHERE memory_id = $id ORDER BY tag')
         .all({ id: row.id }).map(({ tag }) => tag);
-    return { row, tags };
+    return { row, tags, report: restoredReport(request, dbPath, row, tags, expires, nowMs) };
 }
 
 /** Inserts the row and its tags in one transaction; false, with nothing written, when the path already exists. */
@@ -161,7 +191,7 @@ export function run(argv: readonly string[], deps: RestoreMemoryDeps): number {
             deps.log(`Cannot open the backup ${request.backupFile}: ${String(error)}`);
             return EXIT_FAILED;
         }
-        const source = readSource(backup, request);
+        const source = readSource(backup, request, dbPath, deps.now());
         if('refusal' in source) {
             deps.log(source.refusal);
             return EXIT_FAILED;
@@ -171,18 +201,19 @@ export function run(argv: readonly string[], deps: RestoreMemoryDeps): number {
             deps.log(`Memory ${request.memoryPath} already exists in the live database ${dbPath}; nothing was changed. Delete it there first if you want the backup's version.`);
             return EXIT_FAILED;
         }
-        const { row } = source;
-        deps.log(`Restored ${request.memoryPath} from ${request.backupFile} into ${dbPath}: ${tagCount(source.tags.length)}, created ${row.created_at}, updated ${row.updated_at}, expires ${describeExpiry(row.expires_at)}.`);
-        if(row.expires_at !== null && row.expires_at * 1000 <= deps.now()) {
-            deps.log('Warning: this memory has already expired, so the hourly expiry pass deletes it again. Create it afresh instead if you want to keep it.');
+        for(const line of source.report) {
+            deps.log(line);
         }
-        deps.log('No vector was written. Izzy\'s embedding worker embeds the memory at its next wake (the next memory write or the hourly expiry pass).');
         return EXIT_RESTORED;
     } catch (error) {
         deps.log(describeError(error));
         return EXIT_FAILED;
     } finally {
-        live?.close();
-        backup?.close();
+        // Nested, so a failing close of one database still leaves the other its close attempt.
+        try {
+            live?.close();
+        } finally {
+            backup?.close();
+        }
     }
 }

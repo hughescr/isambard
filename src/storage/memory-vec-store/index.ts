@@ -1,5 +1,5 @@
 /**
- * memory-vec-store — the vector index in the main database (#155, design §6): the two vector
+ * memory-vec-store — the vector index in the main database (#155): the two vector
  * tables (`memory_vec`, `memory_embeddings`), the semantic search over them and the embedding
  * worker that keeps them in step with the memories.
  */

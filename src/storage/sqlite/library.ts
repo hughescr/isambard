@@ -1,5 +1,5 @@
 /**
- * The one SQLite library selection for the process (#155, design §6).
+ * The one SQLite library selection for the process (#155).
  *
  * `Database.setCustomSQLite` is process-wide and only works before the first `Database` is
  * constructed, so this runs once, first: at startup in the program, and in `tests/setup.ts` (the

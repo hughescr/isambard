@@ -1,5 +1,5 @@
 /**
- * The expiry job (#155, design §4.5): deletes rows with `expires_at <= now` (epoch seconds) from a
+ * The expiry job (#155): deletes rows with `expires_at <= now` (epoch seconds) from a
  * fixed list of tables, at start and then hourly. Every delete the job runs itself is one
  * `BEGIN IMMEDIATE` transaction per table.
  *

@@ -38,7 +38,7 @@ interface AllowlistRow {
 }
 
 /**
- * The allowlist of people (#155, design §5.2): membership is a row in `allowlist`, which
+ * The allowlist of people (#155): membership is a row in `allowlist`, which
  * references `contacts`. An in-memory lookup answers `isAllowed` and `isPersonAllowed`; `load`
  * rebuilds it.
  */

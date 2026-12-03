@@ -46,7 +46,7 @@ export function checkVectors(db: Database, { model, nowSeconds = Math.floor(Date
 
 export function formatVectorCheck(result: VectorCheckResult | undefined): string[] {
     if(result === undefined) {
-        return ['vector tables not created yet (the embedding worker creates them)'];
+        return ['vector tables not created yet (Izzy creates them at start when vector indexing is enabled and sqlite-vec loads)'];
     }
     const { activeModelGiven, pending, orphans } = result;
     return [

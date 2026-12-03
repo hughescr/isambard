@@ -1,5 +1,6 @@
 /**
- * The read-only storage check (#155, design §8.5 item 5): the file's integrity, its foreign keys,
+ * The read-only storage check (#155; one item of the trial period's ready-to-delete checklist in
+ * docs/storage-operations.md): the file's integrity, its foreign keys,
  * its schema version and a row count per table, with a verdict that is clean only when nothing is
  * wrong. It runs only reads, through a connection the caller opened read-only.
  *
@@ -7,9 +8,10 @@
  * never queried: that needs the sqlite-vec extension, and the check must work, and say so, without
  * it. `memory_embeddings` is an ordinary table and supplies the informational vector checks.
  */
+import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { checkVectors, formatVectorCheck, type VectorCheckOptions, type VectorCheckResult } from './vectors';
-import { readUserVersion, SCHEMA_VERSION } from '@/storage';
+import { MEMORY_DATABASE_PATH, readUserVersion, SCHEMA_VERSION } from '@/storage';
 
 export class UsageError extends Error {
     override readonly name = 'UsageError';
@@ -131,7 +133,12 @@ function parseArgs(argv: readonly string[]): { file: string, model: string | und
     if(!validFile || (argv.length !== 1 && !validModelFlag)) {
         throw new UsageError(USAGE);
     }
-    return { file, model };
+    // SQLite opens ':memory:' in memory and reads a 'file:' name as a URI, so neither would check the file the report names.
+    if(file === MEMORY_DATABASE_PATH || file.toLowerCase().startsWith('file:')) {
+        throw new UsageError(`The database file must be a plain filesystem path, not ':memory:' or a file: URI: ${file}`);
+    }
+    // Absolute once, so the open and the report name the same file.
+    return { file: path.resolve(file), model };
 }
 
 /** Checks the database named by `argv` and logs the report. Exits 0 only when it is clean, 2 on bad usage. */

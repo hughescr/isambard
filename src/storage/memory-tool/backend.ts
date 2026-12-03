@@ -1,9 +1,9 @@
 /**
- * The memory store on SQLite (#155, design §5.1): tables `memories` and `memory_tags`. Every write
+ * The memory store on SQLite (#155): tables `memories` and `memory_tags`. Every write
  * is one `BEGIN IMMEDIATE` transaction covering the memory and its tag rows; after-commit effects
  * (the identity reload callback and the embedding worker's wake) run only once it has committed.
  *
- * Rules, each from design §5.1:
+ * Rules:
  * - An expired row (`expires_at <= now`, epoch seconds) reads as absent everywhere; `create`
  *   overwrites one that the expiry job has not yet pruned.
  * - `create` over an existing path replaces the old tag rows and resets the access counters.
@@ -126,7 +126,7 @@ function withoutAccessKeys(metadata: Record<string, unknown>): Record<string, un
     return stored;
 }
 
-/** Stored metadata plus the access keys the columns imply, by the rule of design §5.1 "On read". */
+/** Stored metadata plus the access keys the columns imply: `accessCount` and `lastAccessed` when set, never stored in `metadata` itself. */
 function withAccessStats(metadata: Record<string, unknown>, access: AccessColumns): Record<string, unknown> {
     if(access.last_accessed_at !== null) {
         return { ...metadata, accessCount: access.access_count, lastAccessed: access.last_accessed_at };

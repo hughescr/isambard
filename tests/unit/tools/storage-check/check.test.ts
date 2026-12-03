@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
+import nodePath from 'node:path';
 import {
     checkStorage,
     formatReport,
@@ -32,7 +33,7 @@ const SCHEMA_TABLES = [
     'session_resume',
 ];
 
-const VECTORS_ABSENT = 'vector tables not created yet (the embedding worker creates them)';
+const VECTORS_ABSENT = 'vector tables not created yet (Izzy creates them at start when vector indexing is enabled and sqlite-vec loads)';
 
 const CLEAN_RESULT: StorageCheckResult = {
     integrityCheck:         ['ok'],
@@ -495,6 +496,13 @@ describe('run', () => {
         expect(run(['my-data.sqlite'], harness().deps)).toBe(0);
     });
 
+    // Only a leading 'file:' reads as a URI; a directory or file name containing it later is an ordinary path.
+    it('accepts a path that merely contains file: after its start', () => {
+        const { events, deps } = harness();
+        expect(run(['/data/my-file:x.sqlite'], deps)).toBe(0);
+        expect(events).toEqual(['select library', 'open /data/my-file:x.sqlite']);
+    });
+
     it.each([
         ['the model after the file', ['f', '--model', 'a']],
         ['the model before the file', ['--model', 'a', 'f']],
@@ -502,7 +510,22 @@ describe('run', () => {
     ])('accepts %s', (_title, argv) => {
         const { events, deps } = harness();
         expect(run(argv, deps)).toBe(0);
-        expect(events).toEqual(['select library', 'open f']);
+        expect(events).toEqual(['select library', `open ${nodePath.resolve('f')}`]);
+    });
+
+    it('normalises the path once, so the open and the report name the same absolute file', () => {
+        const { lines, events, deps } = harness();
+        expect(run(['/data/sub/../i.sqlite'], deps)).toBe(0);
+        expect(events).toEqual(['select library', 'open /data/i.sqlite']);
+        expect(lines[0]).toBe('Storage check of /data/i.sqlite');
+    });
+
+    // SQLite opens ':memory:' in memory and reads a 'file:' name as a URI, so neither checks the file the report would name.
+    it.each([':memory:', 'file:isambard.sqlite', 'FILE:/data/i.sqlite', 'File:/data/i.sqlite?mode=ro'])('exits 2 for %j, not a plain path, without opening anything', (file) => {
+        const { lines, events, deps } = harness();
+        expect(run([file], deps)).toBe(2);
+        expect(lines).toEqual([`UsageError: The database file must be a plain filesystem path, not ':memory:' or a file: URI: ${file}`]);
+        expect(events).toEqual([]);
     });
 
     it.each([

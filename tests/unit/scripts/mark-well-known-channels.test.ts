@@ -66,13 +66,32 @@ describe('mark-well-known-channels run', () => {
         });
 
         it.each([
-            ['channel', ['', GUILD, 'general'], 'Invalid channel or guild ID: Channel ID cannot be empty'],
-            ['guild', [CHANNEL, 'abc', 'general'], 'Invalid channel or guild ID: Discord ID must be a decimal snowflake'],
-            ['both', ['', 'abc', 'general'], 'Invalid channel or guild ID: Channel ID cannot be empty; Discord ID must be a decimal snowflake'],
-        ])('refuses an invalid %s ID with exit 2, without opening anything', async (_which, argv, message) => {
+            ['an empty channel', ['', GUILD, 'general'], 'Invalid channel or guild ID: channel ID "" must be 17 to 20 decimal digits'],
+            ['a non-numeric guild', [CHANNEL, 'xyz', 'general'], 'Invalid channel or guild ID: guild ID "xyz" must be 17 to 20 decimal digits'],
+            ['both', ['', 'abc', 'general'], 'Invalid channel or guild ID: channel ID "" must be 17 to 20 decimal digits; guild ID "abc" must be 17 to 20 decimal digits'],
+            ['a 16-digit channel', ['1234567890123456', GUILD, 'general'], 'Invalid channel or guild ID: channel ID "1234567890123456" must be 17 to 20 decimal digits'],
+            ['a 21-digit guild', [CHANNEL, '123456789012345678901', 'general'], 'Invalid channel or guild ID: guild ID "123456789012345678901" must be 17 to 20 decimal digits'],
+            ['a channel with a trailing space', [`${CHANNEL} `, GUILD, 'general'], `Invalid channel or guild ID: channel ID "${CHANNEL} " must be 17 to 20 decimal digits`],
+        ])('refuses %s ID with exit 2, without opening anything', async (_which, argv, message) => {
             expect(await run(argv, deps)).toBe(2);
 
             expect(lines).toStrictEqual([message]);
+            expect(calls).toStrictEqual([]);
+        });
+
+        it.each([['12345678901234567'], ['12345678901234567890']])('accepts an ID of %s decimal digits at either bound', async (id) => {
+            expect(await run([id, id, 'general'], deps)).toBe(0);
+
+            expect(channels()).toStrictEqual([expect.objectContaining({ channel_id: id, scope: id, well_known: 'general' })]);
+        });
+
+        it.each([
+            [[CHANNEL, GUILD, 'general', 'extra'], '"extra"'],
+            [[CHANNEL, GUILD, 'general', 'a', 'b'], '"a" "b"'],
+        ])('refuses extra arguments %j with exit 2, naming them and printing the usage, without opening anything', async (argv, extra) => {
+            expect(await run(argv, deps)).toBe(2);
+
+            expect(lines).toStrictEqual([`Unexpected extra arguments: ${extra}\n${USAGE}`]);
             expect(calls).toStrictEqual([]);
         });
     });

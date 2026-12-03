@@ -41,22 +41,28 @@ function isWellKnownType(value: string): value is WellKnownChannel {
     return (WELL_KNOWN_CHANNELS as readonly string[]).includes(value);
 }
 
+/** A Discord channel or guild id as Discord issues them: a snowflake of 17 to 20 decimal digits. */
+const DISCORD_ID_PATTERN = /^\d{17,20}$/u;
+
 /** The parsed request, or the message that tells the operator what is wrong with the arguments. */
 function parseRequest(argv: readonly string[]): MarkRequest | string {
     if(argv.length < 3) {
         return USAGE;
     }
-    const [channel, guild, type] = argv as readonly [string, string, string, ...string[]];
+    const [channel, guild, type, ...extra] = argv as readonly [string, string, string, ...string[]];
+    if(extra.length > 0) {
+        return `Unexpected extra arguments: ${extra.map(argument => JSON.stringify(argument)).join(' ')}\n${USAGE}`;
+    }
     if(!isWellKnownType(type)) {
         return `Invalid type: ${type}. Must be one of: ${WELL_KNOWN_CHANNELS.join(', ')}`;
     }
-    const channelId = channelIdSchema.safeParse(channel);
-    const guildId = guildIdSchema.safeParse(guild);
-    if(!channelId.success || !guildId.success) {
-        const issues = [...(channelId.success ? [] : channelId.error.issues), ...(guildId.success ? [] : guildId.error.issues)];
-        return `Invalid channel or guild ID: ${issues.map(issue => issue.message).join('; ')}`;
+    const invalid = ([['channel', channel], ['guild', guild]] as const)
+        .filter(([, id]) => !DISCORD_ID_PATTERN.test(id))
+        .map(([which, id]) => `${which} ID ${JSON.stringify(id)} must be 17 to 20 decimal digits`);
+    if(invalid.length > 0) {
+        return `Invalid channel or guild ID: ${invalid.join('; ')}`;
     }
-    return { channelId: channelId.data, guildId: guildId.data, type };
+    return { channelId: channelIdSchema.parse(channel), guildId: guildIdSchema.parse(guild), type };
 }
 
 /**

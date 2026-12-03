@@ -69,14 +69,16 @@ describe('SQLite on a real file', () => {
             throw new RangeError(`expected ${file} to be refused`);
         };
 
-        const wideDir = path.join(dir, 'wide');
+        // A space and an apostrophe, as in the default "Application Support" path: the named fix must paste into a shell as one argument.
+        const wideDir = path.join(dir, "Application Support's");
+        const quotedWideDir = `'${dir}/Application Support'\\''s'`;
         mkdirSync(wideDir);
         chmodSync(wideDir, 0o755);
         const inWideDir = path.join(wideDir, 'isambard.sqlite');
         expect(refusal(inWideDir)).toEqual({
             path:   inWideDir,
             reason: 'unsafe-permissions',
-            detail: `${wideDir} has mode 0755, open to other users; run: chmod 700 ${wideDir}`,
+            detail: `${wideDir} has mode 0755, open to other users; run: chmod 700 ${quotedWideDir}`,
         });
         expect(modeOf(wideDir)).toBe('755');
         expect(modeOf(inWideDir)).toBe('600'); // Ordinary open keeps its existing reservation behavior.
@@ -84,7 +86,7 @@ describe('SQLite on a real file', () => {
         const exclusiveFile = path.join(wideDir, 'exclusive.sqlite');
         const onFileReserved = mock(() => undefined);
         expect(() => track(openDatabase(exclusiveFile, { exclusive: true, onFileReserved }))).toThrow(new DatabaseOpenRefusedError(
-            exclusiveFile, 'unsafe-permissions', `${wideDir} has mode 0755, open to other users; run: chmod 700 ${wideDir}`
+            exclusiveFile, 'unsafe-permissions', `${wideDir} has mode 0755, open to other users; run: chmod 700 ${quotedWideDir}`
         ));
         expect(onFileReserved).not.toHaveBeenCalled();
         expect(existsSync(exclusiveFile)).toBe(false);
@@ -95,7 +97,7 @@ describe('SQLite on a real file', () => {
         expect(refusal(wideFile)).toEqual({
             path:   wideFile,
             reason: 'unsafe-permissions',
-            detail: `${wideFile} has mode 0644, open to other users; run: chmod 600 ${wideFile}`,
+            detail: `${wideFile} has mode 0644, open to other users; run: chmod 600 '${wideFile}'`,
         });
         expect(modeOf(wideFile)).toBe('644');
 
@@ -108,7 +110,7 @@ describe('SQLite on a real file', () => {
             expect(refusal(file)).toEqual({
                 path:   file,
                 reason: 'unsafe-permissions',
-                detail: `${side} has mode 0${mode.toString(8)}, open to other users; run: chmod 600 ${side}`,
+                detail: `${side} has mode 0${mode.toString(8)}, open to other users; run: chmod 600 '${side}'`,
             });
             expect(modeOf(file)).toBe('600');
             expect(modeOf(side)).toBe(mode.toString(8));
@@ -248,7 +250,7 @@ describe('SQLite on a real file', () => {
         const file = path.join(dir, 'existing.sqlite');
         writeFileSync(file, '', { mode: 0o644 });
         expect(() => track(openExistingDatabase(file))).toThrow(new DatabaseOpenRefusedError(
-            file, 'unsafe-permissions', `${file} has mode 0644, open to other users; run: chmod 600 ${file}`
+            file, 'unsafe-permissions', `${file} has mode 0644, open to other users; run: chmod 600 '${file}'`
         ));
         expect(readdirSync(dir)).toEqual(['existing.sqlite']);
         expect(statSync(file).size).toBe(0);

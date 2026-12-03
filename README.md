@@ -68,7 +68,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - **Runtime**: Bun + TypeScript
 - **LLM**: Claude Agent SDK (OAuth via Max subscription)
-- **Secrets**: SST supplies them; Izzy starts under `sst shell`
+- **Secrets**: SST supplies the secrets and the stage configuration (there is no run-time DynamoDB); Izzy starts under `sst shell` (`bun run start`)
 - **Database**: one local SQLite file (`bun:sqlite`) holding all of Izzy's storage, with sqlite-vec for the vector index; see [docs/storage-operations.md](docs/storage-operations.md)
 - **Interface**: Discord.js
 
@@ -78,7 +78,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - [Bun](https://bun.sh/) >= 1.0
 - [1Password CLI](https://developer.1password.com/docs/cli/) (for secrets)
-- AWS account (for the SST secrets)
+- AWS account (for the SST secrets and stage configuration; the one-time migration from DynamoDB also reads the old table, see [docs/storage-operations.md](docs/storage-operations.md))
 - Homebrew's SQLite (`brew install sqlite`), which lets the vector index load the sqlite-vec extension; without it everything but semantic search still works
 
 ### Setup
@@ -168,16 +168,15 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 4. **Create the database**
 
-   Izzy never creates its database: a missing file stops the start with a message. Create the empty database once:
+   Izzy never creates its database: a missing file stops the start with a message. Create the empty database once, naming the file Izzy will use (the default below, or the absolute path you set in `ISAMBARD_DB_PATH` for Izzy):
    ```bash
-   bun tools/storage-init.ts
+   bun --no-env-file tools/storage-init.ts "$HOME/Library/Application Support/Isambard/isambard.sqlite"
    ```
-   It writes `~/Library/Application Support/Isambard/isambard.sqlite` (override with `ISAMBARD_DB_PATH`, an absolute path) and refuses to touch a file that already exists. [docs/storage-operations.md](docs/storage-operations.md) covers everything after that: backups, restore, resetting Izzy to a blank state and the vector index.
+   It refuses to touch a file that already exists. At start, Izzy's log line `Memory system initialized with SQLite: <path>` names the file it opened. [docs/storage-operations.md](docs/storage-operations.md) covers everything after that: backups, restore, resetting Izzy to a blank state and the vector index.
 
-5. **Start development**
+5. **Start Izzy**
    ```bash
-   # Full stack with SST
-   bun run sst-dev
+   bun run start   # runs dev:sst: sst shell -- bun --no-env-file --hot src/index.ts
    ```
 
 ## Development
@@ -186,8 +185,8 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 | Command | Description |
 |---------|-------------|
-| `bun run deploy:running` | Fast-forward the running worktree to local develop, install, and clear any stale llama.cpp source build |
-| `bun run dev` | Development with hot reload |
+| `bun run deploy:running` | Fast-forward the running worktree to local develop, install, and clear any stale llama.cpp source build (not a rollback command) |
+| `bun run dev:sst` | Start Izzy under `sst shell` with hot reload (`bun run start` runs the same) |
 | `bun test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |

@@ -1,5 +1,5 @@
 /**
- * Types for the vector index in the main database (#155, design §6).
+ * Types for the vector index in the main database (#155).
  */
 import type { EmbedResult } from '../memory-vec/types.js';
 import { VectorIndexError } from '@/errors';

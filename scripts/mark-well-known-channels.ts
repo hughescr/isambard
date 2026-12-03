@@ -12,6 +12,11 @@
  *
  * Types: general, catch-up, perch-time, fallback
  *
+ * Both ids are Discord snowflakes of 17 to 20 decimal digits; anything else, or an extra argument,
+ * exits 2 before the database is opened. To be sure the script writes the file Izzy uses, name it
+ * and skip any `.env` file: `ISAMBARD_DB_PATH="$DB" bun --no-env-file scripts/mark-well-known-channels.ts …`
+ * (see docs/storage-operations.md).
+ *
  * Examples:
  *   # Mark a channel as the default general channel
  *   bun run scripts/mark-well-known-channels.ts 1451694736166359197 1451694736166359196 general

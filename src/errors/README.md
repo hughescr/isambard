@@ -160,9 +160,10 @@ classDiagram
     }
 
     class DatabaseOpenRefusedError {
-        +path: string
-        +reason: DatabaseOpenRefusalReason
-        +detail: string
+        +code: ErrorCode
+        +context.path: string
+        +context.reason: DatabaseOpenRefusalReason
+        +context.detail: string
     }
 ```
 

@@ -1,4 +1,5 @@
 /** Explicitly initializes new SQLite storage; the application itself never creates a missing database. */
+import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { MEMORY_DATABASE_PATH } from '@/storage';
 
@@ -20,15 +21,20 @@ const EXIT_INITIALIZED = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
 
+/** The explicit file, made absolute once so every check, the open and the report name the same file. */
 function parseFile(argv: readonly string[]): string | undefined {
     if(argv.length === 0) {
         return undefined;
     }
     const [file] = argv;
-    if(argv.length > 1 || file === '' || file === MEMORY_DATABASE_PATH || file.startsWith('-')) {
+    if(argv.length > 1 || file === '' || file.startsWith('-')) {
         throw new UsageError(USAGE);
     }
-    return file;
+    // SQLite opens ':memory:' in memory and reads a 'file:' name as a URI, so neither would create the file the success line names.
+    if(file === MEMORY_DATABASE_PATH || file.toLowerCase().startsWith('file:')) {
+        throw new UsageError(`The database file must be a plain filesystem path, not ':memory:' or a file: URI: ${file}`);
+    }
+    return path.resolve(file);
 }
 
 function occupiedMessage(file: string): string {

@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
+import nodePath from 'node:path';
 import { run, type RestoreMemoryDeps } from '../../../scripts/restore-memory-core';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { DatabaseOpenRefusedError, InvariantViolationError } from '@/errors';
@@ -108,6 +109,24 @@ describe('restore-memory run', () => {
 
             expect(lines).toStrictEqual([USAGE]);
             expect(calls).toStrictEqual([]);
+        });
+
+        // SQLite opens ':memory:' in memory and reads a 'file:' name as a URI, so neither names the backup copy the operator means.
+        it.each([':memory:', 'file:isambard.sqlite', 'FILE:/restore/isambard.sqlite', 'File:/restore/isambard.sqlite?mode=ro'])('refuses the backup %j as not a plain path, exit 2, without opening anything', (backupFile) => {
+            expect(run([backupFile, PATH], deps)).toBe(2);
+
+            expect(lines).toStrictEqual([`The backup must be a plain filesystem path, not ':memory:' or a file: URI: ${backupFile}`]);
+            expect(calls).toStrictEqual([]);
+        });
+
+        it('makes a relative backup path absolute once, so the open and the report name the same file', () => {
+            insertMemory(backup, PATH);
+            const absolute = nodePath.resolve('restore-copy/isambard.sqlite');
+
+            expect(run(['restore-copy/isambard.sqlite', PATH], deps)).toBe(0);
+
+            expect(calls).toStrictEqual(['select', `open read-only ${absolute}`, `open ${LIVE_FILE}`, 'close live', 'close backup']);
+            expect(lines[0]).toStartWith(`Restored ${PATH} from ${absolute} into ${LIVE_FILE}: `);
         });
 
         it.each([
@@ -282,6 +301,17 @@ describe('restore-memory run', () => {
             expect(liveMemories()).toStrictEqual([]);
         });
 
+        it('refuses a backup row whose expiry is not a representable time before writing anything, so nothing can fail after the commit', () => {
+            // 9e15 seconds is past the largest JavaScript date (8.64e12 seconds), so formatting it would throw.
+            insertMemory(backup, PATH, { expires_at: 9e15 });
+
+            expect(run([BACKUP_FILE, PATH], deps)).toBe(1);
+
+            expect(lines).toStrictEqual([`Memory ${PATH} in the backup ${BACKUP_FILE} has an expiry (9000000000000000 epoch seconds) that is not a valid time; nothing was changed.`]);
+            expect(liveMemories()).toStrictEqual([]);
+            expect(calls).toStrictEqual(['select', `open read-only ${BACKUP_FILE}`, 'close backup']);
+        });
+
         it('refuses to restore a database from itself', () => {
             expect(run([LIVE_FILE, PATH], deps)).toBe(2);
 
@@ -349,6 +379,21 @@ describe('restore-memory run', () => {
 
             expect(lines).toStrictEqual([expect.stringContaining('Unexpected error: ')]);
             expect(calls).toStrictEqual([]);
+        });
+
+        it('still attempts to close the backup when closing the live database throws, after reporting the committed restore', () => {
+            insertMemory(backup, PATH);
+            closeLive.mockImplementation(() => {
+                calls.push('close live');
+                throw new InvariantViolationError('close', 'live close failed');
+            });
+
+            expect(() => run([BACKUP_FILE, PATH], deps)).toThrow('live close failed');
+
+            expect(liveMemories()).toHaveLength(1);
+            expect(lines[0]).toStartWith(`Restored ${PATH} from ${BACKUP_FILE} into ${LIVE_FILE}: `);
+            expect(calls.slice(-2)).toStrictEqual(['close live', 'close backup']);
+            expect(closeBackup).toHaveBeenCalledTimes(1);
         });
 
         it('rolls the whole copy back when writing the tags fails, so the memory is not left without them', () => {

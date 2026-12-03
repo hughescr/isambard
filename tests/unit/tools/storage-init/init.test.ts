@@ -1,4 +1,5 @@
 import { describe, expect, it, mock } from 'bun:test';
+import path from 'node:path';
 import { run, type StorageInitDeps } from '../../../../tools/storage-init/init';
 
 const configured = '/test/configured.sqlite';
@@ -54,7 +55,7 @@ describe('storage init', () => {
         expect(close).not.toHaveBeenCalled();
     });
 
-    it.each([['', ''], [explicit, explicit], ['--unknown'], [':memory:'], ['']].map(args => [args] as const))('rejects bad usage %j without calling any machine bindings', (args) => {
+    it.each([['', ''], [explicit, explicit], ['--unknown'], ['']].map(args => [args] as const))('rejects bad usage %j without calling any machine bindings', (args) => {
         const { deps } = setup();
         expect(run(args, deps)).toBe(2);
         expect(deps.log.mock.calls).toEqual([['UsageError: Usage: bun tools/storage-init.ts [<database-file>]']]);
@@ -62,6 +63,33 @@ describe('storage init', () => {
         expect(deps.exists).not.toHaveBeenCalled();
         expect(deps.selectSqliteLibrary).not.toHaveBeenCalled();
         expect(deps.openDatabase).not.toHaveBeenCalled();
+    });
+
+    // SQLite opens ':memory:' in memory and reads a 'file:' name as a URI, so neither names the file the success line would report.
+    it.each([':memory:', 'file:isambard.sqlite', 'FILE:/test/x.sqlite', 'File:/test/x.sqlite?mode=memory'])('refuses %j as not a plain path, exit 2, before any I/O', (file) => {
+        const { deps } = setup();
+        expect(run([file], deps)).toBe(2);
+        expect(deps.log.mock.calls).toEqual([[`UsageError: The database file must be a plain filesystem path, not ':memory:' or a file: URI: ${file}`]]);
+        expect(deps.loadStorageDbPath).not.toHaveBeenCalled();
+        expect(deps.exists).not.toHaveBeenCalled();
+        expect(deps.selectSqliteLibrary).not.toHaveBeenCalled();
+        expect(deps.openDatabase).not.toHaveBeenCalled();
+    });
+
+    it.each([['relative/isambard.sqlite', path.resolve('relative/isambard.sqlite')], ['/test/sub/../explicit.sqlite', explicit]])('normalises %j once, so the checks, the open and the report name the same absolute file', (given, file) => {
+        const { deps } = setup();
+        expect(run([given], deps)).toBe(0);
+        expect(deps.exists.mock.calls).toEqual([[file], [`${file}-wal`], [`${file}-shm`], [`${file}-journal`]]);
+        expect(deps.openDatabase.mock.calls).toEqual([[file, { exclusive: true, onFileReserved: expect.any(Function) }]]);
+        expect(deps.log.mock.calls).toEqual([[`Initialized SQLite storage at ${file}`]]);
+    });
+
+    // Only a leading 'file:' reads as a URI; a directory or file name containing it later is an ordinary path.
+    it('initializes a path that merely contains file: after its start', () => {
+        const { deps } = setup();
+        const file = '/test/my-file:x.sqlite';
+        expect(run([file], deps)).toBe(0);
+        expect(deps.log.mock.calls).toEqual([[`Initialized SQLite storage at ${file}`]]);
     });
 
     it('refuses an existing file that appears just before exclusive creation', () => {

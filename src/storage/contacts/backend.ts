@@ -106,7 +106,7 @@ function scoreContact(contact: Contact, query: string): number {
 }
 
 /**
- * Contact/address book storage (#155, design §5.2): the SQLite tables `contacts` and
+ * Contact/address book storage (#155): the SQLite tables `contacts` and
  * `contact_identifiers`.
  */
 export class ContactBackend {

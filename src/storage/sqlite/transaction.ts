@@ -1,5 +1,5 @@
 /**
- * The write transaction of the SQLite storage (#155, design §4.2): `BEGIN IMMEDIATE`, so a
+ * The write transaction of the SQLite storage (#155): `BEGIN IMMEDIATE`, so a
  * read-modify-write holds the write lock from its first read; `COMMIT`; `ROLLBACK` on any failure,
  * the commit's included. The function is synchronous: no embedding, network call or `await`
  * happens inside a transaction.

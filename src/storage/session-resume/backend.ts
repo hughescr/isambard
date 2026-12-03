@@ -14,7 +14,7 @@ interface ResumeRow {
 }
 
 /**
- * Session-resume persistence (`session_resume`, design 5.5): one row per conductor role, written
+ * Session-resume persistence (`session_resume`): one row per conductor role, written
  * by upsert.
  */
 export class SessionResumeBackend {

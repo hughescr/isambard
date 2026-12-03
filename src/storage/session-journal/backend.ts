@@ -27,7 +27,7 @@ function decodeEntry(text: string): { entry: JournalEntry } | { error: unknown }
 }
 
 /**
- * The session journal (`session_journal`, design 5.5). The row order is the auto-incrementing
+ * The session journal (`session_journal`). The row order is the auto-incrementing
  * `id`; there is no per-process counter. Journal rows live in their own table, so the events layer
  * never sees one. Expired rows are deleted by the hourly expiry job; reads do not filter on
  * `expires_at`.

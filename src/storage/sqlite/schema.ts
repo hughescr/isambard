@@ -1,15 +1,15 @@
 /**
- * The SQLite schema of Izzy's storage (#155, design §5.1–§5.10) and its versioning (§4.3).
+ * The SQLite schema of Izzy's storage (#155): every store's tables, and the schema's versioning.
  *
  * `PRAGMA user_version` holds the schema version. Each version is one step; pending steps run in
  * one `BEGIN IMMEDIATE` transaction. Before a real file that already holds anything (a table,
  * index, view or trigger, whatever its version) is changed, a copy is written beside it with
  * `VACUUM INTO`, outside the transaction, to a path that must not exist, and made mode 0600:
  * `<name>.pre-v<N>.sqlite`, N being the first version the change applies (for the default file,
- * `isambard.pre-v2.sqlite` before version 2). That copy is the only snapshot the design keeps. A new,
+ * `isambard.pre-v2.sqlite` before version 2). That copy is the only snapshot the schema change keeps. A new,
  * empty file and the in-memory database get no copy.
  *
- * The two vector tables of §6 are not here: they are created by the vector feature whenever it is
+ * The two vector tables (`memory_vec`, `memory_embeddings`) are not here: they are created by the vector feature whenever it is
  * enabled and they are missing, independently of the schema version.
  */
 import type { Database } from 'bun:sqlite';
@@ -30,7 +30,7 @@ export interface SchemaStep {
     readonly apply:   (db: Database) => undefined
 }
 
-/** Version 1: every table and index of design §5.1–§5.10, exactly as written there. */
+/** Version 1: every table and index of every store (the vector tables apart). */
 export const SCHEMA_V1_SQL = String.raw`
 CREATE TABLE memories (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
