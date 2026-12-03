@@ -10,6 +10,7 @@ async function readLines(fileName: string): Promise<string[]> {
 }
 const OP_ENV_LINES = await readLines('isambard.op.env');
 const LOCAL_ENV_EXAMPLE_LINES = await readLines('isambard.local.env.example');
+const START_SCRIPT_LINES = await readLines('scripts/start.sh');
 
 /** Lines that carry content: neither blank nor a comment. */
 function contentLines(lines: readonly string[]): string[] {
@@ -112,7 +113,7 @@ describe('the builders with no source argument read the process environment', ()
 
 describe('the committed environment files', () => {
     const EXPECTED_SECRET_NAMES = ['CLAUDE_CODE_OAUTH_TOKEN', 'DISCORD_BOT_TOKEN', 'EMAIL_PASSWORD', 'BSKY_APP_PASSWORD', 'TYPESAFE_API_KEY', 'ZOTERO_API_KEY'];
-    const REFERENCE_LINE = /^([A-Z][A-Z0-9_]*)=op:\/\/[\w-]+\/[\w-]+\/[\w-]+$/u;
+    const REFERENCE_LINE = /^([A-Z][A-Z0-9_]*)=op:\/\/Agent Services\/Isambard\/[a-z0-9-]+$/u;
     const EMPTY_ASSIGNMENT_LINE = /^([A-Z][A-Z0-9_]*)=$/u;
 
     const referenceNames = contentLines(OP_ENV_LINES).map(line => REFERENCE_LINE.exec(line)?.[1]);
@@ -134,5 +135,26 @@ describe('the committed environment files', () => {
         expect(lines.filter(line => !EMPTY_ASSIGNMENT_LINE.test(line))).toStrictEqual([]);
         expect(names.length).toBeGreaterThan(0);
         expect(names.filter(name => name !== undefined && (SECRET_ENV_VAR_NAMES as readonly string[]).includes(name))).toStrictEqual([]);
+    });
+});
+
+describe('scripts/start.sh', () => {
+    const START_SCRIPT_TEXT = START_SCRIPT_LINES.join('\n');
+
+    test('removes the service account token before the application starts', () => {
+        expect(START_SCRIPT_TEXT).toContain('env -u OP_SERVICE_ACCOUNT_TOKEN');
+    });
+
+    test('runs op with both environment files and the application without a .env file', () => {
+        expect(START_SCRIPT_TEXT).toContain('--env-file=isambard.op.env');
+        expect(START_SCRIPT_TEXT).toContain('--env-file=isambard.local.env');
+        expect(START_SCRIPT_TEXT).toContain('--no-env-file');
+    });
+
+    test('never names the service account token on a line that prints', () => {
+        const printing = START_SCRIPT_LINES.filter(line => /^\s*(?:echo|printf)\b/u.test(line));
+
+        expect(printing.length).toBeGreaterThan(0);
+        expect(printing.filter(line => line.includes('OP_SERVICE_ACCOUNT_TOKEN'))).toStrictEqual([]);
     });
 });

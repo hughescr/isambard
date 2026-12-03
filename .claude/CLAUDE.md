@@ -77,7 +77,7 @@ See [../docs/architecture.md](../docs/architecture.md) for the subsystem map and
 
 ## Commands
 ```bash
-bun run start        # Start Izzy under `op run` (env from isambard.op.env and isambard.local.env) with hot reload
+bun run start        # scripts/start.sh: starts Izzy under `op run` (secrets from isambard.op.env, vault `Agent Services`, read with the service account token from the login keychain; plain settings from isambard.local.env) with hot reload
 bun run test         # Run tests
 bun mutate           # Mutation testing (incremental; see Quality Gates)
 bun run lint         # Oxlint (node, type-aware, --deny-warnings) + ESLint on package.json + ast-grep scan + Stryker directive check

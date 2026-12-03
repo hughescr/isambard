@@ -68,7 +68,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - **Runtime**: Bun + TypeScript
 - **LLM**: Claude Agent SDK (OAuth via Max subscription)
-- **Secrets and settings**: environment variables, supplied at start by `op run` (`bun run start`) from two files: the committed `isambard.op.env`, which holds six 1Password references to the item `Isambard` and never values, and `isambard.local.env`, which holds the plain (non-secret) settings, is never committed, and exists once per checkout
+- **Secrets and settings**: environment variables, supplied at start by `op run` (`bun run start`, which runs `scripts/start.sh`) from two files: the committed `isambard.op.env`, which holds six 1Password references to the item `Isambard` in the vault `Agent Services` and never values, and `isambard.local.env`, which holds the plain (non-secret) settings, is never committed, and exists once per checkout
 - **Database**: one local SQLite file (`bun:sqlite`) holding all of Izzy's storage, with sqlite-vec for the vector index; see [docs/storage-operations.md](docs/storage-operations.md)
 - **Interface**: Discord.js
 
@@ -92,7 +92,13 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 2. **Create the 1Password item `Isambard`**
 
-   Izzy reads its secrets from environment variables. `bun run start` runs `op run --env-file=isambard.op.env --env-file=isambard.local.env`, which fills each secret variable from the field of the 1Password item `Isambard` (vault `Private`) that the committed [isambard.op.env](isambard.op.env) names. That file holds six references, one per secret, and never values. Create the item once, with one field per secret; the field name is the variable name in lower-case with hyphens (`DISCORD_BOT_TOKEN` is `discord-bot-token`). A reference to a field that does not exist makes `op run` fail before Izzy starts.
+   Izzy reads its secrets from environment variables. `bun run start` runs [scripts/start.sh](scripts/start.sh), which runs `op run --env-file=isambard.op.env --env-file=isambard.local.env`. That fills each secret variable from the field of the 1Password item `Isambard` (vault `Agent Services`) that the committed [isambard.op.env](isambard.op.env) names. That file holds six references, one per secret, and never values. Create the item once, in the vault `Agent Services`, with one field per secret; the field name is the variable name in lower-case with hyphens (`DISCORD_BOT_TOKEN` is `discord-bot-token`). A reference to a field that does not exist makes `op run` fail before Izzy starts.
+
+   `scripts/start.sh` authenticates `op` with a 1Password service account that has read access to the vault `Agent Services`, so no desktop-app approval prompt appears and Izzy can be started by launchd at login. Store the service account token once in the login keychain:
+   ```bash
+   security add-generic-password -U -a "$USER" -s isambard-op-service-account -w
+   ```
+   The command then asks for the token. The token is a secret and lives only in the keychain: the script reads it from there, gives it to `op` alone, and removes it from the environment before the application starts. To use another keychain item name, set `ISAMBARD_OP_KEYCHAIN_SERVICE` when starting.
 
    | Field | Variable | Needed for |
    |-------|----------|------------|
@@ -147,9 +153,9 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 5. **Start Izzy**
 
-   Both env files must exist in the checkout you start from (step 3 creates the second).
+   Both env files must exist in the checkout you start from (step 3 creates the second), and the service account token must be in the login keychain (step 2).
    ```bash
-   bun run start   # op run --env-file=isambard.op.env --env-file=isambard.local.env -- bun --no-env-file --hot src/index.ts
+   bun run start   # scripts/start.sh: op run with both env files, then bun --no-env-file --hot src/index.ts
    ```
 
 ## Development
@@ -159,7 +165,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 | Command | Description |
 |---------|-------------|
 | `bun run deploy:running` | Fast-forward the running worktree to local develop, install, and clear any stale llama.cpp source build (not a rollback command) |
-| `bun run start` | Start Izzy under `op run` (secrets from the 1Password item `Isambard`, plain settings from `isambard.local.env`) with hot reload |
+| `bun run start` | Start Izzy through `scripts/start.sh` under `op run` (secrets from the 1Password item `Isambard` in the vault `Agent Services`, plain settings from `isambard.local.env`) with hot reload |
 | `bun test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |

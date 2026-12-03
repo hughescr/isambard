@@ -4,7 +4,7 @@ Izzy works in one Zotero library: the shared group **"Izzy-Craig Collab"** (grou
 
 ## Turning it on
 
-The integration is off until the `ZOTERO_API_KEY` environment variable is set. Izzy gets it from the `zotero-api-key` field of the 1Password item `Isambard`, through the reference in `isambard.op.env` that `bun run start` passes to `op run`. Put the API key in that field in the 1Password app, so it never appears in a command line where `ps` could see it.
+The integration is off until the `ZOTERO_API_KEY` environment variable is set. Izzy gets it from the `zotero-api-key` field of the 1Password item `Isambard` in the vault `Agent Services`, through the reference in `isambard.op.env` that `bun run start` (`scripts/start.sh`) passes to `op run`. Put the API key in that field in the 1Password app, so it never appears in a command line where `ps` could see it.
 
 Then restart Izzy. Both the conversation and perch sessions get the `zotero` MCP server and `mcp__zotero__*` in their allowed tools. Startup makes no Zotero call, so a Zotero outage never blocks startup.
 

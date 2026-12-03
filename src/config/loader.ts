@@ -142,7 +142,8 @@ export function loadStorageDbPath(source: EnvSource = process.env): string {
 
 /**
  * Loads and validates the configuration from `source` (the process environment by default). The
- * environment is supplied at start by `op run --env-file=isambard.op.env --env-file=isambard.local.env`
+ * environment is supplied at start by `scripts/start.sh` (`bun run start`), which runs
+ * `op run --env-file=isambard.op.env --env-file=isambard.local.env`
  * (the secret references, then the plain settings); every read below goes through the one reader
  * made from `source`. An empty value counts as unset.
  */
