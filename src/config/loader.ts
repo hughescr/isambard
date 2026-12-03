@@ -12,8 +12,9 @@ export type EnvSource = Readonly<Record<string, string | undefined>>;
 /**
  * The environment variables that hold secrets and are read by the loader: the six secrets of the
  * `op run` environment file plus the raw gateway token. Anything that passes the environment on
- * to a subprocess uses this list to keep these values out of it. A secret cannot be added to the
- * loader without being added here: `secretEnv` only accepts a name from this list.
+ * to a subprocess uses this list to keep these values out of it. Every variable the loader reads
+ * is on exactly one of this list and `PLAIN_ENV_VAR_NAMES`: the reader's `secret` accessor only
+ * accepts a name from this list, its `plain` accessor only a name from the other.
  */
 export const SECRET_ENV_VAR_NAMES = [
     'CLAUDE_CODE_OAUTH_TOKEN',
@@ -25,32 +26,85 @@ export const SECRET_ENV_VAR_NAMES = [
     'UTRAQUE_LOCAL_TOKEN',
 ] as const;
 
-type SecretEnvVarName = (typeof SECRET_ENV_VAR_NAMES)[number];
+/**
+ * Every other environment variable the loader reads: settings, not secrets. A variable read
+ * through the `plain` accessor must be on this list, so a new credential cannot be read as a plain
+ * setting by accident; adding a read means adding its name to one list or the other.
+ */
+export const PLAIN_ENV_VAR_NAMES = [
+    'NODE_ENV',
+    'LOG_LEVEL',
+    'PORT',
+    'ISAMBARD_MAIN_MODEL',
+    'ISAMBARD_FALLBACK_MODEL',
+    'AGENT_QUOTA_POLL_INTERVAL_MS',
+    'AGENT_QUOTA_PERCH_PAUSE_AT_PERCENT',
+    'AGENT_QUOTA_NOTIFY_AT_PERCENTS',
+    'UTRAQUE_ENABLED',
+    'ANTHROPIC_BASE_URL',
+    'UTRAQUE_REPORT_TIMEOUT_MS',
+    'DISCORD_APPLICATION_ID',
+    'DISCORD_HOME_GUILD_ID',
+    'PERCH_ENABLED',
+    'PERCH_INTERRUPT_GRACE_MINUTES',
+    'PERCH_TEST_MODE_TRIGGER_ON_STARTUP',
+    'PERCH_TEST_MODE_FORCE_SLOT',
+    'SESSION_COMPACT_THRESHOLD_PERCENT',
+    'SESSION_SHUTDOWN_DEADLINE_MS',
+    'SESSION_TURN_WAIT_MS',
+    'SESSION_REOPEN_TASK_WAIT_MS',
+    'SESSION_DAILY_COST_CEILING_USD',
+    'SESSION_COMPACT_THRESHOLD_MIN_PERCENT',
+    'SESSION_COMPACT_THRESHOLD_MAX_PERCENT',
+    'SESSION_COMPACT_TARGET_INTERVAL_MS',
+    'ADMIN_DISCORD_USER_ID',
+    'ADMIN_DISCORD_CHANNEL_ID',
+    'EMAIL_USER',
+    'WILDDUCK_API_URL',
+    'EMAIL_PREVIEW',
+    'EMAIL_PREVIEW_PORT',
+    'EMAIL_PREVIEW_PUBLIC_BASE_URL',
+    'EMAIL_PREVIEW_TTL_HOURS',
+    'EMAIL_PREVIEW_ALLOWED_LOGINS',
+    'BSKY_HANDLE',
+    'ZOTERO_GROUP_ID',
+    'ZOTERO_USER_ID',
+    'ZOTERO_MAX_STORED_FILE_BYTES',
+    'ZOTERO_CROSSREF_MAILTO',
+    'VECTOR_INDEX_ENABLED',
+    'VECTOR_INDEX_MODEL_SLUG',
+    'VECTOR_INDEX_MODEL_QUANT',
+    'ISAMBARD_DB_PATH',
+] as const;
 
-/** One reader over one `EnvSource`, shared by every read the loader makes. */
+type SecretEnvVarName = (typeof SECRET_ENV_VAR_NAMES)[number];
+type PlainEnvVarName = (typeof PLAIN_ENV_VAR_NAMES)[number];
+
+/**
+ * One reader over one `EnvSource`, shared by every read the loader makes. The unrestricted
+ * `env-var` reader stays inside this function; the loader sees only the two typed accessors.
+ * `plain` starts a read of a setting, `secret` returns a secret's value exactly as set: an empty
+ * secret needs no special case, since each one is either validated as non-empty or only switches
+ * its feature on when it is truthy.
+ */
 function envReader(source: EnvSource) {
-    return env.from(source);
+    const variables = env.from(source);
+    return {
+        plain:  (name: PlainEnvVarName) => variables.get(name),
+        secret: (name: SecretEnvVarName): string | undefined => variables.get(name).asString(),
+    };
 }
 type EnvReader = ReturnType<typeof envReader>;
 
 /** An env var's value, with an empty string counted as unset. */
-function nonEmptyEnv(reader: EnvReader, name: string): string | undefined {
-    const value = reader.get(name).asString();
+function nonEmptyEnv(reader: EnvReader, name: PlainEnvVarName): string | undefined {
+    const value = reader.plain(name).asString();
     return value === '' ? undefined : value;
 }
 
-/**
- * A secret's value, exactly as set. The one way the loader reads a secret, and it only accepts a
- * name from `SECRET_ENV_VAR_NAMES`. An empty secret needs no special case: each one is either
- * validated as non-empty or only switches its feature on when it is truthy.
- */
-function secretEnv(reader: EnvReader, name: SecretEnvVarName): string | undefined {
-    return reader.get(name).asString();
-}
-
 /** A positive-integer env var, with an empty string counted as unset (env-var throws on ''). */
-function positiveIntEnv(reader: EnvReader, name: string): number | undefined {
-    return nonEmptyEnv(reader, name) === undefined ? undefined : reader.get(name).asIntPositive();
+function positiveIntEnv(reader: EnvReader, name: PlainEnvVarName): number | undefined {
+    return nonEmptyEnv(reader, name) === undefined ? undefined : reader.plain(name).asIntPositive();
 }
 
 /**
@@ -58,7 +112,7 @@ function positiveIntEnv(reader: EnvReader, name: string): number | undefined {
  * and the schema supplies the defaults: automatic Tailscale setup on port 8787.
  */
 function rawEmailPreviewConfig(reader: EnvReader): Record<string, unknown> {
-    const allowedLogins = reader.get('EMAIL_PREVIEW_ALLOWED_LOGINS').asArray();
+    const allowedLogins = reader.plain('EMAIL_PREVIEW_ALLOWED_LOGINS').asArray();
     return {
         mode:          nonEmptyEnv(reader, 'EMAIL_PREVIEW'),
         port:          nonEmptyEnv(reader, 'EMAIL_PREVIEW_PORT'),
@@ -88,17 +142,18 @@ export function loadStorageDbPath(source: EnvSource = process.env): string {
 
 /**
  * Loads and validates the configuration from `source` (the process environment by default). The
- * environment is supplied at start by `op run --env-file=isambard.op.env`; every read below goes
- * through the one reader made from `source`. An empty value counts as unset.
+ * environment is supplied at start by `op run --env-file=isambard.op.env --env-file=isambard.local.env`
+ * (the secret references, then the plain settings); every read below goes through the one reader
+ * made from `source`. An empty value counts as unset.
  */
 export function loadConfig(source: EnvSource = process.env): Config {
     const reader = envReader(source);
     const emailUser = nonEmptyEnv(reader, 'EMAIL_USER');
     const bskyHandle = nonEmptyEnv(reader, 'BSKY_HANDLE');
-    const bskyAppPassword = secretEnv(reader, 'BSKY_APP_PASSWORD');
-    const typesafeApiKey = secretEnv(reader, 'TYPESAFE_API_KEY');
-    const zoteroApiKey = secretEnv(reader, 'ZOTERO_API_KEY');
-    const emailPassword = secretEnv(reader, 'EMAIL_PASSWORD');
+    const bskyAppPassword = reader.secret('BSKY_APP_PASSWORD');
+    const typesafeApiKey = reader.secret('TYPESAFE_API_KEY');
+    const zoteroApiKey = reader.secret('ZOTERO_API_KEY');
+    const emailPassword = reader.secret('EMAIL_PASSWORD');
     const rawConfig = {
         // Defaults for an unset or empty value: development, debug and port 3000.
         app: {
@@ -107,7 +162,7 @@ export function loadConfig(source: EnvSource = process.env): Config {
             port:     nonEmptyEnv(reader, 'PORT') ?? '3000',
         },
         agent: {
-            oauthToken:    secretEnv(reader, 'CLAUDE_CODE_OAUTH_TOKEN'),
+            oauthToken:    reader.secret('CLAUDE_CODE_OAUTH_TOKEN'),
             mainModel:     nonEmptyEnv(reader, 'ISAMBARD_MAIN_MODEL'),
             // Left unset, agentConfigSchema supplies the default 'sonnet'.
             fallbackModel: nonEmptyEnv(reader, 'ISAMBARD_FALLBACK_MODEL'),
@@ -115,23 +170,23 @@ export function loadConfig(source: EnvSource = process.env): Config {
             // optional env-var override — left unset, Zod's quotaConfigSchema fills the default.
             quota:         {
                 // Stryker disable next-line llm: asInt differs from asIntPositive only for negative values, which quotaConfigSchema's .positive() rejects, so loadConfig throws either way and only the error's identity changes
-                pollIntervalMs:      reader.get('AGENT_QUOTA_POLL_INTERVAL_MS').asIntPositive(),
+                pollIntervalMs:      reader.plain('AGENT_QUOTA_POLL_INTERVAL_MS').asIntPositive(),
                 // Stryker disable next-line llm: asInt differs from asIntPositive only for negative values, which quotaConfigSchema's .positive() rejects, so loadConfig throws either way and only the error's identity changes
-                perchPauseAtPercent: reader.get('AGENT_QUOTA_PERCH_PAUSE_AT_PERCENT').asIntPositive(),
+                perchPauseAtPercent: reader.plain('AGENT_QUOTA_PERCH_PAUSE_AT_PERCENT').asIntPositive(),
                 // asArray()'s own default delimiter is ',' — passing it explicitly only adds a
                 // string literal whose mutant is equivalent (env-var reads the delimiter as
                 // `delimiter || ','`, so an empty one still splits on commas).
-                notifyAtPercents:    reader.get('AGENT_QUOTA_NOTIFY_AT_PERCENTS').asArray(),
+                notifyAtPercents:    reader.plain('AGENT_QUOTA_NOTIFY_AT_PERCENTS').asArray(),
             },
             gateway: {
-                enabled:                reader.get('UTRAQUE_ENABLED').default('true').asBool(),
-                baseUrl:                reader.get('ANTHROPIC_BASE_URL').default('http://127.0.0.1:8317').asString(),
-                localToken:             secretEnv(reader, 'UTRAQUE_LOCAL_TOKEN'),
-                reportRequestTimeoutMs: reader.get('UTRAQUE_REPORT_TIMEOUT_MS').asIntPositive(),
+                enabled:                reader.plain('UTRAQUE_ENABLED').default('true').asBool(),
+                baseUrl:                reader.plain('ANTHROPIC_BASE_URL').default('http://127.0.0.1:8317').asString(),
+                localToken:             reader.secret('UTRAQUE_LOCAL_TOKEN'),
+                reportRequestTimeoutMs: reader.plain('UTRAQUE_REPORT_TIMEOUT_MS').asIntPositive(),
             },
         },
         discord: {
-            botToken:      secretEnv(reader, 'DISCORD_BOT_TOKEN'),
+            botToken:      reader.secret('DISCORD_BOT_TOKEN'),
             applicationId: nonEmptyEnv(reader, 'DISCORD_APPLICATION_ID'),
             homeGuildId:   nonEmptyEnv(reader, 'DISCORD_HOME_GUILD_ID'),
             // Discord presence configuration controls how bot status updates are displayed.
@@ -150,31 +205,31 @@ export function loadConfig(source: EnvSource = process.env): Config {
             // Let TaskBoardConfigSchema supply the task board defaults.
             taskBoard: {},
         },
-        perch: reader.get('PERCH_ENABLED').default('true').asBool()
+        perch: reader.plain('PERCH_ENABLED').default('true').asBool()
             ? {
                 enabled:               true,
                 timezone:              resolveTimezone(),
                 intervalMinutes:       60,
                 slotWindowMinutes:     45,
-                interruptGraceMinutes: reader.get('PERCH_INTERRUPT_GRACE_MINUTES').default('2').asIntPositive(),
-                testMode:              reader.get('PERCH_TEST_MODE_TRIGGER_ON_STARTUP').default('false').asBool()
+                interruptGraceMinutes: reader.plain('PERCH_INTERRUPT_GRACE_MINUTES').default('2').asIntPositive(),
+                testMode:              reader.plain('PERCH_TEST_MODE_TRIGGER_ON_STARTUP').default('false').asBool()
                     ? {
                         triggerOnStartup: true,
-                        forceSlot:        reader.get('PERCH_TEST_MODE_FORCE_SLOT').asString() as 'pre-dawn' | 'mid-morning' | 'afternoon' | 'evening' | 'late-night' | undefined,
+                        forceSlot:        reader.plain('PERCH_TEST_MODE_FORCE_SLOT').asString() as 'pre-dawn' | 'mid-morning' | 'afternoon' | 'evening' | 'late-night' | undefined,
                     }
                     : undefined,
             }
             : undefined,
         session: {
-            compactThresholdPercent:    reader.get('SESSION_COMPACT_THRESHOLD_PERCENT').asIntPositive(),
-            shutdownDeadlineMs:         reader.get('SESSION_SHUTDOWN_DEADLINE_MS').asIntPositive(),
-            shutdownTurnWaitMs:         reader.get('SESSION_TURN_WAIT_MS').asIntPositive(),
-            reopenTaskWaitMs:           reader.get('SESSION_REOPEN_TASK_WAIT_MS').asIntPositive(),
-            dailyCostCeilingUsd:        reader.get('SESSION_DAILY_COST_CEILING_USD').asFloatPositive(),
+            compactThresholdPercent:    reader.plain('SESSION_COMPACT_THRESHOLD_PERCENT').asIntPositive(),
+            shutdownDeadlineMs:         reader.plain('SESSION_SHUTDOWN_DEADLINE_MS').asIntPositive(),
+            shutdownTurnWaitMs:         reader.plain('SESSION_TURN_WAIT_MS').asIntPositive(),
+            reopenTaskWaitMs:           reader.plain('SESSION_REOPEN_TASK_WAIT_MS').asIntPositive(),
+            dailyCostCeilingUsd:        reader.plain('SESSION_DAILY_COST_CEILING_USD').asFloatPositive(),
             timezone:                   resolveTimezone(),
-            compactThresholdMinPercent: reader.get('SESSION_COMPACT_THRESHOLD_MIN_PERCENT').asIntPositive(),
-            compactThresholdMaxPercent: reader.get('SESSION_COMPACT_THRESHOLD_MAX_PERCENT').asIntPositive(),
-            compactTargetIntervalMs:    reader.get('SESSION_COMPACT_TARGET_INTERVAL_MS').asIntPositive(),
+            compactThresholdMinPercent: reader.plain('SESSION_COMPACT_THRESHOLD_MIN_PERCENT').asIntPositive(),
+            compactThresholdMaxPercent: reader.plain('SESSION_COMPACT_THRESHOLD_MAX_PERCENT').asIntPositive(),
+            compactTargetIntervalMs:    reader.plain('SESSION_COMPACT_TARGET_INTERVAL_MS').asIntPositive(),
         },
         adminDiscordUserId:    nonEmptyEnv(reader, 'ADMIN_DISCORD_USER_ID'),
         adminDiscordChannelId: nonEmptyEnv(reader, 'ADMIN_DISCORD_CHANNEL_ID'),
@@ -212,9 +267,9 @@ export function loadConfig(source: EnvSource = process.env): Config {
         browser:     {},
         // Vector index config: provide env-var overrides or let Zod fill in all defaults.
         vectorIndex: {
-            enabled:    reader.get('VECTOR_INDEX_ENABLED').default('true').asBool(),
-            modelSlug:  reader.get('VECTOR_INDEX_MODEL_SLUG').asString() as '0.6b' | '4b' | undefined,
-            modelQuant: reader.get('VECTOR_INDEX_MODEL_QUANT').asString() as 'Q8_0' | 'Q4_K_M' | undefined,
+            enabled:    reader.plain('VECTOR_INDEX_ENABLED').default('true').asBool(),
+            modelSlug:  reader.plain('VECTOR_INDEX_MODEL_SLUG').asString() as '0.6b' | '4b' | undefined,
+            modelQuant: reader.plain('VECTOR_INDEX_MODEL_QUANT').asString() as 'Q8_0' | 'Q4_K_M' | undefined,
         },
         storage: rawStorageConfig(reader),
         // Planned integrations (not read yet): CalDAV and Box would add their own variable names here.

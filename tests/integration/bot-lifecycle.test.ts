@@ -225,8 +225,8 @@ describe('Bot Lifecycle Integration', () => {
 
             await createApp();
 
-            expect(loadConfigSpy).toHaveBeenCalled();
             expect(loadConfigSpy).toHaveBeenCalledTimes(1);
+            expect(loadConfigSpy.mock.calls[0]).toEqual([]);
         });
 
         it('should set OAuth token environment variable', async () => {

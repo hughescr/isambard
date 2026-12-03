@@ -2,6 +2,7 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createMediaMCPServer } from '../../../src/agent/media-mcp-server';
 import * as utils from '../../../src/utils';
+import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT, spawnedEnvironment } from '../../helpers/sdk-environment';
 import { textContent } from '../../setup';
 
 interface RegisteredTool {
@@ -297,6 +298,58 @@ describe('media tool result contracts', () => {
             const result = await getToolHandler(createMediaMCPServer(), 'generateSpectrogramFromAudio')({ filePath: 'audio.wav' });
             expect(spectrogramSpy).toHaveBeenCalledWith('/safe/audio.wav', expect.any(Function));
             expect(result).toEqual({ content: [{ type: 'image', data: 'cG5n', mimeType: 'image/png' }] });
+        } finally {
+            spectrogramSpy.mockRestore();
+            pathSpy.mockRestore();
+        }
+    });
+});
+
+describe('media child processes', () => {
+    test('URL analysis runs its commands without the secrets', async () => {
+        const processSpy = spyOn(utils, 'processVideo').mockResolvedValue(sampleAnalysis);
+        try {
+            await getToolHandler(createMediaMCPServer(childEnvMarkers()), 'analyzeVideoFromUrl')({ url: 'https://example.com/video.mp4', outputDir: 'output' });
+            const options = processSpy.mock.calls[0]?.[2];
+            expect(await spawnedEnvironment(options.run)).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
+            expect(await spawnedEnvironment(options.binaryRun)).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
+        } finally {
+            processSpy.mockRestore();
+        }
+    });
+
+    test('local analysis runs its commands without the secrets', async () => {
+        const pathSpy = spyOn(utils, 'validateFilePath').mockResolvedValue('/safe/video.mp4');
+        const processSpy = spyOn(utils, 'processLocalVideo').mockResolvedValue(sampleAnalysis);
+        try {
+            await getToolHandler(createMediaMCPServer(childEnvMarkers()), 'analyzeLocalVideo')({ videoPath: 'video.mp4', outputDir: 'output' });
+            const options = processSpy.mock.calls[0]?.[2];
+            expect(await spawnedEnvironment(options.run)).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
+            expect(await spawnedEnvironment(options.binaryRun)).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
+        } finally {
+            processSpy.mockRestore();
+            pathSpy.mockRestore();
+        }
+    });
+
+    test('frame extraction runs its command without the secrets', async () => {
+        const pathSpy = spyOn(utils, 'validateFilePath').mockResolvedValue('/safe/video.mp4');
+        const framesSpy = spyOn(utils, 'extractFramesInRange').mockResolvedValue([sampleFrame]);
+        try {
+            await getToolHandler(createMediaMCPServer(childEnvMarkers()), 'getVideoFrames')({ videoPath: 'video.mp4', startTime: 1, endTime: 4, count: 2 });
+            expect(await spawnedEnvironment(framesSpy.mock.calls[0]?.[4])).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
+        } finally {
+            framesSpy.mockRestore();
+            pathSpy.mockRestore();
+        }
+    });
+
+    test('the spectrogram runs its command without the secrets', async () => {
+        const pathSpy = spyOn(utils, 'validateFilePath').mockResolvedValue('/safe/audio.wav');
+        const spectrogramSpy = spyOn(utils, 'generateSpectrogram').mockResolvedValue(sampleFrame);
+        try {
+            await getToolHandler(createMediaMCPServer(childEnvMarkers()), 'generateSpectrogramFromAudio')({ filePath: 'audio.wav' });
+            expect(await spawnedEnvironment(spectrogramSpy.mock.calls[0]?.[1])).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
         } finally {
             spectrogramSpy.mockRestore();
             pathSpy.mockRestore();

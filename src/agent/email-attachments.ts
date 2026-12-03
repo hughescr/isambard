@@ -13,7 +13,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import pLimit from 'p-limit';
 import { failureDetail, recordEmailToolFailure } from './email-tool-errors';
 import { amendError, displayName, quotedNames, UNSAFE_NAME_CHARACTERS } from './email-tool-text';
-import { EmailFolder } from '@/config';
+import { buildChildEnvironment, EmailFolder, type EnvSource } from '@/config';
 import { PathSecurityError, type PathSecurityReason } from '@/errors';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The MCP server is the email integration's public agent-facing boundary.
 import { formatAttachmentSize, isWildDuckAttachmentId, type WildDuckAttachment, type WildDuckAttachmentMeta, type WildDuckClient, type WildDuckMessageAttachment } from '@/integrations/email';
@@ -261,13 +261,16 @@ export async function saveFullEmailBody(mailboxName: string, uid: number, fullBo
 
 /**
  * Save email attachments to disk (lazy-fetch from WildDuck, keyed by mailbox, UID, and attachment ID).
- * Returns lines suitable for appending to the email content display.
+ * Returns lines suitable for appending to the email content display. Video attachments are
+ * processed by child processes that get the environment of `envSource` (the process environment by
+ * default) without the secrets.
  */
 export async function saveEmailAttachments(
     wildDuckClient: WildDuckClient,
     mailboxName:    string,
     uid:            number,
-    attachmentMeta: WildDuckAttachmentMeta[]
+    attachmentMeta: WildDuckAttachmentMeta[],
+    envSource?:     EnvSource
 ): Promise<string[]> {
     const { directory: attachmentDir, relativeDirectory } = emailFilesLocation(mailboxName, uid);
     const usedFilenames = new Set<string>();
@@ -279,7 +282,7 @@ export async function saveEmailAttachments(
     });
     const limit = pLimit(2);
     const groups = await Promise.all(namedAttachments.map(({ meta, safeFilename }) => limit(() => saveOneEmailAttachment(
-        wildDuckClient, mailboxName, uid, meta, safeFilename, attachmentDir, relativeDirectory
+        wildDuckClient, mailboxName, uid, meta, safeFilename, attachmentDir, relativeDirectory, envSource
     ))));
     return groups.flat();
 }
@@ -291,7 +294,8 @@ async function saveOneEmailAttachment(
     meta: WildDuckAttachmentMeta,
     safeFilename: string,
     attachmentDir: string,
-    relativeDirectory: string
+    relativeDirectory: string,
+    envSource: EnvSource | undefined
 ): Promise<string[]> {
     try {
         // ast-grep-ignore: security-no-weak-hash-literal -- sha1 shortens the attachment ID for a directory name; it does not protect security or integrity
@@ -311,7 +315,7 @@ async function saveOneEmailAttachment(
             await writeFile(filePath, data);
         }
         if(meta.contentType.startsWith('video/')) {
-            const videoLines = await renderVideoAttachment(filePath, attachmentPath, safeFilename);
+            const videoLines = await renderVideoAttachment(filePath, attachmentPath, safeFilename, envSource);
             if(videoLines) {
                 return videoLines;
             }
@@ -325,11 +329,11 @@ async function saveOneEmailAttachment(
     }
 }
 
-async function renderVideoAttachment(filePath: string, attachmentPath: string, safeFilename: string): Promise<string[] | null> {
+async function renderVideoAttachment(filePath: string, attachmentPath: string, safeFilename: string, envSource: EnvSource | undefined): Promise<string[] | null> {
     try {
         const videoOutputDir = path.join(attachmentPath, `video-${safeFilename}`);
         const videoResult = await processLocalVideo(filePath, videoOutputDir, {
-            run: createSpawnRunner(), binaryRun: createBinarySpawnRunner(),
+            run: createSpawnRunner(buildChildEnvironment(envSource)), binaryRun: createBinarySpawnRunner(buildChildEnvironment(envSource)),
         });
         return [
             `- Video: ${safeFilename} — ${videoResult.metadataMarkdown}`,

@@ -3,9 +3,14 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpErrorResult, withToolErrorHandling } from './mcp-helpers';
+import { buildChildEnvironment, type EnvSource } from '@/config';
 import { createBinarySpawnRunner, createSpawnRunner, extractFramesInRange, generateSpectrogram, processLocalVideo, processVideo, validateFilePath } from '@/utils';
 
-export function createMediaMCPServer() {
+/**
+ * The media tools run ffmpeg, ffprobe, yt-dlp and WhisperKit as child processes. They get the
+ * environment of `envSource` (the process environment by default) without the secrets.
+ */
+export function createMediaMCPServer(envSource?: EnvSource) {
     return createSdkMcpServer({
         name:    'media',
         version: '1.0.0',
@@ -25,8 +30,8 @@ export function createMediaMCPServer() {
                         return mcpErrorResult('Output directory must be within the working directory');
                     }
                     const result = await processVideo(args.url, args.outputDir, {
-                        run:       createSpawnRunner(),
-                        binaryRun: createBinarySpawnRunner(),
+                        run:       createSpawnRunner(buildChildEnvironment(envSource)),
+                        binaryRun: createBinarySpawnRunner(buildChildEnvironment(envSource)),
                         alt:       args.alt,
                     });
                     return {
@@ -64,8 +69,8 @@ export function createMediaMCPServer() {
                         return mcpErrorResult(error);
                     }
                     const result = await processLocalVideo(safeVideoPath, args.outputDir, {
-                        run:       createSpawnRunner(),
-                        binaryRun: createBinarySpawnRunner(),
+                        run:       createSpawnRunner(buildChildEnvironment(envSource)),
+                        binaryRun: createBinarySpawnRunner(buildChildEnvironment(envSource)),
                         alt:       args.alt,
                     });
                     return {
@@ -106,7 +111,7 @@ export function createMediaMCPServer() {
                         args.startTime,
                         args.endTime,
                         args.count,
-                        createBinarySpawnRunner()
+                        createBinarySpawnRunner(buildChildEnvironment(envSource))
                     );
                     if(frames.length === 0) {
                         return mcpErrorResult('No frames could be extracted in the specified range');
@@ -135,7 +140,7 @@ export function createMediaMCPServer() {
                     } catch (error) {
                         return mcpErrorResult(error);
                     }
-                    const image = await generateSpectrogram(safeFilePath, createBinarySpawnRunner());
+                    const image = await generateSpectrogram(safeFilePath, createBinarySpawnRunner(buildChildEnvironment(envSource)));
                     return {
                         content: [{
                             type:     'image' as const,

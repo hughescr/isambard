@@ -2,6 +2,9 @@ import type { SpawnResult, SpawnRunner, BinarySpawnResult, BinarySpawnRunner } f
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
+/** The environment a child process gets, in place of the whole process environment. */
+type ChildEnvironment = Readonly<Record<string, string | undefined>>;
+
 /** Subset of Bun subprocess with piped stdout/stderr streams. */
 interface PipedProc {
     stdout: ReadableStream<Uint8Array>
@@ -11,8 +14,9 @@ interface PipedProc {
 }
 
 async function runTextProcess(
-    cmd:     string[],
-    options?: { timeout?: number, cwd?: string }
+    environment: ChildEnvironment,
+    cmd:         string[],
+    options?:    { timeout?: number, cwd?: string }
 ): Promise<SpawnResult> {
     const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
     let proc: PipedProc;
@@ -21,6 +25,7 @@ async function runTextProcess(
             stdout: 'pipe',
             stderr: 'pipe',
             cwd:    options?.cwd,
+            env:    environment,
         });
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -50,8 +55,9 @@ async function runTextProcess(
 }
 
 async function runBinaryProcess(
-    cmd:     string[],
-    options?: { timeout?: number }
+    environment: ChildEnvironment,
+    cmd:         string[],
+    options?:    { timeout?: number }
 ): Promise<BinarySpawnResult> {
     const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
     let proc: PipedProc;
@@ -59,6 +65,7 @@ async function runBinaryProcess(
         proc = Bun.spawn(cmd, {
             stdout: 'pipe',
             stderr: 'pipe',
+            env:    environment,
         });
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -87,10 +94,16 @@ async function runBinaryProcess(
     }
 }
 
-export function createSpawnRunner(): SpawnRunner {
-    return runTextProcess;
+/**
+ * A runner whose children get exactly `environment`. It is required: the application process holds
+ * secrets, so the caller passes `buildChildEnvironment()` from the config module (utils cannot
+ * import it).
+ */
+export function createSpawnRunner(environment: ChildEnvironment): SpawnRunner {
+    return (cmd, options) => runTextProcess(environment, cmd, options);
 }
 
-export function createBinarySpawnRunner(): BinarySpawnRunner {
-    return runBinaryProcess;
+/** As {@link createSpawnRunner}, for commands whose standard output is binary. */
+export function createBinarySpawnRunner(environment: ChildEnvironment): BinarySpawnRunner {
+    return (cmd, options) => runBinaryProcess(environment, cmd, options);
 }

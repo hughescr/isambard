@@ -4,16 +4,16 @@ import { extractSceneFrames } from './frame-extractor';
 import { buildMetadataMarkdown } from './markdown-builder';
 import { extractMetadata } from './metadata';
 import { detectScenes } from './scene-detector';
-import { createSpawnRunner, createBinarySpawnRunner } from './spawn-runner';
 import { getSubtitlesOrTranscription } from './subtitle-extractor';
 import type { VideoProcessingResult, SpawnRunner, BinarySpawnRunner } from './types';
 
 const METADATA_FILENAME = 'video-metadata.md';
 
+/** Both runners are required: a default would start children with the whole process environment. */
 interface ProcessVideoOptions {
-    run?:       SpawnRunner
-    binaryRun?: BinarySpawnRunner
-    alt?:       string
+    run:       SpawnRunner
+    binaryRun: BinarySpawnRunner
+    alt?:      string
 }
 
 /**
@@ -32,11 +32,9 @@ interface ProcessVideoOptions {
 export async function processLocalVideo(
     videoPath: string,
     outputDir: string,
-    options?:  ProcessVideoOptions
+    options:   ProcessVideoOptions
 ): Promise<VideoProcessingResult> {
-    const run       = options?.run       ?? createSpawnRunner();
-    const binaryRun = options?.binaryRun ?? createBinarySpawnRunner();
-    const alt       = options?.alt;
+    const { run, binaryRun, alt } = options;
 
     // Ensure output directory exists
     await mkdir(outputDir, { recursive: true });
@@ -77,12 +75,10 @@ export async function processLocalVideo(
 export async function processVideo(
     url:       string,
     outputDir: string,
-    options?:  ProcessVideoOptions
+    options:   ProcessVideoOptions
 ): Promise<VideoProcessingResult> {
-    const run = options?.run ?? createSpawnRunner();
-
     // 2. Download video
-    const videoPath = await downloadVideo(url, outputDir, run);
+    const videoPath = await downloadVideo(url, outputDir, options.run);
 
     // 3–8. Process the local file
     return processLocalVideo(videoPath, outputDir, options);

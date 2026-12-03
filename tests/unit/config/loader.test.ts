@@ -1,9 +1,10 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { channelIdSchema } from '@/config/discord-ids';
 import * as loaderModule from '@/config/loader';
-import { loadConfig, loadStorageDbPath, SECRET_ENV_VAR_NAMES, type EnvSource } from '@/config/loader';
+import { loadConfig, loadStorageDbPath, PLAIN_ENV_VAR_NAMES, SECRET_ENV_VAR_NAMES, type EnvSource } from '@/config/loader';
 import type { EmailPreviewConfig } from '@/config/schemas';
 import { ConfigValidationError } from '@/errors/config';
 import { resolveTimezone } from '@/utils/time';
@@ -226,6 +227,68 @@ describe('loadConfig', () => {
             const portError = parsed.find(item => item.path === 'app.port');
 
             expect(portError?.message).not.toBe('[REDACTED]');
+        });
+    });
+
+    describe('secret values in a configuration error', () => {
+        /** A distinctive marker value for every secret, all set together. */
+        const markers = Object.fromEntries(SECRET_ENV_VAR_NAMES.map(name => [name, `marker-${name}-value`]));
+
+        /** The error `loadConfig(source)` throws (the test fails when it does not throw). */
+        function thrownError(source: EnvSource): ConfigValidationError {
+            try {
+                loadConfig(source);
+            } catch (error: unknown) {
+                if(error instanceof ConfigValidationError) {
+                    return error;
+                }
+                throw error;
+            }
+            return expect.unreachable('loadConfig should have thrown');
+        }
+
+        /** Everything the error exposes: its text, its stack, its serialisation, its code, its name and its whole structure. */
+        function everythingExposedBy(error: ConfigValidationError): string[] {
+            return [error.message, String(error.stack), JSON.stringify(error), JSON.stringify(error.context), error.code, error.name, inspect(error, { depth: null, showHidden: true })];
+        }
+
+        /** The secrets that are set in `source`, as markers. */
+        function markersIn(source: TestEnv): string[] {
+            return SECRET_ENV_VAR_NAMES.flatMap(name => (source[name] ? [source[name]] : []));
+        }
+
+        test('an invalid plain value next to all seven secrets exposes none of the secrets', () => {
+            const source = emailEnv({ ...markers, PORT: 'not-a-number', BSKY_HANDLE: 'user.bsky.social' });
+            const error = thrownError(source);
+
+            expect(error.context.validationErrors.map(issue => issue.path)).toEqual(['app.port']);
+            for(const exposed of everythingExposedBy(error)) {
+                for(const marker of markersIn(source)) {
+                    expect(exposed).not.toContain(marker);
+                }
+            }
+        });
+
+        // A non-empty secret is always valid (each schema only requires length >= 1), so the only
+        // invalid values of a secret are empty and unset. The optional ones are off when empty.
+        test.each([
+            { name: 'CLAUDE_CODE_OAUTH_TOKEN', path: 'agent.oauthToken',        value: '' },
+            { name: 'CLAUDE_CODE_OAUTH_TOKEN', path: 'agent.oauthToken',        value: undefined },
+            { name: 'DISCORD_BOT_TOKEN',       path: 'discord.botToken',        value: '' },
+            { name: 'DISCORD_BOT_TOKEN',       path: 'discord.botToken',        value: undefined },
+            { name: 'EMAIL_PASSWORD',          path: 'email.password',          value: '' },
+            { name: 'EMAIL_PASSWORD',          path: 'email.password',          value: undefined },
+            { name: 'UTRAQUE_LOCAL_TOKEN',     path: 'agent.gateway.localToken', value: '' },
+        ])('an invalid $name ($value) exposes the other secrets nowhere and is itself redacted', ({ name, path: issuePath, value }) => {
+            const source = emailEnv({ ...markers, BSKY_HANDLE: 'user.bsky.social', [name]: value });
+            const error = thrownError(source);
+
+            expect(error.context.validationErrors).toEqual([{ path: issuePath, message: '[REDACTED]' }]);
+            for(const exposed of everythingExposedBy(error)) {
+                for(const marker of markersIn(source)) {
+                    expect(exposed).not.toContain(marker);
+                }
+            }
         });
     });
 
@@ -536,8 +599,8 @@ describe('loadConfig - Agent Quota Config', () => {
         });
     });
 
-    test('an empty UTRAQUE_LOCAL_TOKEN is still refused, as before', () => {
-        expect(() => loadConfig(makeEnv({ UTRAQUE_LOCAL_TOKEN: '' }))).toThrow(/localToken/);
+    test('an empty UTRAQUE_LOCAL_TOKEN is still refused, as before, with the token field redacted', () => {
+        expect(thrownMessage(makeEnv({ UTRAQUE_LOCAL_TOKEN: '' }))).toBe('Config validation failed: [{"path":"agent.gateway.localToken","message":"[REDACTED]"}]');
     });
 });
 
@@ -740,8 +803,8 @@ describe('loadConfig - Zotero Config', () => {
 });
 
 describe('config loader module surface', () => {
-    test('exports exactly loadConfig, loadStorageDbPath and SECRET_ENV_VAR_NAMES (the DynamoDB loader is retired)', () => {
-        expect(Object.keys(loaderModule).toSorted((a, b) => a.localeCompare(b))).toEqual(['loadConfig', 'loadStorageDbPath', 'SECRET_ENV_VAR_NAMES']);
+    test('exports exactly loadConfig, loadStorageDbPath and the two variable-name lists (the DynamoDB loader is retired)', () => {
+        expect(Object.keys(loaderModule).toSorted((a, b) => a.localeCompare(b))).toEqual(['loadConfig', 'loadStorageDbPath', 'PLAIN_ENV_VAR_NAMES', 'SECRET_ENV_VAR_NAMES']);
     });
 });
 
@@ -824,20 +887,40 @@ describe('loadConfig - Session Config', () => {
     });
 });
 
-describe('the secret environment variable list (SECRET_ENV_VAR_NAMES)', () => {
-    /** Names that look like they hold a secret. A new secret read by the loader must be on the list. */
-    const SECRET_LOOKING = /TOKEN|PASSWORD|SECRET|API_?KEY/u;
+describe('the environment variable lists (SECRET_ENV_VAR_NAMES, PLAIN_ENV_VAR_NAMES)', () => {
+    const secretNames: readonly string[] = SECRET_ENV_VAR_NAMES;
+    const plainNames: readonly string[] = PLAIN_ENV_VAR_NAMES;
 
-    /** A complete environment with every integration on, so the loader reads every setting it knows. */
-    function fullEnv(): TestEnv {
-        return emailEnv({
-            BSKY_HANDLE:         'user.bsky.social',
-            BSKY_APP_PASSWORD:   'xxxx-xxxx-xxxx-xxxx',
-            TYPESAFE_API_KEY:    'test-typesafe-key',
-            ZOTERO_API_KEY:      'test-zotero-key',
-            UTRAQUE_LOCAL_TOKEN: 'local-secret',
-        });
-    }
+    /** Every secret, set, so the secret reads behind each switch are reached. */
+    const allSecrets: TestEnv = {
+        CLAUDE_CODE_OAUTH_TOKEN: 'test-oauth-token-12345',
+        DISCORD_BOT_TOKEN:       'bot-token-123',
+        EMAIL_PASSWORD:          'secret-password',
+        BSKY_APP_PASSWORD:       'xxxx-xxxx-xxxx-xxxx',
+        TYPESAFE_API_KEY:        'test-typesafe-key',
+        ZOTERO_API_KEY:          'test-zotero-key',
+        UTRAQUE_LOCAL_TOKEN:     'local-secret',
+    };
+
+    /** The preview settings, all configured. */
+    const previewEnv: TestEnv = {
+        EMAIL_PREVIEW:                 'auto',
+        EMAIL_PREVIEW_PORT:            '8791',
+        EMAIL_PREVIEW_PUBLIC_BASE_URL: 'https://mac.tailnet.ts.net',
+        EMAIL_PREVIEW_TTL_HOURS:       '24',
+        EMAIL_PREVIEW_ALLOWED_LOGINS:  'craig@example.com',
+    };
+
+    /** Environments that between them reach every branch of the loader that reads a variable. */
+    const branches: [string, TestEnv][] = [
+        ['integrations off, perch on',      makeEnv()],
+        ['integrations off, perch off',     makeEnv({ PERCH_ENABLED: 'false' })],
+        ['perch test mode, forced slot',    makeEnv({ PERCH_TEST_MODE_TRIGGER_ON_STARTUP: 'true', PERCH_TEST_MODE_FORCE_SLOT: 'evening' })],
+        ['email on, preview not configured', emailEnv()],
+        ['email on, preview configured',    emailEnv(previewEnv)],
+        ['Bluesky, TypeSafe and the gateway token', makeEnv({ BSKY_HANDLE: 'user.bsky.social', ...allSecrets })],
+        ['Zotero on with every option',     makeEnv({ ZOTERO_API_KEY: 'test-zotero-key', ZOTERO_GROUP_ID: '1', ZOTERO_USER_ID: '2', ZOTERO_MAX_STORED_FILE_BYTES: '1048576', ZOTERO_CROSSREF_MAILTO: 'craig@example.com' })],
+    ];
 
     /** The names the loader reads from `source`, in order (each name once). */
     function namesRead(source: TestEnv): string[] {
@@ -854,7 +937,7 @@ describe('the secret environment variable list (SECRET_ENV_VAR_NAMES)', () => {
         return [...read];
     }
 
-    test('lists exactly the six secrets of the 1Password item and the raw gateway token', () => {
+    test('the secret list is exactly the six secrets of the 1Password item and the raw gateway token', () => {
         expect([...SECRET_ENV_VAR_NAMES]).toEqual([
             'CLAUDE_CODE_OAUTH_TOKEN',
             'DISCORD_BOT_TOKEN',
@@ -866,49 +949,34 @@ describe('the secret environment variable list (SECRET_ENV_VAR_NAMES)', () => {
         ]);
     });
 
-    test('the loader reads every listed name', () => {
-        const read = namesRead(fullEnv());
-
-        for(const name of SECRET_ENV_VAR_NAMES) {
-            expect(read).toContain(name);
-        }
+    test('no name is on a list twice, and the two lists share no name', () => {
+        expect(new Set(secretNames).size).toBe(secretNames.length);
+        expect(new Set(plainNames).size).toBe(plainNames.length);
+        expect(plainNames.filter(name => secretNames.includes(name))).toEqual([]);
     });
 
-    test('every name the loader reads that looks like a secret is on the list', () => {
-        const unlisted = namesRead(fullEnv()).filter(name => SECRET_LOOKING.test(name) && !(SECRET_ENV_VAR_NAMES as readonly string[]).includes(name));
+    test.each(branches)('every name the loader reads is on exactly one list: %s', (_branch, source) => {
+        const unclassified = namesRead(source).filter(name => !secretNames.includes(name) && !plainNames.includes(name));
 
-        expect(unlisted).toEqual([]);
+        expect(unclassified).toEqual([]);
     });
 
-    test('the loader reads the same secret names whether or not the integrations are on', () => {
-        const secretsRead = (source: TestEnv) => namesRead(source).filter(name => (SECRET_ENV_VAR_NAMES as readonly string[]).includes(name)).toSorted((a, b) => a.localeCompare(b));
+    test('every name on either list is read on at least one branch', () => {
+        const read = new Set(branches.flatMap(([, source]) => namesRead(source)));
 
-        expect(secretsRead(makeEnv())).toEqual(secretsRead(fullEnv()));
+        expect([...secretNames, ...plainNames].filter(name => !read.has(name))).toEqual([]);
     });
 });
 
 describe('loadConfig - the environment source', () => {
-    /** Process environment names the loader reads, each paired with a value that would change the result. */
-    const POISON: Record<string, string> = {
-        ISAMBARD_MAIN_MODEL:          'process-model',
-        PORT:                         '1234',
-        CLAUDE_CODE_OAUTH_TOKEN:      'process-token',
-        AGENT_QUOTA_POLL_INTERVAL_MS: '1234',
-        UTRAQUE_ENABLED:              'false',
-        UTRAQUE_LOCAL_TOKEN:          'process-gateway-token',
-        PERCH_ENABLED:                'false',
-        SESSION_SHUTDOWN_DEADLINE_MS: '1234',
-        VECTOR_INDEX_ENABLED:         'false',
-        ISAMBARD_DB_PATH:             '/process/test.sqlite',
-        EMAIL_USER:                   'process@example.com',
-        EMAIL_PREVIEW_PORT:           '1234',
-        ZOTERO_API_KEY:               'process-zotero-key',
-        ZOTERO_GROUP_ID:              '1234',
-    };
+    /** Every name the loader reads, secret or plain. */
+    const allNames: readonly string[] = [...SECRET_ENV_VAR_NAMES, ...PLAIN_ENV_VAR_NAMES];
+    /** A value for every name that conflicts with whatever a test source holds. */
+    const POISON = Object.fromEntries(allNames.map(name => [name, `process-poison-${name}`]));
     const originals = new Map<string, string | undefined>();
 
     beforeEach(() => {
-        for(const name of [...Object.keys(POISON), ...Object.keys(makeEnv())]) {
+        for(const name of allNames) {
             originals.set(name, process.env[name]);
         }
     });
@@ -925,22 +993,33 @@ describe('loadConfig - the environment source', () => {
     });
 
     test('an explicit source is the only place the loader reads, whatever the process environment holds', () => {
-        const source = makeEnv({ ZOTERO_API_KEY: 'test-zotero-key' });
+        // Email on, with every preview setting, so the preview helper's reads are covered too.
+        const source = emailEnv({
+            EMAIL_PREVIEW:                 'auto',
+            EMAIL_PREVIEW_PORT:            '8791',
+            EMAIL_PREVIEW_PUBLIC_BASE_URL: 'https://mac.tailnet.ts.net',
+            EMAIL_PREVIEW_TTL_HOURS:       '24',
+            EMAIL_PREVIEW_ALLOWED_LOGINS:  'craig@example.com',
+            ZOTERO_API_KEY:                'test-zotero-key',
+        });
         const expected = loadConfig(source);
+        expect(expected.email?.preview?.port).toBe(8791);
 
         Object.assign(process.env, POISON);
 
         expect(loadConfig(source)).toEqual(expected);
-        expect(loadStorageDbPath({})).not.toBe('/process/test.sqlite');
+        expect(loadStorageDbPath({})).not.toBe('process-poison-ISAMBARD_DB_PATH');
     });
 
     test('by default the loader reads the process environment', () => {
+        for(const name of allNames) {
+            delete process.env[name];
+        }
         Object.assign(process.env, makeEnv(), {
             ISAMBARD_MAIN_MODEL: 'process-model',
             ZOTERO_API_KEY:      'process-zotero-key',
             ISAMBARD_DB_PATH:    '/process/test.sqlite',
         });
-        delete process.env.EMAIL_USER;
 
         const config = loadConfig();
 

@@ -1,9 +1,22 @@
 import { SECRET_ENV_VAR_NAMES, type EnvSource } from './loader';
 
+/** Variable-name prefixes of the credential tooling (1Password, AWS, SST): never passed to a child process. */
+const CREDENTIAL_PREFIXES = ['OP_', 'AWS_', 'SST_'] as const;
+
+/** The variable that carries the SDK's gateway token: not for children that are not the SDK. */
+const GATEWAY_HEADER_VARIABLE = 'ANTHROPIC_CUSTOM_HEADERS';
+
 const sessionSecrets = new Set<string>(SECRET_ENV_VAR_NAMES);
 sessionSecrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); // The SDK authenticates with this on both routes.
 
-const textVariables = ['PATH', 'HOME', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', '_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL'];
+const childSecrets = new Set<string>([...SECRET_ENV_VAR_NAMES, GATEWAY_HEADER_VARIABLE]);
+
+const textVariables = ['PATH', 'HOME', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', GATEWAY_HEADER_VARIABLE, '_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL'];
+
+/** Everything in `source` except the names in `secrets` and the names with a credential-tooling prefix. */
+function withoutSecrets(source: EnvSource, secrets: ReadonlySet<string>): Record<string, string | undefined> {
+    return Object.fromEntries(Object.entries(source).filter(([name]) => !secrets.has(name) && !CREDENTIAL_PREFIXES.some(prefix => name.startsWith(prefix))));
+}
 
 /**
  * Build a replacement environment for the SDK CLI after configureAgentGateway has selected the
@@ -12,8 +25,19 @@ const textVariables = ['PATH', 'HOME', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BAS
  * variables: an unrelated credential in the owner's shell can still reach a session subprocess.
  */
 export function buildSdkEnvironment(kind: 'session' | 'text', source: EnvSource = process.env): Record<string, string | undefined> {
-    const names = kind === 'session'
-        ? Object.keys(source).filter(name => !sessionSecrets.has(name) && !name.startsWith('OP_') && !name.startsWith('AWS_') && !name.startsWith('SST_'))
-        : textVariables.filter(name => Object.hasOwn(source, name));
-    return Object.fromEntries(names.map(name => [name, source[name]]));
+    if(kind === 'session') {
+        return withoutSecrets(source, sessionSecrets);
+    }
+    return Object.fromEntries(textVariables.filter(name => Object.hasOwn(source, name)).map(name => [name, source[name]]));
+}
+
+/**
+ * The environment for a child process that is not the SDK (ffmpeg, yt-dlp, the Tailscale CLI, ...):
+ * everything in `source` except every name in `SECRET_ENV_VAR_NAMES` (the OAuth token included),
+ * `ANTHROPIC_CUSTOM_HEADERS` (it can carry the gateway token) and every name starting with `OP_`,
+ * `AWS_` or `SST_`. The application process holds the integration secrets, and a child inherits
+ * whatever it is given, so every place that starts one passes this as its `env`.
+ */
+export function buildChildEnvironment(source: EnvSource = process.env): Record<string, string | undefined> {
+    return withoutSecrets(source, childSecrets);
 }

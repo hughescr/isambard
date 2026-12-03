@@ -38,7 +38,7 @@ export {
     loadRetryConfig
 } from './retry-config';
 
-export { buildSdkEnvironment } from './sdk-environment';
+export { buildSdkEnvironment, buildChildEnvironment } from './sdk-environment';
 
 export { EmailFolder, READABLE_EMAIL_FOLDERS } from './email-folders';
 

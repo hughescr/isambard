@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, spyOn } from 'bun:test';
+import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT } from '../../../../helpers/sdk-environment';
 import { KILL_GRACE_MS, createBoundedRunner } from '@/integrations/email/preview/bounded-runner';
 
 const TIMEOUT = 5000;
@@ -80,11 +81,20 @@ describe('createBoundedRunner', () => {
         const proc = fakeProc({ stdout: closed('{"ok":true}\n'), stderr: closed('warning'), exited: Promise.resolve(3) });
         const spawn = spawnReturning(proc);
 
-        expect(await createBoundedRunner()(['/bin/tailscale', 'status', '--json'], { timeout: TIMEOUT })).toEqual({ stdout: '{"ok":true}\n', stderr: 'warning', exitCode: 3 });
-        expect(spawn.mock.calls).toEqual([[['/bin/tailscale', 'status', '--json'], { stdout: 'pipe', stderr: 'pipe' }]] as unknown as typeof spawn.mock.calls);
+        expect(await createBoundedRunner(childEnvMarkers())(['/bin/tailscale', 'status', '--json'], { timeout: TIMEOUT })).toEqual({ stdout: '{"ok":true}\n', stderr: 'warning', exitCode: 3 });
+        expect(spawn.mock.calls).toEqual([[['/bin/tailscale', 'status', '--json'], { stdout: 'pipe', stderr: 'pipe', env: expect.any(Object) }]] as unknown as typeof spawn.mock.calls);
 
         jest.advanceTimersByTime(TIMEOUT + KILL_GRACE_MS);
         expect(proc.kills).toEqual([]);
+    });
+
+    test('gives the command the ordinary variables of its source and none of the secrets', async () => {
+        const spawn = spawnReturning(fakeProc({ stdout: closed(''), stderr: closed(''), exited: Promise.resolve(0) }));
+
+        await createBoundedRunner(childEnvMarkers())(['/bin/tailscale'], { timeout: TIMEOUT });
+
+        expect(spawn.mock.calls).toHaveLength(1);
+        expect((spawn.mock.calls[0]?.[1] as { env?: unknown } | undefined)?.env).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
     });
 
     test('rejects when the command cannot be spawned', async () => {

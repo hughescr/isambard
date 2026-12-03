@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { buildAdminRejectedSubsection } from '../../../src/agent/context-builder';
-import { buildAttachments, MAX_ATTACHMENT_BYTES, type ContainedFileReader } from '../../../src/agent/email-attachments';
+import { buildAttachments, MAX_ATTACHMENT_BYTES, saveEmailAttachments, type ContainedFileReader } from '../../../src/agent/email-attachments';
 import { createEmailMCPServer, type EmailApprovalCardPort, type RestrictedMailboxNotification } from '../../../src/agent/email-mcp-server';
 import { EMAIL_TOOL_ERROR_SENTENCES, type EmailToolErrorCode } from '../../../src/agent/email-tool-errors';
 import { PathSecurityError } from '../../../src/errors';
@@ -16,6 +16,7 @@ import type { TokenBucketRateLimiter } from '../../../src/services/rate-limiters
 import type { ServiceHealthEntry } from '../../../src/services/types';
 import type { PersonAllowlist } from '../../../src/storage';
 import * as utils from '../../../src/utils';
+import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT, spawnedEnvironment } from '../../helpers/sdk-environment';
 import { callSdkTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger, mockFsPromises, resetMockFs } from '../../setup';
 
@@ -1556,6 +1557,19 @@ describe('createEmailMCPServer', () => {
                 expect(processSpy).toHaveBeenCalledWith(savedPath, videoOutputDir, { run: expect.any(Function), binaryRun: expect.any(Function) });
                 expect(mockWildDuck.getAttachment).toHaveBeenCalledTimes(1);
                 expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ error: 'probe failed', filename: 'clip.mp4', msg: 'Video processing failed, using generic attachment reference' }));
+            } finally {
+                processSpy.mockRestore();
+            }
+        });
+
+        test('should run the video commands without the secrets', async () => {
+            const processSpy = spyOn(utils, 'processLocalVideo').mockRejectedValue(new Error('probe failed'));
+            try {
+                await saveEmailAttachments(mockWildDuck, 'CleanInbox', 52, [{ id: 'video-id', filename: 'clip.mp4', contentType: 'video/mp4', sizeKb: 1 }], childEnvMarkers());
+                const options = processSpy.mock.calls[0]?.[2];
+
+                expect(await spawnedEnvironment(options.run)).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
+                expect(await spawnedEnvironment(options.binaryRun)).toStrictEqual(ORDINARY_CHILD_ENVIRONMENT);
             } finally {
                 processSpy.mockRestore();
             }

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, jest, spyOn } from 'bun:test';
-import { createBinarySpawnRunner, createSpawnRunner } from '@/utils/media/video/spawn-runner';
+import { createBinarySpawnRunner as binaryRunnerFor, createSpawnRunner as textRunnerFor } from '@/utils/media/video/spawn-runner';
 
 const originalSpawn = Bun.spawn;
+const environment = { PATH: '/test/bin', ORDINARY_MARKER: 'ordinary' };
+const createSpawnRunner = () => textRunnerFor(environment);
+const createBinarySpawnRunner = () => binaryRunnerFor(environment);
 
 function stream(bytes: Uint8Array): ReadableStream<Uint8Array> {
     return new ReadableStream({
@@ -37,9 +40,25 @@ describe('video subprocess runners', () => {
             stdout: Buffer.from([0, 255, 2]), stderr: 'diagnostic', exitCode: 3,
         });
         expect(calls).toEqual([
-            [['tool', 'arg'], { stdout: 'pipe', stderr: 'pipe', cwd: '/tmp' }],
-            [['tool', 'arg'], { stdout: 'pipe', stderr: 'pipe' }],
+            [['tool', 'arg'], { stdout: 'pipe', stderr: 'pipe', cwd: '/tmp', env: environment }],
+            [['tool', 'arg'], { stdout: 'pipe', stderr: 'pipe', env: environment }],
         ]);
+    });
+
+    it('gives each child exactly the environment its runner was created with', async () => {
+        const seen: unknown[] = [];
+        Bun.spawn = ((_cmd: string[], options: { env?: unknown }) => {
+            seen.push(options.env);
+            return { stdout: stream(new Uint8Array()), stderr: stream(new Uint8Array()), exited: Promise.resolve(0), kill() {} };
+        }) as typeof Bun.spawn;
+        const own = { PATH: '/own/bin' };
+
+        await textRunnerFor(own)(['tool']);
+        await binaryRunnerFor(own)(['tool']);
+
+        expect(seen).toHaveLength(2);
+        expect(seen[0]).toBe(own);
+        expect(seen[1]).toBe(own);
     });
 
     it('maps missing commands to exit 127 and rethrows unrelated spawn errors', async () => {
