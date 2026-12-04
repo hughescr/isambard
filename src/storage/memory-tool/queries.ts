@@ -8,6 +8,7 @@ import {
     createLayerName,
     decodeMemoryAccessStats,
     LAYER_NAMES,
+    memoryToolItemSchema,
     type IndexLayer,
     type LayerName,
     type ListOptions,
@@ -15,6 +16,7 @@ import {
     type MemoryToolItemData,
     type ScoredMemoryItem
 } from './types';
+import { ValidationError } from '@/errors';
 
 /** One tag-search hit: the memory's path, layer, updatedAt, tags and content preview, read by a join. */
 export interface TagSearchItem {
@@ -155,17 +157,85 @@ export function searchByTimeRange(
 }
 
 const STATE = createLayerName('state');
+const DEFAULT_MAX_STATE_ITEMS = 50;
+const updatedAtSchema = memoryToolItemSchema.shape.updatedAt;
 
-/** Legacy bounded candidate set and scoring; ties keep their order in the layer listing. @internal */
+/** What scoring needs of a state row: no body, no tags. */
+interface ScoringRow {
+    id:               number
+    access_count:     number
+    last_accessed_at: string | null
+    updated_at:       string
+}
+
+interface RankedCandidate {
+    id:    number
+    score: number
+}
+
+/**
+ * Every candidate by descending score; ties keep row order. A row whose `updated_at` is not a valid
+ * timestamp cannot become an item, so it is never ranked.
+ */
+function rankStateRows(rows: readonly ScoringRow[], nowMs: number): RankedCandidate[] {
+    return rows.flatMap((row) => {
+        if(!updatedAtSchema.safeParse(row.updated_at).success) {
+            return [];
+        }
+        const { accessCount, lastAccessedAt } = decodeMemoryAccessStats(row.access_count, row.last_accessed_at, row.updated_at);
+        const lastTouchedMs = Math.max(Date.parse(lastAccessedAt), Date.parse(row.updated_at));
+        return [{ id: row.id, score: sigmoidScore(accessCount, nowMs - lastTouchedMs) }];
+    }).toSorted((a, b) => b.score - a.score);
+}
+
+/** The candidates' rows, read and hydrated in two batched statements, in the candidates' order; a row that is gone or fails validation is left out. */
+function loadCandidates(db: Database, source: MemoryQuerySource, candidates: readonly RankedCandidate[]): ScoredMemoryItem[] {
+    const rows = db.query<MemoryRow, { ids: string }>(
+        `SELECT ${source.columns} FROM memories WHERE id IN (SELECT value FROM json_each($ids))`
+    ).all({ ids: JSON.stringify(candidates.map(({ id }) => id)) });
+    const rowById = new Map(rows.map(row => [row.id, row]));
+    const found = candidates.flatMap(({ id, score }) => {
+        const row = rowById.get(id);
+        return row === undefined ? [] : [{ row, score }];
+    });
+    const itemByPath = new Map<string, MemoryToolItemData>(source.hydrate(db, found.map(({ row }) => row)).map(item => [item.path, item]));
+    return found.flatMap(({ row, score }) => {
+        const item = itemByPath.get(row.path);
+        return item === undefined ? [] : [{ item, score }];
+    });
+}
+
+/**
+ * Scores every live state memory from compact rows and returns the best `maxItems` (default 50),
+ * best first; ties keep their order in the layer listing. A memory's recency is measured from the
+ * later of its last access and its `updatedAt`, so an edit counts as recent as much as a read does,
+ * and a never-read memory is measured from `updatedAt`. Only the winners' bodies and tags are
+ * loaded; a winner that fails validation or vanishes is replaced by the next-ranked candidate.
+ * @throws {ValidationError} If `maxItems` is not a non-negative integer
+ * @internal
+ */
 export function getStateItemsScored(db: Database, now: Date, source: MemoryQuerySource, options?: { maxItems?: number, now?: Date }): ScoredMemoryItem[] {
-    const maxItems = options?.maxItems ?? 50;
-    const nowMs = (options?.now ?? now).getTime();
-    const { items } = listByLayer(db, now, source, STATE, { limit: maxItems * 2 });
-    return items.map((item) => {
-        const { accessCount, lastAccessedAt } = decodeMemoryAccessStats(item.metadata, item.updatedAt);
-        const timeSinceLastAccessMs = nowMs - Date.parse(lastAccessedAt);
-        return { item, score: sigmoidScore(accessCount, timeSinceLastAccessMs) };
-    }).toSorted((a, b) => b.score - a.score).slice(0, maxItems);
+    const maxItems = options?.maxItems ?? DEFAULT_MAX_STATE_ITEMS;
+    if(!Number.isInteger(maxItems) || maxItems < 0) {
+        throw new ValidationError([{ path: ['maxItems'], message: `maxItems must be a non-negative integer, got ${maxItems}` }]);
+    }
+    if(maxItems === 0) {
+        return [];
+    }
+    const rows = db.query<ScoringRow, { layer: string, nowSeconds: number }>(`
+        SELECT id, access_count, last_accessed_at, updated_at FROM memories
+        WHERE namespace = $layer AND ${source.notExpired}
+        ORDER BY updated_at DESC, id DESC
+    `).all({ layer: STATE, nowSeconds: source.epochSeconds(now) });
+    const ranked = rankStateRows(rows, (options?.now ?? now).getTime());
+    const winners: ScoredMemoryItem[] = [];
+    let next = 0;
+    while(winners.length < maxItems && next < ranked.length) {
+        const wanted = maxItems - winners.length;
+        winners.push(...loadCandidates(db, source, ranked.slice(next, next + wanted)));
+        next += wanted;
+    }
+    return winners;
 }
 
 interface TagSearchRow {

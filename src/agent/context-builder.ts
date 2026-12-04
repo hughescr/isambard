@@ -51,10 +51,10 @@ interface StateTopSetItem {
     path:               MemoryPath
     /**
      * A cheap, deterministic fingerprint of `item.content` (`Bun.hash(content).toString()`) —
-     * NOT `item.content`'s `updatedAt` field, which is a "last touched" stamp bumped by
-     * read-only access (`MemoryToolBackend.recordMemoryAccess`, called on every `memory view` of a
-     * state item) as well as by real edits. Using `updatedAt` directly would report a path as
-     * "changed" whenever Claude merely reads it, even when its content is byte-identical.
+     * NOT the item's `updatedAt`, which `create` and an ordinary `update` stamp even when the new
+     * content is byte-identical (a metadata-only or tag-only `update` stamps it too; `update` with
+     * `preserveUpdatedAt` and `updateTags` do not). Using `updatedAt` directly would report a path
+     * as "changed" whenever it is rewritten with the same content.
      */
     contentFingerprint: string
 }
@@ -98,8 +98,9 @@ export interface ContextBuilder {
      * Used by `ContextPolicy.stateTopSetDelta` to diff the set membership and per-path content
      * fingerprint across turns, so it must use the exact same cap as `loadHotState` or the delta
      * would report churn `loadHotState` never actually rendered. The fingerprint is derived from
-     * `item.content` itself (not `updatedAt`, which read-only access also bumps) so a path Claude
-     * merely reads is never reported as "changed".
+     * `item.content` itself (not `updatedAt`, which `create` and an ordinary `update` stamp even
+     * when the content is byte-identical) so a path rewritten with the same content is never
+     * reported as "changed".
      * @param now Optional reference time for scoring (defaults to current time)
      * @returns Each item's path and content fingerprint, in score order, capped at
      *   `maxStateFullItems + maxStatePreviewItems`

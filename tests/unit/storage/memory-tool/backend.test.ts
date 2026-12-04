@@ -638,13 +638,14 @@ describe('MemoryToolBackend', () => {
     });
 
     describe('recordMemoryAccess', () => {
-        test('increments the count and sets lastAccessed and updatedAt to now', async () => {
+        test('increments the count and sets lastAccessed to now, leaving updatedAt alone', async () => {
             await backend.create({ path: STATE, content: 'x', contentType: TEXT, metadata: { a: 1 } });
 
             await backend.recordMemoryAccess([STATE], new Date(T1));
 
-            expect(raw(STATE)).toMatchObject({ access_count: 1, last_accessed_at: T1, updated_at: T1, created_at: T0, metadata: '{"a":1}' });
+            expect(raw(STATE)).toMatchObject({ access_count: 1, last_accessed_at: T1, updated_at: T0, created_at: T0, metadata: '{"a":1}' });
             const item = await backend.get(STATE);
+            expect(item?.updatedAt).toBe(T0);
             expect(item?.metadata).toStrictEqual({ a: 1, accessCount: 1, lastAccessed: T1 });
         });
 

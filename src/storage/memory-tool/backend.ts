@@ -429,13 +429,13 @@ export class MemoryToolBackend {
         return deleted;
     }
 
-    /** Counts one access per listed path (a path listed twice counts twice); absent or expired paths are skipped. */
+    /** Counts one access per listed path (a path listed twice counts twice) and stamps its last access, never its `updatedAt`; absent or expired paths are skipped. */
     async recordMemoryAccess(paths: MemoryPath[], now: Date): Promise<void> {
         const timestamp = now.toISOString();
         const nowSeconds = epochSecondsOf(now);
         const skipped = immediateTransaction(this.db, () => {
             const record = this.db.query<never, { path: string, now: string, nowSeconds: number }>(
-                `UPDATE memories SET access_count = access_count + 1, last_accessed_at = $now, updated_at = $now WHERE path = $path AND ${NOT_EXPIRED_SQL}`
+                `UPDATE memories SET access_count = access_count + 1, last_accessed_at = $now WHERE path = $path AND ${NOT_EXPIRED_SQL}`
             );
             return paths.filter(path => record.run({ path, now: timestamp, nowSeconds }).changes === 0);
         });

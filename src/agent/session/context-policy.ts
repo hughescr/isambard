@@ -28,8 +28,8 @@
  *   reporting paths that newly entered the set (`added`), paths that fell out of it
  *   (`removed`), and paths present at both marks whose content fingerprint
  *   (`StateTopSetItem.contentFingerprint`, a hash of the item's content — deliberately NOT its
- *   `updatedAt`, which read-only access also bumps) differs (`changed`). Empty before the first
- *   mark, matching `eventsDelta`.
+ *   `updatedAt`, which `create` and an ordinary `update` stamp even when the content is
+ *   unchanged) differs (`changed`). Empty before the first mark, matching `eventsDelta`.
  *   {@link ContextPolicy.markStateTopSetSeen} is deliberately async and itself fetches the
  *   top set, unlike the synchronous `markEventsSeen()`: a timestamp is enough to drive
  *   `eventsDelta`'s time-windowed query, but a set-membership-plus-fingerprint diff has no

@@ -33,16 +33,15 @@ describe('host-owned memory metadata', () => {
     const accessed = '2025-02-01T00:00:00.000Z';
 
     test.each([
-        ['absent', undefined, 0, fallback],
-        ['null', null, 0, fallback],
-        ['array', Object.assign([], { accessCount: 3, lastAccessed: accessed }), 0, fallback],
-        ['string count', { accessCount: '3', lastAccessed: accessed }, 0, accessed],
-        ['negative count', { accessCount: -1 }, 0, fallback],
-        ['fractional count', { accessCount: 1.5 }, 0, fallback],
-        ['invalid timestamp', { accessCount: 3, lastAccessed: 'yesterday' }, 3, fallback],
-        ['valid legacy row', { accessCount: 3, lastAccessed: accessed, annotation: 'retained' }, 3, accessed],
-    ] as const)('decodes access stats: %s', (_name, metadata, accessCount, lastAccessedAt) => {
-        expect(decodeMemoryAccessStats(metadata, fallback)).toEqual({ accessCount, lastAccessedAt });
+        ['absent', undefined, undefined, 0, fallback],
+        ['null columns', null, null, 0, fallback],
+        ['string count', '3', accessed, 0, accessed],
+        ['negative count', -1, null, 0, fallback],
+        ['fractional count', 1.5, null, 0, fallback],
+        ['invalid timestamp', 3, 'yesterday', 3, fallback],
+        ['valid row', 3, accessed, 3, accessed],
+    ] as const)('decodes access stats: %s', (_name, rawCount, lastAccessed, accessCount, lastAccessedAt) => {
+        expect(decodeMemoryAccessStats(rawCount, lastAccessed, fallback)).toEqual({ accessCount, lastAccessedAt });
     });
 
     test('access stats schema rejects malformed shape', () => {

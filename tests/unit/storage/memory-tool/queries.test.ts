@@ -2,8 +2,10 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
+import { ValidationError } from '@/errors';
 import { createEpochSeconds } from '@/storage/expiry';
-import { MemoryToolBackend } from '@/storage/memory-tool/backend';
+import { epochSecondsOf, MEMORY_ROW_COLUMNS, MemoryToolBackend, memoriesFromRows, NOT_EXPIRED_SQL } from '@/storage/memory-tool/backend';
+import { getStateItemsScored, type MemoryQuerySource } from '@/storage/memory-tool/queries';
 import { createIndexLayer, createLayerName, createMemoryPath, type ListResult } from '@/storage/memory-tool/types';
 
 const BEFORE = '2026-12-01T09:00:00.000Z';
@@ -23,6 +25,40 @@ interface Fixture {
     tags?:     string[]
     count?:    number
     accessed?: string
+}
+
+const HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The sigmoid frequency times the seven-day exponential recency decay, spelled out independently of the implementation. */
+function scoreAt(count: number, touched: string, now: string): number {
+    const frequency = 1 / (1 + Math.exp(-0.5 * (count - 5)));
+    return frequency * Math.exp(-(Math.LN2 / HALF_LIFE_MS) * (Date.parse(now) - Date.parse(touched)));
+}
+
+const memoryQuerySource: MemoryQuerySource = {
+    columns:      MEMORY_ROW_COLUMNS,
+    notExpired:   NOT_EXPIRED_SQL,
+    epochSeconds: epochSecondsOf,
+    hydrate:      memoriesFromRows,
+};
+
+/** The database seen through a proxy that records each prepared statement's SQL and calls `before` with it first. */
+function observe(real: Database, before?: (sql: string) => void): { db: Database, queries: string[] } {
+    const queries: string[] = [];
+    const db = new Proxy(real, {
+        get(target, property) {
+            if(property === 'query') {
+                return (sql: string) => {
+                    queries.push(sql);
+                    before?.(sql);
+                    return target.query(sql);
+                };
+            }
+            const value: unknown = Reflect.get(target, property);
+            return typeof value === 'function' ? value.bind(target) : value;
+        },
+    });
+    return { db, queries };
 }
 
 function paths<T extends { path: string }>(items: readonly T[]): string[] {
@@ -243,7 +279,7 @@ describe('SQLite memory list and search', () => {
         expect(paths(await backend.searchSince(EARLY, createLayerName('events'), { limit: 2 }))).toEqual(['/events/tie-second', '/events/latest']);
     });
 
-    test('scores the newest state candidates with legacy sigmoid inputs, decay, fallback and stable ties', async () => {
+    test('scores every live state row from the later of its last access and updatedAt, with stable ties', async () => {
         seed(
             { path: '/state/older-super-hot', updated: BEFORE, count: 100, accessed: NOW },
             { path: '/state/body-update', updated: AFTER, accessed: BEFORE, count: 1 },
@@ -253,26 +289,187 @@ describe('SQLite memory list and search', () => {
             { path: '/state/expired', updated: AFTER, count: 100, accessed: NOW, expires: NOW_SECONDS },
             { path: '/identity/hot', updated: AFTER, count: 100, accessed: NOW }
         );
-        const halfLifeMs = 7 * 24 * 60 * 60 * 1000;
-        const scoreAt = (count: number, last: string, now: string): number => {
-            const frequency = 1 / (1 + Math.exp(-0.5 * (count - 5)));
-            return frequency * Math.exp(-(Math.LN2 / halfLifeMs) * (Date.parse(now) - Date.parse(last)));
-        };
-        const explicit = '2026-12-02T09:00:00.000Z';
+        const explicit = '2026-12-02T11:00:00.000Z';
         const limited = await backend.getStateItemsScored({ maxItems: 2, now: new Date(explicit) });
         const all = await backend.getStateItemsScored();
         expect(limited.map(({ item, score }): [string, number] => [item.path, score])).toEqual([
-            ['/state/hot', scoreAt(5, EARLY, explicit)],
-            ['/state/body-update', scoreAt(1, BEFORE, explicit)],
+            ['/state/older-super-hot', scoreAt(100, NOW, explicit)],
+            ['/state/hot', scoreAt(5, LATE, explicit)],
         ]);
         expect(all.map(({ item, score }): [string, number] => [item.path, score])).toEqual([
             ['/state/older-super-hot', scoreAt(100, NOW, NOW)],
-            ['/state/hot', scoreAt(5, EARLY, NOW)],
-            ['/state/body-update', scoreAt(1, BEFORE, NOW)],
+            ['/state/hot', scoreAt(5, LATE, NOW)],
+            ['/state/body-update', scoreAt(1, AFTER, NOW)],
             ['/state/z-late', scoreAt(0, LATE, NOW)],
             ['/state/a-late', scoreAt(0, LATE, NOW)],
         ]);
         expect(await backend.getStateItemsScored({ maxItems: 0 })).toEqual([]);
+    });
+
+    test('measures recency from the edit when the memory was edited after its last read', async () => {
+        seed({ path: '/state/edited-after-read', updated: AFTER, count: 3, accessed: BEFORE });
+
+        const scored = await backend.getStateItemsScored();
+
+        expect(scored.map(({ score }) => score)).toEqual([scoreAt(3, AFTER, NOW)]);
+    });
+
+    test('measures recency from the read when the memory was read after its last edit', async () => {
+        seed({ path: '/state/read-after-edit', updated: BEFORE, count: 3, accessed: AFTER });
+
+        const scored = await backend.getStateItemsScored();
+
+        expect(scored.map(({ score }) => score)).toEqual([scoreAt(3, AFTER, NOW)]);
+    });
+
+    test('a read does not move a memory within the layer listing, so tied scores keep listing order, not write, id or read order', async () => {
+        // Inserted newest write first: listing order (updatedAt descending) is the opposite of id order, and of write-time order reversed.
+        seed(
+            { path: '/state/newer-write', updated: LATE },
+            { path: '/state/older-write', updated: EARLY }
+        );
+        // Both are read twice at the same later instant, so their scores tie exactly; the older write is read first.
+        await backend.recordMemoryAccess([createMemoryPath('/state/older-write')], new Date(AFTER));
+        await backend.recordMemoryAccess([createMemoryPath('/state/newer-write')], new Date(AFTER));
+        await backend.recordMemoryAccess([createMemoryPath('/state/older-write')], new Date(AFTER));
+        await backend.recordMemoryAccess([createMemoryPath('/state/newer-write')], new Date(AFTER));
+
+        const { items: listed } = await backend.listByLayer(STATE);
+        expect(paths(listed)).toEqual(['/state/newer-write', '/state/older-write']);
+        expect(listed.map(item => item.updatedAt)).toEqual([LATE, EARLY]);
+        const scored = await backend.getStateItemsScored();
+        expect(paths(scored.map(({ item }) => item))).toEqual(['/state/newer-write', '/state/older-write']);
+        expect(scored.map(({ score }) => score)).toEqual([scoreAt(2, AFTER, NOW), scoreAt(2, AFTER, NOW)]);
+        expect(scored.map(({ item }) => item.updatedAt)).toEqual([LATE, EARLY]);
+    });
+
+    test('returns the winners in rank order, each exactly as the layer listing reads it', async () => {
+        seed(
+            { path: '/state/low', updated: BEFORE },
+            { path: '/state/mid', updated: EARLY, count: 3, tags: ['one'] },
+            { path: '/state/top', updated: LATE, count: 50, accessed: AFTER, tags: ['one', 'two'] },
+            { path: '/state/unread-newest', updated: AFTER }
+        );
+        const { items: listed } = await backend.listByLayer(STATE);
+        const rankedPaths = ['/state/top', '/state/mid', '/state/unread-newest'];
+
+        const scored = await backend.getStateItemsScored({ maxItems: 3 });
+
+        expect(scored.map(({ item }) => item)).toEqual(rankedPaths.flatMap(path => listed.filter(item => item.path === path)));
+        expect(scored.map(({ score }) => score)).toEqual([scoreAt(50, AFTER, NOW), scoreAt(3, EARLY, NOW), scoreAt(0, AFTER, NOW)]);
+        expect(scored[0]?.item.metadata).toEqual({ accessCount: 50, lastAccessed: AFTER });
+        expect(scored[0]?.item.tags).toEqual(new Set(['one', 'two']));
+        expect(scored[1]?.item.metadata).toEqual({ accessCount: 3 });
+        expect(scored[1]?.item.contentPreview).toBe('body');
+    });
+
+    test('loads full rows only for the winners, in a constant number of statements', async () => {
+        seed(...Array.from({ length: 8 }, (_unused, index) => ({ path: `/state/${index}`, count: index })));
+        const { db: observed, queries } = observe(db);
+
+        const scored = getStateItemsScored(observed, new Date(NOW), memoryQuerySource, { maxItems: 3 });
+
+        expect(paths(scored.map(({ item }) => item))).toEqual(['/state/7', '/state/6', '/state/5']);
+        expect(queries).toHaveLength(3);
+        expect(queries[0]).not.toContain('content');
+    });
+
+    test('runs no statement for maxItems 0', () => {
+        seed({ path: '/state/a' });
+        const { db: observed, queries } = observe(db);
+
+        expect(getStateItemsScored(observed, new Date(NOW), memoryQuerySource, { maxItems: 0 })).toEqual([]);
+        expect(queries).toEqual([]);
+    });
+
+    test.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('rejects maxItems %p as a validation error', async (maxItems) => {
+        seed({ path: '/state/a' });
+        await expect(backend.getStateItemsScored({ maxItems })).rejects.toBeInstanceOf(ValidationError);
+        await expect(backend.getStateItemsScored({ maxItems })).rejects.toMatchObject({
+            context: { issues: [{ path: ['maxItems'], message: `maxItems must be a non-negative integer, got ${maxItems}` }] },
+        });
+    });
+
+    test('a row that fails hydration does not cost a winner slot: the next ranked candidates fill it', async () => {
+        seed(
+            { path: '/state/a', updated: LATE, count: 40, accessed: NOW },
+            { path: '/state/broken-1', updated: LATE, count: 30, accessed: NOW },
+            { path: '/state/broken-2', updated: LATE, count: 20, accessed: NOW },
+            { path: '/state/d', updated: LATE, count: 10, accessed: NOW },
+            { path: '/state/e', updated: LATE, count: 5, accessed: NOW }
+        );
+        db.query("UPDATE memories SET content_type = 'bogus' WHERE path LIKE '/state/broken-%'").run();
+
+        const scored = await backend.getStateItemsScored({ maxItems: 3 });
+
+        expect(scored.map(({ item, score }): [string, number] => [item.path, score])).toEqual([
+            ['/state/a', scoreAt(40, NOW, NOW)],
+            ['/state/d', scoreAt(10, NOW, NOW)],
+            ['/state/e', scoreAt(5, NOW, NOW)],
+        ]);
+        expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+    });
+
+    test('returns fewer than maxItems when the candidates run out, without a further load', () => {
+        seed(
+            { path: '/state/a', count: 2 },
+            { path: '/state/broken', count: 1 }
+        );
+        db.query("UPDATE memories SET content_type = 'bogus' WHERE path = '/state/broken'").run();
+        const { db: observed, queries } = observe(db);
+
+        const scored = getStateItemsScored(observed, new Date(NOW), memoryQuerySource, { maxItems: 2 });
+
+        expect(paths(scored.map(({ item }) => item))).toEqual(['/state/a']);
+        expect(queries).toHaveLength(3);
+    });
+
+    test('a row that vanishes between the scoring and loading statements is replaced by the next candidate', () => {
+        seed(
+            { path: '/state/a', updated: LATE, count: 40, accessed: NOW },
+            { path: '/state/gone', updated: LATE, count: 30, accessed: NOW },
+            { path: '/state/c', updated: LATE, count: 20, accessed: NOW },
+            { path: '/state/d', updated: LATE, count: 10, accessed: NOW }
+        );
+        let deleted = false;
+        const { db: observed } = observe(db, (sql) => {
+            if(!deleted && sql.includes('content_type')) {
+                deleted = true;
+                db.query("DELETE FROM memories WHERE path = '/state/gone'").run();
+            }
+        });
+
+        const scored = getStateItemsScored(observed, new Date(NOW), memoryQuerySource, { maxItems: 2 });
+
+        expect(deleted).toBe(true);
+        expect(paths(scored.map(({ item }) => item))).toEqual(['/state/a', '/state/c']);
+    });
+
+    test('a row whose updatedAt is not a valid timestamp is never ranked, so it takes no slot', async () => {
+        seed(
+            { path: '/state/malformed', updated: 'garbage', count: 100, accessed: NOW },
+            { path: '/state/valid', updated: EARLY }
+        );
+
+        const limited = await backend.getStateItemsScored({ maxItems: 1 });
+        const all = await backend.getStateItemsScored();
+
+        expect(paths(limited.map(({ item }) => item))).toEqual(['/state/valid']);
+        expect(paths(all.map(({ item }) => item))).toEqual(['/state/valid']);
+        // Dropped before ranking, it is never loaded, so nothing is logged as failing validation.
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
+
+    test('an expired row is neither ranked nor loaded, and a row that expires later still is', async () => {
+        seed(
+            { path: '/state/expired', updated: AFTER, count: 100, accessed: NOW, expires: NOW_SECONDS },
+            { path: '/state/expiring', updated: EARLY, count: 1, expires: NOW_SECONDS + 1 },
+            { path: '/state/plain', updated: BEFORE }
+        );
+
+        const scored = await backend.getStateItemsScored({ maxItems: 2 });
+
+        expect(paths(scored.map(({ item }) => item))).toEqual(['/state/expiring', '/state/plain']);
     });
 
     test('scores an invalid stored last-access timestamp like an absent one, using updatedAt', async () => {
@@ -288,14 +485,14 @@ describe('SQLite memory list and search', () => {
         expect(Number.isFinite(result[0]?.score)).toBe(true);
     });
 
-    test('scores exactly the newest twice maxItems state rows as candidates', async () => {
+    test('selects a heavily read state row from outside the newest twice maxItems by updatedAt', async () => {
         seed(
             { path: '/state/older-hot', updated: BEFORE, count: 200, accessed: NOW },
-            { path: '/state/second-hot', updated: EARLY, count: 100, accessed: NOW },
+            { path: '/state/second', updated: EARLY, count: 100, accessed: EARLY },
             { path: '/state/newest', updated: LATE }
         );
         const result = await backend.getStateItemsScored({ maxItems: 1 });
-        expect(paths(result.map(({ item }) => item))).toEqual(['/state/second-hot']);
+        expect(paths(result.map(({ item }) => item))).toEqual(['/state/older-hot']);
     });
 
     test('bounds the default scored state result at 50', async () => {

@@ -765,7 +765,7 @@ describe('createContextBuilder loading methods', () => {
             ]);
         });
 
-        test('two items with identical content produce the same fingerprint even when updatedAt differs (a read-only access bump must not register as a content change)', async () => {
+        test('two items with identical content produce the same fingerprint even when updatedAt differs (a same-content rewrite must not register as a content change)', async () => {
             // Two independent backends (rather than reassigning one backend's method between two
             // awaited calls) so neither call risks racing the other's mock.
             const backendAtFirstTouch = new MemoryToolBackend(db);
@@ -775,8 +775,8 @@ describe('createContextBuilder loading methods', () => {
                 },
                 score: 0.9,
             }]);
-            const backendAfterReadOnlyAccess = new MemoryToolBackend(db);
-            backendAfterReadOnlyAccess.getStateItemsScored = mock(async () => [{
+            const backendAfterRewrite = new MemoryToolBackend(db);
+            backendAfterRewrite.getStateItemsScored = mock(async () => [{
                 item: {
                     path: createMemoryPath('/state/a.md'), content: 'unchanged content', contentType: 'text/markdown' as const, metadata: {}, createdAt: '2025-01-15T09:00:00.000Z', updatedAt: '2025-01-15T11:30:00.000Z',
                 },
@@ -785,7 +785,7 @@ describe('createContextBuilder loading methods', () => {
 
             const [firstResult, secondResult] = await Promise.all([
                 createContextBuilder({ backend: backendAtFirstTouch }).loadStateTopSet(),
-                createContextBuilder({ backend: backendAfterReadOnlyAccess }).loadStateTopSet(),
+                createContextBuilder({ backend: backendAfterRewrite }).loadStateTopSet(),
             ]);
 
             expect(firstResult[0]?.contentFingerprint).toBe(secondResult[0]?.contentFingerprint);

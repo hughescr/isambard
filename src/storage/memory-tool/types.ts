@@ -39,13 +39,14 @@ export const memoryAccessStatsSchema = z.object({
 });
 export type MemoryAccessStats = z.infer<typeof memoryAccessStatsSchema>;
 
-/** Invalid legacy counts decode as zero. No production writer emits fractional counts. */
-export function decodeMemoryAccessStats(metadata: unknown, fallbackLastAccessedAt: string): MemoryAccessStats {
-    const raw = metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata)
-        ? metadata as Record<string, unknown>
-        : {};
-    const count = memoryAccessStatsSchema.shape.accessCount.safeParse(raw.accessCount);
-    const timestamp = memoryAccessStatsSchema.shape.lastAccessedAt.safeParse(raw.lastAccessed);
+/**
+ * The access stats of a row's `access_count` and `last_accessed_at` values: an invalid count
+ * decodes as zero and an absent or invalid timestamp as `fallbackLastAccessedAt`. No production
+ * writer emits fractional counts.
+ */
+export function decodeMemoryAccessStats(accessCount: unknown, lastAccessed: unknown, fallbackLastAccessedAt: string): MemoryAccessStats {
+    const count = memoryAccessStatsSchema.shape.accessCount.safeParse(accessCount);
+    const timestamp = memoryAccessStatsSchema.shape.lastAccessedAt.safeParse(lastAccessed);
     return {
         accessCount:    count.success ? count.data : 0,
         lastAccessedAt: timestamp.success ? timestamp.data : fallbackLastAccessedAt,
@@ -88,7 +89,7 @@ export const memoryToolItemSchema = z.object({
     contentType:    contentTypeSchema,
     metadata:       memoryMetadataSchema.default({}),
     createdAt:      z.iso.datetime(),
-    // "Last touched" — updated on both content edits and deliberate memory access
+    // Last write: stamped by `create` and by `update` (a same-content, metadata-only or tag-only update included, unless `preserveUpdatedAt`); `updateTags` and reads leave it alone, and `recordMemoryAccess` stamps `metadata.lastAccessed` instead
     updatedAt:      z.iso.datetime(),
     tags:           z.custom<Set<string>>(val => val instanceof Set).optional(),
     contentPreview: z.string().max(CONTENT_PREVIEW_MAX_LENGTH).optional(), // First 100 chars of content, derived on read
