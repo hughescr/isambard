@@ -170,7 +170,7 @@ export function openDatabase(file: string, options: OpenDatabaseOptions = {}): D
 export function openExistingDatabase(file: string): Database {
     // eslint-disable-next-line n/no-sync -- bun:sqlite opens synchronously; diagnose an absent file before opening it
     if(statSync(file, { throwIfNoEntry: false }) === undefined) {
-        throw new DatabaseOpenRefusedError(file, 'missing-file', 'the file does not exist; for the cutover it is created by tools/migrate-dynamodb-to-sqlite.ts; for a new or reset instance run: bun tools/storage-init.ts');
+        throw new DatabaseOpenRefusedError(file, 'missing-file', 'the file does not exist; for a new or reset instance run: bun tools/storage-init.ts');
     }
     checkFilePermissions(file);
     return finishOpen(new Database(file, { readwrite: true, create: false, strict: true }), file);

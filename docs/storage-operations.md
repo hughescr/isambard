@@ -18,7 +18,7 @@ Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, 
 | Setting | `storage.dbPath`, set with the environment variable `ISAMBARD_DB_PATH` |
 | Default | `~/Library/Application Support/Isambard/isambard.sqlite` |
 | Rule for the setting | `ISAMBARD_DB_PATH` must be absolute. A relative value stops Izzy and every tool that reads the setting with `storage.dbPath must be an absolute path`. |
-| Tool arguments | A database path given to a tool as an argument may be relative; the tool makes it absolute once (against the current directory) and uses that for every check, the open and its report. It must be a plain filesystem path: a `file:` URI (any case) or `:memory:` is refused with exit 2 before anything is opened (the dry run reports this as a hard failure, exit 1). |
+| Tool arguments | A database path given to a tool as an argument may be relative; the tool makes it absolute once (against the current directory) and uses that for every check, the open and its report. It must be a plain filesystem path: a `file:` URI (any case) or `:memory:` is refused with exit 2 before anything is opened. |
 | Side files | `isambard.sqlite-wal` and `isambard.sqlite-shm` beside the file (and, only after a crash in rollback mode, `-journal`). See below. |
 | Permissions | The directory is mode `0700`; the file and its side files are mode `0600`. Izzy and the tools that write refuse anything more open (see "When Izzy refuses to start"). |
 
@@ -26,7 +26,7 @@ The database runs in WAL mode (write-ahead log). The newest commits sit in the `
 
 - Never move, copy or delete `isambard.sqlite` alone while any process has it open. A plain `cp` of the main file while Izzy runs can miss committed data.
 - After a crash or a forced stop, the `-wal` file can hold committed data that is not yet in the main file. Keep every side file that remains with the main file; never delete one.
-- When the last connection closes cleanly, SQLite folds the log into the main file and removes both side files, so a file with no side files is normal. Read-only opens (`storage-check`, `sqlite3 -readonly`, the migration's verification) can leave an empty `-wal` and a `-shm` behind; that is harmless.
+- When the last connection closes cleanly, SQLite folds the log into the main file and removes both side files, so a file with no side files is normal. Read-only opens (`storage-check`, `sqlite3 -readonly`) can leave an empty `-wal` and a `-shm` behind; that is harmless.
 - Keep the file on a local disk, never on a network or synced filesystem (WAL needs shared memory).
 
 ### Which SQLite library
@@ -37,7 +37,7 @@ Bun can use one of three SQLite libraries. `selectSqliteLibrary` (in `src/storag
 2. Bun's default SQLite when no Homebrew library exists. Everything works except the vector index.
 3. The macOS system library, only after selecting Homebrew's failed.
 
-All three read and write the same file format. The application calls the selection only when vector indexing is enabled (`VECTOR_INDEX_ENABLED`, default `true`). Every tool (`storage-init`, `storage-check`, `restore-memory`, `mark-well-known-channels`, `rebuild-vectors`, the migration tool) calls it unconditionally, before it opens the file. This matters for read-only opens: a database that Homebrew's library closed has no side files, and Apple's default library then cannot open it read-only (`unable to open database file`), while Homebrew's can. Install Homebrew's SQLite (`brew install sqlite`) and the tools behave the same as the application.
+All three read and write the same file format. The application calls the selection only when vector indexing is enabled (`VECTOR_INDEX_ENABLED`, default `true`). Every tool (`storage-init`, `storage-check`, `restore-memory`, `mark-well-known-channels`, `rebuild-vectors`) calls it unconditionally, before it opens the file. This matters for read-only opens: a database that Homebrew's library closed has no side files, and Apple's default library then cannot open it read-only (`unable to open database file`), while Homebrew's can. Install Homebrew's SQLite (`brew install sqlite`) and the tools behave the same as the application.
 
 ## When Izzy refuses to start
 
@@ -49,7 +49,7 @@ The message has this form: `Refusing to open the database <path> (<reason>): <de
 
 | Reason | What it means | What to do |
 |---|---|---|
-| `missing-file` | There is no file at the path. The detail reads `the file does not exist; for the cutover it is created by tools/migrate-dynamodb-to-sqlite.ts; for a new or reset instance run: bun tools/storage-init.ts`. | First compare the path in the message with `$DB`: if they differ, the launch environment names another file; fix `ISAMBARD_DB_PATH` there, do not create a file. If the path is right and this is a new or reset instance, see "A new instance, or a reset to base state". If an existing instance lost its file, restore it (see "Restore the whole file"). |
+| `missing-file` | There is no file at the path. The detail reads `the file does not exist; for a new or reset instance run: bun tools/storage-init.ts`. | First compare the path in the message with `$DB`: if they differ, the launch environment names another file; fix `ISAMBARD_DB_PATH` there, do not create a file. If the path is right and this is a new or reset instance, see "A new instance, or a reset to base state". If an existing instance lost its file, restore it (see "Restore the whole file"). |
 | `unsafe-permissions` | The directory, the file or a side file allows access to other users. The detail names the object and its mode, for example `… has mode 0755, open to other users; run: chmod 700 '<directory>'`. | Run the matching command below, then start Izzy. For the directory: `chmod 700 "$(dirname "$DB")"`. For the file: `chmod 600 "$DB"`. For a side file the message names: `chmod 600 "$DB-wal"` or `chmod 600 "$DB-shm"`. Each prints nothing on success; `chmod: …: No such file or directory` means you named a file that does not exist (check the message again). |
 | `wal-unavailable` | SQLite could not switch the file to WAL mode (`setting journal_mode = WAL failed: …` or `journal_mode is <mode>, expected wal`). | The file is on a filesystem that cannot do WAL (a network or synced volume) or a read-only one, or another process held a lock for more than 5 seconds. Move the file (with its side files) to a local disk, or close whatever else has it open (a database browser, a stuck script), and start again. |
 | `quick-check-failed` | Either `PRAGMA quick_check` ran and reported damage (the detail is SQLite's report), or it could not run (the detail begins `PRAGMA quick_check failed:`, for example a busy or I/O error). | A check that could not run is not proof of damage: close every other process that has the file open and start again. A check that ran and reported problems means damage: follow "Restore the whole file". |
@@ -65,7 +65,7 @@ A `quick_check` or `foreign_key_check` problem that arises while Izzy is running
 
 ## A new instance, or a reset to base state
 
-`tools/storage-init.ts` creates an empty database with the current schema and nothing in it. Izzy, `mark-well-known-channels`, `restore-memory` and `rebuild-vectors` all refuse to create a file. (The migration tool also creates one; see "Migration from DynamoDB".)
+`tools/storage-init.ts` creates an empty database with the current schema and nothing in it. Izzy, `mark-well-known-channels`, `restore-memory` and `rebuild-vectors` all refuse to create a file.
 
 ```sh
 bun --no-env-file tools/storage-init.ts [<database-file>]
@@ -150,7 +150,7 @@ Pending embeddings, missing vector tables (`vector tables not created yet (Izzy 
 
 ## Backup and restore (Time Machine only)
 
-Time Machine is the only backup. It copies from a point-in-time snapshot of the volume, so the main file and its `-wal` file reach a backup as one consistent pair. The database directory is under `~/Library`, which Time Machine includes by default; do not exclude it. The restore rehearsal in "Ready-to-delete checklist" proves once that both files really reach a backup.
+Time Machine is the only backup. It copies from a point-in-time snapshot of the volume, so the main file and its `-wal` file reach a backup as one consistent pair. The database directory is under `~/Library`, which Time Machine includes by default; do not exclude it.
 
 | Threat | Protection |
 |---|---|
@@ -344,146 +344,3 @@ Both ids must be Discord snowflakes of 17 to 20 decimal digits. A role has one h
 | 0 | `Opening the SQLite database <file>`, then `Marked channel <id> (guild <id>) as the <type> channel` | Done. Check that `<file>` is `$DB`. |
 | 1 | `Refusing to open the database …` (see "When Izzy refuses to start") or `Unexpected error: …` | The database could not be opened or the write failed. Nothing changed. |
 | 2 | `Usage: bun run scripts/mark-well-known-channels.ts <channelId> <guildId> <type>` followed by `Types: general, catch-up, perch-time, fallback`; `Unexpected extra arguments: …` followed by that usage; `Invalid type: <type>. Must be one of: …`; or `Invalid channel or guild ID: channel ID "<id>" must be 17 to 20 decimal digits` (and the same for the guild) | Bad arguments; nothing was opened. |
-
-## Dry run of the new build
-
-`tools/dry-run.ts` rehearses, offline, what the new build does with a migrated file, on a private, disposable copy that it makes itself (directory `0700`, copy `0600`, kept, its path printed). It never installs that copy. Each run keeps a full private copy of the data (including calendar passwords) in the temporary directory that its first line prints; delete that directory with `rm -r` once you no longer need it. It does not start Discord, sessions or the application lifecycle; those are covered by the integration tests and by the smoke test at cutover. It runs in a network-denied child process without `.env` loading and without credentials. It refuses an input under `~/Library/Application Support/Isambard/`, `running/` or `scratch/`, the configured live database path, a `file:` URI or `:memory:`, a file with more than one link or that is not a regular file, and a file with a non-empty `-wal` or `-journal` beside it (the empty `-wal` and `-shm` that the migration's verification leaves are fine). Export the same `VECTOR_INDEX_MODEL_SLUG` and `VECTOR_INDEX_MODEL_QUANT` that Izzy's launch environment sets, if it sets them.
-
-Three outcomes stay distinct and none stands in for another: a **verified migration** (the migration tool's `VERIFIED`), a **successful offline rehearsal** (this tool), and a **successful live resume and delivery** (only observable at cutover, in the smoke test).
-
-| Invocation | What it does |
-|---|---|
-| `ISAMBARD_DB_PATH="$DB" bun --no-env-file tools/dry-run.ts <file>` | Full rehearsal of the storage lifecycle: production read probes, the migration's in-flight-work invariants (checked before expiry), one real expiry pass, the outbound inventory, a preview of each session role (resume id present or not; journal recovery counts), context building, and, with vector indexing on, the real model and worker until nothing is pending (bounded by `--model-timeout-minutes`, default 30), one vector search and a final storage check of the closed copy. |
-| `ISAMBARD_DB_PATH="$DB" bun --no-env-file tools/dry-run.ts <file> --inventory-only` | The quick pre-start inventory: the invariants, one expiry pass, the outbound inventory and the session preview. No model, no worker, no context probes. It does not test vector cleanup and says so. |
-
-| Exit | Last line (full / inventory) | Meaning |
-|---|---|---|
-| 0 | `DRY RUN PASSED` / `INVENTORY CLEAR` | Pass, when the last line is exactly `DRY RUN PASSED`. `DRY RUN PASSED (vectors not tested)` (exit 0) means vector indexing was off by configuration: a pass that did not test vectors; the rehearsal before a cutover must run with vectors on and end with exactly `DRY RUN PASSED`. |
-| 3 | `OPERATOR REVIEW: <items>` | Not a failure and not a prediction of sends: some outbound groups have candidates (unverified actions, transient failures by service, outcome-report or escalation candidates; the groups can overlap). Only action ids are printed; look them up in the kept private copy and decide each one before going on. Exit 3 makes a shell `&&` chain stop here. |
-| 1 | `DRY RUN FAILED: <reasons>` / `INVENTORY FAILED: <reasons>` | A hard failure (it takes precedence over review). Vectors on but the model or extension failing is a failure, never "vectors not tested". |
-| 2 | usage text | Bad arguments. |
-
-Run the full dry run on every rehearsal file with vector indexing on. At cutover, run `--inventory-only` on the staged file before Izzy starts (cutover step 11).
-
-## Migration from DynamoDB
-
-> **This whole section, `tools/migrate-dynamodb-to-sqlite.ts`, `tools/migrate/` and `tools/dry-run*` are deleted together in a follow-up release. The table was deleted on 2026-12-03, so the procedure below can no longer be run.** When that release lands, remove this section too, and reword the `missing-file` refusal detail in `src/storage/sqlite/open.ts`, which names the migration tool. The tool's own reference is [tools/migrate/README.md](../tools/migrate/README.md); this section is the operator's procedure around it.
-
-The migration reads the old DynamoDB table and builds the SQLite file. It only reads DynamoDB and changes nothing in the table.
-
-Prerequisites: the repository root checkout is on `develop` at the SQLite release, after `bun install` (the migration's AWS SDK is a development dependency, so the checkout needs development dependencies). The migration runs from this checkout, never from `running/`.
-
-Variables for every step of this section:
-
-```sh
-cd ~/code/hughescr/isambard
-DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or the ISAMBARD_DB_PATH of Izzy's launch environment
-T=isambard-craig-IsambardMemoryTable-daavwkno
-REGION=us-west-2
-A=/opt/homebrew/bin/aws          # not the `aws` shell alias: it goes through the 1Password plugin and breaks the profile's credential process
-export AWS_PROFILE=sdk
-S=/opt/homebrew/opt/sqlite3/bin/sqlite3
-```
-
-The migration tool reads AWS credentials through the SDK's normal chain, so `AWS_PROFILE=sdk` in the environment is enough; `bun --no-env-file` keeps a `.env` file from setting another profile.
-
-### Measured facts
-
-From the live table on 2026-12-02 (rehearsal 2): the scan of 56,126 items used 3,651 read units, about 35 seconds at 225 units per second (at the idle setting of about 4 units per second it would take about 15 minutes). The file held 11,962 memories and 34,352 tag rows, with 0 rejects; `approved_actions` had 3 rows, all `executed`; the outbox was empty; resume rows existed for `conversation` and `perch`. `aws dynamodb wait table-exists` returned while the table was still `UPDATING`, so poll `describe-table` as below. The stray session-resume row `TASK_SESSION#CURRENT` was deleted on 2026-12-02.
-
-Full dry run on 2026-12-02 with vectors on: 11,958 live memories embedded in 581 s (about 9.7 minutes, about 1,235 memories per minute, measured while other test runs used the same machine; the rate fell from about 2,450 to about 1,230 per minute during the run); context load for a first prompt 11 ms or less; the first expiry pass deleted 8 journal entries and 4 memories.
-
-### Read capacity
-
-The table is provisioned at 5 read units and 2 write units (the free tier). Raise the read capacity for every run (rehearsal or cutover) and put it back afterwards; an hour at 250 read units costs about three cents. Only the base table changes; the two indexes are not scanned. DynamoDB limits how often capacity can be lowered (four times a day, then once an hour), so lower it once, after the last run, and not between retries. The table must sit at 5 read units while idle.
-
-**Raise:**
-
-1. `"$A" dynamodb update-table --region "$REGION" --table-name "$T" --provisioned-throughput ReadCapacityUnits=250,WriteCapacityUnits=2 --query 'TableDescription.TableStatus' --output text`. Success: prints `UPDATING`. Any error: stop; do not scan. Nothing has changed.
-2. `"$A" dynamodb describe-table --region "$REGION" --table-name "$T" --query 'Table.[TableStatus,ProvisionedThroughput.ReadCapacityUnits,ProvisionedThroughput.WriteCapacityUnits]' --output text`. Repeat every few seconds until it prints `ACTIVE	250	2`. Run the tool only then, with `--read-units-per-second 225`.
-
-**Lower** (after the last run of the day, also after an abort):
-
-1. `"$A" dynamodb update-table --region "$REGION" --table-name "$T" --provisioned-throughput ReadCapacityUnits=5,WriteCapacityUnits=2 --query 'TableDescription.TableStatus' --output text`. Success: `UPDATING`. An error about the decrease limit: try again after an hour.
-2. Repeat the `describe-table` command above until it prints `ACTIVE	5	2`.
-
-### Rehearsal
-
-A rehearsal runs the whole tool into a fresh private directory while Izzy runs. It is a diagnostic, not a proof: a message queued in the outbox at that moment, or an approval in flight, makes the run stop, and you simply run it again (in a fresh directory). Raise the read capacity first.
-
-1. `R=$(mktemp -d "$HOME/isambard-rehearsal.XXXXXX"); echo "$R"`.
-2. `bun --no-env-file tools/migrate-dynamodb-to-sqlite.ts --table "$T" --region "$REGION" --out "$R/isambard.sqlite" --export "$R/dynamodb-export.jsonl" --read-units-per-second 225 > "$R/report.txt" 2>&1; echo "exit code: $?"`.
-3. `tail -n 1 "$R/report.txt"`. Success: `exit code: 0` and the last line begins `VERIFIED (exit code 0).` Read the whole report (`less "$R/report.txt"`), including the normalisation lists. Expect figures close to the measured facts above. Exit 1 or 3: read the report; see the exit codes in "Cutover" step 9.
-4. If the report shows `unknown-session-role: FAIL`, inspect the key it names and confirm that the deployed release does not use that role before you delete that one row from DynamoDB yourself (the only write to DynamoDB this procedure ever needs). Then rehearse again.
-5. Dry run of the new build on this file, with vector indexing on: `ISAMBARD_DB_PATH="$DB" bun --no-env-file tools/dry-run.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Success: last line exactly `DRY RUN PASSED` (not `DRY RUN PASSED (vectors not tested)`), `exit code: 0`. See "Dry run of the new build" for the other outcomes.
-6. Delete the rehearsal directory when done: `rm -r "$R"`. The export (`dynamodb-export.jsonl`) and the rejects file (`dynamodb-export.jsonl.rejects.jsonl`) hold raw rows, including calendar passwords (mode `0600`).
-
-### Cutover
-
-Izzy is offline for roughly the scan (about a minute), the checks and the deploy. Preconditions: a rehearsal with `VERIFIED` and a dry run whose last line is exactly `DRY RUN PASSED` (not `DRY RUN PASSED (vectors not tested)`) with exit code 0 on this release; no file at `$DB` (the migration refuses an existing output, and a first cutover has none); you know the exact command and working directory you use to start Izzy today (write them down).
-
-What changes when: nothing irreversible happens before step 16. From the first start of the new build (step 17), Izzy writes only to SQLite.
-
-1. Check that the target is free: `[ ! -e "$DB" ] && [ ! -e "$DB-wal" ] && [ ! -e "$DB-shm" ] && [ ! -e "$DB-journal" ] && echo target-free`. Success: prints `target-free`. Nothing printed: something exists at `$DB`; stop and find out what it is (do not delete it).
-2. Check that `running/` is a clean checkout: `git -C running status --porcelain`. Success: no output. Any output: stop; the running tree has local changes.
-3. Tag what `running/` runs today: `git tag pre-sqlite "$(git -C running rev-parse HEAD)"`. Success: no output. `fatal: tag 'pre-sqlite' already exists`: check `git rev-parse 'pre-sqlite^{commit}'` equals `git -C running rev-parse HEAD`; if not, stop and sort out which commit is the fallback.
-4. Make the private staging directory: `STAGE=$(mktemp -d "$HOME/isambard-cutover.XXXXXX"); echo "$STAGE"`. Write the path down. It must be outside `~/Library/Application Support/Isambard/`, `running/` and `scratch/`.
-5. Raise the read capacity ("Read capacity", Raise steps 1 and 2).
-6. Drain, with the old build still running. Approve nothing new and start nothing that sends; let the old build finish its Discord deliveries and the approved actions in hand. Then check both read-only counts (they include rows whose TTL has passed but that DynamoDB has not yet deleted, as the migration's preflight does):
-   - Outbox: `"$A" dynamodb query --region "$REGION" --table-name "$T" --consistent-read --key-condition-expression '#pk = :pk' --select COUNT --output json --query Count --expression-attribute-names '{"#pk":"PK"}' --expression-attribute-values '{":pk":{"S":"OUTBOX#discord"}}'`
-   - Approved actions in flight: `"$A" dynamodb query --region "$REGION" --table-name "$T" --consistent-read --key-condition-expression '#pk = :pk' --filter-expression '#state IN (:approved, :sending)' --select COUNT --output json --query Count --expression-attribute-names '{"#pk":"PK","#state":"state"}' --expression-attribute-values '{":pk":{"S":"APPROVAL#SAGA"},":approved":{"S":"approved"},":sending":{"S":"sending"}}'`
-
-   Proceed when both print `0`. Not `0`: wait for the old build to deliver and settle, and check again; an action stuck in `sending` needs reconciling against its destination before you go on. An error: stop, nothing has changed. These live counts are not a fence: something can be queued after you look. The migration's preflight (step 9) is the final check.
-7. Stop Izzy: Ctrl-C in its terminal. Success: the process exits without `Shutdown exceeded its deadline; forcing exit` or `Shutdown failed`. A forced stop: work in flight may not have recorded its outcome; start the old build again, let it settle, and return to step 6.
-8. Make sure nothing writes to the table any more: `pgrep -lf 'src/index.ts'; echo "exit code: $?"` must list nothing (`exit code: 1`); nothing restarts Izzy (do not press a key in its zellij pane, which restarts it); nobody runs `scripts/mark-well-known-channels.ts` or another checkout against the table. Then run the two counts of step 6 again; both must print `0`.
-9. Export, build and verify with consistent reads into the staging directory:
-   ```sh
-   bun --no-env-file tools/migrate-dynamodb-to-sqlite.ts --table "$T" --region "$REGION" --consistent --out "$STAGE/isambard.sqlite" --export "$STAGE/dynamodb-export.jsonl" --read-units-per-second 225 > "$STAGE/report.txt" 2>&1; echo "exit code: $?"
-   ```
-   Then `tail -n 1 "$STAGE/report.txt"` and read the whole report with `less "$STAGE/report.txt"`.
-   - **Exit 0** and the last line begins `VERIFIED (exit code 0).`: go on.
-   - **Exit 1** (last line `NOT BUILT: …`, or `BUILT BUT NOT CLOSED CLEANLY AND NOT VERIFIED (exit code 1): …`, or a `Migration failed: …` line): do not deploy and never use a file from this run (a build that committed but failed to close is exit 1 too). Keep `$STAGE` as evidence. Diagnose from the report: arguments, AWS permissions, the scan, rejects (`Rejects: N` with the rows), the preflight (`outbox-not-empty: FAIL`, `approval-in-flight: FAIL`, `unknown-session-role: FAIL`, …) or the build. For `outbox-not-empty` or `approval-in-flight`: do not deploy and do not delete rows; start the old build again so it processes them, reconcile a `sending` action against its destination, let it settle, and repeat from step 4 with a fresh staging directory.
-   - **Exit 3** (last line `BUILT BUT NOT VERIFIED (exit code 3): …`): built but not verified. Do not deploy. Keep the evidence, fix the cause, and run again from step 4 with fresh paths.
-   - **Anything else** (killed, a signal, no report, or `The final report could not be written to the output; …`): abort (see "Abort").
-10. Check that the staged file was closed and checkpointed: `[ ! -s "$STAGE/isambard.sqlite-wal" ] && [ ! -e "$STAGE/isambard.sqlite-journal" ] && echo staged-file-closed`. Success: prints `staged-file-closed` (an empty `-wal` and a `-shm` left by the verification are fine). Nothing printed: abort.
-11. Pre-start inventory on a private copy of the staged file: `ISAMBARD_DB_PATH="$DB" bun --no-env-file tools/dry-run.ts "$STAGE/isambard.sqlite" --inventory-only; echo "exit code: $?"`. Exit 0 with `INVENTORY CLEAR`: go on. Exit 3 with `OPERATOR REVIEW: …`: go on only after an explicit decision on each item. Exit 1 (`INVENTORY FAILED: …`) or 2: abort.
-12. Create the database directory if it is missing: `mkdir -p "$(dirname "$DB")" && chmod 700 "$(dirname "$DB")"; echo "exit code: $?"`. Success: `exit code: 0`. Then repeat step 1's check: it must print `target-free`.
-13. Install the original staged file (not the dry run's copy, not a rehearsal file): `mv "$STAGE/isambard.sqlite" "$DB"; echo "exit code: $?"`. Success: `exit code: 0`. Leave the staging `-wal` and `-shm`, if any, where they are. Then `ls -l "$DB"` must show `-rw-------`.
-14. `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`. Its row counts must equal the report's `SQLite build:` counts.
-15. Independent counts with SQLite's own shell:
-    ```sh
-    "$S" -readonly "$DB" "PRAGMA integrity_check; SELECT 'memories', count(*) FROM memories; SELECT 'memory_tags', count(*) FROM memory_tags; SELECT 'contacts', count(*) FROM contacts; SELECT 'session_journal', count(*) FROM session_journal; SELECT 'session_resume', count(*) FROM session_resume; SELECT 'approved_actions', count(*) FROM approved_actions; SELECT 'outbox', count(*) FROM outbox; SELECT state, count(*) FROM approved_actions GROUP BY state;"
-    ```
-    Success: `ok`; each count equals the report's line for that table; `outbox|0`; no `approved` or `sending` state.
-
-    Before the first start, record each role's stored session id prefix (local only, never publish): `"$S" -readonly "$DB" "SELECT role, substr(session_id, 1, 8) FROM session_resume;"`. Write it down for the smoke test.
-
-    What `VERIFIED` covers: a complete scan and decoding, the preflight, the committed build, an independent SQL comparison of every store against the export, and a read-back through the application's own backends of every live memory, contact and contact identifier and operational-state key. What it cannot cover: a consistent Scan is not a snapshot, so a write made to DynamoDB during or after the scan is not in the file (step 8 is what rules that out); and rows whose TTL had passed at the end of the scan are skipped on purpose.
-16. **Deploy gate.** Deploy only if: before the scan, every old process (including any stacked instance) had exited, all other DynamoDB writers were stopped and nothing could restart Izzy; the `--consistent` run of step 9 exited 0 and its complete report ends in a line beginning `VERIFIED (exit code 0).`; step 11 cleared (or every review item was decided); `storage-check` exited 0 and ended `CLEAN`; and the independent counts agree with the report, with the outbox at zero. If any check is unavailable, fails, or disagrees, do not deploy: abort.
-17. Deploy: `bun run deploy:running` (it fast-forwards `running/` to your local `develop`, runs `bun install` and clears node-llama-cpp's source build; it is not a rollback command). Success: git reports the fast-forward and the command exits 0; `git -C running log -1 --oneline` shows the SQLite release. If it fails, do not start Izzy: fix the cause and deploy again. A retry needs `$DB` free, so set it aside first ('Abort, before step 17', step 1).
-18. Start Izzy the way you recorded. **From now on Izzy writes only to SQLite.** Success: the log shows `Memory system initialized with SQLite: <path>` with exactly the path of `$DB`, then `Expiry pass complete` with an empty `failed` list. A `Refusing to open the database … (missing-file)` naming another path: the launch environment sets `ISAMBARD_DB_PATH` differently; stop Izzy and fix it (do not run `storage-init`). Any other refusal: see "When Izzy refuses to start".
-19. Check that exactly one instance runs: `pgrep -lf 'src/index.ts'` lists one process, and its log shows `Isambard starting...` once.
-20. Five-minute smoke test, in Discord and the log:
-    - One bot process answers, once.
-    - Read a known memory. Write a disposable memory and read it back.
-    - Semantic search: keep a uniquely worded memory and run `semantic_search` for it until it is returned (the worker embeds in the background after start; do not wait for all memories, and do not run a second embedding pass).
-    - For each enabled role with a stored session id: the role opened and attached, and the log has no warning `Resuming the stored session failed; opening a fresh session`. `Sessions opened and attached to Discord` alone does not prove a resume: run the same query again on `"$DB"` and compare with what cutover step 15 recorded, or read the journaled boot `session_opened` outcome. Never publish session ids.
-    - `Channel cache warmed` logs the number of channels it attempted, not how many it found: check the log for `Skipping channel: not found on Discord (possibly deleted)`, `Skipping channel: Discord API error` and `Well-known channel not found …` warnings, and exercise one well-known-channel operation.
-    - No live email or Bluesky send just for the smoke test.
-21. Lower the read capacity ("Read capacity", Lower steps 1 and 2).
-22. Keep `$STAGE` (the export, the rejects file and the report) private; it holds raw rows, including calendar passwords. Delete it with `rm -r "$STAGE"` when you no longer want a pre-cutover reference.
-
-### Abort, before step 17
-
-DynamoDB has not changed (the tool only reads), and `running/` still holds the old build.
-
-1. If step 13 installed a file at `$DB`, set it aside (never delete it): `Q=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX")`, then `mv "$DB" "$Q/"` and, one command each, `[ ! -e "$DB-wal" ] || mv "$DB-wal" "$Q/"` and the same for `"$DB-shm"` and `"$DB-journal"`, stopping at the first error. Step 1's check must then print `target-free`.
-2. Leave `$STAGE` as it is. The tool refuses to write over an existing file; a refusal is not a reason to delete that file. A retry uses a fresh staging directory.
-3. Lower the read capacity.
-4. Start Izzy on the old build, the way you recorded.
-
-### The old DynamoDB table
-
-The DynamoDB table `isambard-craig-IsambardMemoryTable-daavwkno` and the SST stage `craig` were deleted on 2026-12-03, together with the table's two indexes and the stage's secrets. AWS keeps one automatic system backup of the table, `isambard-craig-IsambardMemoryTable-daavwkno$DeletedTableBackup`, until 2027-01-07; nothing else of the table survives.
-
-Going back to the build that ran on DynamoDB is no longer possible: that build reads the table and the secrets, and both are gone. The only path is to fix forward on SQLite, with Time Machine as the backup of the file ("Backup and restore").

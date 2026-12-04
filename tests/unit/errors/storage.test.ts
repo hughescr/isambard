@@ -47,7 +47,7 @@ describe('DatabaseOpenRefusedError', () => {
     });
 
     test('gives the initialization instructions instead of restore guidance for a missing file', () => {
-        const detail = 'the file does not exist; for the cutover it is created by tools/migrate-dynamodb-to-sqlite.ts; for a new or reset instance run: bun tools/storage-init.ts';
+        const detail = 'the file does not exist; for a new or reset instance run: bun tools/storage-init.ts';
         const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'missing-file', detail);
         expect(error.message).toBe(`Refusing to open the database /db/isambard.sqlite (missing-file): ${detail}.`);
         expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason: 'missing-file', detail });

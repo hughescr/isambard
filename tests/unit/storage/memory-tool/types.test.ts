@@ -99,6 +99,7 @@ describe('memory path namespaces', () => {
         expect(pathNamespaceSchema.safeParse('').error?.issues.map(issue => issue.message)).toEqual(['Namespace cannot be empty']);
         expect(pathNamespaceSchema.safeParse('users/other').error?.issues.map(issue => issue.message)).toEqual(['Namespace cannot contain /']);
         expect(pathNamespaceSchema.parse('users') as string).toBe('users');
+        expect(pathNamespaceSchema.parse('x') as string).toBe('x');
         expect(createIndexLayer('legacy') as string).toBe('legacy');
         expect(() => createIndexLayer('a/b')).toThrow('Namespace cannot contain /');
     });

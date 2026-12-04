@@ -22,7 +22,7 @@ export {
     type LayerName
 } from './types';
 
-// Content preview and tag normalization (the migration tool derives both the way the store does)
+// Content preview and tag normalization
 export { generateContentPreview, normalizeTags } from './tags';
 
 // Backend

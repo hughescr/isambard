@@ -217,7 +217,7 @@ describe('SQLite on a real file', () => {
     test('an existing-only open refuses a missing file without creating its parent or any side files', () => {
         const missingParent = path.join(dir, 'missing');
         for(const file of [path.join(dir, 'missing.sqlite'), path.join(missingParent, 'missing.sqlite')]) {
-            const detail = 'the file does not exist; for the cutover it is created by tools/migrate-dynamodb-to-sqlite.ts; for a new or reset instance run: bun tools/storage-init.ts';
+            const detail = 'the file does not exist; for a new or reset instance run: bun tools/storage-init.ts';
             const expected = new DatabaseOpenRefusedError(file, 'missing-file', detail);
             expect(() => track(openExistingDatabase(file))).toThrow(expected);
         }
