@@ -2,7 +2,8 @@ import { describe, test, expect } from 'bun:test';
 import {
     sessionIdSchema,
     createSessionId,
-    isSessionId
+    isSessionId,
+    sessionResumeItemSchema
 } from '@/storage/session-resume/types';
 
 describe('sessionIdSchema', () => {
@@ -92,5 +93,17 @@ describe('isSessionId', () => {
         expect(isSessionId(null)).toBe(false);
         expect(isSessionId(undefined)).toBe(false);
         expect(isSessionId({})).toBe(false);
+    });
+});
+
+describe('sessionResumeItemSchema', () => {
+    test('declares exactly the fields the SQLite store reads', () => {
+        expect(Object.keys(sessionResumeItemSchema.shape).toSorted((a, b) => a.localeCompare(b))).toEqual(['sessionId', 'updatedAt']);
+    });
+
+    test('accepts a row of just a valid id and timestamp', () => {
+        const row = { sessionId: '550e8400-e29b-41d4-a716-446655440000', updatedAt: '2026-12-03T10:00:00.000Z' };
+        const parsed: unknown = sessionResumeItemSchema.safeParse(row).data;
+        expect(parsed).toEqual(row);
     });
 });

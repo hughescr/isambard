@@ -22,9 +22,6 @@ export {
     type LayerName
 } from './types';
 
-// Content preview and tag normalization
-export { generateContentPreview, normalizeTags } from './tags';
-
 // Backend
 export {
     MemoryToolBackend,

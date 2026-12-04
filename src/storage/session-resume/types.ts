@@ -29,13 +29,10 @@ export function isSessionId(value: unknown): value is SessionId {
 /**
  * Validates a persisted session-resume record before trusting it. A malformed row (bad UUID,
  * missing fields, corrupt timestamp) is treated as "no stored session" rather than thrown —
- * this backs the boot-time resume lookup, which must always degrade to a fresh session. `PK` and
- * `SK` are the legacy record's key fields; the store itself validates only the session id and
- * the time.
+ * this backs the boot-time resume lookup, which must always degrade to a fresh session. The
+ * store validates the session id and the time.
  */
 export const sessionResumeItemSchema = z.object({
-    PK:        z.string(),
-    SK:        z.string(),
     sessionId: sessionIdSchema,
     updatedAt: z.iso.datetime(),
 });

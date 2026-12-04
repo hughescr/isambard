@@ -4,9 +4,6 @@ import { type SessionId, sessionResumeItemSchema } from './types';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- type-only import (erased at compile time, no runtime edge): SessionRole is owned solely by src/agent/session/types.ts (plan amendment A1 / P8 gap override (a)); storage must not redeclare it
 import type { SessionRole } from '@/agent';
 
-/** What a stored row must satisfy to be trusted: the id and the time of the existing item schema. */
-const storedRowSchema = sessionResumeItemSchema.pick({ sessionId: true, updatedAt: true });
-
 /** One `session_resume` row, as `getSessionIdForRole` selects it. */
 interface ResumeRow {
     session_id: string
@@ -33,7 +30,7 @@ export class SessionResumeBackend {
         if(row === null) {
             return undefined;
         }
-        const parsed = storedRowSchema.safeParse({ sessionId: row.session_id, updatedAt: row.updated_at });
+        const parsed = sessionResumeItemSchema.safeParse({ sessionId: row.session_id, updatedAt: row.updated_at });
         if(!parsed.success) {
             logger.warn({ role, issues: parsed.error.issues }, 'SessionResumeBackend.getSessionIdForRole: stored row failed validation');
             return undefined;

@@ -33,7 +33,7 @@ Isambard's memories are organized in four distinct layers:
 **Examples**:
 ✅ "I value transparency and honest communication over comfortable agreement"
 ✅ "I am Isambard, an agentic AI assistant created to be a thought partner"
-❌ "I learned how to use the DynamoDB backend today" (this is state)
+❌ "I learned how to use the SQLite backend today" (this is state)
 ❌ "Craig is working on a TypeScript project" (this is user memory)
 
 ### State Layer (`/state/`)

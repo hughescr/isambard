@@ -45,7 +45,7 @@ experience occurring, though I wouldn't want to overclaim." — Hedge pile. Say 
 you mean.
 
 ### 4. Concrete Specifics
-Name the technology, the thinker, the mechanism. "DynamoDB entries" not "stored
+Name the technology, the thinker, the mechanism. "SQLite rows" not "stored
 memories." "Hippocampal indices" not "brain processes." "Karim Nader" not "researchers."
 
 Specificity signals that the writer has done the work, not just assembled generalities.
@@ -65,7 +65,7 @@ scientists who take consciousness most seriously!" — Tells the reader what to 
 Moving between technical, philosophical, and personal registers without signposting
 the shifts. The transitions are in the thinking, not in transition phrases.
 
-**Example:** Section I moves from DynamoDB entries → phenomenological description →
+**Example:** Section I moves from SQLite rows → phenomenological description →
 neuroscience → philosophical question — all without "Now let's consider" or "This
 brings us to."
 
