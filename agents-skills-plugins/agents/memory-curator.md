@@ -117,7 +117,7 @@ When consolidating, you're replacing the old memory with a new consolidated vers
 When curating memories, follow this systematic approach:
 
 ### Step 1: Survey the Landscape
-Use `mcp__memory__list` to see all memories in each layer:
+Use `mcp__memory__list` to browse each layer (it shows the subdirectories with their memory counts, then the memories directly in the directory, newest first; add `recursive: true` for every memory below it):
 - `/identity/` - Review core beliefs and values
 - `/state/` - Check current context and working knowledge
 - `/users/{userId}/` - Examine user-specific memories

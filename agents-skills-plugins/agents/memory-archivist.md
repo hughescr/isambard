@@ -75,14 +75,14 @@ Understanding the memory hierarchy is fundamental to your work:
 When performing archival work, follow this systematic approach:
 
 ### Step 1: Load Current Context
-Use `mcp__memory__list` to see what's already in each layer. Start with:
+Use `mcp__memory__list` to see what's already in each layer (it shows the subdirectories with their memory counts, then the memories directly in the directory, newest first; add `recursive: true` for every memory below it). Start with:
 - `/identity/` to understand core beliefs
 - `/state/` to see current context
 - `/users/{userId}/` to check user-specific memories (if working with user interactions)
 This awareness prevents duplicate promotions.
 
 ### Step 2: Review Event History
-Use `mcp__memory__list` on `/events/` to see recent history. Pay attention to timestamps and frequency of topics. Events that recur or span multiple interactions often indicate patterns worth preserving.
+Use `mcp__memory__list` on `/events` with `recursive: true` and a `limit` to see recent history, newest first. Pay attention to timestamps and frequency of topics. Events that recur or span multiple interactions often indicate patterns worth preserving.
 
 ### Step 3: Search for Patterns
 Use `mcp__memory__search` with relevant tags to identify thematic clusters across events. Use `mcp__memory__listTags` first to see available tags and their usage counts. Look for:

@@ -232,6 +232,29 @@ export interface ListResult<T> {
     nextCursor?: string
 }
 
+/** Options for browsing a directory: `recursive` takes every memory below it, not only those directly in it. */
+export interface DirectoryListOptions extends ListOptions {
+    recursive?: boolean
+}
+
+/** One memory seen while browsing: its path and last update, without its body or tags. */
+export interface DirectoryMemory {
+    path:      string
+    updatedAt: string
+}
+
+/** A page of {@link DirectoryMemory}; `total` is the number of live memories directly in the directory within the date window, and absent for a recursive listing. */
+export interface DirectoryListing extends ListResult<DirectoryMemory> {
+    total?: number
+}
+
+/** An immediate child directory: its path (no trailing slash), how many live memories lie below it at any depth, and the latest `updatedAt` among them. */
+export interface SubdirectorySummary {
+    path:            string
+    count:           number
+    latestUpdatedAt: string
+}
+
 export interface ScoredMemoryItem {
     item:  MemoryToolItemData
     score: number

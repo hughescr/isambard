@@ -435,7 +435,7 @@
         }
       },
       "list": {
-        "description": "List memories in a directory",
+        "description": "Browse the memory tree one directory at a time. Shows the subdirectories of `path` (default /), each with the number of live memories anywhere below it and the time of the latest update among them, sorted by name (first page only), then the memories directly in `path`, newest update first, with their total (paged with `limit` and `cursor`). Set `recursive` to true for one flat list of every memory at any depth below `path`, newest update first, with no subdirectory section. `startDate` and `endDate` apply in every mode, to the memories and to the subdirectory counts. A layer root such as /events is browsed like any other directory; use `recursive` to list the whole layer. Use `view` to read a memory.",
         "annotations": {
           "readOnlyHint": true,
           "destructiveHint": false,
@@ -444,19 +444,22 @@
         },
         "input": {
           "path": {
-            "description": "Directory path (e.g., /, /identity, /users). Defaults to root /"
+            "description": "Directory to browse, as an absolute path starting with / (e.g., /, /identity, /events, /users/{userId}). Defaults to root /. A trailing slash is ignored"
           },
           "limit": {
-            "description": "Maximum number of results to return"
+            "description": "Maximum number of memories to return per page; subdirectories are not limited"
           },
           "cursor": {
-            "description": "Pagination cursor from previous response"
+            "description": "Pagination cursor from previous response; use it only with the same path, recursive and dates as the request that returned it"
           },
           "startDate": {
-            "description": "Filter: items updated on or after this ISO8601 datetime"
+            "description": "Filter: only memories updated on or after this ISO8601 datetime; also limits what the subdirectory counts include"
           },
           "endDate": {
-            "description": "Filter: items updated on or before this ISO8601 datetime"
+            "description": "Filter: only memories updated on or before this ISO8601 datetime; also limits what the subdirectory counts include"
+          },
+          "recursive": {
+            "description": "true: list every memory at any depth below path as one flat list, newest update first, with no subdirectory section. Default false: list the subdirectories and the memories directly in path"
           }
         }
       },

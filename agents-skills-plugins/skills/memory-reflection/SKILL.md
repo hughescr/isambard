@@ -18,7 +18,7 @@ Invoke this skill when:
 ## Reflection Process
 
 1. **Review Recent Events**
-   - Call `mcp__memory__list` on `/events/` to retrieve recent activity
+   - Call `mcp__memory__list` on `/events` with `recursive: true` and a `limit` to retrieve recent activity, newest first
    - Identify patterns, recurring topics, or themes
 
 2. **Identify Key Learnings**

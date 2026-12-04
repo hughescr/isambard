@@ -24,6 +24,8 @@ import {
     getStateItemsScored,
     listByLayer,
     listDirectory,
+    listMemoriesIn,
+    listSubdirectories,
     listTagCounts,
     searchByTags,
     searchByTimeRange,
@@ -35,6 +37,8 @@ import {
     classifyMemoryPath,
     memoryToolItemSchema,
     type CreateMemoryToolItemInput,
+    type DirectoryListing,
+    type DirectoryListOptions,
     type IndexLayer,
     type LayerName,
     type ListOptions,
@@ -42,6 +46,7 @@ import {
     type MemoryPath,
     type MemoryToolItemData,
     type ScoredMemoryItem,
+    type SubdirectorySummary,
     type UpdateMemoryToolItemInput
 } from './types';
 import { ItemNotFoundError, ValidationError } from '@/errors';
@@ -404,6 +409,22 @@ export class MemoryToolBackend {
 
     async listByLayer(layer: LayerName, options?: ListOptions): Promise<ListResult<MemoryToolItemData>> {
         return listByLayer(this.db, this.now(), memoryQuerySource, layer, options);
+    }
+
+    /**
+     * The immediate child directories of `directoryPath` that hold a live memory below them within the date
+     * window, by name, each with its memory count (at any depth) and latest `updatedAt`. Paths carry no trailing slash.
+     */
+    async listSubdirectories(directoryPath: string, options?: ListOptions): Promise<SubdirectorySummary[]> {
+        return listSubdirectories(this.db, this.now(), memoryQuerySource, directoryPath, options);
+    }
+
+    /**
+     * The live memories directly in `directoryPath` (or at any depth below it with `recursive`), within the
+     * date window, newest `updatedAt` first. A direct listing carries the `total` across pages.
+     */
+    async listMemoriesIn(directoryPath: string, options?: DirectoryListOptions): Promise<DirectoryListing> {
+        return listMemoriesIn(this.db, this.now(), memoryQuerySource, directoryPath, options);
     }
 
     async searchByTimeRange(startTime: string, endTime: string, layer?: LayerName, options?: { limit?: number }): Promise<MemoryToolItemData[]> {

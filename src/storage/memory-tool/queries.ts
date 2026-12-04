@@ -9,12 +9,15 @@ import {
     decodeMemoryAccessStats,
     LAYER_NAMES,
     memoryToolItemSchema,
+    type DirectoryListing,
+    type DirectoryListOptions,
     type IndexLayer,
     type LayerName,
     type ListOptions,
     type ListResult,
     type MemoryToolItemData,
-    type ScoredMemoryItem
+    type ScoredMemoryItem,
+    type SubdirectorySummary
 } from './types';
 import { ValidationError } from '@/errors';
 
@@ -131,6 +134,97 @@ export function listByLayer(db: Database, now: Date, source: MemoryQuerySource, 
         layer, nowSeconds: source.epochSeconds(now), limit: pageLimit(options?.limit), ...dateBindings(options), timestamp: cursor?.[0] ?? null, id: cursor?.[1] ?? null,
     });
     return page(rows, options?.limit, row => [...scope, row.updated_at, row.id], selected => source.hydrate(db, selected));
+}
+
+/**
+ * The path prefix of every memory below `dir`, and the first string after all strings with that prefix
+ * (`/` is the character just below `0`). Stored `dir` and `path` values are compared against this range,
+ * never against a pattern, so no character of `dir` is special. The root `/` is the prefix of every path.
+ */
+function descendantRange(dir: string): { prefix: string, upper: string } {
+    const base = dir === '/' ? '' : dir;
+    return { prefix: `${base}/`, upper: `${base}0` };
+}
+
+interface SubdirectoryRow {
+    name:   string
+    count:  number
+    latest: string
+}
+
+/**
+ * The immediate child directories of `dir` that hold at least one live memory below them within the
+ * date window, by name: how many such memories (at any depth) and the latest `updated_at` among them.
+ * Candidate rows are a range of the `memories_dir` index; a memory directly in `dir` belongs to no child.
+ * @internal
+ */
+export function listSubdirectories(db: Database, now: Date, source: MemoryQuerySource, dir: string, options?: ListOptions): SubdirectorySummary[] {
+    const { prefix, upper } = descendantRange(dir);
+    const rows = db.query<SubdirectoryRow, Record<string, string | number | boolean | null>>(`
+        WITH below AS (
+            SELECT substr(dir, length($prefix) + 1) AS rest, updated_at FROM memories
+            WHERE dir > $prefix AND dir < $upper AND ${source.notExpired}
+              AND ${DATE_WINDOW_SQL}
+        ), named AS (
+            SELECT CASE WHEN instr(rest, '/') = 0 THEN rest ELSE substr(rest, 1, instr(rest, '/') - 1) END AS name, updated_at
+            FROM below
+        )
+        SELECT name, count(*) AS count, max(updated_at) AS latest FROM named GROUP BY name ORDER BY name
+    `).all({ prefix, upper, nowSeconds: source.epochSeconds(now), ...dateBindings(options) });
+    return rows.map(row => ({ path: `${prefix}${row.name}`, count: row.count, latestUpdatedAt: row.latest }));
+}
+
+interface DirectoryMemoryRow {
+    id:         number
+    path:       string
+    updated_at: string
+}
+
+/** A directory listing's cursor scope: its directory, mode and date window, so a cursor from any other listing starts over. */
+function directoryScope(dir: string, recursive: boolean, options: ListOptions | undefined): CursorPart[] {
+    return ['in', dir, recursive ? 'below' : 'direct', options?.startDate ?? null, options?.endDate ?? null];
+}
+
+/** The condition and its bound values that select the memories directly in `dir`, or at any depth below it. */
+function directoryPlace(dir: string, recursive: boolean): { place: string, placement: Record<string, string> } {
+    return recursive
+        ? { place: 'path >= $prefix AND path < $upper', placement: descendantRange(dir) }
+        : { place: 'dir = $dir', placement: { dir } };
+}
+
+/**
+ * The live memories directly in `dir`, or with `options.recursive` at any depth below it, within the date
+ * window and newest `updated_at` first (newest id first among equals). A direct listing reads the
+ * `memories_dir` index and reports `total`, the number of such memories across all pages; a recursive one
+ * reads a range of the unique `path` index and reports no total. Rows are paths and update times only.
+ * @internal
+ */
+export function listMemoriesIn(db: Database, now: Date, source: MemoryQuerySource, dir: string, options?: DirectoryListOptions): DirectoryListing {
+    const recursive = options?.recursive ?? false;
+    const scope = directoryScope(dir, recursive, options);
+    const cursor = decodeCursor(options?.cursor, scope, timestampPosition);
+    const { place, placement } = directoryPlace(dir, recursive);
+    const rows = db.query<DirectoryMemoryRow, Record<string, string | number | boolean | null>>(`
+        SELECT id, path, updated_at FROM memories
+        WHERE ${place} AND ${source.notExpired}
+          AND ${DATE_WINDOW_SQL}
+          AND ($timestamp IS NULL OR (updated_at, id) < ($timestamp, $id))
+        ORDER BY updated_at DESC, id DESC
+        LIMIT $limit
+    `).all({
+        ...placement, nowSeconds: source.epochSeconds(now), limit: pageLimit(options?.limit), ...dateBindings(options), timestamp: cursor?.[0] ?? null, id: cursor?.[1] ?? null,
+    });
+    const listing = page(rows, options?.limit, row => [...scope, row.updated_at, row.id], selected => selected.map(row => ({ path: row.path, updatedAt: row.updated_at })));
+    return recursive ? listing : { ...listing, total: countDirectMemories(db, now, source, dir, options) };
+}
+
+/** How many live memories lie directly in `dir` within the date window. */
+function countDirectMemories(db: Database, now: Date, source: MemoryQuerySource, dir: string, options: ListOptions | undefined): number {
+    return db.query<{ total: number }, Record<string, string | number | boolean | null>>(`
+        SELECT count(*) AS total FROM memories
+        WHERE dir = $dir AND ${source.notExpired}
+          AND ${DATE_WINDOW_SQL}
+    `).get({ dir, nowSeconds: source.epochSeconds(now), ...dateBindings(options) })!.total; // an aggregate without GROUP BY always returns one row
 }
 
 /** Selects the newest memory rows across the requested layers in one query, then reverses them. @internal */

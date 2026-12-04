@@ -818,19 +818,6 @@ describe('createMemoryMCPServer', () => {
         });
     });
 
-    describe('list tool', () => {
-        test('uses directory listing for a case-distinct layer path', async () => {
-            mockBackend.list = mock(async () => ({ items: [], nextCursor: undefined }));
-            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-            const handler = getToolHandler(server, 'list');
-
-            await handler({ path: '/EVENTS' });
-
-            expect(mockBackend.list).toHaveBeenCalledWith('/EVENTS', undefined);
-            expect(mockBackend.listByLayer).not.toHaveBeenCalled();
-        });
-    });
-
     describe('listTags tool', () => {
         test('should return "No tags found" when no tags exist', async () => {
             mockBackend.listTagCounts = mock(async () => []);

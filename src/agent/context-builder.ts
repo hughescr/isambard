@@ -643,7 +643,7 @@ class ContextBuilderImpl implements ContextBuilder {
         const content = result.items.map(item => item.content).join('\n\n');
         if(content.length > this.#maxIdentityChars) {
             const truncated = `${content.slice(0, this.#maxIdentityChars - 3)}...`;
-            const overflowNote = `\n\n...and ${result.items.length} total identity memories (use 'list /identity' to see all)`;
+            const overflowNote = `\n\n...and ${result.items.length} total identity memories (use 'list /identity' with recursive true to see all)`;
             const identity = truncated + overflowNote;
             logger.debug({ identityLength: identity.length }, 'Core identity loaded');
             return identity;
@@ -686,7 +686,7 @@ class ContextBuilderImpl implements ContextBuilder {
 
         const overflowCount = scoredItems.length - fullTierCount - previewTierCount;
         if(overflowCount > 0) {
-            sections.push(`...and ${overflowCount} more state memories (use 'list /state' to see all)`);
+            sections.push(`...and ${overflowCount} more state memories (use 'list /state' with recursive true to see all)`);
         }
 
         const result = sections.join('\n');

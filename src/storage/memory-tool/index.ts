@@ -19,7 +19,11 @@ export {
     type MemoryPathClass,
     type MemoryPath,
     type MemoryToolItemData,
-    type LayerName
+    type LayerName,
+    type DirectoryListing,
+    type DirectoryListOptions,
+    type DirectoryMemory,
+    type SubdirectorySummary
 } from './types';
 
 // Backend

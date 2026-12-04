@@ -105,7 +105,7 @@ describe('createContextBuilder loading methods', () => {
             // Should contain truncated content (397 x's + '...')
             expect(identity).toContain(`${'x'.repeat(397)}...`);
             // Should contain overflow note
-            expect(identity).toContain("...and 1 total identity memories (use 'list /identity' to see all)");
+            expect(identity).toContain("...and 1 total identity memories (use 'list /identity' with recursive true to see all)");
             // Verify the truncated portion starts correctly
             expect(identity.slice(0, 397)).toBe('x'.repeat(397));
         });
@@ -142,7 +142,7 @@ describe('createContextBuilder loading methods', () => {
             if(shouldTruncate) {
                 // Truncated content: 397 x's + '...' + overflow note
                 expect(identity).toContain(`${'x'.repeat(397)}...`);
-                expect(identity).toContain("...and 1 total identity memories (use 'list /identity' to see all)");
+                expect(identity).toContain("...and 1 total identity memories (use 'list /identity' with recursive true to see all)");
                 expect(identity.slice(0, 397)).toBe('x'.repeat(397));
             } else {
                 expect(identity).toBe(content);
@@ -308,7 +308,7 @@ describe('createContextBuilder loading methods', () => {
             });
             const result = await contextBuilder.loadHotState(now);
 
-            expect(result).toContain('...and 46 more state memories (use \'list /state\' to see all)');
+            expect(result).toContain('...and 46 more state memories (use \'list /state\' with recursive true to see all)');
         });
 
         test('should respect maxStateFullItems count', async () => {

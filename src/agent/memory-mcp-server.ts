@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { mcpTextResult } from './mcp-helpers';
 import { createContentSearchTool, SEARCH_LAYER_FILTER_DESCRIPTION, type ContentSearchDeps } from './memory-content-search';
 import { createRevisionTools, type MemoryRevisionPorts } from './memory-revision-tools';
-import { type MemoryToolBackend, type LayerName, type MemoryPath, createMemoryPath, createContentType, createSearchableNamespace, LAYER_NAMES, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES } from '@/storage';
+import { type DirectoryListing, type MemoryToolBackend, type MemoryPath, type SubdirectorySummary, createMemoryPath, createContentType, createSearchableNamespace, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES } from '@/storage';
 
 /** What the memory server needs besides its backend: the content search deps, and optionally the revision-history reads. */
 export interface MemoryServerOptions extends ContentSearchDeps {
@@ -42,6 +42,41 @@ function appendCursorInfo(formatted: string, nextCursor: string | undefined): st
         return `${formatted}\n\n---\nMore results available. Use cursor: ${nextCursor}`;
     }
     return formatted;
+}
+
+const LIST_DESCRIPTION = [
+    'Browse the memory tree one directory at a time.',
+    'Shows the subdirectories of `path` (default /), each with the number of live memories anywhere below it and the time of the latest update among them, sorted by name (first page only),',
+    'then the memories directly in `path`, newest update first, with their total (paged with `limit` and `cursor`).',
+    'Set `recursive` to true for one flat list of every memory at any depth below `path`, newest update first, with no subdirectory section.',
+    '`startDate` and `endDate` apply in every mode, to the memories and to the subdirectory counts.',
+    'A layer root such as /events is browsed like any other directory; use `recursive` to list the whole layer.',
+    'Use `view` to read a memory.',
+].join(' ');
+
+/**
+ * A date bound in the form the store writes `updated_at` (`Date.toISOString()`). The store compares
+ * dates as text, so a valid bound like `2026-12-01T10:00:00Z` would sort after the stored
+ * `2026-12-01T10:00:00.000Z` of the same instant. Digits below the millisecond are dropped.
+ */
+function canonicalBound(bound: string | undefined): string | undefined {
+    return bound === undefined ? undefined : new Date(bound).toISOString();
+}
+
+/** What a listing with no rows answers: past the first page the directory may well have content, only none is left. */
+function emptyListing(cursor: string | undefined): CallToolResult {
+    return mcpTextResult(cursor === undefined ? 'Directory is empty' : 'No more memories');
+}
+
+/** One line per subdirectory: its path with a trailing slash, the memories below it, and the latest update among them. */
+function formatSubdirectories(dirPath: string, subdirectories: readonly SubdirectorySummary[]): string {
+    const lines = subdirectories.map(({ path, count, latestUpdatedAt }) => `${path}/  ${count}  ${latestUpdatedAt}`);
+    return [`Subdirectories of ${dirPath} (memories below, latest update):`, ...lines].join('\n');
+}
+
+/** The memories directly in the directory, one path per line, under a header with their total across all pages. */
+function formatDirectMemories(dirPath: string, memories: DirectoryListing): string {
+    return [`Memories in ${dirPath} (${memories.total} total, newest first):`, ...memories.items.map(item => item.path)].join('\n');
 }
 
 /**
@@ -205,8 +240,10 @@ export function createMemoryMCPServer(
                 async (args): Promise<CallToolResult> => {
                     try {
                         // Build queryOptions object only if filter params provided
-                        const queryOptions = (args.limit ?? args.cursor ?? args.startDate ?? args.endDate)
-                            ? { limit: args.limit, cursor: args.cursor, startDate: args.startDate, endDate: args.endDate }
+                        const startDate = canonicalBound(args.startDate);
+                        const endDate = canonicalBound(args.endDate);
+                        const queryOptions = (args.limit ?? args.cursor ?? startDate ?? endDate)
+                            ? { limit: args.limit, cursor: args.cursor, startDate, endDate }
                             : undefined;
                         const results = await backend.searchByTags(
                             new Set(args.tags),
@@ -238,42 +275,54 @@ export function createMemoryMCPServer(
 
             tool(
                 'list',
-                'List memories in a directory',
+                LIST_DESCRIPTION,
                 {
-                    path:      z.string().optional().describe('Directory path (e.g., /, /identity, /users). Defaults to root /'),
-                    limit:     z.number().int().positive().optional().describe('Maximum number of results to return'),
-                    cursor:    z.string().optional().describe('Pagination cursor from previous response'),
-                    startDate: z.iso.datetime().optional().describe('Filter: items updated on or after this ISO8601 datetime'),
-                    endDate:   z.iso.datetime().optional().describe('Filter: items updated on or before this ISO8601 datetime'),
+                    path:      z.string().optional().describe('Directory to browse, as an absolute path starting with / (e.g., /, /identity, /events, /users/{userId}). Defaults to root /. A trailing slash is ignored'),
+                    limit:     z.number().int().positive().optional().describe('Maximum number of memories to return per page; subdirectories are not limited'),
+                    cursor:    z.string().optional().describe('Pagination cursor from previous response; use it only with the same path, recursive and dates as the request that returned it'),
+                    startDate: z.iso.datetime().optional().describe('Filter: only memories updated on or after this ISO8601 datetime; also limits what the subdirectory counts include'),
+                    endDate:   z.iso.datetime().optional().describe('Filter: only memories updated on or before this ISO8601 datetime; also limits what the subdirectory counts include'),
+                    recursive: z.boolean().optional().describe('true: list every memory at any depth below path as one flat list, newest update first, with no subdirectory section. Default false: list the subdirectories and the memories directly in path'),
                 },
                 async (args): Promise<CallToolResult> => {
                     try {
-                        const rawPath = args.path ?? '/';
-                        // Normalize: strip trailing slash (except for root)
-                        let dirPath = rawPath;
+                        // An empty path is the root. Normalize: strip trailing slashes (except for root)
+                        // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty string must give the root too, which `??` would keep
+                        const given = args.path || '/';
+                        let dirPath = given;
                         while(dirPath !== '/' && dirPath.endsWith('/')) {
                             dirPath = dirPath.slice(0, -1);
                         }
-
-                        // Build queryOptions object only if filter params provided
-                        // Stryker disable next-line llm: the expression is only a truthiness test, where undefined and false select the same branch.
-                        const queryOptions = (args.limit ?? args.cursor ?? args.startDate ?? args.endDate)
-                            ? { limit: args.limit, cursor: args.cursor, startDate: args.startDate, endDate: args.endDate }
-                            : undefined;
-
-                        // Check if path is a layer root - use listByLayer, which reads the layer index
-                        const layerPaths: Record<string, LayerName> = Object.fromEntries(LAYER_NAMES.map(layer => [`/${layer}`, layer]));
-                        const layer = layerPaths[dirPath];
-
-                        const results = layer
-                            ? (logger.debug({ layer, dirPath, msg: 'Using listByLayer for layer path' }), await backend.listByLayer(layer, queryOptions))
-                            : (logger.debug({ dirPath, msg: 'Using directory list for non-layer path' }), await backend.list(dirPath, queryOptions));
-
-                        if(results.items.length === 0) {
-                            return mcpTextResult('Directory is empty');
+                        if(!dirPath.startsWith('/') || dirPath.includes('//')) {
+                            return {
+                                content: [{ type: 'text' as const, text: `Invalid path "${given}": it must be an absolute path starting with / and containing no empty segments (//)` }],
+                                isError: true,
+                            };
                         }
-                        const formatted = results.items.map(item => item.path).join('\n');
-                        return mcpTextResult(appendCursorInfo(formatted, results.nextCursor));
+                        const dates = { startDate: canonicalBound(args.startDate), endDate: canonicalBound(args.endDate) };
+                        const page = { limit: args.limit, cursor: args.cursor, ...dates, recursive: args.recursive };
+
+                        if(args.recursive) {
+                            const everything = await backend.listMemoriesIn(dirPath, page);
+                            if(everything.items.length === 0) {
+                                return emptyListing(args.cursor);
+                            }
+                            return mcpTextResult(appendCursorInfo(everything.items.map(item => item.path).join('\n'), everything.nextCursor));
+                        }
+
+                        // Subdirectories are one short unpaged list: shown with the first page only.
+                        const [subdirectories, memories] = await Promise.all([
+                            args.cursor === undefined ? backend.listSubdirectories(dirPath, dates) : [],
+                            backend.listMemoriesIn(dirPath, page),
+                        ]);
+                        const sections = [
+                            ...(subdirectories.length === 0 ? [] : [formatSubdirectories(dirPath, subdirectories)]),
+                            ...(memories.items.length === 0 ? [] : [formatDirectMemories(dirPath, memories)]),
+                        ];
+                        if(sections.length === 0) {
+                            return emptyListing(args.cursor);
+                        }
+                        return mcpTextResult(appendCursorInfo(sections.join('\n\n'), memories.nextCursor));
                     } catch (error) {
                         const message = error instanceof Error ? error.message : String(error);
                         return {
