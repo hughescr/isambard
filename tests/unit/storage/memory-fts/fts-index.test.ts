@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os';
 import nodePath from 'node:path';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import {
+    asRollbackJournalImage,
+    checkFtsIntegrity,
     checkMemoryFtsIntegrity,
     ensureMemoryFts,
     FTS_TOKENIZER,
     inspectMemoryFts,
     MEMORY_FTS_OBJECTS,
+    MEMORY_FTS_SPEC,
     MEMORY_FTS_TABLE,
     MEMORY_FTS_TRIGGERS
 } from '@/storage/memory-fts/fts-index';
@@ -328,6 +331,21 @@ describe('the triggers keep the index in step', () => {
     });
 });
 
+describe('asRollbackJournalImage', () => {
+    it('sets the write and read version bytes of the header to the rollback-journal value and changes nothing else', () => {
+        const image = Uint8Array.from({ length: 100 }, (_, index) => 100 + index);
+        const expected = Uint8Array.from(image);
+        expected[18] = 1;
+        expected[19] = 1;
+        expect(asRollbackJournalImage(image)).toEqual(expected);
+    });
+
+    it('edits the image it is given, which is already a private copy', () => {
+        const image = Uint8Array.from({ length: 100 }, () => 2);
+        expect(asRollbackJournalImage(image)).toBe(image);
+    });
+});
+
 describe('checkMemoryFtsIntegrity', () => {
     it('is clean for a consistent index', () => {
         ensureMemoryFts(db);
@@ -353,13 +371,51 @@ describe('checkMemoryFtsIntegrity', () => {
         expect(close).toHaveBeenCalledTimes(2);
     });
 
-    it('closes its private copy when the copy itself fails', () => {
+    it('propagates a failure to copy the source, opening no copy to close', () => {
+        const failure = new Error('cannot serialize');
+        spyOn(db, 'serialize').mockImplementation(() => {
+            throw failure;
+        });
         const close = spyOn(Database.prototype, 'close');
-        db.run('BEGIN');
-        expect(() => checkMemoryFtsIntegrity(db)).toThrow();
-        db.run('ROLLBACK');
-        expect(close).toHaveBeenCalledTimes(1);
+        expect(() => checkMemoryFtsIntegrity(db)).toThrow(failure);
+        expect(close).not.toHaveBeenCalled();
     });
+
+    it('copies the source once, as a serialized image, whatever the number of indexes', () => {
+        ensureMemoryFts(db);
+        insert('/state/a', 'glacier');
+        const serialize = spyOn(db, 'serialize');
+        expect(checkFtsIntegrity(db, [MEMORY_FTS_SPEC, MEMORY_FTS_SPEC])).toEqual([undefined, undefined]);
+        expect(serialize).toHaveBeenCalledTimes(1);
+    });
+
+    it('copies nothing for an empty list', () => {
+        const serialize = spyOn(db, 'serialize');
+        expect(checkFtsIntegrity(db, [])).toEqual([]);
+        expect(serialize).not.toHaveBeenCalled();
+    });
+
+    it('checks a file in write-ahead-log mode from a read-only connection, rows still in the log included', () => {
+        const dir = mkdtempSync(nodePath.join(tmpdir(), 'fts-wal-'));
+        const file = nodePath.join(dir, 'a.sqlite');
+        const writer = new Database(file);
+        writer.run('PRAGMA journal_mode = WAL');
+        writer.run('CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, content TEXT NOT NULL)');
+        writer.run("CREATE VIRTUAL TABLE memory_fts USING fts5(path, content, content='memories', content_rowid='id')");
+        writer.run("INSERT INTO memories (path, content) VALUES ('/a/b', 'glacier')");
+        writer.run("INSERT INTO memory_fts(rowid, path, content) VALUES (1, '/a/b', 'glacier')");
+        // The writer stays open, so the last rows are in the log and the file alone does not hold them.
+        const readOnly = new Database(file, { readonly: true });
+        try {
+            expect(checkMemoryFtsIntegrity(readOnly)).toBeUndefined();
+            writer.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
+            expect(checkMemoryFtsIntegrity(readOnly)).toMatch(/malformed/);
+        } finally {
+            readOnly.close();
+            writer.close();
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }, 5000);
 
     it('does not write to the source database', () => {
         ensureMemoryFts(db);

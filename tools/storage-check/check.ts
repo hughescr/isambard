@@ -7,7 +7,7 @@
  * The keyword indexes (`memory_fts` over the memories and `memory_revisions_fts` over the revision
  * history, both FTS5, with their triggers) are inspected in `sqlite_schema` and, when complete,
  * verified against their source tables with FTS5's `integrity-check`. That command writes, so both
- * checks run on one private in-memory copy of the file made with `VACUUM INTO`; the file itself is
+ * checks run on one private in-memory copy of the file made from `serialize()`; the file itself is
  * only read. The revision history table and the two permanent triggers that record revisions are
  * inspected too: a missing trigger means changes and deletes of identity, state and users memories
  * are silently not being kept, and a missing table (the triggers live on `memories` and survive it)

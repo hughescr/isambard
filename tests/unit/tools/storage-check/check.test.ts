@@ -458,8 +458,9 @@ describe('the keyword index', () => {
 
 describe('the revision keyword index', () => {
     const ghost = () => db.run("INSERT INTO memory_revisions_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
-    const spyRun = () => spyOn(db, 'run');
-    const vacuums = (statements: ReturnType<typeof spyRun>) => statements.mock.calls.filter(([sql]) => sql === 'VACUUM INTO ?').length;
+    // The integrity check works on one private copy of the source, made by serializing it.
+    const spyCopy = () => spyOn(db, 'serialize');
+    const copies = (serialize: ReturnType<typeof spyCopy>) => serialize.mock.calls.length;
 
     /** One revision, recorded by the capture trigger. */
     function revise(): void {
@@ -468,12 +469,12 @@ describe('the revision keyword index', () => {
     }
 
     it('is information, not a problem, when it has not been built yet, and nothing is copied', () => {
-        const statements = spyRun();
+        const serialize = spyCopy();
         const result = checkStorage(db);
         expect(result.revisionIndex).toEqual(NO_REVISION_INDEX);
         expect(problems(result)).toEqual([]);
         expect(formatReport('f', result)).toContain(REVISION_INDEX_ABSENT);
-        expect(vacuums(statements)).toBe(0);
+        expect(copies(serialize)).toBe(0);
     });
 
     it('is verified when complete, leaving its table out of the row counts and the unqueried tables', () => {
@@ -499,10 +500,10 @@ describe('the revision keyword index', () => {
         ensureMemoryFts(db);
         ensureMemoryRevisionsFts(db);
         revise();
-        const statements = spyRun();
+        const serialize = spyCopy();
         const close = spyOn(Database.prototype, 'close');
         const result = checkStorage(db);
-        expect(vacuums(statements)).toBe(1);
+        expect(copies(serialize)).toBe(1);
         expect(close).toHaveBeenCalledTimes(1);
         expect(result.keywordIndex.integrityError).toBeUndefined();
         expect(result.revisionIndex.integrityError).toBeUndefined();
@@ -511,29 +512,29 @@ describe('the revision keyword index', () => {
     it('is checked on a copy of its own, once, when the live index is not complete', () => {
         ensureMemoryRevisionsFts(db);
         revise();
-        const statements = spyRun();
+        const serialize = spyCopy();
         checkStorage(db);
-        expect(vacuums(statements)).toBe(1);
+        expect(copies(serialize)).toBe(1);
     });
 
     it('is checked, once, when only the live index is complete', () => {
         ensureMemoryFts(db);
-        const statements = spyRun();
+        const serialize = spyCopy();
         checkStorage(db);
-        expect(vacuums(statements)).toBe(1);
+        expect(copies(serialize)).toBe(1);
     });
 
     it.each([...MEMORY_REVISIONS_FTS_TRIGGERS])('is a problem when the trigger %s is missing, and nothing is copied for it', (trigger) => {
         ensureMemoryRevisionsFts(db);
         db.run(`DROP TRIGGER ${trigger}`);
-        const statements = spyRun();
+        const serialize = spyCopy();
         const result = checkStorage(db);
         expect(result.revisionIndex).toEqual({
             present: MEMORY_REVISIONS_FTS_OBJECTS.filter(name => name !== trigger), missing: [trigger], integrityError: undefined,
         });
         expect(problems(result)).toEqual([`revision keyword index is incomplete (missing ${trigger}); Izzy rebuilds it at next start`]);
         expect(formatReport('f', result)).toContain(`Revision keyword index: incomplete, missing ${trigger}`);
-        expect(vacuums(statements)).toBe(0);
+        expect(copies(serialize)).toBe(0);
     });
 
     it('is a problem when only the trigger exists, naming the missing table', () => {

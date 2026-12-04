@@ -168,9 +168,9 @@ describe('checkFtsIntegrity', () => {
         ensureMemoryFts(db);
         ensureMemoryRevisionsFts(db);
         revise('/state/a', 'glacier');
-        const run = spyOn(db, 'run');
+        const serialize = spyOn(db, 'serialize');
         expect(checkFtsIntegrity(db, [MEMORY_FTS_SPEC, MEMORY_REVISIONS_FTS_SPEC])).toEqual([undefined, undefined]);
-        expect(run.mock.calls.filter(([sql]) => sql === 'VACUUM INTO ?')).toHaveLength(1);
+        expect(serialize).toHaveBeenCalledTimes(1);
     });
 
     it('reports each index separately, in the order given', () => {
@@ -188,9 +188,9 @@ describe('checkFtsIntegrity', () => {
     });
 
     it('checks nothing, and copies nothing, for an empty list', () => {
-        const run = spyOn(db, 'run');
+        const serialize = spyOn(db, 'serialize');
         expect(checkFtsIntegrity(db, [])).toEqual([]);
-        expect(run.mock.calls.filter(([sql]) => sql === 'VACUUM INTO ?')).toEqual([]);
+        expect(serialize).not.toHaveBeenCalled();
     });
 });
 

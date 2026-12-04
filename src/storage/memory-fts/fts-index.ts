@@ -13,6 +13,12 @@ export const MEMORY_FTS_OBJECTS = [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS] as 
 /** The tokenizer of every keyword index, so a word matches the same way in the live memories and in the revisions. */
 export const FTS_TOKENIZER = 'unicode61 remove_diacritics 2';
 
+/** Byte offsets of the file-format write and read versions in a SQLite database header. */
+const FILE_FORMAT_WRITE_VERSION_OFFSET = 18;
+const FILE_FORMAT_READ_VERSION_OFFSET = 19;
+/** The header value for a rollback-journal database; 2 means write-ahead log. */
+const ROLLBACK_JOURNAL_FORMAT = 1;
+
 const CREATE_TABLE = `CREATE VIRTUAL TABLE memory_fts USING fts5(
     path, content, content='memories', content_rowid='id', tokenize='${FTS_TOKENIZER}')`;
 
@@ -118,10 +124,29 @@ export function ensureMemoryFts(db: Database): boolean {
 }
 
 /**
+ * Marks a serialized database as rollback-journal rather than write-ahead-log, in place, so it opens
+ * as an in-memory database (which has no log to share). Only the header is touched.
+ *
+ * @internal Exported for tests; used by {@link checkFtsIntegrity}.
+ * @returns the same image
+ */
+export function asRollbackJournalImage(image: Uint8Array): Uint8Array {
+    image[FILE_FORMAT_WRITE_VERSION_OFFSET] = ROLLBACK_JOURNAL_FORMAT;
+    image[FILE_FORMAT_READ_VERSION_OFFSET] = ROLLBACK_JOURNAL_FORMAT;
+    return image;
+}
+
+/**
  * Verifies complete indexes against their source tables with FTS5's `integrity-check`, which
- * writes, so it runs on one private in-memory copy made with a single `VACUUM INTO`: the source is
- * only read, and works from a read-only connection. Call it only for indexes {@link inspectFtsIndex}
- * found nothing missing in.
+ * writes, so it runs on one private in-memory copy made from a single `serialize()` of the source:
+ * the source is only read, and works from a read-only connection. Call it only for indexes
+ * {@link inspectFtsIndex} found nothing missing in.
+ *
+ * Nothing here depends on the SQLite build's URI-filename support, which differs between the system
+ * library on macOS and the one bundled with Bun on Linux. A serialized file in write-ahead-log mode
+ * cannot be opened in memory, so the two header version bytes are set to the rollback-journal value;
+ * a copy has no log to share. Tables of virtual-table modules that are not registered on the source
+ * connection (sqlite-vec's `vec0`) are carried as schema text only and are never touched.
  *
  * @returns for each spec, in order, the failure FTS5 reported, or `undefined` when the index matches its source
  */
@@ -129,12 +154,8 @@ export function checkFtsIntegrity(db: Database, specs: readonly FtsIndexSpec[]):
     if(specs.length === 0) {
         return [];
     }
-    // A `memdb` database vanishes with its last connection, so one is held open until the check is done;
-    // the leading slash makes the name shared between connections, so VACUUM INTO and this handle see one database.
-    const uri = `file:/memory-fts-check-${crypto.randomUUID()}?vfs=memdb`;
-    const copy = new Database(uri);
+    const copy = Database.deserialize(asRollbackJournalImage(db.serialize()));
     try {
-        db.run('VACUUM INTO ?', [uri]);
         return specs.map((spec) => {
             try {
                 copy.run(`INSERT INTO ${spec.table}(${spec.table}, rank) VALUES ('integrity-check', 1)`);
