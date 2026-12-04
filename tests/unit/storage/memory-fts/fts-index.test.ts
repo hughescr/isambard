@@ -8,6 +8,7 @@ import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import {
     checkMemoryFtsIntegrity,
     ensureMemoryFts,
+    FTS_TOKENIZER,
     inspectMemoryFts,
     MEMORY_FTS_OBJECTS,
     MEMORY_FTS_TABLE,
@@ -58,6 +59,15 @@ describe('the index objects', () => {
         expect(MEMORY_FTS_TABLE).toBe('memory_fts');
         expect(MEMORY_FTS_TRIGGERS).toEqual(['memory_fts_ai', 'memory_fts_ad', 'memory_fts_au']);
         expect(MEMORY_FTS_OBJECTS).toEqual(['memory_fts', 'memory_fts_ai', 'memory_fts_ad', 'memory_fts_au']);
+    });
+});
+
+describe('the shared tokenizer', () => {
+    it('is the one both keyword indexes are created with', () => {
+        ensureMemoryFts(db);
+        const { sql } = db.query<{ sql: string }, []>("SELECT sql FROM sqlite_schema WHERE name = 'memory_fts'").get() as { sql: string };
+        expect(FTS_TOKENIZER).toBe('unicode61 remove_diacritics 2');
+        expect(sql).toContain("tokenize='unicode61 remove_diacritics 2'");
     });
 });
 

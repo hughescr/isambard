@@ -95,7 +95,7 @@ describe('createMemoryMCPServer', () => {
             ['storeUserMemory', 'Store user-specific memory. Saving with the same userId and name will replace existing content.'],
             ['logEvent', 'Log an event to the events layer'],
             ['search', 'Search memories by tag with optional filters'],
-            ['deleteMemory', 'Delete a memory at the specified path. Returns the deleted content as confirmation.'],
+            ['deleteMemory', 'Delete a memory at the specified path. Returns the deleted content as confirmation. A deleted identity, state or user memory can be recovered later: listRevisions finds it and restoreRevision brings it back.'],
             ['updateTags', 'Add or remove tags on an existing memory without changing its content.'],
         ])('should have %s tool with correct description', (toolName, expectedDescription) => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });

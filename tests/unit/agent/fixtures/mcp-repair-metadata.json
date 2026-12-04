@@ -471,7 +471,7 @@
         "input": {}
       },
       "deleteMemory": {
-        "description": "Delete a memory at the specified path. Returns the deleted content as confirmation.",
+        "description": "Delete a memory at the specified path. Returns the deleted content as confirmation. A deleted identity, state or user memory can be recovered later: listRevisions finds it and restoreRevision brings it back.",
         "annotations": {
           "readOnlyHint": false,
           "destructiveHint": true,
@@ -503,6 +503,54 @@
           "removeTags": {
             "description": "Tags to remove from the memory",
             "element": {}
+          }
+        }
+      },
+      "listRevisions": {
+        "description": "List earlier versions of memories. Earlier versions are kept for identity, state and user memories whenever their text is replaced or the memory is deleted. path always narrows the list to that exact memory path. Without query, results are newest first; with neither path nor query, that is the most recent changes across all memories, which is how to find a memory that was deleted. With query, searches the text of earlier versions by keyword (same syntax as search_content: whole words, \"quoted phrase\", term*) and orders the results by relevance, best match first, also when path is given. Earlier versions never appear in search, search_content or list. Use viewRevision to read one in full and restoreRevision to bring one back.",
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "input": {
+          "path": {
+            "description": "Memory path (e.g., /state/current-goals): list only that memory's earlier versions"
+          },
+          "query": {
+            "description": "Words, \"quoted phrases\" and term* prefixes to look for in earlier versions' paths and text"
+          },
+          "limit": {
+            "description": "Maximum number of revisions to return (default 20, at most 50)"
+          }
+        }
+      },
+      "viewRevision": {
+        "description": "Read one earlier version of a memory in full, by the revision number that listRevisions shows: its path, when and why it was replaced or deleted, content type, tags and complete content.",
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "input": {
+          "revision": {
+            "description": "Revision number, as listRevisions shows it"
+          }
+        }
+      },
+      "restoreRevision": {
+        "description": "Restore an earlier version of a memory, by the revision number that listRevisions shows: its content and tags go back to its path and replace what is there now, or recreate the memory if none exists there (for example, it was deleted). Restoring over an existing memory keeps that memory's read counts, metadata and expiry. If the restore replaces different content, the replaced content is kept as a new revision, and restoring that revision undoes the restore. If the memory did not exist, undoing the restore means deleting it. If the content already matches, only the tags are set and no new revision is recorded. The result says which of these happened.",
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "input": {
+          "revision": {
+            "description": "Revision number, as listRevisions shows it"
           }
         }
       }

@@ -26,6 +26,8 @@ const encode = (texts: readonly string[]): Promise<storage.EmbedResult> => Promi
     vectorBits:  1024,
 });
 
+const revisionPorts = { listRevisions: expect.any(Function), getRevision: expect.any(Function) };
+
 const appConfig: Config = {
     app:     { nodeEnv: 'test', logLevel: 'info', port: 3000 },
     agent:   { oauthToken: 'test-oauth-token', mainModel: 'sonnet', fallbackModel: 'sonnet', quota: { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] } },
@@ -120,7 +122,7 @@ describe('Vector feature wiring', () => {
         const layer = await (makeStorage.mock.results[0].value as ReturnType<typeof appModule.createStorageLayer>);
         const vectors = layer.vectors!;
         const wake = spyOn(vectors.worker, 'wake');
-        expect(makeMemoryMcp.mock.calls[0]).toEqual([layer.memoryBackend, { keywordSearch: expect.any(Function), vectors, embedder, recordAccess: expect.any(Function) }]);
+        expect(makeMemoryMcp.mock.calls[0]).toEqual([layer.memoryBackend, { keywordSearch: expect.any(Function), revisions: revisionPorts, vectors, embedder, recordAccess: expect.any(Function) }]);
         const server = makeMemoryMcp.mock.results[0].value as ReturnType<typeof memoryMcp.createMemoryMCPServer>;
 
         await layer.memoryBackend.create({ path, content: firstContent, contentType });
@@ -189,7 +191,7 @@ describe('Vector feature wiring', () => {
         const makeMemoryMcp = spyOn(memoryMcp, 'createMemoryMCPServer');
         app = await createApp();
         expect(load).not.toHaveBeenCalled();
-        expect(makeMemoryMcp.mock.calls[0]?.[1]).toEqual({ keywordSearch: expect.any(Function), vectors: undefined, embedder: undefined, recordAccess: expect.any(Function) });
+        expect(makeMemoryMcp.mock.calls[0]?.[1]).toEqual({ keywordSearch: expect.any(Function), revisions: revisionPorts, vectors: undefined, embedder: undefined, recordAccess: expect.any(Function) });
         const server = makeMemoryMcp.mock.results[0].value as ReturnType<typeof memoryMcp.createMemoryMCPServer>;
         const tools = await listSdkTools(server);
         expect(tools.map(tool => tool.name)).toContain('search_content');
@@ -208,5 +210,29 @@ describe('Vector feature wiring', () => {
             isError: true,
             content: [{ type: 'text', text: 'Semantic search is unavailable: the vector index is not enabled' }],
         });
+    });
+
+    it('revision tools: the injected ports read the real history and the restore goes through the real backend', async () => {
+        spyOn(configLoader, 'loadConfig').mockReturnValue({ ...appConfig, vectorIndex: { ...vectorConfig, enabled: false } });
+        const makeStorage = spyOn(appModule, 'createStorageLayer');
+        const makeMemoryMcp = spyOn(memoryMcp, 'createMemoryMCPServer');
+        app = await createApp();
+        const server = makeMemoryMcp.mock.results[0].value as ReturnType<typeof memoryMcp.createMemoryMCPServer>;
+        const layer = await (makeStorage.mock.results[0].value as ReturnType<typeof appModule.createStorageLayer>);
+        await layer.memoryBackend.create({ path, content: firstContent, contentType });
+        await layer.memoryBackend.update(path, { content: updatedContent });
+        const textOf = (result: Awaited<ReturnType<typeof callSdkTool>>): string => (result.content[0] as { text: string }).text;
+
+        expect(textOf(await callSdkTool(server, 'listRevisions', {}))).toMatch(new RegExp(`^revision 1  ${path}  \\[replaced at \\d{4}-[^;]+; memory exists now\\]\\n${firstContent}$`));
+        expect(textOf(await callSdkTool(server, 'listRevisions', { query: 'semantic', path }))).toContain(`revision 1  ${path}`);
+        expect(textOf(await callSdkTool(server, 'viewRevision', { revision: 1 }))).toEndWith(`\n\n${firstContent}`);
+
+        expect(textOf(await callSdkTool(server, 'restoreRevision', { revision: 1 }))).toStartWith(`Restored revision 1 to ${path}.`);
+        const restored = await layer.memoryBackend.get(path);
+        expect(restored?.content).toBe(firstContent);
+        expect(textOf(await callSdkTool(server, 'listRevisions', { query: 'revised' }))).toContain(`revision 2  ${path}`);
+
+        expect(await callSdkTool(server, 'viewRevision', { revision: 99 })).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Revision 99 not found' }] });
+        expect(await callSdkTool(server, 'restoreRevision', { revision: 99 })).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Revision 99 not found' }] });
     });
 });

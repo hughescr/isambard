@@ -1,6 +1,6 @@
 # Storage operations
 
-Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, the channel and calendar registries, the session journal, the outbox, approvals, the keyword index that serves keyword search, and the vector index that serves semantic search) lives in one SQLite file. [architecture.md](architecture.md) ("Data Layer") describes how the code uses it; this page covers what you do with the file.
+Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, the channel and calendar registries, the session journal, the outbox, approvals, the revision history of the `identity`, `state` and `users` memories, the keyword indexes that serve keyword search, and the vector index that serves semantic search) lives in one SQLite file. [architecture.md](architecture.md) ("Data Layer") describes how the code uses it; this page covers what you do with the file.
 
 ## How to read the procedures
 
@@ -58,7 +58,7 @@ The message has this form: `Refusing to open the database <path> (<reason>): <de
 
 Two related errors:
 
-- `SchemaCopyExistsError`: before a newer build changes the schema of a file that holds anything, it writes one copy `<name>.pre-v<N>.sqlite` (mode `0600`, made with `VACUUM INTO`, N being the first pending version) and never overwrites one. All pending schema steps then run together in one transaction. If that copy already exists, the change does not start. Move the old copy aside and start again. (The shipped schema is version 1, so this appears only after a future schema change.)
+- `SchemaCopyExistsError`: before a newer build changes the schema of a file that holds anything, it writes one copy `<name>.pre-v<N>.sqlite` (mode `0600`, made with `VACUUM INTO`, N being the first pending version) and never overwrites one. All pending schema steps then run together in one transaction. If that copy already exists, the change does not start. Move the old copy aside and start again. (The shipped schema is version 2. A file of version 1 gets `<name>.pre-v2.sqlite`, a complete copy as it was at version 1, the first time this build opens it; `restore-memory` reads that copy as it reads any backup.)
 - `TransactionRollbackFailedError` in the log: a write failed and rolling it back failed too, so the connection's state is unknown. Restart Izzy; the startup checks run again.
 
 A `quick_check` or `foreign_key_check` problem that arises while Izzy is running is not noticed until the next start.
@@ -128,13 +128,16 @@ DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's IS
 bun --no-env-file tools/storage-check.ts "$DB" [--model "$MODEL"]
 ```
 
-It prints the schema version, the result of `PRAGMA integrity_check`, the number of `foreign_key_check` violations, a row count per table, the state of the keyword index and the vector bookkeeping figures. `--model` is the active embedding model's file name. Take it from Izzy's start log line `Vector store ready` (its `activeModel` field), for example `MODEL=local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf`. Without it, the check reports pending embeddings for each model it finds in the bookkeeping table.
+It prints the schema version, the result of `PRAGMA integrity_check`, the number of `foreign_key_check` violations, a row count per table, the state of the two keyword indexes (over the memories and over their revisions), whether the revision history table and the two permanent revision triggers exist, and the vector bookkeeping figures. `--model` is the active embedding model's file name. Take it from Izzy's start log line `Vector store ready` (its `activeModel` field), for example `MODEL=local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf`. Without it, the check reports pending embeddings for each model it finds in the bookkeeping table.
 
 Sample ending (a sound file with nothing left to embed):
 
 ```
 Not queried (virtual tables, need the sqlite-vec extension): memory_vec
 Keyword index: integrity-check ok
+Revision history table: present
+Revision keyword index: integrity-check ok
+Revision capture triggers: present
 Pending embeddings for model "local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf": 0
 Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).
 CLEAN
@@ -143,13 +146,19 @@ CLEAN
 | Exit | Output | Meaning |
 |---|---|---|
 | 0 | last line `CLEAN` | `integrity_check` is `ok`, there are no foreign-key violations, and the schema version is the one this code expects. |
-| 1 | a line `NOT CLEAN:`, then one indented line per problem (so the last line is the last problem) | A failed integrity check, a foreign-key violation (Izzy would refuse to start on one), a different schema version, an incomplete keyword index, or a keyword index that disagrees with the memories. |
+| 1 | a line `NOT CLEAN:`, then one indented line per problem (so the last line is the last problem) | A failed integrity check, a foreign-key violation (Izzy would refuse to start on one), a different schema version, an incomplete keyword index (of either kind), a keyword index that disagrees with the rows it indexes, or, on a file of schema version 2 or later, a missing revision history table or revision capture trigger. |
 | 1 | `Storage check failed: <error>` | The file could not be opened or read (for example it does not exist). |
 | 2 | `UsageError: Usage: bun tools/storage-check.ts <database-file> [--model <name>]` or `UsageError: The database file must be a plain filesystem path, not ':memory:' or a file: URI: <arg>` | Bad arguments; nothing was opened. |
 
 Pending embeddings, missing vector tables (`vector tables not created yet (Izzy creates them at start when vector indexing is enabled and sqlite-vec loads)`) and orphan bookkeeping rows are information, not a failure by themselves, except that an orphan bookkeeping row is also a foreign-key violation and so fails the check. The check never loads sqlite-vec, so it cannot count rows in `memory_vec` itself.
 
-The keyword index line is one of: `Keyword index: not built yet (created at next start)` (information: a file from before the index existed, or a fresh one, still checks clean); `Keyword index: integrity-check ok`; `Keyword index: incomplete, missing <objects>` (a problem: some of the table and three triggers exist and some do not; the next start rebuilds it); or `Keyword index: integrity-check FAILED: <error>` (a problem: the index disagrees with the memories; see "Keyword index"). FTS5's `integrity-check` writes, so the tool runs it on a private in-memory copy of the file made with `VACUUM INTO`; the file itself is only read. The copy takes memory about the size of the database for the moment it exists.
+The keyword index line is one of: `Keyword index: not built yet (created at next start)` (information: a file from before the index existed, or a fresh one, still checks clean); `Keyword index: integrity-check ok`; `Keyword index: incomplete, missing <objects>` (a problem: some of the table and three triggers exist and some do not; the next start rebuilds it); or `Keyword index: integrity-check FAILED: <error>` (a problem: the index disagrees with the memories; see "Keyword index"). FTS5's `integrity-check` writes, so the tool runs it on a private in-memory copy of the file made with `VACUUM INTO`; the file itself is only read. Both indexes are checked on the same single copy. The copy takes memory about the size of the database for the moment it exists.
+
+The revision keyword index has its own line with the same four forms, `Revision keyword index: not built yet (created at next start)`, `… integrity-check ok`, `… incomplete, missing <objects>` and `… integrity-check FAILED: <error>`, and the same rules: a file Izzy has not started on since version 2 checks clean without it. The line after it, `Revision capture triggers: present`, becomes `Revision capture triggers: MISSING <names>` when `memories_revision_update` or `memories_revision_delete` is absent. That is a problem, and it is not rebuilt at start: without them, changes and deletes of identity, state and users memories are silently not kept. Restore the whole file (or recreate the trigger from the version 2 schema step) rather than carry on.
+
+The line before the revision index, `Revision history table: present`, becomes `Revision history table: MISSING` when the ordinary table `memory_revisions` does not exist. That is its own problem, and the other two checks do not catch it: the capture triggers live on `memories` and survive the table being dropped, so without this line the check would report CLEAN while the history is gone and every change or delete of an identity, state or users memory fails. Restore the whole file rather than carry on.
+
+A file of schema version 1 (for example the `isambard.pre-v2.sqlite` copy that the version 2 migration leaves beside the database) has no revision history yet. The three lines then read `Revision history table: not applicable (schema version 1)`, `Revision keyword index: not applicable (schema version 1)` and `Revision capture triggers: not applicable (schema version 1)`, and none of them is a problem. The check still gives its usual verdict on the version: `NOT CLEAN:` with `user_version: 1, but this code expects 2` and exit code 1. That is the only problem a healthy version 1 copy has, and such a copy is a valid source for the single-memory restore script ("Restore one memory"). The same applies to any file below version 2.
 
 ## Backup and restore (Time Machine only)
 
@@ -215,12 +224,12 @@ MEM=/identity/example            # the memory's path; one without a single quote
 
 1. Make a private directory for the backup copy: `C=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$C"`. The script must read a detached copy, never the live file or a link to it (its same-file guard compares paths only).
 2. In Time Machine, select `isambard.sqlite` (and `isambard.sqlite-wal` from the same backup, if present) and choose "Restore to…" `$C`.
-3. Check the copy: `bun --no-env-file tools/storage-check.ts "$C/isambard.sqlite"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`.
+3. Check the copy: `bun --no-env-file tools/storage-check.ts "$C/isambard.sqlite"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`. A copy of schema version 1 (such as `isambard.pre-v2.sqlite`) ends in `NOT CLEAN:` and `  user_version: 1, but this code expects 2`, with `exit code: 1`: that one problem alone is fine for this restore, because the script reads version 1 and 2 files; any other problem line is not.
 4. Check the record in the copy: `"$S" -readonly "$C/isambard.sqlite" "SELECT path, updated_at, expires_at, unixepoch() AS now FROM memories WHERE path = '$MEM';"`. Success: one row, with `expires_at` empty or greater than `now`. No row: pick another backup. An expired row would be restored and deleted again by the next hourly pass: create the memory afresh instead.
 5. Check whether the live database has the path: `"$S" -readonly "$DB" "SELECT path, updated_at FROM memories WHERE path = '$MEM';"`. No row: go to step 8.
 6. The live database has a version, and the script never overwrites. Save the whole current database first, as a consistent copy: `"$S" -readonly "$DB" ".backup '$C/current-before-restore.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. (That copy is in your private `$C`; the script can restore the current version from it later if needed.)
 7. Delete the live version, either by asking Izzy to delete it with the memory tool, or with:
-   `"$S" -cmd ".timeout 5000" "$DB" "PRAGMA foreign_keys = ON; DELETE FROM memories WHERE path = '$MEM'; SELECT changes();"`. Success: prints `1`. `PRAGMA foreign_keys = ON` is required: without it the memory's tags stay behind as foreign-key violations, and Izzy refuses to start on the next start. The vector row of the deleted memory stays as an orphan that search never returns; the next start removes it.
+   `"$S" -cmd ".timeout 5000" "$DB" "PRAGMA foreign_keys = ON; DELETE FROM memories WHERE path = '$MEM'; SELECT changes();"`. Success: prints `1`. `PRAGMA foreign_keys = ON` is required: without it the memory's tags stay behind as foreign-key violations, and Izzy refuses to start on the next start. The vector row of the deleted memory stays as an orphan that search never returns; the next start removes it. For an `identity`, `state` or `users` memory the delete is also kept as a revision (see "Memory revisions"), whoever makes it.
 8. Restore: `ISAMBARD_DB_PATH="$DB" bun --no-env-file scripts/restore-memory.ts "$C/isambard.sqlite" "$MEM"; echo "exit code: $?"`. Success: a line beginning `Restored <path> from <copy> into <DB>:` and `exit code: 0`. Other outcomes: the table below.
 9. A restored `/identity/` memory reaches a running Izzy only after a restart: the identity text is loaded at session start and a running session is not rewritten.
 10. Delete `$C` with `rm -r "$C"` when you no longer need the backup copy (it holds calendar passwords).
@@ -233,7 +242,7 @@ The script copies the memory (content, content type, metadata, access counters, 
 | 1 | `Memory <path> is not in the backup <file>; nothing was changed.` | The path is not in that backup. |
 | 1 | `Memory <path> in the backup <file> has an expiry (<n> epoch seconds) that is not a valid time; nothing was changed.` | The backup row is unusable. |
 | 1 | `Memory <path> already exists in the live database <file>; nothing was changed. Delete it there first if you want the backup's version.` | Steps 6 and 7 first. |
-| 1 | `The backup <file> has schema version N, but this code expects M; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. |
+| 1 | `The backup <file> has schema version N, but this code reads versions 1 and 2; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. A backup of version 1 or 2 is read; the script reads only `memories` and `memory_tags` columns that both versions share. |
 | 1 | `Cannot open the backup <file>: <error>`, a `Refusing to open the database …` message, or `Unexpected error: <error>` | The backup cannot be read, the live database fails its open checks (see "When Izzy refuses to start"), or the write failed (nothing was written). |
 | 2 | `Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-path>`, `The backup must be a plain filesystem path, not ':memory:' or a file: URI: <arg>`, an `Invalid memory path …` line, or `The backup and the live database are the same file: …` | Bad arguments; nothing was opened. |
 
@@ -254,6 +263,32 @@ For an index that `storage-check` reports as failing its integrity check, or tha
 1. Stop Izzy.
 2. Drop the three triggers and the table in one transaction: `"$S" -cmd ".timeout 5000" "$DB" "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS memory_fts_ai; DROP TRIGGER IF EXISTS memory_fts_ad; DROP TRIGGER IF EXISTS memory_fts_au; DROP TABLE IF EXISTS memory_fts; COMMIT;"`. Success: prints nothing and exits 0. Otherwise nothing was dropped (the transaction did not commit); read the error.
 3. Start Izzy. The log line `Keyword index built` shows the rebuild. Run `bun --no-env-file tools/storage-check.ts "$DB"` and look for `Keyword index: integrity-check ok`.
+
+## Memory revisions
+
+Overwriting or deleting an `identity`, `state` or `users` memory keeps what it said. The first path segment decides (the generated column `memories.namespace`); `events` memories have no history. The table is `memory_revisions` (schema version 2): each row holds the memory as it was just before the change (`path`, `content`, `content_type`, `metadata`, the sorted `tags` as a JSON array, `created_at`), the memory's last recorded update (`source_updated_at`), when the change happened (`superseded_at`, UTC with milliseconds) and its `cause`: `update` (the content or content type was replaced) or `delete` (the row was removed, by Izzy, by the hourly expiry pass or by anyone with `sqlite3`).
+
+Two permanent triggers on `memories` write the rows, in the same transaction as the change: `memories_revision_update` (before an update that changes `content` or `content_type`) and `memories_revision_delete` (before a delete). Metadata-only changes, tag changes, access counting and rewriting identical content record nothing. An expired memory that the expiry pass has not yet removed, and is then overwritten with different content, is recorded as an `update`.
+
+Unlike the two derived indexes, the revisions are data, not a cache: they are kept forever, nothing deletes or rewrites them, they are part of every backup, and no query over `memories` (listing, tag search, keyword search, semantic search, the context Izzy is given) reads them. They are read only through the revision listing (`listRevisions`), the whole-revision read (`viewRevision`) and the restore operation (`restoreRevision`, `MemoryToolBackend.restoreRevision`). Restoring a revision puts its content and tags back, and what that does depends on what is at the path:
+
+- A live memory is there and its content or content type differs (`replaced`): the revision's content, content type and tags are written over it, keeping that memory's created time, access counters, metadata and expiry. The displaced text becomes a new revision, so the restore can be undone by restoring that revision (find it with `listRevisions` and the path).
+- A live memory is there with the same content and content type (`unchanged-content`): only the tags are set to the revision's tags (and `updatedAt` is stamped). No revision is recorded, and there is nothing to undo but the tags.
+- No live memory is there (`recreated`; absent, or expired and not yet pruned): a fresh memory is created with the revision's content, content type, tags and metadata, as `create` would. Undoing it means deleting the memory. (An expired row that the pass has not yet removed is overwritten, and its old text is recorded as an `update` like any overwrite.)
+
+The `restoreRevision` tool tells Izzy which of the three happened.
+
+A keyword index over the revisions, `memory_revisions_fts(path, content)` with its trigger `memory_revisions_fts_ai`, serves search of the history. It is derived data like the keyword index above (an external-content FTS5 table over `memory_revisions`, same tokenizer, outside the schema version), and it follows the same rules: at every start `createStorageLayer` creates or rebuilds it when any of its two objects is missing or is not what it should be, and logs `Revision keyword index built`; a failure fails the start.
+
+### Rebuild the revision index by hand
+
+For a revision index that `storage-check` reports as failing its integrity check, or that you suspect. The revisions are not touched.
+
+1. Stop Izzy.
+2. Drop the trigger and the table in one transaction: `"$S" -cmd ".timeout 5000" "$DB" "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS memory_revisions_fts_ai; DROP TABLE IF EXISTS memory_revisions_fts; COMMIT;"`. Success: prints nothing and exits 0. Otherwise nothing was dropped; read the error.
+3. Start Izzy. The log line `Revision keyword index built` shows the rebuild. Run `bun --no-env-file tools/storage-check.ts "$DB"` and look for `Revision keyword index: integrity-check ok`.
+
+Never drop `memory_revisions` itself, or either `memories_revision_*` trigger: that is the history.
 
 ## Vectors
 
@@ -332,7 +367,7 @@ The expiry job deletes rows whose `expires_at` has passed, in seven tables: `ses
 
 - Each table is its own transaction. If one table's delete fails, the log says `Expiry job could not delete expired rows; continuing with the other tables` and the pass carries on. For that table the start-up guarantee does not hold: an expired outbox item or approved action in a table whose delete failed can still be delivered or sent. Each pass logs `Expiry pass complete` with `deleted` (rows per table) and `failed` (the tables whose delete failed); at start, `failed` should be empty.
 - Expired outbox rows are deleted through the outbox's own code, which logs each expired item. Izzy is not told that such a message was dropped (issue #147).
-- Expired memories lose their vector row and their keyword index entry (by trigger) in the same transaction.
+- Expired memories lose their vector row and their keyword index entry (by trigger) in the same transaction. An expired `identity`, `state` or `users` memory is kept as a `delete` revision, which the pass never expires (see "Memory revisions").
 - Each pass then wakes the embedding worker.
 - Reads of memories also ignore an expired row, so a memory disappears exactly on time, not at the next pass. Other tables depend on the job.
 

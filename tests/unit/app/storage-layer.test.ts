@@ -90,6 +90,7 @@ describe('createStorageLayer', () => {
         expect(mockLogger.info.mock.calls).toEqual([
             [{ library, msg: 'SQLite library selected' }],
             [{ msg: 'Keyword index built' }],
+            [{ msg: 'Revision keyword index built' }],
             ['Memory system initialized with SQLite: :memory:'],
         ]);
         expect(result.db).toBe(db);
@@ -128,11 +129,62 @@ describe('createStorageLayer', () => {
         expect(storage.searchMemoryKeywords(result.db, { query: 'text', limit: 5, nowSeconds: 0 }).map(hit => hit.path)).toEqual([memoryPath]);
     });
 
-    test('does not log a build when the index is already complete', async () => {
+    test('does not log a build when both indexes are already complete', async () => {
         storage.ensureMemoryFts(db);
+        storage.ensureMemoryRevisionsFts(db);
         await create();
 
         expect(mockLogger.info.mock.calls).toEqual([['Memory system initialized with SQLite: :memory:']]);
+    });
+
+    test('builds the revision keyword index on the open connection, indexing the revisions already kept, and logs it once', async () => {
+        db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/state/old', 'glacier', 'text/plain', 'h', 't', 't')");
+        db.run("UPDATE memories SET content = 'volcano' WHERE path = '/state/old'");
+        storage.ensureMemoryFts(db);
+        const ensure = spyOn(storage, 'ensureMemoryRevisionsFts');
+        const result = await create();
+
+        expect(ensure).toHaveBeenCalledWith(db);
+        expect(storage.inspectMemoryRevisionsFts(db).missing).toEqual([]);
+        expect(storage.listRevisions(result.db, { query: 'glacier', limit: 5, nowSeconds: 0 }).map(entry => entry.path)).toEqual([storage.createMemoryPath('/state/old')]);
+        expect(mockLogger.info.mock.calls.filter(([entry]) => (entry as { msg?: string }).msg === 'Revision keyword index built')).toHaveLength(1);
+        await result.memoryBackend.create({ ...memory, path: storage.createMemoryPath('/state/old'), content: 'tundra' });
+        expect(storage.listRevisions(result.db, { query: 'volcano', limit: 5, nowSeconds: 0 })).toHaveLength(1);
+    });
+
+    test('ensures the revision index after the live one and before the vector extension loads', async () => {
+        const order: string[] = [];
+        const realLive = storage.ensureMemoryFts;
+        const realRevisions = storage.ensureMemoryRevisionsFts;
+        spyOn(storage, 'ensureMemoryFts').mockImplementation((connection) => {
+            order.push('fts');
+            return realLive(connection);
+        });
+        spyOn(storage, 'ensureMemoryRevisionsFts').mockImplementation((connection) => {
+            order.push('revisions');
+            return realRevisions(connection);
+        });
+        spyOn(storage, 'loadVecExtension').mockImplementation(() => {
+            order.push('vec');
+            return { ok: false, error: new RangeError('test extension disabled') };
+        });
+        await create({ vectorIndexConfig });
+
+        expect(order).toEqual(['fts', 'revisions', 'vec']);
+    });
+
+    test('fails startup and closes the database when the revision keyword index cannot be ensured', async () => {
+        const failure = new RangeError('fts5 unavailable');
+        spyOn(storage, 'ensureMemoryRevisionsFts').mockImplementation(() => {
+            throw failure;
+        });
+        const expiry = spyOn(storage, 'createExpiryJob');
+        const load = spyOn(storage, 'loadVecExtension');
+
+        await expect(create({ vectorIndexConfig })).rejects.toBe(failure);
+        expect(expiry).not.toHaveBeenCalled();
+        expect(load).not.toHaveBeenCalled();
+        expect(() => db.query('SELECT 1').get()).toThrow('closed');
     });
 
     test('ensures the keyword index before the vector extension loads', async () => {
@@ -228,7 +280,7 @@ describe('createStorageLayer', () => {
         expect(load).not.toHaveBeenCalled();
         expect(makeWorker).not.toHaveBeenCalled();
         expect(makeExpiry.mock.calls[0]?.[0].hooks).toEqual({ deleteExpiredOutbox: expect.any(Function) });
-        expect(mockLogger.info.mock.calls).toEqual([[{ msg: 'Keyword index built' }], ['Memory system initialized with SQLite: :memory:']]);
+        expect(mockLogger.info.mock.calls).toEqual([[{ msg: 'Keyword index built' }], [{ msg: 'Revision keyword index built' }], ['Memory system initialized with SQLite: :memory:']]);
     });
 
     test.each(['explicit delete', 'expiry'])('without an embedder, ensures vector tables and cleans up by %s', async (mode) => {

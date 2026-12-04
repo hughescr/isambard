@@ -1,5 +1,5 @@
 /* eslint-disable n/no-sync -- one real file for the read-only check: node:fs/promises is mocked by tests/setup.ts, and bun:sqlite is synchronous */
-import type { Database } from 'bun:sqlite';
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,8 +15,8 @@ import {
 } from '../../../../tools/storage-check/check';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import {
-    ensureMemoryFts, ensureVecTables, loadVecExtension, MEMORY_FTS_OBJECTS, MEMORY_FTS_TRIGGERS,
-    openDatabase, openDatabaseReadOnly, SCHEMA_VERSION
+    ensureMemoryFts, ensureMemoryRevisionsFts, ensureVecTables, loadVecExtension, MEMORY_FTS_OBJECTS, MEMORY_FTS_TRIGGERS,
+    MEMORY_REVISIONS_FTS_OBJECTS, MEMORY_REVISIONS_FTS_TRIGGERS, openDatabase, openDatabaseReadOnly, REVISION_CAPTURE_TRIGGERS, SCHEMA_V1_SQL, SCHEMA_VERSION
 } from '@/storage';
 
 const SCHEMA_TABLES = [
@@ -32,6 +32,7 @@ const SCHEMA_TABLES = [
     'contacts',
     'discord_channels',
     'memories',
+    'memory_revisions',
     'memory_tags',
     'operational_state',
     'outbox',
@@ -42,9 +43,15 @@ const SCHEMA_TABLES = [
 const VECTORS_ABSENT = 'vector tables not created yet (Izzy creates them at start when vector indexing is enabled and sqlite-vec loads)';
 
 const KEYWORD_INDEX_ABSENT = 'Keyword index: not built yet (created at next start)';
+const REVISION_INDEX_ABSENT = 'Revision keyword index: not built yet (created at next start)';
+const CAPTURE_PRESENT_LINE = 'Revision capture triggers: present';
+const REVISION_TABLE_PRESENT_LINE = 'Revision history table: present';
+const REVISION_TABLE_MISSING_PROBLEM = 'revision history table memory_revisions is missing: the history of identity, state and users memories is gone, and changing or deleting those memories will fail';
 
 /** What a file Izzy has not started on since the keyword index was added reports. */
 const NO_KEYWORD_INDEX = { present: [], missing: [...MEMORY_FTS_OBJECTS], integrityError: undefined };
+const NO_REVISION_INDEX = { present: [], missing: [...MEMORY_REVISIONS_FTS_OBJECTS], integrityError: undefined };
+const CAPTURE_PRESENT = { present: [...REVISION_CAPTURE_TRIGGERS], missing: [] };
 
 const CLEAN_RESULT: StorageCheckResult = {
     integrityCheck:         ['ok'],
@@ -53,6 +60,9 @@ const CLEAN_RESULT: StorageCheckResult = {
     tables:                 [{ table: 'memories', rows: 3 }, { table: 'outbox', rows: 0 }],
     unqueriedVirtualTables: [],
     keywordIndex:           NO_KEYWORD_INDEX,
+    revisionTablePresent:   true,
+    revisionIndex:          NO_REVISION_INDEX,
+    captureTriggers:        CAPTURE_PRESENT,
     vectors:                undefined,
 };
 
@@ -159,7 +169,10 @@ describe('vector bookkeeping', () => {
         insertMemory('/state/only');
         const lines: string[] = [];
         expect(run(['f', '--model', 'a'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(0);
-        expect(lines.slice(-5)).toEqual(['  session_resume: 0', KEYWORD_INDEX_ABSENT, 'Pending embeddings for model "a": 1', 'Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).', 'CLEAN']);
+        expect(lines.slice(-8)).toEqual([
+            '  session_resume: 0', KEYWORD_INDEX_ABSENT, REVISION_TABLE_PRESENT_LINE, REVISION_INDEX_ABSENT, CAPTURE_PRESENT_LINE,
+            'Pending embeddings for model "a": 1', 'Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).', 'CLEAN',
+        ]);
     });
 
     it('reads the system clock when none is given', () => {
@@ -182,6 +195,9 @@ describe('checkStorage', () => {
             tables:                 SCHEMA_TABLES.map(table => ({ table, rows: 0 })),
             unqueriedVirtualTables: [],
             keywordIndex:           NO_KEYWORD_INDEX,
+            revisionTablePresent:   true,
+            revisionIndex:          NO_REVISION_INDEX,
+            captureTriggers:        CAPTURE_PRESENT,
             vectors:                undefined,
         });
     });
@@ -241,7 +257,9 @@ describe('checkStorage', () => {
             'PRAGMA foreign_key_check',
             'PRAGMA user_version',
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name",
-            expect.stringContaining('FROM sqlite_schema WHERE'),
+            expect.stringContaining("name = 'memory_fts'"),
+            expect.stringContaining("name = 'memory_revisions_fts'"),
+            expect.stringContaining("name IN ('memories_revision_update', 'memories_revision_delete')"),
             ...SCHEMA_TABLES.map(table => `SELECT count(*) AS rows FROM "${table}"`),
         ]);
     });
@@ -411,6 +429,7 @@ describe('the keyword index', () => {
         try {
             const writer = openDatabase(file);
             ensureMemoryFts(writer);
+            ensureMemoryRevisionsFts(writer);
             const vec = loadVecExtension(writer);
             if(!vec.ok) {
                 throw vec.error;
@@ -423,6 +442,8 @@ describe('the keyword index', () => {
             try {
                 const result = checkStorage(readOnly);
                 expect(result.keywordIndex).toEqual({ present: [...MEMORY_FTS_OBJECTS], missing: [], integrityError: undefined });
+                expect(result.revisionIndex).toEqual({ present: [...MEMORY_REVISIONS_FTS_OBJECTS], missing: [], integrityError: undefined });
+                expect(result.captureTriggers).toEqual(CAPTURE_PRESENT);
                 expect(result.unqueriedVirtualTables).toEqual(['memory_vec']);
                 expect(problems(result)).toEqual([]);
             } finally {
@@ -433,6 +454,168 @@ describe('the keyword index', () => {
             rmSync(dir, { recursive: true, force: true });
         }
     }, 5000);
+});
+
+describe('the revision keyword index', () => {
+    const ghost = () => db.run("INSERT INTO memory_revisions_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
+    const spyRun = () => spyOn(db, 'run');
+    const vacuums = (statements: ReturnType<typeof spyRun>) => statements.mock.calls.filter(([sql]) => sql === 'VACUUM INTO ?').length;
+
+    /** One revision, recorded by the capture trigger. */
+    function revise(): void {
+        insertMemory('/state/a');
+        db.run("UPDATE memories SET content = 'glacier' WHERE path = '/state/a'");
+    }
+
+    it('is information, not a problem, when it has not been built yet, and nothing is copied', () => {
+        const statements = spyRun();
+        const result = checkStorage(db);
+        expect(result.revisionIndex).toEqual(NO_REVISION_INDEX);
+        expect(problems(result)).toEqual([]);
+        expect(formatReport('f', result)).toContain(REVISION_INDEX_ABSENT);
+        expect(vacuums(statements)).toBe(0);
+    });
+
+    it('is verified when complete, leaving its table out of the row counts and the unqueried tables', () => {
+        ensureMemoryRevisionsFts(db);
+        revise();
+        const result = checkStorage(db);
+        expect(result.revisionIndex).toEqual({ present: [...MEMORY_REVISIONS_FTS_OBJECTS], missing: [], integrityError: undefined });
+        expect(result.unqueriedVirtualTables).toEqual([]);
+        expect(result.tables.map(({ table }) => table).filter(table => table.startsWith('memory_revisions_fts'))).toEqual([]);
+        expect(result.tables).toContainEqual({ table: 'memory_revisions', rows: 1 });
+        expect(problems(result)).toEqual([]);
+        expect(formatReport('f', result)).toContain('Revision keyword index: integrity-check ok');
+    });
+
+    it('is not reported as a virtual table that needs the sqlite-vec extension', () => {
+        ensureMemoryFts(db);
+        ensureMemoryRevisionsFts(db);
+        const lines = formatReport('f', checkStorage(db));
+        expect(lines.some(line => line.startsWith('Not queried'))).toBe(false);
+    });
+
+    it('is checked, with the live index, on one private copy', () => {
+        ensureMemoryFts(db);
+        ensureMemoryRevisionsFts(db);
+        revise();
+        const statements = spyRun();
+        const close = spyOn(Database.prototype, 'close');
+        const result = checkStorage(db);
+        expect(vacuums(statements)).toBe(1);
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(result.keywordIndex.integrityError).toBeUndefined();
+        expect(result.revisionIndex.integrityError).toBeUndefined();
+    });
+
+    it('is checked on a copy of its own, once, when the live index is not complete', () => {
+        ensureMemoryRevisionsFts(db);
+        revise();
+        const statements = spyRun();
+        checkStorage(db);
+        expect(vacuums(statements)).toBe(1);
+    });
+
+    it('is checked, once, when only the live index is complete', () => {
+        ensureMemoryFts(db);
+        const statements = spyRun();
+        checkStorage(db);
+        expect(vacuums(statements)).toBe(1);
+    });
+
+    it.each([...MEMORY_REVISIONS_FTS_TRIGGERS])('is a problem when the trigger %s is missing, and nothing is copied for it', (trigger) => {
+        ensureMemoryRevisionsFts(db);
+        db.run(`DROP TRIGGER ${trigger}`);
+        const statements = spyRun();
+        const result = checkStorage(db);
+        expect(result.revisionIndex).toEqual({
+            present: MEMORY_REVISIONS_FTS_OBJECTS.filter(name => name !== trigger), missing: [trigger], integrityError: undefined,
+        });
+        expect(problems(result)).toEqual([`revision keyword index is incomplete (missing ${trigger}); Izzy rebuilds it at next start`]);
+        expect(formatReport('f', result)).toContain(`Revision keyword index: incomplete, missing ${trigger}`);
+        expect(vacuums(statements)).toBe(0);
+    });
+
+    it('is a problem when only the trigger exists, naming the missing table', () => {
+        ensureMemoryRevisionsFts(db);
+        db.run('DROP TABLE memory_revisions_fts');
+        const result = checkStorage(db);
+        expect(problems(result)).toEqual(['revision keyword index is incomplete (missing memory_revisions_fts); Izzy rebuilds it at next start']);
+    });
+
+    it('is a problem, with the failure named and the live index unaffected, when the postings do not match the revisions', () => {
+        ensureMemoryFts(db);
+        ensureMemoryRevisionsFts(db);
+        revise();
+        ghost();
+        const result = checkStorage(db);
+        expect(result.keywordIndex.integrityError).toBeUndefined();
+        expect(result.revisionIndex.integrityError).toMatch(/malformed/);
+        expect(problems(result)).toEqual([`revision keyword index integrity-check: ${result.revisionIndex.integrityError}`]);
+        expect(formatReport('f', result)).toContain(`Revision keyword index: integrity-check FAILED: ${result.revisionIndex.integrityError}`);
+    });
+
+    it('does not blame the revision index for a stale live index, or the reverse', () => {
+        ensureMemoryFts(db);
+        ensureMemoryRevisionsFts(db);
+        insertMemory('/a/one');
+        db.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
+        const result = checkStorage(db);
+        expect(result.keywordIndex.integrityError).toMatch(/malformed/);
+        expect(result.revisionIndex.integrityError).toBeUndefined();
+    });
+
+    it('does not write to the checked database', () => {
+        ensureMemoryRevisionsFts(db);
+        revise();
+        const before = db.query('SELECT total_changes()').values();
+        checkStorage(db);
+        expect(db.query('SELECT total_changes()').values()).toEqual(before);
+    });
+});
+
+describe('the revision capture triggers', () => {
+    it('are present on a current database, reported in one line, and are not a problem', () => {
+        const result = checkStorage(db);
+        expect(result.captureTriggers).toEqual(CAPTURE_PRESENT);
+        expect(problems(result)).toEqual([]);
+        expect(formatReport('f', result)).toContain(CAPTURE_PRESENT_LINE);
+    });
+
+    it.each([...REVISION_CAPTURE_TRIGGERS])('are a problem when %s is missing: history is silently not being recorded', (trigger) => {
+        db.run(`DROP TRIGGER ${trigger}`);
+        const result = checkStorage(db);
+        expect(result.captureTriggers).toEqual({
+            present: REVISION_CAPTURE_TRIGGERS.filter(name => name !== trigger), missing: [trigger],
+        });
+        expect(problems(result)).toEqual([
+            `revision capture is incomplete (missing ${trigger}): changes and deletes of identity, state and users memories are not being recorded`,
+        ]);
+        expect(formatReport('f', result)).toContain(`Revision capture triggers: MISSING ${trigger}`);
+        expect(formatReport('f', result).at(-1)).toBe(`  revision capture is incomplete (missing ${trigger}): changes and deletes of identity, state and users memories are not being recorded`);
+    });
+
+    it('name every missing trigger, and do not count a trigger of the right name on another table', () => {
+        db.run('DROP TRIGGER memories_revision_update');
+        db.run('DROP TRIGGER memories_revision_delete');
+        db.run('CREATE TRIGGER memories_revision_delete AFTER INSERT ON memory_tags BEGIN SELECT 1; END');
+        const result = checkStorage(db);
+        expect(result.captureTriggers.missing).toEqual([...REVISION_CAPTURE_TRIGGERS]);
+        expect(formatReport('f', result)).toContain('Revision capture triggers: MISSING memories_revision_update, memories_revision_delete');
+    });
+
+    it('are named together, in their order, in the one problem', () => {
+        expect(problems({ ...CLEAN_RESULT, captureTriggers: { present: [], missing: [...REVISION_CAPTURE_TRIGGERS] } })).toEqual([
+            'revision capture is incomplete (missing memories_revision_update, memories_revision_delete): changes and deletes of identity, state and users memories are not being recorded',
+        ]);
+    });
+
+    it('exits 1 when one is missing', () => {
+        db.run('DROP TRIGGER memories_revision_delete');
+        const lines: string[] = [];
+        expect(run(['f'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(1);
+        expect(lines.at(-2)).toBe('NOT CLEAN:');
+    });
 });
 
 describe('problems', () => {
@@ -460,20 +643,115 @@ describe('problems', () => {
         expect(problems({ ...CLEAN_RESULT, userVersion: SCHEMA_VERSION + 1 })).toEqual([`user_version: ${SCHEMA_VERSION + 1}, but this code expects ${SCHEMA_VERSION}`]);
     });
 
-    it('lists problems of every kind in the order integrity_check, foreign keys, version', () => {
+    it('lists problems of every kind in the order integrity_check, keyword indexes, revision table, capture, foreign keys, version', () => {
         expect(problems({
             integrityCheck:         ['bad'],
             foreignKeyViolations:   [{ table: 't', rowid: 1, parent: 'p' }],
-            userVersion:            0,
+            userVersion:            SCHEMA_VERSION + 1,
             tables:                 [],
             unqueriedVirtualTables: [],
-            keywordIndex:           NO_KEYWORD_INDEX,
+            keywordIndex:           { present: [], missing: ['memory_fts'], integrityError: 'live failed' },
+            revisionTablePresent:   false,
+            revisionIndex:          { present: ['memory_revisions_fts'], missing: ['memory_revisions_fts_ai'], integrityError: 'revisions failed' },
+            captureTriggers:        { present: [], missing: ['memories_revision_update'] },
             vectors:                undefined,
         })).toEqual([
             'integrity_check: bad',
+            'keyword index integrity-check: live failed',
+            REVISION_TABLE_MISSING_PROBLEM,
+            'revision keyword index is incomplete (missing memory_revisions_fts_ai); Izzy rebuilds it at next start',
+            'revision keyword index integrity-check: revisions failed',
+            'revision capture is incomplete (missing memories_revision_update): changes and deletes of identity, state and users memories are not being recorded',
             'foreign_key_check: t row 1 references a missing p row',
-            `user_version: 0, but this code expects ${SCHEMA_VERSION}`,
+            `user_version: ${SCHEMA_VERSION + 1}, but this code expects ${SCHEMA_VERSION}`,
         ]);
+    });
+});
+
+describe('the revision history table', () => {
+    it('is present on a current database, reported in one line, and is not a problem', () => {
+        const result = checkStorage(db);
+        expect(result.revisionTablePresent).toBe(true);
+        expect(formatReport('f', result)).toContain(REVISION_TABLE_PRESENT_LINE);
+    });
+
+    it('is its own problem when missing from a current database, though the capture triggers survive on memories', () => {
+        db.run('DROP TABLE memory_revisions');
+        const result = checkStorage(db);
+        expect(result.revisionTablePresent).toBe(false);
+        expect(result.captureTriggers).toEqual(CAPTURE_PRESENT);
+        expect(problems(result)).toEqual([REVISION_TABLE_MISSING_PROBLEM]);
+        const report = formatReport('f', result);
+        expect(report).toContain('Revision history table: MISSING');
+        expect(report.slice(-2)).toEqual(['NOT CLEAN:', `  ${REVISION_TABLE_MISSING_PROBLEM}`]);
+    });
+
+    it('does not count a view of that name as the table', () => {
+        db.run('DROP TABLE memory_revisions');
+        db.run('CREATE VIEW memory_revisions AS SELECT 1 AS id');
+        expect(checkStorage(db).revisionTablePresent).toBe(false);
+    });
+
+    it('is a problem for any version from 2 on, and not applicable below it', () => {
+        for(const [userVersion, applies] of [[0, false], [1, false], [2, true], [3, true]] as const) {
+            expect(problems({ ...CLEAN_RESULT, userVersion, revisionTablePresent: false }).includes(REVISION_TABLE_MISSING_PROBLEM)).toBe(applies);
+        }
+    });
+
+    it('exits 1 when missing', () => {
+        db.run('DROP TABLE memory_revisions');
+        const lines: string[] = [];
+        expect(run(['f'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(1);
+        expect(lines.at(-2)).toBe('NOT CLEAN:');
+    });
+});
+
+describe('a schema version 1 database (such as the pre-v2 copy)', () => {
+    const NOT_APPLICABLE = '(schema version 1)';
+
+    /** A database as the version 1 schema step left it: no revision table, triggers or index. */
+    function versionOne(): void {
+        db.close();
+        db = new Database(':memory:');
+        db.run(SCHEMA_V1_SQL);
+        db.run('PRAGMA user_version = 1');
+    }
+
+    it('has no revision table, capture triggers or revision index, and none of them is a problem', () => {
+        versionOne();
+        const result = checkStorage(db);
+        expect(result.revisionTablePresent).toBe(false);
+        expect(result.captureTriggers.missing).toEqual([...REVISION_CAPTURE_TRIGGERS]);
+        expect(problems(result)).toEqual([`user_version: 1, but this code expects ${SCHEMA_VERSION}`]);
+    });
+
+    it('reports the three revision lines as not applicable and still gives the schema version verdict', () => {
+        versionOne();
+        const report = formatReport('f', checkStorage(db));
+        expect(report).toContain(`Revision history table: not applicable ${NOT_APPLICABLE}`);
+        expect(report).toContain(`Revision keyword index: not applicable ${NOT_APPLICABLE}`);
+        expect(report).toContain(`Revision capture triggers: not applicable ${NOT_APPLICABLE}`);
+        expect(report).not.toContain('Revision history table: MISSING');
+        expect(report.slice(-2)).toEqual(['NOT CLEAN:', `  user_version: 1, but this code expects ${SCHEMA_VERSION}`]);
+    });
+
+    it('names the version it found in the not-applicable lines', () => {
+        const report = formatReport('f', { ...CLEAN_RESULT, userVersion: 0, revisionTablePresent: false, revisionIndex: NO_REVISION_INDEX, captureTriggers: { present: [], missing: [...REVISION_CAPTURE_TRIGGERS] } });
+        expect(report).toContain('Revision history table: not applicable (schema version 0)');
+        expect(report).toContain('Revision capture triggers: not applicable (schema version 0)');
+    });
+
+    it('is not blamed for an incomplete revision index or capture it cannot have', () => {
+        const broken = { ...CLEAN_RESULT, userVersion: 1, revisionTablePresent: false, revisionIndex: { present: ['memory_revisions_fts'], missing: ['memory_revisions_fts_ai'], integrityError: 'x' }, captureTriggers: { present: [], missing: [...REVISION_CAPTURE_TRIGGERS] } };
+        expect(problems(broken)).toEqual([`user_version: 1, but this code expects ${SCHEMA_VERSION}`]);
+        expect(formatReport('f', broken)).toContain(`Revision keyword index: not applicable ${NOT_APPLICABLE}`);
+    });
+
+    it('exits 1 with the version verdict only', () => {
+        versionOne();
+        const lines: string[] = [];
+        expect(run(['f'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(1);
+        expect(lines.slice(-2)).toEqual(['NOT CLEAN:', `  user_version: 1, but this code expects ${SCHEMA_VERSION}`]);
     });
 });
 
@@ -488,13 +766,16 @@ describe('formatReport', () => {
             '  memories: 3',
             '  outbox: 0',
             KEYWORD_INDEX_ABSENT,
+            REVISION_TABLE_PRESENT_LINE,
+            REVISION_INDEX_ABSENT,
+            CAPTURE_PRESENT_LINE,
             VECTORS_ABSENT,
             'CLEAN',
         ]);
     });
 
     it('lists a single virtual table not queried', () => {
-        expect(formatReport('f', { ...CLEAN_RESULT, tables: [], unqueriedVirtualTables: ['memory_vec'] }).at(-4))
+        expect(formatReport('f', { ...CLEAN_RESULT, tables: [], unqueriedVirtualTables: ['memory_vec'] }).at(-7))
             .toBe('Not queried (virtual tables, need the sqlite-vec extension): memory_vec');
     });
 
@@ -507,6 +788,9 @@ describe('formatReport', () => {
             'Row counts:',
             'Not queried (virtual tables, need the sqlite-vec extension): memory_vec, other_vec',
             KEYWORD_INDEX_ABSENT,
+            REVISION_TABLE_PRESENT_LINE,
+            REVISION_INDEX_ABSENT,
+            CAPTURE_PRESENT_LINE,
             VECTORS_ABSENT,
             'CLEAN',
         ]);
@@ -526,6 +810,9 @@ describe('formatReport', () => {
             '  memories: 3',
             '  outbox: 0',
             KEYWORD_INDEX_ABSENT,
+            REVISION_TABLE_PRESENT_LINE,
+            REVISION_INDEX_ABSENT,
+            CAPTURE_PRESENT_LINE,
             VECTORS_ABSENT,
             'NOT CLEAN:',
             '  integrity_check: bad a; bad b',

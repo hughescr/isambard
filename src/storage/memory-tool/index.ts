@@ -26,6 +26,8 @@ export {
 export {
     MemoryToolBackend,
     type MemoryToolBackendDeps,
+    type RestoredRevision,
+    type RestoreRevisionOutcome,
     type DeleteMemoryVector,
     type WakeEmbeddingWorker,
     type UpdateTagsInput,

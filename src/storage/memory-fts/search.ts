@@ -37,6 +37,9 @@ const ELLIPSIS = '…';
 // Stryker disable next-line NumberLiteralValue,llm: equivalent for 65 and above; SQLite clamps snippet()'s token count to its maximum of 64 (checked: 64, 65, 100 and 1000 return the same 64 tokens).
 const SNIPPET_TOKENS = 64;
 
+/** The values every `snippet($open, $close, $ellipsis, $tokens)` call is bound with; {@link boundExcerpt} reads what it returns. */
+export const SNIPPET_BINDINGS = { open: MATCH_OPEN, close: MATCH_CLOSE, ellipsis: ELLIPSIS, tokens: SNIPPET_TOKENS };
+
 /** The code points of `text` with the markers removed; code points, so a cut never splits a surrogate pair. */
 function withoutMarkers(text: string): string[] {
     // eslint-disable-next-line typescript/no-misused-spread -- code points are the intent: a cut must not split a surrogate pair
@@ -104,6 +107,6 @@ export function searchMemoryKeywords(db: Database, options: KeywordSearchOptions
         WHERE memory_fts MATCH $expression AND ($namespace IS NULL OR m.namespace = $namespace) AND ${NOT_EXPIRED_SQL}
         ORDER BY bm25(memory_fts, 2.0, 1.0), m.id
         LIMIT $limit`)
-        .all({ expression, namespace: namespace ?? null, nowSeconds, limit, open: MATCH_OPEN, close: MATCH_CLOSE, ellipsis: ELLIPSIS, tokens: SNIPPET_TOKENS })
+        .all({ expression, namespace: namespace ?? null, nowSeconds, limit, ...SNIPPET_BINDINGS })
         .map(({ snippet, ...row }) => ({ ...row, excerpt: boundExcerpt(snippet) }));
 }

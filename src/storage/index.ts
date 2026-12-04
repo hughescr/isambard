@@ -53,16 +53,37 @@ export {
     MEMORY_FTS_TABLE,
     MEMORY_FTS_TRIGGERS,
     MEMORY_FTS_OBJECTS,
+    MEMORY_FTS_SPEC,
     inspectMemoryFts,
     ensureMemoryFts,
+    checkFtsIntegrity,
     checkMemoryFtsIntegrity,
     compileMatchQuery,
     searchMemoryKeywords,
     EXCERPT_MAX_CHARS,
+    type FtsIndexSpec,
     type MemoryFtsInspection,
     type MemoryKeywordHit,
     type KeywordSearchOptions
 } from './memory-fts';
+
+// Memory-Revisions: the history of the identity, state and users memories, its keyword index and the reads over it
+export {
+    MEMORY_REVISIONS_FTS_TABLE,
+    MEMORY_REVISIONS_FTS_TRIGGERS,
+    MEMORY_REVISIONS_FTS_OBJECTS,
+    MEMORY_REVISIONS_FTS_SPEC,
+    PREVIEW_MAX_CHARS,
+    inspectMemoryRevisionsFts,
+    ensureMemoryRevisionsFts,
+    inspectRevisionCapture,
+    listRevisions,
+    getRevision,
+    type ListRevisionsOptions,
+    type MemoryRevision,
+    type RevisionCause,
+    type RevisionSummary
+} from './memory-revisions';
 
 // Memory-Vec-Store: the vector tables, search and embedding worker in the main database
 export {

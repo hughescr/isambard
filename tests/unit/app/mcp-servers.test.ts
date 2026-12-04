@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 import type { Client } from 'discord.js';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
+import { noRevisions } from '../../helpers/no-revisions';
 import { mockLogger } from '../../setup';
 import type { BrowserAdapter } from '@/agent/browser';
 import * as browserMcpModule from '@/agent/browser-mcp-server';
@@ -65,6 +66,7 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
         mockOptions = {
             memoryBackend:         {} as unknown as MemoryToolBackend,
             memoryKeywordSearch:   noKeywordSearch,
+            memoryRevisions:       noRevisions,
             operationalStateStore: {} as unknown as OperationalStateStore,
             messageSearchService:  {} as unknown as MessageSearchService,
             discordClient:         {} as unknown as Client,
@@ -195,6 +197,7 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
         expect(createMemoryMcpServerSpy).toHaveBeenCalledTimes(1);
         expect(createMemoryMcpServerSpy).toHaveBeenCalledWith(mockOptions.memoryBackend, {
             keywordSearch: noKeywordSearch,
+            revisions:     noRevisions,
             recordAccess:  undefined,
         });
     });
@@ -216,6 +219,7 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
 
         expect(createMemoryMcpServerSpy).toHaveBeenCalledWith(mockOptions.memoryBackend, {
             keywordSearch: noKeywordSearch,
+            revisions:     noRevisions,
             recordAccess:  mockRecordAccess,
         });
     });
@@ -618,6 +622,7 @@ describe('createMcpSharedDeps / createMcpServerInstances', () => {
         mockOptions = {
             memoryBackend:         {} as unknown as MemoryToolBackend,
             memoryKeywordSearch:   noKeywordSearch,
+            memoryRevisions:       noRevisions,
             operationalStateStore: {} as unknown as OperationalStateStore,
             messageSearchService:  {} as unknown as MessageSearchService,
             discordClient:         {} as unknown as Client,

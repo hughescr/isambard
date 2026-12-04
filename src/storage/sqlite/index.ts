@@ -24,7 +24,9 @@ export {
 export {
     MEMORY_DATABASE_PATH,
     SCHEMA_STEPS,
+    REVISION_CAPTURE_TRIGGERS,
     SCHEMA_V1_SQL,
+    SCHEMA_V2_SQL,
     SCHEMA_VERSION,
     migrate,
     preChangeCopyPath,

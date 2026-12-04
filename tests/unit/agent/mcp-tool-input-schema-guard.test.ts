@@ -34,8 +34,8 @@ function registeredTools(server: McpSdkServerConfigWithInstance): RegisteredTool
 }
 
 // Construction only registers tools, so empty stand-ins are enough for every dependency; no
-// handler runs in this file. The memory server gets no vector deps: its search_content tool is
-// registered without them.
+// handler runs in this file. The memory server gets no vector deps (its search_content tool is
+// registered without them) and gets revision ports, which register the three revision tools.
 const serverFactories: Record<string, () => McpSdkServerConfigWithInstance> = {
     createBrowserMCPServer:       () => agent.createBrowserMCPServer({} as never),
     createBskyMCPServer:          () => agent.createBskyMCPServer({} as never),
@@ -46,7 +46,7 @@ const serverFactories: Record<string, () => McpSdkServerConfigWithInstance> = {
     createEmailMCPServer:         () => agent.createEmailMCPServer({} as never),
     createHealthMCPServer:        () => agent.createHealthMCPServer({} as never),
     createMediaMCPServer:         () => agent.createMediaMCPServer(),
-    createMemoryMCPServer:        () => agent.createMemoryMCPServer({} as never, { keywordSearch: () => [] }),
+    createMemoryMCPServer:        () => agent.createMemoryMCPServer({} as never, { keywordSearch: () => [], revisions: { listRevisions: () => [], getRevision: () => undefined } }),
     createPersonContextMCPServer: () => agent.createPersonContextMCPServer({} as never),
     createWikipediaMCPServer:     () => agent.createWikipediaMCPServer(),
     createZoteroMCPServer:        () => agent.createZoteroMCPServer({} as never),
@@ -119,6 +119,37 @@ describe('SDK MCP tool input schema guard', () => {
         expect(atCap.success && atCap.data).toEqual({ query: 'q', limit: 50, mode: 'semantic' });
         expect(overCap.success).toBe(false);
         expect(badMode.success).toBe(false);
+    });
+
+    test('the revision tools advertise only revision as required (listRevisions: nothing), accept the omitted optionals, cap limit at 50 and take only positive whole revision numbers', async () => {
+        const memory = advertised.get('createMemoryMCPServer')!;
+        const requiredOf = (name: string): string[] | undefined => memory.find(tool => tool.name === name)!.inputSchema.required;
+        const schemas = registeredTools(built.get('createMemoryMCPServer')!);
+
+        const [listEmpty, listAll, atCap, overCap, view, viewZero, viewFraction, restore, restoreMissing] = await Promise.all([
+            schemas.listRevisions.inputSchema.safeParseAsync({}),
+            schemas.listRevisions.inputSchema.safeParseAsync({ path: '/state/a', query: 'q', limit: 1 }),
+            schemas.listRevisions.inputSchema.safeParseAsync({ limit: 50 }),
+            schemas.listRevisions.inputSchema.safeParseAsync({ limit: 51 }),
+            schemas.viewRevision.inputSchema.safeParseAsync({ revision: 3 }),
+            schemas.viewRevision.inputSchema.safeParseAsync({ revision: 0 }),
+            schemas.viewRevision.inputSchema.safeParseAsync({ revision: 1.5 }),
+            schemas.restoreRevision.inputSchema.safeParseAsync({ revision: 3 }),
+            schemas.restoreRevision.inputSchema.safeParseAsync({}),
+        ]);
+
+        expect(requiredOf('listRevisions')).toBeUndefined();
+        expect(requiredOf('viewRevision')).toEqual(['revision']);
+        expect(requiredOf('restoreRevision')).toEqual(['revision']);
+        expect(listEmpty.success && listEmpty.data).toEqual({});
+        expect(listAll.success && listAll.data).toEqual({ path: '/state/a', query: 'q', limit: 1 });
+        expect(atCap.success).toBe(true);
+        expect(overCap.success).toBe(false);
+        expect(view.success && view.data).toEqual({ revision: 3 });
+        expect(viewZero.success).toBe(false);
+        expect(viewFraction.success).toBe(false);
+        expect(restore.success && restore.data).toEqual({ revision: 3 });
+        expect(restoreMissing.success).toBe(false);
     });
 
     test('every field a registered SDK tool advertises as optional is accepted when omitted', async () => {

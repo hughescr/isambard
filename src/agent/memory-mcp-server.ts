@@ -4,7 +4,13 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpTextResult } from './mcp-helpers';
 import { createContentSearchTool, SEARCH_LAYER_FILTER_DESCRIPTION, type ContentSearchDeps } from './memory-content-search';
+import { createRevisionTools, type MemoryRevisionPorts } from './memory-revision-tools';
 import { type MemoryToolBackend, type LayerName, type MemoryPath, createMemoryPath, createContentType, createSearchableNamespace, LAYER_NAMES, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES } from '@/storage';
+
+/** What the memory server needs besides its backend: the content search deps, and optionally the revision-history reads. */
+export interface MemoryServerOptions extends ContentSearchDeps {
+    readonly revisions?: MemoryRevisionPorts
+}
 
 /**
  * Upserts a memory at the given path: updates if it exists, creates if it does not.
@@ -53,10 +59,12 @@ function appendCursorInfo(formatted: string, nextCursor: string | undefined): st
  *
  * `options.keywordSearch` is required: the word search needs only the database connection, so the
  * content search tool is always registered. `vectors` and `embedder` together add the meaning side.
+ * `options.revisions` adds the revision-history tools (`listRevisions`, `viewRevision` and
+ * `restoreRevision`, see `memory-revision-tools.ts`); without it they are not registered.
  */
 export function createMemoryMCPServer(
     backend: MemoryToolBackend,
-    options: ContentSearchDeps
+    options: MemoryServerOptions
 ) {
     return createSdkMcpServer({
         name:       'memory',
@@ -305,7 +313,7 @@ export function createMemoryMCPServer(
 
             tool(
                 'deleteMemory',
-                'Delete a memory at the specified path. Returns the deleted content as confirmation.',
+                'Delete a memory at the specified path. Returns the deleted content as confirmation. A deleted identity, state or user memory can be recovered later: listRevisions finds it and restoreRevision brings it back.',
                 {
                     path: z.string().describe('Memory path to delete (e.g., /identity/old-values, /state/outdated)'),
                 },
@@ -374,6 +382,8 @@ export function createMemoryMCPServer(
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
+
+            ...(options.revisions ? createRevisionTools(backend, options.revisions) : []),
         ],
     });
 }

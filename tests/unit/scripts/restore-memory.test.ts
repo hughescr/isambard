@@ -291,14 +291,45 @@ describe('restore-memory run', () => {
             expect(liveMemories()).toHaveLength(1);
         });
 
-        it('refuses a backup whose schema version differs from the one this code writes', () => {
+        it.each([0, 3, 99])('refuses a backup of schema version %d, which this code does not read', (version) => {
             insertMemory(backup, PATH);
-            backup.run('PRAGMA user_version = 99');
+            backup.run(`PRAGMA user_version = ${version}`);
 
             expect(run([BACKUP_FILE, PATH], deps)).toBe(1);
 
-            expect(lines).toStrictEqual([`The backup ${BACKUP_FILE} has schema version 99, but this code expects 1; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.`]);
+            expect(lines).toStrictEqual([`The backup ${BACKUP_FILE} has schema version ${version}, but this code reads versions 1 and 2; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.`]);
             expect(liveMemories()).toStrictEqual([]);
+            expect(calls).not.toContain(`open ${LIVE_FILE}`);
+        });
+
+        it.each([1, 2])('restores from a backup of schema version %d', (version) => {
+            const id = insertMemory(backup, PATH, { content: 'from the backup' });
+            insertTags(backup, id, ['kept']);
+            backup.run(`PRAGMA user_version = ${version}`);
+
+            expect(run([BACKUP_FILE, PATH], deps)).toBe(0);
+
+            expect(liveMemories()).toStrictEqual([expect.objectContaining({ path: PATH, content: 'from the backup' })]);
+            expect(liveTags()).toStrictEqual([{ tag: 'kept', memory_id: 1 }]);
+        });
+
+        it('reads only unchanged columns, so a backup of the first schema, which has no revision table, restores', () => {
+            const id = insertMemory(backup, PATH);
+            backup.run('DROP TABLE memory_revisions');
+            backup.run('PRAGMA user_version = 1');
+            insertTags(backup, id, ['t']);
+
+            expect(run([BACKUP_FILE, PATH], deps)).toBe(0);
+
+            expect(liveMemories()).toHaveLength(1);
+        });
+
+        it('restoring a state memory records no revision in the live database', () => {
+            insertMemory(backup, '/state/lost');
+
+            expect(run([BACKUP_FILE, '/state/lost'], deps)).toBe(0);
+
+            expect(live.query('SELECT count(*) AS n FROM memory_revisions').get()).toEqual({ n: 0 });
         });
 
         it('refuses a backup row whose expiry is not a representable time before writing anything, so nothing can fail after the commit', () => {

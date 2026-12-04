@@ -20,6 +20,7 @@ export { createContextBuilder, type ContextBuilder, type EmailService, type Bsky
 export { summarizeEventBatches } from './event-summarizer';
 export { createMemoryMCPServer } from './memory-mcp-server';
 export type { MemorySearchVectors, MemoryKeywordSearch } from './memory-content-search';
+export type { MemoryRevisionPorts } from './memory-revision-tools';
 export { createDiscordMCPServer } from './discord-mcp-server';
 export { loadPlugins } from './plugin-loader';
 export { buildSessionSystemPrompt, type BuildSessionSystemPromptOptions, buildSubagentSystemPrompt, type BuildSubagentSystemPromptOptions } from './prompts/index.js';

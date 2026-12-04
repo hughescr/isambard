@@ -10,8 +10,11 @@ export const MEMORY_FTS_TRIGGERS = ['memory_fts_ai', 'memory_fts_ad', 'memory_ft
 /** Every object of the keyword index; the index is complete only when all of them exist. */
 export const MEMORY_FTS_OBJECTS = [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS] as const;
 
+/** The tokenizer of every keyword index, so a word matches the same way in the live memories and in the revisions. */
+export const FTS_TOKENIZER = 'unicode61 remove_diacritics 2';
+
 const CREATE_TABLE = `CREATE VIRTUAL TABLE memory_fts USING fts5(
-    path, content, content='memories', content_rowid='id', tokenize='unicode61 remove_diacritics 2')`;
+    path, content, content='memories', content_rowid='id', tokenize='${FTS_TOKENIZER}')`;
 
 const CREATE_AFTER_INSERT = `CREATE TRIGGER memory_fts_ai AFTER INSERT ON memories BEGIN
     INSERT INTO memory_fts(rowid, path, content) VALUES (new.id, new.path, new.content);
@@ -28,6 +31,31 @@ WHEN old.path IS NOT new.path OR old.content IS NOT new.content BEGIN
     INSERT INTO memory_fts(rowid, path, content) VALUES (new.id, new.path, new.content);
 END`;
 
+/**
+ * One derived keyword index: an FTS5 table over `sourceTable` and the triggers that keep it in step.
+ * Derived data, outside the schema version, rebuilt from the source table whenever any object is missing.
+ */
+export interface FtsIndexSpec {
+    /** The FTS5 table. */
+    readonly table:       string
+    /** The triggers, each of which must sit on `sourceTable`. */
+    readonly triggers:    readonly string[]
+    readonly sourceTable: string
+    /** The statements that create the table and then every trigger. */
+    readonly create:      readonly string[]
+    /** The statement that fills the table from the source table. */
+    readonly rebuild:     string
+}
+
+/** The keyword index over the live memories. */
+export const MEMORY_FTS_SPEC: FtsIndexSpec = {
+    table:       MEMORY_FTS_TABLE,
+    triggers:    MEMORY_FTS_TRIGGERS,
+    sourceTable: 'memories',
+    create:      [CREATE_TABLE, CREATE_AFTER_INSERT, CREATE_AFTER_DELETE, CREATE_AFTER_UPDATE],
+    rebuild:     "INSERT INTO memory_fts(memory_fts) VALUES ('rebuild')",
+};
+
 /** Which index objects the database holds and which it lacks. */
 export interface MemoryFtsInspection {
     readonly present: readonly string[]
@@ -36,71 +64,92 @@ export interface MemoryFtsInspection {
 
 /**
  * Reads `sqlite_schema` only, so it works on a read-only connection. An object counts only for what
- * it is: the table must be an FTS5 virtual table and each trigger must sit on `memories`, so a
+ * it is: the table must be an FTS5 virtual table and each trigger must sit on the source table, so a
  * same-named ordinary table, or a trigger on another table, does not hide a missing piece.
  */
-export function inspectMemoryFts(db: Database): MemoryFtsInspection {
-    const triggers = MEMORY_FTS_TRIGGERS.map(name => `'${name}'`).join(', ');
+export function inspectFtsIndex(db: Database, spec: FtsIndexSpec): MemoryFtsInspection {
+    const triggers = spec.triggers.map(name => `'${name}'`).join(', ');
     const names = new Set(db.query<{ name: string }, []>(
         `SELECT name FROM sqlite_schema WHERE
-            (type = 'table' AND name = '${MEMORY_FTS_TABLE}' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5%')
-            OR (type = 'trigger' AND tbl_name = 'memories' AND name IN (${triggers}))`
+            (type = 'table' AND name = '${spec.table}' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5%')
+            OR (type = 'trigger' AND tbl_name = '${spec.sourceTable}' AND name IN (${triggers}))`
     ).all().map(row => row.name));
+    const objects = [spec.table, ...spec.triggers];
     return {
-        present: MEMORY_FTS_OBJECTS.filter(name => names.has(name)),
-        missing: MEMORY_FTS_OBJECTS.filter(name => !names.has(name)),
+        present: objects.filter(name => names.has(name)),
+        missing: objects.filter(name => !names.has(name)),
     };
 }
 
+/** {@link inspectFtsIndex} for the live memories' keyword index. */
+export function inspectMemoryFts(db: Database): MemoryFtsInspection {
+    return inspectFtsIndex(db, MEMORY_FTS_SPEC);
+}
+
 /**
- * Makes the keyword index exist and be complete, in one write transaction. The index is derived
- * data and lives outside the schema version. When the table and all three triggers exist nothing
- * else happens; when any is missing, whatever remains is dropped, all four are created and the
- * index is rebuilt from `memories`, so a half-removed index never serves stale postings. A
- * failure rolls everything back and propagates.
+ * Makes an index exist and be complete, in one write transaction. The index is derived data and
+ * lives outside the schema version. When the table and every trigger exist nothing else happens;
+ * when any is missing, whatever remains is dropped, all are created and the index is rebuilt from the
+ * source table, so a half-removed index never serves stale postings. A failure rolls everything back
+ * and propagates.
  *
  * @returns whether the index was (re)built
  */
-export function ensureMemoryFts(db: Database): boolean {
+export function ensureFtsIndex(db: Database, spec: FtsIndexSpec): boolean {
     return immediateTransaction(db, () => {
-        if(inspectMemoryFts(db).missing.length === 0) {
+        if(inspectFtsIndex(db, spec).missing.length === 0) {
             return false;
         }
-        for(const trigger of MEMORY_FTS_TRIGGERS) {
+        for(const trigger of spec.triggers) {
             db.run(`DROP TRIGGER IF EXISTS ${trigger}`);
         }
-        db.run(`DROP TABLE IF EXISTS ${MEMORY_FTS_TABLE}`);
-        db.run(CREATE_TABLE);
-        db.run(CREATE_AFTER_INSERT);
-        db.run(CREATE_AFTER_DELETE);
-        db.run(CREATE_AFTER_UPDATE);
-        db.run("INSERT INTO memory_fts(memory_fts) VALUES ('rebuild')");
+        db.run(`DROP TABLE IF EXISTS ${spec.table}`);
+        for(const statement of spec.create) {
+            db.run(statement);
+        }
+        db.run(spec.rebuild);
         return true;
     });
 }
 
+/** {@link ensureFtsIndex} for the live memories' keyword index. */
+export function ensureMemoryFts(db: Database): boolean {
+    return ensureFtsIndex(db, MEMORY_FTS_SPEC);
+}
+
 /**
- * Verifies a complete index against the content of `memories` with FTS5's `integrity-check`,
- * which writes, so it runs on a private in-memory copy made with `VACUUM INTO`: the source is only
- * read, and works from a read-only connection. Call it only when {@link inspectMemoryFts} found
- * nothing missing.
+ * Verifies complete indexes against their source tables with FTS5's `integrity-check`, which
+ * writes, so it runs on one private in-memory copy made with a single `VACUUM INTO`: the source is
+ * only read, and works from a read-only connection. Call it only for indexes {@link inspectFtsIndex}
+ * found nothing missing in.
  *
- * @returns the failure FTS5 reported, or `undefined` when the index matches the content
+ * @returns for each spec, in order, the failure FTS5 reported, or `undefined` when the index matches its source
  */
-export function checkMemoryFtsIntegrity(db: Database): string | undefined {
+export function checkFtsIntegrity(db: Database, specs: readonly FtsIndexSpec[]): (string | undefined)[] {
+    if(specs.length === 0) {
+        return [];
+    }
     // A `memdb` database vanishes with its last connection, so one is held open until the check is done;
     // the leading slash makes the name shared between connections, so VACUUM INTO and this handle see one database.
     const uri = `file:/memory-fts-check-${crypto.randomUUID()}?vfs=memdb`;
     const copy = new Database(uri);
     try {
         db.run('VACUUM INTO ?', [uri]);
-        try {
-            copy.run("INSERT INTO memory_fts(memory_fts, rank) VALUES ('integrity-check', 1)");
-            return undefined;
-        } catch (error) {
-            return String(error);
-        }
+        return specs.map((spec) => {
+            try {
+                copy.run(`INSERT INTO ${spec.table}(${spec.table}, rank) VALUES ('integrity-check', 1)`);
+                return undefined;
+            } catch (error) {
+                return String(error);
+            }
+        });
     } finally {
         copy.close();
     }
+}
+
+/** {@link checkFtsIntegrity} for the live memories' keyword index alone. */
+export function checkMemoryFtsIntegrity(db: Database): string | undefined {
+    const [failure] = checkFtsIntegrity(db, [MEMORY_FTS_SPEC]);
+    return failure;
 }

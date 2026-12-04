@@ -25,7 +25,7 @@ import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, che
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
 import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createApprovedActionRetryListener, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
-import { PersonAllowlist, loadEmbedder, searchMemoryKeywords, type ContactChangeRequest, type Embedder } from '@/storage';
+import { PersonAllowlist, loadEmbedder, searchMemoryKeywords, listRevisions, getRevision, type ContactChangeRequest, type Embedder } from '@/storage';
 import { resolveTimezone } from '@/utils';
 
 export interface App {
@@ -819,6 +819,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         return createMcpSharedDeps({
             memoryBackend:             storage.memoryBackend,
             memoryKeywordSearch:       keywordOptions => searchMemoryKeywords(storage.db, keywordOptions),
+            memoryRevisions:           { listRevisions: revisionOptions => listRevisions(storage.db, revisionOptions), getRevision: id => getRevision(storage.db, id) },
             operationalStateStore:     storage.operationalStateStore,
             messageSearchService:      discordInfra.messageSearchService,
             discordClient:             discordInfra.discordClient,

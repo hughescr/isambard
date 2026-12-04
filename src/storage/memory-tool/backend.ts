@@ -17,6 +17,8 @@
  */
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
+import { getRevision } from '../memory-revisions/get-revision';
+import type { MemoryRevision } from '../memory-revisions/types';
 import { contentHash, immediateTransaction } from '../sqlite';
 import {
     getStateItemsScored,
@@ -235,6 +237,92 @@ function replaceTags(db: Database, path: MemoryPath, tags: Set<string>): void {
         .run({ path, tags: JSON.stringify([...tags]) });
 }
 
+/**
+ * Writes a memory afresh, inside the caller's transaction: inserts it, or over an existing (or
+ * expired) row at the path replaces every writable column and the tags and resets the access
+ * counters. Returns the item as a later read finds it.
+ */
+function writeFresh(db: Database, data: MemoryToolItemData, metadataText: string, tags: Set<string>, expiresAt: number | null): MemoryToolItemData {
+    db.query(`
+        INSERT INTO memories (path, content, content_type, content_hash, metadata, access_count, last_accessed_at, created_at, updated_at, expires_at)
+        VALUES ($path, $content, $contentType, $contentHash, $metadata, 0, NULL, $createdAt, $updatedAt, $expiresAt)
+        ON CONFLICT(path) DO UPDATE SET
+            content = excluded.content, content_type = excluded.content_type, content_hash = excluded.content_hash,
+            metadata = excluded.metadata, access_count = 0, last_accessed_at = NULL,
+            created_at = excluded.created_at, updated_at = excluded.updated_at, expires_at = excluded.expires_at
+    `).run({
+        path:        data.path,
+        content:     data.content,
+        contentType: data.contentType,
+        contentHash: contentHash(data.path, data.content),
+        metadata:    metadataText,
+        createdAt:   data.createdAt,
+        updatedAt:   data.updatedAt,
+        expiresAt,
+    });
+    replaceTags(db, data.path, tags);
+    return storedItem(data, metadataText, NEVER_ACCESSED, tags);
+}
+
+/**
+ * What a restore did to the memory at the revision's path:
+ * - `recreated`: no live memory was there, so a fresh one was created from the revision;
+ * - `replaced`: a live memory was there and its content or content type differed, so the displaced
+ *   text was recorded as a new revision;
+ * - `unchanged-content`: a live memory was there with the same content and content type, so only its
+ *   tags and `updatedAt` were written and no revision was recorded.
+ */
+export type RestoreRevisionOutcome = 'recreated' | 'replaced' | 'unchanged-content';
+
+/** What {@link MemoryToolBackend.restoreRevision} returns: the memory as stored, and what the restore did. */
+export interface RestoredRevision {
+    readonly item:    MemoryToolItemData
+    readonly outcome: RestoreRevisionOutcome
+}
+
+/** What a restore wrote: the result, and whether the content is new to the embedding worker. */
+interface RestoreWrite extends RestoredRevision {
+    readonly contentChanged: boolean
+}
+
+/** Restores a revision where no live memory sits: a fresh create of its content, content type, tags and metadata. */
+function recreate(db: Database, revision: MemoryRevision, now: string): RestoreWrite {
+    const data = validateItem({
+        path:        revision.path,
+        content:     revision.content,
+        contentType: revision.contentType,
+        metadata:    revision.metadata,
+        createdAt:   now,
+        updatedAt:   now,
+    });
+    const metadataText = JSON.stringify(withoutAccessKeys(data.metadata));
+    return { item: writeFresh(db, data, metadataText, revision.tags, null), outcome: 'recreated', contentChanged: true };
+}
+
+/** Restores a revision over a live row: its content, content type and tags, with the row's created time, counters, metadata and expiry kept. */
+function replaceLive(db: Database, revision: MemoryRevision, live: MemoryRow, now: string): RestoreWrite {
+    const data = validateItem({
+        path:        revision.path,
+        content:     revision.content,
+        contentType: revision.contentType,
+        metadata:    parseMetadata(live.metadata),
+        createdAt:   live.created_at,
+        updatedAt:   now,
+    });
+    db.query('UPDATE memories SET content = $content, content_type = $contentType, content_hash = $contentHash, updated_at = $updatedAt WHERE id = $id').run({
+        id:          live.id,
+        content:     data.content,
+        contentType: data.contentType,
+        contentHash: contentHash(data.path, data.content),
+        updatedAt:   data.updatedAt,
+    });
+    replaceTags(db, data.path, revision.tags);
+    const contentChanged = data.content !== live.content;
+    // The capture trigger records the displaced row exactly when the content or the content type changes.
+    const outcome = contentChanged || data.contentType !== live.content_type ? 'replaced' : 'unchanged-content';
+    return { item: storedItem(data, live.metadata, live, revision.tags), outcome, contentChanged };
+}
+
 /** A live row and its domain value (undefined when the row fails validation). */
 interface LiveMemory {
     readonly row:  MemoryRow
@@ -257,12 +345,17 @@ export class MemoryToolBackend {
         this.wakeEmbeddingWorker = deps.wakeEmbeddingWorker;
     }
 
+    /** The row at `path` unless absent or expired at `now`. */
+    private readLiveRow(path: MemoryPath, now: Date): MemoryRow | undefined {
+        return this.db.query<MemoryRow, { path: string, nowSeconds: number }>(
+            `SELECT ${MEMORY_ROW_COLUMNS} FROM memories WHERE path = $path AND ${NOT_EXPIRED_SQL}`
+        ).get({ path, nowSeconds: epochSecondsOf(now) }) ?? undefined;
+    }
+
     /** The row at `path` unless absent or expired at `now`, with its domain value. */
     private readLive(path: MemoryPath, now: Date): LiveMemory | undefined {
-        const row = this.db.query<MemoryRow, { path: string, nowSeconds: number }>(
-            `SELECT ${MEMORY_ROW_COLUMNS} FROM memories WHERE path = $path AND ${NOT_EXPIRED_SQL}`
-        ).get({ path, nowSeconds: epochSecondsOf(now) });
-        if(row === null) {
+        const row = this.readLiveRow(path, now);
+        if(row === undefined) {
             return undefined;
         }
         return { row, item: memoriesFromRows(this.db, [row])[0] };
@@ -291,31 +384,13 @@ export class MemoryToolBackend {
         const metadataText = JSON.stringify(withoutAccessKeys(data.metadata));
         const tags = normalizeTags(input.tags);
 
-        immediateTransaction(this.db, () => {
-            this.db.query(`
-                INSERT INTO memories (path, content, content_type, content_hash, metadata, access_count, last_accessed_at, created_at, updated_at, expires_at)
-                VALUES ($path, $content, $contentType, $contentHash, $metadata, 0, NULL, $now, $now, $expiresAt)
-                ON CONFLICT(path) DO UPDATE SET
-                    content = excluded.content, content_type = excluded.content_type, content_hash = excluded.content_hash,
-                    metadata = excluded.metadata, access_count = 0, last_accessed_at = NULL,
-                    created_at = excluded.created_at, updated_at = excluded.updated_at, expires_at = excluded.expires_at
-            `).run({
-                path:        data.path,
-                content:     data.content,
-                contentType: data.contentType,
-                contentHash: contentHash(data.path, data.content),
-                metadata:    metadataText,
-                now,
-                expiresAt:   input.ttl ?? null,
-            });
-            replaceTags(this.db, data.path, tags);
-        });
+        const item = immediateTransaction(this.db, () => writeFresh(this.db, data, metadataText, tags, input.ttl ?? null));
 
         this.wake(data.path);
         if(isIdentity(data.path)) {
             this.onIdentityWrite?.();
         }
-        return storedItem(data, metadataText, NEVER_ACCESSED, tags);
+        return item;
     }
 
     /** The memory at `path`, or undefined when absent, expired or unreadable. */
@@ -427,6 +502,37 @@ export class MemoryToolBackend {
             this.onIdentityWrite?.();
         }
         return deleted;
+    }
+
+    /**
+     * Puts the memory a revision recorded back, in one transaction; `ItemNotFoundError` when there is
+     * no such revision. Whether it was recorded by an update or a delete makes no difference. Over a
+     * live memory at the revision's path it replaces the content, content type and tags and stamps
+     * `updatedAt`, keeping the live created time, access counters, metadata and expiry; the displaced
+     * text is recorded as a revision in turn. With no live memory there (absent, or expired and not
+     * yet pruned) it creates one exactly as `create` does, with the revision's content, content
+     * type, tags and metadata. Returns the memory as stored and what the restore did (see
+     * {@link RestoreRevisionOutcome}).
+     */
+    async restoreRevision(id: number): Promise<RestoredRevision> {
+        const { item, outcome, contentChanged } = immediateTransaction(this.db, () => {
+            const revision = getRevision(this.db, id);
+            if(revision === undefined) {
+                throw new ItemNotFoundError(`revision ${id}`);
+            }
+            // Sampled once the write lock is held, so liveness is judged at the time the restore applies.
+            const now = this.now();
+            const live = this.readLiveRow(revision.path, now);
+            return live === undefined ? recreate(this.db, revision, now.toISOString()) : replaceLive(this.db, revision, live, now.toISOString());
+        });
+
+        if(contentChanged) {
+            this.wake(item.path);
+        }
+        if(isIdentity(item.path)) {
+            this.onIdentityWrite?.();
+        }
+        return { item, outcome };
     }
 
     /** Counts one access per listed path (a path listed twice counts twice) and stamps its last access, never its `updatedAt`; absent or expired paths are skipped. */

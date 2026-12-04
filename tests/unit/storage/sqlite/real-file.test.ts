@@ -13,6 +13,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseOpenRefusedError, SchemaCopyExistsError } from '@/errors';
+import { checkMemoryFtsIntegrity, ensureMemoryFts, inspectMemoryFts } from '@/storage/memory-fts/fts-index';
 import { openDatabase, openDatabaseReadOnly, openExistingDatabase } from '@/storage/sqlite/open';
 import { SCHEMA_V1_SQL, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
 import { immediateTransaction } from '@/storage/sqlite/transaction';
@@ -185,33 +186,67 @@ describe('SQLite on a real file', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const db = track(openDatabase(file));
         db.run("INSERT INTO session_resume (role, session_id, updated_at) VALUES ('conversation', 's', ?)", [ISO]);
-        const v1 = mock(() => undefined);
+        const earlier = mock(() => undefined);
         const steps: SchemaStep[] = [
-            { version: 1, apply: v1 },
+            { version: 1, apply: earlier },
+            { version: 2, apply: earlier },
             {
-                version: 2,
+                version: 3,
                 apply:   (target) => {
-                    target.run('CREATE TABLE added_in_v2 (x INTEGER) STRICT');
+                    target.run('CREATE TABLE added_in_v3 (x INTEGER) STRICT');
                 },
             },
         ];
         migrate(db, file, steps);
-        expect(v1).not.toHaveBeenCalled();
-        expect(readUserVersion(db)).toBe(2);
+        expect(earlier).not.toHaveBeenCalled();
+        expect(readUserVersion(db)).toBe(3);
 
-        expect(modeOf(path.join(dir, 'isambard.pre-v2.sqlite'))).toBe('600');
-        const copy = track(openDatabaseReadOnly(path.join(dir, 'isambard.pre-v2.sqlite')));
-        expect(readUserVersion(copy)).toBe(1);
+        expect(modeOf(path.join(dir, 'isambard.pre-v3.sqlite'))).toBe('600');
+        const copy = track(openDatabaseReadOnly(path.join(dir, 'isambard.pre-v3.sqlite')));
+        expect(readUserVersion(copy)).toBe(2);
         expect(copy.query('SELECT role FROM session_resume').all()).toEqual([{ role: 'conversation' }]);
-        expect(copy.query("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'added_in_v2'").get()).toEqual({ n: 0 });
+        expect(copy.query("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'added_in_v3'").get()).toEqual({ n: 0 });
 
-        const existingCopy = path.join(dir, 'isambard.pre-v3.sqlite');
+        const existingCopy = path.join(dir, 'isambard.pre-v4.sqlite');
         writeFileSync(existingCopy, 'keep me');
-        const v3 = mock(() => undefined);
-        expect(() => migrate(db, file, [...steps, { version: 3, apply: v3 }])).toThrow(SchemaCopyExistsError);
-        expect(v3).not.toHaveBeenCalled();
-        expect(readUserVersion(db)).toBe(2);
+        const v4 = mock(() => undefined);
+        expect(() => migrate(db, file, [...steps, { version: 4, apply: v4 }])).toThrow(SchemaCopyExistsError);
+        expect(v4).not.toHaveBeenCalled();
+        expect(readUserVersion(db)).toBe(3);
         expect(readFileSync(existingCopy, 'utf8')).toBe('keep me');
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('a populated version 1 file, keyword index and all, migrates to version 2 behind a pre-change copy that still reads as version 1', () => {
+        const file = path.join(dir, 'isambard.sqlite');
+        const raw = track(new Database(file));
+        raw.run(SCHEMA_V1_SQL);
+        raw.run('PRAGMA user_version = 1');
+        raw.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/state/old', 'glacier trip', 'text/plain', 'h', ?, ?)", [ISO, ISO]);
+        raw.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('keep', 1)");
+        ensureMemoryFts(raw);
+        raw.close();
+        chmodSync(file, 0o600);
+
+        const db = track(openExistingDatabase(file));
+        expect(readUserVersion(db)).toBe(2);
+        expect(db.query('SELECT path, content FROM memories').all()).toEqual([{ path: '/state/old', content: 'glacier trip' }]);
+        expect(db.query('SELECT tag FROM memory_tags').all()).toEqual([{ tag: 'keep' }]);
+        expect(inspectMemoryFts(db).missing).toEqual([]);
+        expect(checkMemoryFtsIntegrity(db)).toBeUndefined();
+        expect(db.query('SELECT count(*) AS n FROM memory_revisions').get()).toEqual({ n: 0 });
+        db.run("UPDATE memories SET content = 'volcano' WHERE id = 1");
+        db.run('DELETE FROM memories WHERE id = 1');
+        expect(db.query('SELECT content, tags, cause FROM memory_revisions ORDER BY id').all()).toEqual([
+            { content: 'glacier trip', tags: '["keep"]', cause: 'update' },
+            { content: 'volcano', tags: '["keep"]', cause: 'delete' },
+        ]);
+
+        const copyPath = path.join(dir, 'isambard.pre-v2.sqlite');
+        expect(modeOf(copyPath)).toBe('600');
+        const copy = track(openDatabaseReadOnly(copyPath));
+        expect(readUserVersion(copy)).toBe(1);
+        expect(copy.query('SELECT content FROM memories').all()).toEqual([{ content: 'glacier trip' }]);
+        expect(copy.query("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'memory_revisions%'").get()).toEqual({ n: 0 });
     }, REAL_FILE_TIMEOUT_MS);
 
     test('an existing-only open refuses a missing file without creating its parent or any side files', () => {
@@ -238,7 +273,7 @@ describe('SQLite on a real file', () => {
         const file = path.join(dir, 'existing.sqlite');
         writeFileSync(file, '', { mode: 0o600 });
         const db = track(openExistingDatabase(file));
-        expect(readUserVersion(db)).toBe(1);
+        expect(readUserVersion(db)).toBe(2);
         expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
         expect(db.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
         expect(() => db.query('SELECT $x AS x').get({})).toThrow('Missing parameter "x"');

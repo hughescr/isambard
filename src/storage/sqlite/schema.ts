@@ -197,6 +197,54 @@ CREATE TABLE bsky_rejections (
 ) STRICT, WITHOUT ROWID;
 `;
 
+/**
+ * The two permanent triggers of the revision history, by name: version 2 creates them on `memories`.
+ * Without either, history is silently not recorded.
+ */
+export const REVISION_CAPTURE_TRIGGERS = ['memories_revision_update', 'memories_revision_delete'] as const;
+
+/**
+ * Version 2: the revision history of the `identity`, `state` and `users` memories (never `events`).
+ * `memory_revisions` is permanent data, kept forever and never rewritten, and rooted in no query over
+ * `memories`. Each trigger copies the OLD row, with its tags read by subquery: the backend replaces
+ * tags after the parent UPDATE, and the foreign-key cascade runs after a BEFORE DELETE trigger, so the
+ * old tags are still there. `tags` is the sorted JSON array of the tags just before the change.
+ */
+export const SCHEMA_V2_SQL = String.raw`
+CREATE TABLE memory_revisions (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  path              TEXT NOT NULL,
+  content           TEXT NOT NULL,
+  content_type      TEXT NOT NULL,
+  metadata          TEXT NOT NULL CHECK (json_valid(metadata) AND json_type(metadata) = 'object'),
+  tags              TEXT NOT NULL CHECK (json_valid(tags) AND json_type(tags) = 'array'),
+  created_at        TEXT NOT NULL,           -- the memory row's created_at
+  source_updated_at TEXT NOT NULL,           -- the memory row's updated_at just before the change
+  superseded_at     TEXT NOT NULL,           -- when the change happened
+  cause             TEXT NOT NULL CHECK (cause IN ('update', 'delete'))
+) STRICT;
+CREATE INDEX memory_revisions_path ON memory_revisions(path, id);
+
+CREATE TRIGGER memories_revision_update BEFORE UPDATE OF content, content_type ON memories
+WHEN old.namespace IN ('identity', 'state', 'users')
+ AND (old.content IS NOT new.content OR old.content_type IS NOT new.content_type)
+BEGIN
+  INSERT INTO memory_revisions (path, content, content_type, metadata, tags, created_at, source_updated_at, superseded_at, cause)
+  VALUES (old.path, old.content, old.content_type, old.metadata,
+          (SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id = old.id ORDER BY tag)),
+          old.created_at, old.updated_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'update');
+END;
+
+CREATE TRIGGER memories_revision_delete BEFORE DELETE ON memories
+WHEN old.namespace IN ('identity', 'state', 'users')
+BEGIN
+  INSERT INTO memory_revisions (path, content, content_type, metadata, tags, created_at, source_updated_at, superseded_at, cause)
+  VALUES (old.path, old.content, old.content_type, old.metadata,
+          (SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id = old.id ORDER BY tag)),
+          old.created_at, old.updated_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'delete');
+END;
+`;
+
 /** The shipped schema steps, oldest first. */
 export const SCHEMA_STEPS: readonly SchemaStep[] = [
     {
@@ -205,10 +253,16 @@ export const SCHEMA_STEPS: readonly SchemaStep[] = [
             db.run(SCHEMA_V1_SQL);
         },
     },
+    {
+        version: 2,
+        apply:   (db) => {
+            db.run(SCHEMA_V2_SQL);
+        },
+    },
 ];
 
 /** The newest schema version the code knows. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** Reads `PRAGMA user_version`. */
 export function readUserVersion(db: Database): number {

@@ -1,7 +1,7 @@
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { Client } from 'discord.js';
-import { createMemoryMCPServer, createDiscordMCPServer, createDiscordInboxMCPServer, createBskyMCPServer, createBrowserMCPServer, createCaldavMCPServer, createWikipediaMCPServer, createContactsMCPServer, createPersonContextMCPServer, createMediaMCPServer, createHealthMCPServer, createZoteroMCPServer, type BrowserAdapter, type BrowserHostPolicy, type QuestionRegistry, type PersonHistoryCoordinator, type SessionRole, type MemorySearchVectors, type MemoryKeywordSearch } from '@/agent';
+import { createMemoryMCPServer, createDiscordMCPServer, createDiscordInboxMCPServer, createBskyMCPServer, createBrowserMCPServer, createCaldavMCPServer, createWikipediaMCPServer, createContactsMCPServer, createPersonContextMCPServer, createMediaMCPServer, createHealthMCPServer, createZoteroMCPServer, type BrowserAdapter, type BrowserHostPolicy, type QuestionRegistry, type PersonHistoryCoordinator, type SessionRole, type MemorySearchVectors, type MemoryKeywordSearch, type MemoryRevisionPorts } from '@/agent';
 import { BskyCheckpointManager, type BlueskyClient, type BskyRejectionBackend, type BskyReplyInput } from '@/integrations/bsky';
 import type { CalDAVClient, CalendarRegistryBackend } from '@/integrations/caldav';
 import { DMTracker, resolveChannelId, splitMessage, withDiscordRetry, buildQuestionButtons, type DiscordCapability, type MessageSearchService, type ChannelRegistryManager, type InboxManager } from '@/integrations/discord';
@@ -23,6 +23,12 @@ export interface MCPServersOptions {
      * connection. Required because the `search_content` tool is always registered.
      */
     memoryKeywordSearch: MemoryKeywordSearch
+
+    /**
+     * The reads of the memory revision history (`listRevisions`, `viewRevision`): synchronous, over
+     * the storage layer's one connection. Restoring goes through `memoryBackend`.
+     */
+    memoryRevisions: MemoryRevisionPorts
 
     /**
      * Operational-state store for the Bluesky checkpoint manager.
@@ -384,6 +390,7 @@ export function createMcpServerInstances(shared: McpSharedDeps, params: CreateMc
 
     const memoryMcpServer = createMemoryMCPServer(options.memoryBackend, {
         keywordSearch: options.memoryKeywordSearch,
+        revisions:     options.memoryRevisions,
         recordAccess:  options.recordAccess,
         vectors:       options.vectors,
         embedder:      options.embedder,

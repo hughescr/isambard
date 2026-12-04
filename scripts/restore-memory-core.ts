@@ -14,7 +14,7 @@
  */
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
-import { immediateTransaction, isMemoryPath, MEMORY_DATABASE_PATH, readUserVersion, SCHEMA_VERSION } from '../src/storage';
+import { immediateTransaction, isMemoryPath, MEMORY_DATABASE_PATH, readUserVersion } from '../src/storage';
 import { DatabaseOpenRefusedError } from '@/errors';
 
 /** The machine bindings the script needs. */
@@ -32,6 +32,13 @@ export interface RestoreMemoryDeps {
 }
 
 const USAGE = 'Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-path>';
+
+/**
+ * The schema versions a backup may have: the source query reads only `memories` and `memory_tags`
+ * columns that version 2 left as they were, so a pre-change copy (`<name>.pre-v2.sqlite`, version 1)
+ * restores as well as a version 2 backup. Any other version is refused.
+ */
+const READABLE_BACKUP_VERSIONS: readonly number[] = [1, 2];
 
 const EXIT_RESTORED = 0;
 const EXIT_FAILED = 1;
@@ -111,8 +118,8 @@ function restoredReport({ backupFile, memoryPath }: Request, dbPath: string, row
 function readSource(backup: Database, request: Request, dbPath: string, nowMs: number): SourceResult {
     const { backupFile, memoryPath } = request;
     const version = readUserVersion(backup);
-    if(version !== SCHEMA_VERSION) {
-        return { refusal: `The backup ${backupFile} has schema version ${version}, but this code expects ${SCHEMA_VERSION}; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.` };
+    if(!READABLE_BACKUP_VERSIONS.includes(version)) {
+        return { refusal: `The backup ${backupFile} has schema version ${version}, but this code reads versions ${READABLE_BACKUP_VERSIONS.join(' and ')}; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.` };
     }
     const row = backup.query<SourceRow, { path: string }>(
         `SELECT id, content, content_type, content_hash, metadata, access_count, last_accessed_at, created_at, updated_at, expires_at

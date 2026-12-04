@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from
 import { existsSync } from 'node:fs';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { DatabaseOpenRefusedError } from '@/errors';
-import { SCHEMA_STEPS, SCHEMA_V1_SQL, SCHEMA_VERSION, migrate, preChangeCopyPath, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
+import { SCHEMA_STEPS, SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_VERSION, migrate, preChangeCopyPath, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
 
 const EXPECTED_COLUMNS: Record<string, string[]> = {
     memories:               ['id', 'path', 'dir', 'namespace', 'content', 'content_type', 'content_hash', 'metadata', 'access_count', 'last_accessed_at', 'created_at', 'updated_at', 'expires_at'],
     memory_tags:            ['tag', 'memory_id'],
+    memory_revisions:       ['id', 'path', 'content', 'content_type', 'metadata', 'tags', 'created_at', 'source_updated_at', 'superseded_at', 'cause'],
     contacts:               ['person_id', 'display_name', 'notes', 'internal', 'created_at', 'updated_at'],
     contact_identifiers:    ['person_id', 'position', 'platform', 'value', 'normalized_value'],
     allowlist:              ['person_id', 'added_at', 'added_by', 'notes'],
@@ -47,6 +48,7 @@ const EXPECTED_INDEXES: Record<string, IndexDefinition> = {
     memories_dir:                { table: 'memories', unique: false, columns: ['dir', 'created_at', 'id'], where: null },
     memories_expires:            { table: 'memories', unique: false, columns: ['expires_at'], where: 'expires_at IS NOT NULL' },
     memories_namespace_updated:  { table: 'memories', unique: false, columns: ['namespace', 'updated_at DESC', 'id DESC'], where: null },
+    memory_revisions_path:       { table: 'memory_revisions', unique: false, columns: ['path', 'id'], where: null },
     memory_tags_by_memory:       { table: 'memory_tags', unique: false, columns: ['memory_id'], where: null },
     outbox_due:                  { table: 'outbox', unique: false, columns: ['service', 'priority', 'seq'], where: null },
     session_journal_role_at:     { table: 'session_journal', unique: false, columns: ['role', 'at', 'id'], where: null },
@@ -54,7 +56,7 @@ const EXPECTED_INDEXES: Record<string, IndexDefinition> = {
 
 const NOW = '2026-12-02T00:00:00.000Z';
 
-describe('schema version 1', () => {
+describe('the current schema (version 2)', () => {
     let db: Database;
 
     beforeEach(() => {
@@ -79,9 +81,9 @@ describe('schema version 1', () => {
             [channelId, 'DM', values.isMuted ?? 0, values.wellKnown ?? null, NOW, NOW]);
     }
 
-    test('is at user_version 1, the newest version the code knows', () => {
-        expect(SCHEMA_VERSION).toBe(1);
-        expect(SCHEMA_STEPS.map(step => step.version)).toEqual([1]);
+    test('is at user_version 2, the newest version the code knows', () => {
+        expect(SCHEMA_VERSION).toBe(2);
+        expect(SCHEMA_STEPS.map(step => step.version)).toEqual([1, 2]);
         expect(readUserVersion(db)).toBe(SCHEMA_VERSION);
     });
 
@@ -214,6 +216,125 @@ describe('schema version 1', () => {
     });
 });
 
+describe('revision capture', () => {
+    let db: Database;
+
+    beforeEach(() => {
+        db = createTestDatabase();
+    });
+
+    afterEach(() => {
+        db.close();
+    });
+
+    function insert(path: string, content = 'one', tags: string[] = []): number {
+        const id = db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES (?, ?, 'text/plain', 'h', 'created', 'updated')", [path, content]).lastInsertRowid as number;
+        for(const tag of tags) {
+            db.run('INSERT INTO memory_tags (tag, memory_id) VALUES (?, ?)', [tag, id]);
+        }
+        return id;
+    }
+
+    function revisions(): Record<string, unknown>[] {
+        return db.query<Record<string, unknown>, []>('SELECT path, content, content_type, metadata, tags, created_at, source_updated_at, cause FROM memory_revisions ORDER BY id').all();
+    }
+
+    test.each(['identity', 'state', 'users'])('a content change in /%s/ records the old row, its tags and its times', (namespace) => {
+        const id = insert(`/${namespace}/a`, 'one', ['zeta', 'alpha']);
+        db.run("UPDATE memories SET content = 'two', updated_at = 'later', metadata = '{\"k\":1}' WHERE id = ?", [id]);
+        expect(revisions()).toEqual([{
+            path:              `/${namespace}/a`, content:           'one', content_type:      'text/plain', metadata:          '{}', tags:              '["alpha","zeta"]',
+            created_at:        'created', source_updated_at: 'updated', cause:             'update',
+        }]);
+        db.run("UPDATE memories SET content = 'three', updated_at = 'latest' WHERE id = ?", [id]);
+        expect(revisions().map(row => [row.content, row.metadata, row.source_updated_at])).toEqual([
+            ['one', '{}', 'updated'], ['two', '{"k":1}', 'later'],
+        ]);
+    });
+
+    test('records the time of the change, in the ISO form with milliseconds', () => {
+        const id = insert('/state/a');
+        db.run("UPDATE memories SET content = 'two' WHERE id = ?", [id]);
+        const { superseded_at: supersededAt } = db.query<{ superseded_at: string }, []>('SELECT superseded_at FROM memory_revisions').get() as { superseded_at: string };
+        expect(supersededAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+        expect(Math.abs(Date.parse(supersededAt) - Date.now())).toBeLessThan(60_000);
+    });
+
+    test('a memory without tags records an empty tag array', () => {
+        const id = insert('/state/a');
+        db.run("UPDATE memories SET content = 'two' WHERE id = ?", [id]);
+        expect(revisions().map(row => row.tags)).toEqual(['[]']);
+    });
+
+    test('a change of content type alone records a revision', () => {
+        const id = insert('/state/a');
+        db.run("UPDATE memories SET content_type = 'text/markdown' WHERE id = ?", [id]);
+        expect(revisions().map(row => [row.content, row.content_type])).toEqual([['one', 'text/plain']]);
+    });
+
+    test('records nothing for an update that leaves content and content type as they were, or touches other columns', () => {
+        const id = insert('/state/a', 'one', ['t']);
+        db.run("UPDATE memories SET content = 'one', content_type = 'text/plain', updated_at = 'x', metadata = '{\"a\":1}' WHERE id = ?", [id]);
+        db.run("UPDATE memories SET access_count = access_count + 1, last_accessed_at = 'now' WHERE id = ?", [id]);
+        db.run('UPDATE memories SET expires_at = 5 WHERE id = ?', [id]);
+        db.run('DELETE FROM memory_tags WHERE memory_id = ?', [id]);
+        db.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('u', ?)", [id]);
+        expect(revisions()).toEqual([]);
+    });
+
+    test.each(['events', 'statement', 'notes'])('records nothing for /%s/, however it changes', (namespace) => {
+        const id = insert(`/${namespace}/a`);
+        db.run("UPDATE memories SET content = 'two' WHERE id = ?", [id]);
+        db.run('DELETE FROM memories WHERE id = ?', [id]);
+        expect(revisions()).toEqual([]);
+    });
+
+    test('a delete records the old row with its tags, which the cascade has not yet removed', () => {
+        const id = insert('/users/u1', 'profile', ['b', 'a']);
+        db.run('DELETE FROM memories WHERE id = ?', [id]);
+        expect(revisions()).toEqual([{
+            path:              '/users/u1', content:           'profile', content_type:      'text/plain', metadata:          '{}', tags:              '["a","b"]',
+            created_at:        'created', source_updated_at: 'updated', cause:             'delete',
+        }]);
+        expect(db.query('SELECT count(*) AS n FROM memory_tags').get()).toEqual({ n: 0 });
+    });
+
+    test('an upsert that changes the content records the old row; one that does not, records nothing', () => {
+        insert('/state/a', 'one', ['t']);
+        const upsert = (content: string): void => {
+            db.run(`INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/state/a', ?, 'text/plain', 'h', 'c2', 'u2')
+                    ON CONFLICT(path) DO UPDATE SET content = excluded.content, content_type = excluded.content_type, updated_at = excluded.updated_at`, [content]);
+        };
+        upsert('one');
+        expect(revisions()).toEqual([]);
+        upsert('two');
+        expect(revisions().map(row => [row.content, row.tags, row.cause])).toEqual([['one', '["t"]', 'update']]);
+    });
+
+    test('a cause other than update or delete is refused', () => {
+        expect(() => db.run("INSERT INTO memory_revisions (path, content, content_type, metadata, tags, created_at, source_updated_at, superseded_at, cause) VALUES ('/state/a', 'c', 't', '{}', '[]', 'a', 'b', 'c', 'other')"))
+            .toThrow('CHECK constraint failed');
+    });
+
+    test('metadata must be a JSON object and tags a JSON array', () => {
+        const insertRevision = (metadata: string, tags: string): void => {
+            db.run("INSERT INTO memory_revisions (path, content, content_type, metadata, tags, created_at, source_updated_at, superseded_at, cause) VALUES ('/state/a', 'c', 't', ?, ?, 'a', 'b', 'c', 'update')", [metadata, tags]);
+        };
+        expect(() => insertRevision('[]', '[]')).toThrow('CHECK constraint failed');
+        expect(() => insertRevision('{', '[]')).toThrow('CHECK constraint failed');
+        expect(() => insertRevision('{}', '{}')).toThrow('CHECK constraint failed');
+        expect(() => insertRevision('{}', 'x')).toThrow('CHECK constraint failed');
+        expect(() => insertRevision('{"a":1}', '["t"]')).not.toThrow();
+    });
+
+    test('revisions survive the deletion of the memory they came from', () => {
+        const id = insert('/state/a');
+        db.run("UPDATE memories SET content = 'two' WHERE id = ?", [id]);
+        db.run('DELETE FROM memories WHERE id = ?', [id]);
+        expect(revisions().map(row => row.cause)).toEqual(['update', 'delete']);
+    });
+});
+
 /**
  * A database path in a directory that does not exist: a pre-change copy attempted where none is
  * due (a new file, or one already at the newest version) would fail loudly instead of passing.
@@ -234,14 +355,32 @@ describe('migrate', () => {
 
     test('applies the shipped schema to a new database by default', () => {
         migrate(db, ':memory:');
-        expect(readUserVersion(db)).toBe(1);
-        expect(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'memories'").get()).toEqual({ n: 1 });
+        expect(readUserVersion(db)).toBe(2);
+        expect(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('memories', 'memory_revisions')").get()).toEqual({ n: 2 });
     });
 
-    test('the shipped version 1 step runs SCHEMA_V1_SQL, then records version 1', () => {
+    test('the shipped steps run SCHEMA_V1_SQL then SCHEMA_V2_SQL, recording each version', () => {
         const run = spyOn(db, 'run');
         migrate(db, ':memory:');
-        expect(run.mock.calls).toEqual([['BEGIN IMMEDIATE'], [SCHEMA_V1_SQL], ['PRAGMA user_version = 1'], ['COMMIT']]);
+        expect(run.mock.calls).toEqual([
+            ['BEGIN IMMEDIATE'], [SCHEMA_V1_SQL], ['PRAGMA user_version = 1'], [SCHEMA_V2_SQL], ['PRAGMA user_version = 2'], ['COMMIT'],
+        ]);
+    });
+
+    test('a populated version 1 database migrates to 2: rows kept, pre-change copy skipped in memory, capture working', () => {
+        db.run(SCHEMA_V1_SQL);
+        db.run('PRAGMA user_version = 1');
+        db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/state/old', 'before', 'text/plain', 'h', 'c', 'u')");
+        db.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('keep', 1)");
+        migrate(db, ':memory:');
+        expect(readUserVersion(db)).toBe(2);
+        expect(db.query('SELECT path, content FROM memories').all()).toEqual([{ path: '/state/old', content: 'before' }]);
+        expect(db.query('SELECT tag FROM memory_tags').all()).toEqual([{ tag: 'keep' }]);
+        expect(db.query('SELECT count(*) AS n FROM memory_revisions').get()).toEqual({ n: 0 });
+        db.run("UPDATE memories SET content = 'after' WHERE id = 1");
+        expect(db.query('SELECT path, content, tags, cause FROM memory_revisions').all()).toEqual([
+            { path: '/state/old', content: 'before', tags: '["keep"]', cause: 'update' },
+        ]);
     });
 
     test('applies each pending step in order and records each version', () => {

@@ -8,7 +8,7 @@ import type { StorageConfig, VectorIndexConfig } from '@/config';
 import { TransactionRollbackFailedError } from '@/errors';
 import { OutboxBackend } from '@/services';
 import {
-    openExistingDatabase, selectSqliteLibrary, createExpiryJob, type ExpiryJob, ensureMemoryFts,
+    openExistingDatabase, selectSqliteLibrary, createExpiryJob, type ExpiryJob, ensureMemoryFts, ensureMemoryRevisionsFts,
     loadVecExtension, ensureVecTables, deleteMemoryVector, deleteMemoryVectors, createEmbeddingWorker, ggufFilename,
     MemoryToolBackend, SessionResumeBackend, ContactBackend, SessionJournalBackend, OperationalStateBackend,
     type OperationalStateStore, type EmbedderLike, type EmbeddingWorker, type Embedder, type VecDatabase
@@ -137,7 +137,7 @@ async function releaseFailedStorage(db: Database, vectors: StorageVectors | unde
 
 /**
  * Creates the storage layer: opens the existing database at `storage.dbPath` (failing closed),
- * ensures the keyword index (failing startup if it cannot), builds every store on the one
+ * ensures the keyword indexes over the memories and over their revisions (failing startup if it cannot), builds every store on the one
  * connection, sets up vectors when enabled and available, and creates the expiry job.
  *
  * @throws DatabaseOpenRefusedError if the database fails a startup check
@@ -157,6 +157,10 @@ export async function createStorageLayer(options: CreateStorageLayerOptions): Pr
         // The keyword index is derived data every start verifies; a failure fails startup rather than serving keyword search from a bad index.
         if(ensureMemoryFts(db)) {
             logger.info({ msg: 'Keyword index built' });
+        }
+        // The same holds for the keyword index over the revision history; the history it indexes is permanent data, the index is not.
+        if(ensureMemoryRevisionsFts(db)) {
+            logger.info({ msg: 'Revision keyword index built' });
         }
         const vectorStorage = vectorsEnabled ? openVectors(db, embedder, onWorkerEmbedderCloseAttempt) : undefined;
         const connection = vectorStorage?.connection;
