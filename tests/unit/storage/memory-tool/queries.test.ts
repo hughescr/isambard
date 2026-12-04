@@ -134,6 +134,16 @@ async function collect<T>(fetch: (cursor?: string) => Promise<ListResult<T>>, si
     return items;
 }
 
+const SCHEMA_WARNING = 'MemoryToolBackend: stored row failed schema validation, skipping';
+
+/**
+ * The backend's row-validation warnings logged so far. The mock logger is shared by every test file, so a warn from
+ * some other test's work can land mid-test; count only the warnings this backend is responsible for.
+ */
+function schemaWarnings(): unknown[][] {
+    return mockLogger.warn.mock.calls.filter((call: unknown[]) => call[1] === SCHEMA_WARNING);
+}
+
 describe('SQLite memory list and search', () => {
     let db: Database;
     let backend: MemoryToolBackend;
@@ -407,7 +417,10 @@ describe('SQLite memory list and search', () => {
             ['/state/d', scoreAt(10, NOW, NOW)],
             ['/state/e', scoreAt(5, NOW, NOW)],
         ]);
-        expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+        expect(schemaWarnings().map(([context]) => context)).toEqual([
+            expect.objectContaining({ path: '/state/broken-1' }),
+            expect.objectContaining({ path: '/state/broken-2' }),
+        ]);
     });
 
     test('returns fewer than maxItems when the candidates run out, without a further load', () => {
@@ -457,7 +470,7 @@ describe('SQLite memory list and search', () => {
         expect(paths(limited.map(({ item }) => item))).toEqual(['/state/valid']);
         expect(paths(all.map(({ item }) => item))).toEqual(['/state/valid']);
         // Dropped before ranking, it is never loaded, so nothing is logged as failing validation.
-        expect(mockLogger.warn).not.toHaveBeenCalled();
+        expect(schemaWarnings()).toEqual([]);
     });
 
     test('an expired row is neither ranked nor loaded, and a row that expires later still is', async () => {
@@ -841,9 +854,10 @@ describe('SQLite memory list and search', () => {
         const next = await backend.list('/state', { limit: 1, cursor: first.nextCursor });
         expect(paths(next.items)).toEqual(['/state/next']);
         expect(next.nextCursor).toBeUndefined();
-        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        expect(mockLogger.warn.mock.calls[0]?.[0]).toMatchObject({ path: '/state/broken' });
-        expect(mockLogger.warn.mock.calls[0]?.[1]).toBe('MemoryToolBackend: stored row failed schema validation, skipping');
+        const warnings = schemaWarnings();
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]?.[0]).toMatchObject({ path: '/state/broken' });
+        expect(warnings[0]?.[1]).toBe(SCHEMA_WARNING);
     });
 
     test('layer and time listings skip and warn about a malformed stored memory', async () => {
@@ -859,11 +873,14 @@ describe('SQLite memory list and search', () => {
         expect(layer).toEqual({ items: range });
         expect(since).toEqual(range);
         expect(paths(range)).toEqual(['/state/valid']);
-        expect(mockLogger.warn).toHaveBeenCalledTimes(3);
-        expect(mockLogger.warn).toHaveBeenCalledWith(
-            { path: '/state/broken', issues: [expect.objectContaining({ path: ['createdAt'] })] },
-            'MemoryToolBackend: stored row failed schema validation, skipping'
-        );
+        const warnings = schemaWarnings();
+        expect(warnings).toHaveLength(3);
+        for(const warning of warnings) {
+            expect(warning).toEqual([
+                { path: '/state/broken', issues: [expect.objectContaining({ path: ['createdAt'] })] },
+                SCHEMA_WARNING,
+            ]);
+        }
     });
 
     test('zero limit retains the legacy unlimited query behavior', async () => {

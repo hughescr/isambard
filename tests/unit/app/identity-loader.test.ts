@@ -1,15 +1,19 @@
-import { describe, test, expect, beforeEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { mockLogger } from '../../setup';
 import type { ContextBuilder } from '@/agent/context-builder';
 import { loadIdentityContext } from '@/app/identity-loader';
 
 describe('loadIdentityContext', () => {
-    beforeEach(() => {
+    function clearLogger(): void {
         mockLogger.warn.mockClear();
         mockLogger.info.mockClear();
         mockLogger.error.mockClear();
         mockLogger.debug.mockClear();
-    });
+    }
+
+    beforeEach(clearLogger);
+    // The logger is shared by every test file; don't leave this file's warnings for the next file's tests to count.
+    afterEach(clearLogger);
 
     test('should return undefined when no oauthToken provided', async () => {
         const result = await loadIdentityContext(undefined);
