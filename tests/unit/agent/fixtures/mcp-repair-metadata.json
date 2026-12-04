@@ -411,6 +411,29 @@
           }
         }
       },
+      "search_content": {
+        "description": "Search memory content by words and by meaning. Keyword matching searches memory paths and content, matching whole words and ignoring case and Latin accents; results are ranked by relevance. Use \"quoted phrase\" to require words side by side and term* for words starting with term. Results combine both kinds of match; mode keyword or semantic uses only one. Semantic matching works best on a statement a matching memory would make rather than a question. Use search to find memories by tag.",
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "input": {
+          "query": {
+            "description": "Words, \"quoted phrases\" and term* prefixes to look for; for meaning, a statement a matching memory would make"
+          },
+          "layer": {
+            "description": "Optional filter: a memory layer (identity, state, events), or users for per-person memories"
+          },
+          "limit": {
+            "description": "Maximum number of results to return (default 5, at most 50)"
+          },
+          "mode": {
+            "description": "hybrid (default): words and meaning combined; keyword: words only; semantic: meaning only"
+          }
+        }
+      },
       "list": {
         "description": "List memories in a directory",
         "annotations": {
@@ -482,26 +505,6 @@
             "element": {}
           }
         }
-      }
-    }
-  },
-  "memorySemantic": {
-    "description": "Semantic search over memories by content similarity. Use the `search` tool for tag-based filtering instead. The query is embedded the same way memory content is, so phrase it in the form a matching memory would take — declarative statements rather than questions.",
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false
-    },
-    "input": {
-      "query": {
-        "description": "Natural language query to search for semantically similar memories"
-      },
-      "layer": {
-        "description": "Optional filter: a memory layer (identity, state, events), or users for per-person memories"
-      },
-      "limit": {
-        "description": "Maximum number of results to return (default: 5)"
       }
     }
   },

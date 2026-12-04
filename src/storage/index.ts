@@ -48,6 +48,22 @@ export {
     type ModelSlug
 } from './memory-vec';
 
+// Memory-FTS: the keyword index over the memories, its query compiler and the keyword search
+export {
+    MEMORY_FTS_TABLE,
+    MEMORY_FTS_TRIGGERS,
+    MEMORY_FTS_OBJECTS,
+    inspectMemoryFts,
+    ensureMemoryFts,
+    checkMemoryFtsIntegrity,
+    compileMatchQuery,
+    searchMemoryKeywords,
+    EXCERPT_MAX_CHARS,
+    type MemoryFtsInspection,
+    type MemoryKeywordHit,
+    type KeywordSearchOptions
+} from './memory-fts';
+
 // Memory-Vec-Store: the vector tables, search and embedding worker in the main database
 export {
     loadVecExtension,

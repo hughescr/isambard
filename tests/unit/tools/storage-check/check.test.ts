@@ -1,5 +1,8 @@
+/* eslint-disable n/no-sync -- one real file for the read-only check: node:fs/promises is mocked by tests/setup.ts, and bun:sqlite is synchronous */
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import nodePath from 'node:path';
 import {
     checkStorage,
@@ -11,7 +14,10 @@ import {
     type StorageCheckResult
 } from '../../../../tools/storage-check/check';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
-import { SCHEMA_VERSION } from '@/storage';
+import {
+    ensureMemoryFts, ensureVecTables, loadVecExtension, MEMORY_FTS_OBJECTS, MEMORY_FTS_TRIGGERS,
+    openDatabase, openDatabaseReadOnly, SCHEMA_VERSION
+} from '@/storage';
 
 const SCHEMA_TABLES = [
     'allowlist',
@@ -35,12 +41,18 @@ const SCHEMA_TABLES = [
 
 const VECTORS_ABSENT = 'vector tables not created yet (Izzy creates them at start when vector indexing is enabled and sqlite-vec loads)';
 
+const KEYWORD_INDEX_ABSENT = 'Keyword index: not built yet (created at next start)';
+
+/** What a file Izzy has not started on since the keyword index was added reports. */
+const NO_KEYWORD_INDEX = { present: [], missing: [...MEMORY_FTS_OBJECTS], integrityError: undefined };
+
 const CLEAN_RESULT: StorageCheckResult = {
     integrityCheck:         ['ok'],
     foreignKeyViolations:   [],
     userVersion:            SCHEMA_VERSION,
     tables:                 [{ table: 'memories', rows: 3 }, { table: 'outbox', rows: 0 }],
     unqueriedVirtualTables: [],
+    keywordIndex:           NO_KEYWORD_INDEX,
     vectors:                undefined,
 };
 
@@ -147,7 +159,7 @@ describe('vector bookkeeping', () => {
         insertMemory('/state/only');
         const lines: string[] = [];
         expect(run(['f', '--model', 'a'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(0);
-        expect(lines.slice(-4)).toEqual(['  session_resume: 0', 'Pending embeddings for model "a": 1', 'Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).', 'CLEAN']);
+        expect(lines.slice(-5)).toEqual(['  session_resume: 0', KEYWORD_INDEX_ABSENT, 'Pending embeddings for model "a": 1', 'Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).', 'CLEAN']);
     });
 
     it('reads the system clock when none is given', () => {
@@ -169,6 +181,7 @@ describe('checkStorage', () => {
             userVersion:            SCHEMA_VERSION,
             tables:                 SCHEMA_TABLES.map(table => ({ table, rows: 0 })),
             unqueriedVirtualTables: [],
+            keywordIndex:           NO_KEYWORD_INDEX,
             vectors:                undefined,
         });
     });
@@ -228,6 +241,7 @@ describe('checkStorage', () => {
             'PRAGMA foreign_key_check',
             'PRAGMA user_version',
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name",
+            expect.stringContaining('FROM sqlite_schema WHERE'),
             ...SCHEMA_TABLES.map(table => `SELECT count(*) AS rows FROM "${table}"`),
         ]);
     });
@@ -298,6 +312,129 @@ describe('checkStorage', () => {
     });
 });
 
+describe('the keyword index', () => {
+    const ghost = () => db.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
+    const noVacuum = () => spyOn(db, 'run');
+
+    it('is information, not a problem, when it has not been built yet, and nothing is copied', () => {
+        const writes = noVacuum();
+        const result = checkStorage(db);
+        expect(result.keywordIndex).toEqual(NO_KEYWORD_INDEX);
+        expect(problems(result)).toEqual([]);
+        expect(formatReport('f', result)).toContain(KEYWORD_INDEX_ABSENT);
+        expect(writes).not.toHaveBeenCalled();
+    });
+
+    it('is verified against the memories when complete, leaving it out of the row counts and the unqueried tables', () => {
+        ensureMemoryFts(db);
+        insertMemory('/a/one');
+        const result = checkStorage(db);
+        expect(result.keywordIndex).toEqual({ present: [...MEMORY_FTS_OBJECTS], missing: [], integrityError: undefined });
+        expect(result.unqueriedVirtualTables).toEqual([]);
+        expect(result.tables.map(({ table }) => table).filter(table => table.startsWith('memory_fts'))).toEqual([]);
+        expect(result.tables).toContainEqual({ table: 'memories', rows: 1 });
+        expect(problems(result)).toEqual([]);
+        const lines = formatReport('f', result);
+        expect(lines).toContain('Keyword index: integrity-check ok');
+        expect(lines.at(-1)).toBe('CLEAN');
+    });
+
+    it('does not write to the checked database', () => {
+        ensureMemoryFts(db);
+        insertMemory('/a/one');
+        const before = db.query('SELECT total_changes()').values();
+        checkStorage(db);
+        expect(db.query('SELECT total_changes()').values()).toEqual(before);
+        expect(db.inTransaction).toBe(false);
+    });
+
+    it.each([...MEMORY_FTS_TRIGGERS])('is a problem when the trigger %s is missing, and nothing is copied', (trigger) => {
+        ensureMemoryFts(db);
+        db.run(`DROP TRIGGER ${trigger}`);
+        const writes = noVacuum();
+        const result = checkStorage(db);
+        expect(result.keywordIndex).toEqual({
+            present: MEMORY_FTS_OBJECTS.filter(name => name !== trigger), missing: [trigger], integrityError: undefined,
+        });
+        expect(problems(result)).toEqual([`keyword index is incomplete (missing ${trigger}); Izzy rebuilds it at next start`]);
+        expect(formatReport('f', result)).toContain(`Keyword index: incomplete, missing ${trigger}`);
+        expect(writes).not.toHaveBeenCalled();
+    });
+
+    it('is a problem when an ordinary table of a trigger name stands in for the missing trigger', () => {
+        ensureMemoryFts(db);
+        db.run('DROP TRIGGER memory_fts_ad');
+        db.run('CREATE TABLE memory_fts_ad (note TEXT)');
+        const writes = noVacuum();
+        const result = checkStorage(db);
+        expect(result.keywordIndex).toEqual({
+            present: MEMORY_FTS_OBJECTS.filter(name => name !== 'memory_fts_ad'), missing: ['memory_fts_ad'], integrityError: undefined,
+        });
+        expect(problems(result)).toEqual(['keyword index is incomplete (missing memory_fts_ad); Izzy rebuilds it at next start']);
+        expect(writes).not.toHaveBeenCalled();
+    });
+
+    it('is a problem when only some of the objects exist, naming every missing one', () => {
+        db.run('CREATE TRIGGER memory_fts_ai AFTER INSERT ON memories BEGIN SELECT 1; END');
+        const result = checkStorage(db);
+        expect(problems(result)).toEqual(['keyword index is incomplete (missing memory_fts, memory_fts_ad, memory_fts_au); Izzy rebuilds it at next start']);
+        expect(formatReport('f', result)).toContain('Keyword index: incomplete, missing memory_fts, memory_fts_ad, memory_fts_au');
+    });
+
+    it('is a problem, with the failure named, when the postings do not match the memories', () => {
+        ensureMemoryFts(db);
+        insertMemory('/a/one');
+        ghost();
+        const result = checkStorage(db);
+        expect(result.keywordIndex.integrityError).toMatch(/malformed/);
+        expect(problems(result)).toEqual([`keyword index integrity-check: ${result.keywordIndex.integrityError}`]);
+        expect(formatReport('f', result)).toContain(`Keyword index: integrity-check FAILED: ${result.keywordIndex.integrityError}`);
+    });
+
+    it('exits 0 for an unbuilt index', () => {
+        const lines: string[] = [];
+        expect(run(['f'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(0);
+        expect(lines.at(-1)).toBe('CLEAN');
+    });
+
+    it('exits 1 for a stale index', () => {
+        ensureMemoryFts(db);
+        ghost();
+        const lines: string[] = [];
+        expect(run(['f'], { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: line => lines.push(line) })).toBe(1);
+        expect(lines.at(-2)).toBe('NOT CLEAN:');
+    });
+
+    it('checks a real file opened read-only, vector tables in the schema and no extension loaded, and leaves the file as it was', () => {
+        const dir = mkdtempSync(nodePath.join(tmpdir(), 'isambard-fts-check-'));
+        const file = nodePath.join(dir, 'isambard.sqlite');
+        try {
+            const writer = openDatabase(file);
+            ensureMemoryFts(writer);
+            const vec = loadVecExtension(writer);
+            if(!vec.ok) {
+                throw vec.error;
+            }
+            ensureVecTables(vec);
+            writer.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/a/one', 'glacier', 'text/plain', 'h', 't', 't')");
+            writer.close();
+            const before = readFileSync(file);
+            const readOnly = openDatabaseReadOnly(file);
+            try {
+                const result = checkStorage(readOnly);
+                expect(result.keywordIndex).toEqual({ present: [...MEMORY_FTS_OBJECTS], missing: [], integrityError: undefined });
+                expect(result.unqueriedVirtualTables).toEqual(['memory_vec']);
+                expect(problems(result)).toEqual([]);
+            } finally {
+                readOnly.close();
+            }
+            expect(readFileSync(file).equals(before)).toBe(true);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }, 5000);
+});
+
 describe('problems', () => {
     it('is empty for a clean result', () => {
         expect(problems(CLEAN_RESULT)).toEqual([]);
@@ -330,6 +467,7 @@ describe('problems', () => {
             userVersion:            0,
             tables:                 [],
             unqueriedVirtualTables: [],
+            keywordIndex:           NO_KEYWORD_INDEX,
             vectors:                undefined,
         })).toEqual([
             'integrity_check: bad',
@@ -349,13 +487,14 @@ describe('formatReport', () => {
             'Row counts:',
             '  memories: 3',
             '  outbox: 0',
+            KEYWORD_INDEX_ABSENT,
             VECTORS_ABSENT,
             'CLEAN',
         ]);
     });
 
     it('lists a single virtual table not queried', () => {
-        expect(formatReport('f', { ...CLEAN_RESULT, tables: [], unqueriedVirtualTables: ['memory_vec'] }).at(-3))
+        expect(formatReport('f', { ...CLEAN_RESULT, tables: [], unqueriedVirtualTables: ['memory_vec'] }).at(-4))
             .toBe('Not queried (virtual tables, need the sqlite-vec extension): memory_vec');
     });
 
@@ -367,6 +506,7 @@ describe('formatReport', () => {
             'foreign_key_check: 0 violations',
             'Row counts:',
             'Not queried (virtual tables, need the sqlite-vec extension): memory_vec, other_vec',
+            KEYWORD_INDEX_ABSENT,
             VECTORS_ABSENT,
             'CLEAN',
         ]);
@@ -385,6 +525,7 @@ describe('formatReport', () => {
             'Row counts:',
             '  memories: 3',
             '  outbox: 0',
+            KEYWORD_INDEX_ABSENT,
             VECTORS_ABSENT,
             'NOT CLEAN:',
             '  integrity_check: bad a; bad b',

@@ -3,16 +3,8 @@ import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpTextResult } from './mcp-helpers';
-import { type MemoryToolBackend, type LayerName, type MemoryPath, createMemoryPath, createContentType, createSearchableNamespace, LAYER_NAMES, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES, encodeOne, searchMemoryVectors, type EmbedderLike, type VecDatabase } from '@/storage';
-
-/** What semantic search needs from the vector store: the connection with sqlite-vec loaded and the model whose vectors count. */
-export interface MemorySearchVectors {
-    readonly db:          VecDatabase
-    /** `ggufFilename(embedder.slug, embedder.quant)`, the same value the embedding worker writes. */
-    readonly activeModel: string
-}
-
-const SEARCH_LAYER_FILTER_DESCRIPTION = 'Optional filter: a memory layer (identity, state, events), or users for per-person memories';
+import { createContentSearchTool, SEARCH_LAYER_FILTER_DESCRIPTION, type ContentSearchDeps } from './memory-content-search';
+import { type MemoryToolBackend, type LayerName, type MemoryPath, createMemoryPath, createContentType, createSearchableNamespace, LAYER_NAMES, SELF_LAYER_NAME_VALUES, SEARCHABLE_NAMESPACE_VALUES } from '@/storage';
 
 /**
  * Upserts a memory at the given path: updates if it exists, creates if it does not.
@@ -55,106 +47,17 @@ function appendCursorInfo(formatted: string, nextCursor: string | undefined): st
  * - Storing user memories (per-user context)
  * - Logging events (events layer)
  * - Searching memories by tag with optional layer/limit filters
+ * - Searching memory content by words and by meaning (`search_content`, see `memory-content-search.ts`)
  *
  * This server wraps the SQLite memory backend for use with the Claude Agent SDK.
+ *
+ * `options.keywordSearch` is required: the word search needs only the database connection, so the
+ * content search tool is always registered. `vectors` and `embedder` together add the meaning side.
  */
 export function createMemoryMCPServer(
     backend: MemoryToolBackend,
-    options?: {
-        recordAccess?: (paths: MemoryPath[]) => Promise<void>
-        /** Optional vector store for semantic search */
-        vectors?:      MemorySearchVectors
-        /** Optional embedder for encoding semantic search queries */
-        embedder?:     EmbedderLike
-    }
+    options: ContentSearchDeps
 ) {
-    // Build semantic_search tool only when both vector deps are present.
-    // When absent, the tool is not registered at all (not even as a stub that errors).
-    const semanticSearchTools: NonNullable<Parameters<typeof createSdkMcpServer>[0]['tools']> = options?.vectors && options.embedder
-        ? [
-            tool(
-                'semantic_search',
-                'Semantic search over memories by content similarity. Use the `search` tool for tag-based filtering instead. The query is embedded the same way memory content is, so phrase it in the form a matching memory would take — declarative statements rather than questions.',
-                {
-                    query: z.string().describe('Natural language query to search for semantically similar memories'),
-                    layer: z.enum(SEARCHABLE_NAMESPACE_VALUES).optional().describe(SEARCH_LAYER_FILTER_DESCRIPTION),
-                    limit: z.number().int().positive().default(5).describe('Maximum number of results to return (default: 5)'),
-                },
-                // eslint-disable-next-line @stylistic/no-extra-parens -- Babel 8 needs this disambiguation in Stryker's ternary array parser.
-                (async (args): Promise<CallToolResult> => {
-                    // At this point options.vectors and options.embedder are guaranteed non-null
-                    // because this tool is only registered when both are present.
-                    const vectors  = options.vectors!;
-                    const embedder = options.embedder!;
-                    try {
-                        const queryVec = await encodeOne(embedder, args.query);
-
-                        // Nearest neighbours, each with its memory's content (no per-hit re-read)
-                        const namespace = args.layer ? createSearchableNamespace(args.layer) : undefined;
-                        const hits = searchMemoryVectors(vectors.db, {
-                            query:       queryVec,
-                            limit:       args.limit,
-                            namespace,
-                            activeModel: vectors.activeModel,
-                            nowSeconds:  Math.floor(Date.now() / 1000),
-                        });
-
-                        // Fire-and-forget: record access for state-layer memories (scoring)
-                        if(options.recordAccess) {
-                            const statePaths = hits
-                                .filter(hit => hit.path.startsWith('/state/'))
-                                .map(hit => hit.path);
-                            // Stryker disable next-line llm: statePaths.length is always a nonnegative integer, so > 0 and >= 1 are identical here.
-                            if(statePaths.length > 0) {
-                                options.recordAccess(statePaths).catch((error: unknown) => {
-                                    logger.warn({ error, paths: statePaths, msg: 'Failed to record memory access from semantic_search' });
-                                });
-                            }
-                        }
-
-                        // Format results: 200-char preview with '...' suffix for longer content, joined by blank lines
-                        const PREVIEW_LIMIT = 200;
-                        const ELLIPSIS = '...';
-                        const RESULT_SEPARATOR = '\n\n';
-                        // Empty string for the else branch of the ellipsis ternary (no suffix when content fits)
-                        const NO_ELLIPSIS = '';
-                        const formatted = hits
-                            .map((hit) => {
-                                // Truncate content to PREVIEW_LIMIT chars; suffix is ELLIPSIS if truncated, otherwise nothing
-                                const { content } = hit;
-                                const preview = content.slice(0, PREVIEW_LIMIT);
-                                const isTruncated = content.length > PREVIEW_LIMIT;
-                                const ellipsis = isTruncated ? ELLIPSIS : NO_ELLIPSIS;
-                                return `${hit.path} [distance: ${hit.distance}, layer: ${hit.namespace}]\n${preview}${ellipsis}`;
-                            })
-                            .join(RESULT_SEPARATOR);
-
-                        // Stryker disable next-line llm: formatted is always a string, so !formatted and formatted.length === 0 select only the empty string.
-                        if(!formatted) {
-                            return mcpTextResult('No semantically similar memories found');
-                        }
-                        return mcpTextResult(formatted);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        return {
-                            content: [{ type: 'text' as const, text: `Error in semantic search: ${message}` }],
-                            isError: true,
-                        };
-                    }
-                }),
-                // Tool annotations: semantic_search is read-only, non-destructive, non-idempotent (results vary by index state), closed-world
-                {
-                    annotations: {
-                        readOnlyHint:    true,
-                        destructiveHint: false,
-                        idempotentHint:  false,
-                        openWorldHint:   false,
-                    },
-                }
-            ),
-        ]
-        : [];
-
     return createSdkMcpServer({
         name:       'memory',
         version:    '1.0.0',
@@ -178,8 +81,7 @@ export function createMemoryMCPServer(
                             };
                         }
                         // Fire-and-forget: record access for state-layer memories (scoring)
-                        // Stryker disable next-line llm: options is an object or undefined, so optional chaining and `&&` agree.
-                        if(args.path.startsWith('/state/') && options?.recordAccess) {
+                        if(args.path.startsWith('/state/') && options.recordAccess) {
                             options.recordAccess([memoryPath]).catch((error: unknown) => {
                                 logger.warn({ error, path: args.path, msg: 'Failed to record memory access' });
                             });
@@ -324,9 +226,7 @@ export function createMemoryMCPServer(
                 { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
             ),
 
-            // semantic_search tool is conditionally included above (see semanticSearchTools).
-            // It is only registered when both the vector store and the embedder are present.
-            ...semanticSearchTools,
+            createContentSearchTool(options),
 
             tool(
                 'list',

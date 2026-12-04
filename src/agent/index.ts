@@ -18,7 +18,8 @@ export { createPeerMessageHooks, parsePeerMessage, type CreatePeerMessageHooksPa
 export { mergeHookMaps } from './hooks/index';
 export { createContextBuilder, type ContextBuilder, type EmailService, type BskyDMService, type CalendarService } from './context-builder';
 export { summarizeEventBatches } from './event-summarizer';
-export { createMemoryMCPServer, type MemorySearchVectors } from './memory-mcp-server';
+export { createMemoryMCPServer } from './memory-mcp-server';
+export type { MemorySearchVectors, MemoryKeywordSearch } from './memory-content-search';
 export { createDiscordMCPServer } from './discord-mcp-server';
 export { loadPlugins } from './plugin-loader';
 export { buildSessionSystemPrompt, type BuildSessionSystemPromptOptions, buildSubagentSystemPrompt, type BuildSubagentSystemPromptOptions } from './prompts/index.js';

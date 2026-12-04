@@ -1,6 +1,6 @@
 # Storage operations
 
-Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, the channel and calendar registries, the session journal, the outbox, approvals, and the vector index that serves semantic search) lives in one SQLite file. [architecture.md](architecture.md) ("Data Layer") describes how the code uses it; this page covers what you do with the file.
+Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, the channel and calendar registries, the session journal, the outbox, approvals, the keyword index that serves keyword search, and the vector index that serves semantic search) lives in one SQLite file. [architecture.md](architecture.md) ("Data Layer") describes how the code uses it; this page covers what you do with the file.
 
 ## How to read the procedures
 
@@ -128,12 +128,13 @@ DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's IS
 bun --no-env-file tools/storage-check.ts "$DB" [--model "$MODEL"]
 ```
 
-It prints the schema version, the result of `PRAGMA integrity_check`, the number of `foreign_key_check` violations, a row count per table, and the vector bookkeeping figures. `--model` is the active embedding model's file name. Take it from Izzy's start log line `Vector store ready` (its `activeModel` field), for example `MODEL=local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf`. Without it, the check reports pending embeddings for each model it finds in the bookkeeping table.
+It prints the schema version, the result of `PRAGMA integrity_check`, the number of `foreign_key_check` violations, a row count per table, the state of the keyword index and the vector bookkeeping figures. `--model` is the active embedding model's file name. Take it from Izzy's start log line `Vector store ready` (its `activeModel` field), for example `MODEL=local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf`. Without it, the check reports pending embeddings for each model it finds in the bookkeeping table.
 
 Sample ending (a sound file with nothing left to embed):
 
 ```
 Not queried (virtual tables, need the sqlite-vec extension): memory_vec
+Keyword index: integrity-check ok
 Pending embeddings for model "local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf": 0
 Orphan vector bookkeeping rows: 0 (orphans in memory_vec cannot be counted without sqlite-vec).
 CLEAN
@@ -142,11 +143,13 @@ CLEAN
 | Exit | Output | Meaning |
 |---|---|---|
 | 0 | last line `CLEAN` | `integrity_check` is `ok`, there are no foreign-key violations, and the schema version is the one this code expects. |
-| 1 | a line `NOT CLEAN:`, then one indented line per problem (so the last line is the last problem) | A failed integrity check, a foreign-key violation (Izzy would refuse to start on one), or a different schema version. |
+| 1 | a line `NOT CLEAN:`, then one indented line per problem (so the last line is the last problem) | A failed integrity check, a foreign-key violation (Izzy would refuse to start on one), a different schema version, an incomplete keyword index, or a keyword index that disagrees with the memories. |
 | 1 | `Storage check failed: <error>` | The file could not be opened or read (for example it does not exist). |
 | 2 | `UsageError: Usage: bun tools/storage-check.ts <database-file> [--model <name>]` or `UsageError: The database file must be a plain filesystem path, not ':memory:' or a file: URI: <arg>` | Bad arguments; nothing was opened. |
 
 Pending embeddings, missing vector tables (`vector tables not created yet (Izzy creates them at start when vector indexing is enabled and sqlite-vec loads)`) and orphan bookkeeping rows are information, not a failure by themselves, except that an orphan bookkeeping row is also a foreign-key violation and so fails the check. The check never loads sqlite-vec, so it cannot count rows in `memory_vec` itself.
+
+The keyword index line is one of: `Keyword index: not built yet (created at next start)` (information: a file from before the index existed, or a fresh one, still checks clean); `Keyword index: integrity-check ok`; `Keyword index: incomplete, missing <objects>` (a problem: some of the table and three triggers exist and some do not; the next start rebuilds it); or `Keyword index: integrity-check FAILED: <error>` (a problem: the index disagrees with the memories; see "Keyword index"). FTS5's `integrity-check` writes, so the tool runs it on a private in-memory copy of the file made with `VACUUM INTO`; the file itself is only read. The copy takes memory about the size of the database for the moment it exists.
 
 ## Backup and restore (Time Machine only)
 
@@ -234,6 +237,24 @@ The script copies the memory (content, content type, metadata, access counters, 
 | 1 | `Cannot open the backup <file>: <error>`, a `Refusing to open the database …` message, or `Unexpected error: <error>` | The backup cannot be read, the live database fails its open checks (see "When Izzy refuses to start"), or the write failed (nothing was written). |
 | 2 | `Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-path>`, `The backup must be a plain filesystem path, not ':memory:' or a file: URI: <arg>`, an `Invalid memory path …` line, or `The backup and the live database are the same file: …` | Bad arguments; nothing was opened. |
 
+## Keyword index
+
+Keyword search runs on an FTS5 table, `memory_fts(path, content)`, inside the same file. It stores no text of its own: it is an external-content index over the `memories` table (`content='memories'`, `content_rowid='id'`), tokenised with `unicode61 remove_diacritics 2` (case and accents are folded). Every memory is indexed, expiring ones included; search filters on `expires_at` itself. Three triggers on `memories` keep the table in step: `memory_fts_ai` (after insert), `memory_fts_ad` (after delete) and `memory_fts_au` (after a change of `path` or `content`; metadata-only edits and access counting leave the index alone). Writes, upserts, path changes, deletes and the hourly expiry pass all reach the index through those triggers, in the same transaction as the change.
+
+The index is derived data: the memories are the record, and it can always be rebuilt from them. It is not part of the schema version.
+
+### When the index exists
+
+At every start, `createStorageLayer` looks in `sqlite_schema` for the table and the three triggers. When all four exist it does nothing more. When any is missing (a file from before the index existed, a fresh file, or a half-removed index), it drops whichever remain, creates all four and rebuilds the index from `memories`, in one transaction, and logs `Keyword index built`. A failure fails the start (there is no mode without keyword search): the error propagates, the transaction rolls back and the database closes. Restoring an older backup needs nothing: the restored file either has a complete index or none, and the next start settles it.
+
+### Rebuild the index by hand
+
+For an index that `storage-check` reports as failing its integrity check, or that you suspect. Memories are not touched.
+
+1. Stop Izzy.
+2. Drop the three triggers and the table in one transaction: `"$S" -cmd ".timeout 5000" "$DB" "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS memory_fts_ai; DROP TRIGGER IF EXISTS memory_fts_ad; DROP TRIGGER IF EXISTS memory_fts_au; DROP TABLE IF EXISTS memory_fts; COMMIT;"`. Success: prints nothing and exits 0. Otherwise nothing was dropped (the transaction did not commit); read the error.
+3. Start Izzy. The log line `Keyword index built` shows the rebuild. Run `bun --no-env-file tools/storage-check.ts "$DB"` and look for `Keyword index: integrity-check ok`.
+
 ## Vectors
 
 Semantic search runs on two tables inside the same file: `memory_vec` (a sqlite-vec virtual table holding one 1,024-bit embedding per memory) and `memory_embeddings` (an ordinary table that records, for each embedded memory, the hash of the text that was embedded and the model). Vectors are derived data: the memories are the record, and every vector can be recomputed.
@@ -275,7 +296,7 @@ sqlite-vec failed to load — semantic search and embedding disabled for this se
 sqlite-vec setup failed — semantic search and embedding disabled for this session
 ```
 
-and carries on. Every other store works normally. Until the next start, the embedding worker does not run, the `semantic_search` tool is not offered, and memory deletes and the expiry pass skip the vector statements (vector rows then become orphans, which the first pass of the next healthy start removes). One setup failure does stop the start: when creating the tables fails and rolling that back fails too (`TransactionRollbackFailedError`), the shared connection is unsafe and Izzy exits. The usual cause of a load failure is that Homebrew's SQLite is not installed, so Bun's default library cannot load extensions. Install it (`brew install sqlite`) and restart Izzy.
+and carries on. Every other store works normally. Until the next start, the embedding worker does not run, `search_content` finds memories by words only (its `hybrid` mode says so at the end of the result and its `semantic` mode returns an error), and memory deletes and the expiry pass skip the vector statements (vector rows then become orphans, which the first pass of the next healthy start removes). One setup failure does stop the start: when creating the tables fails and rolling that back fails too (`TransactionRollbackFailedError`), the shared connection is unsafe and Izzy exits. The usual cause of a load failure is that Homebrew's SQLite is not installed, so Bun's default library cannot load extensions. Install it (`brew install sqlite`) and restart Izzy.
 
 A separate line, `Embedder load failed — vector indexing disabled for this session`, means that the embedding model failed to load. Izzy still creates the vector tables, so deletes keep them tidy, but nothing is embedded and search is off until the next start. The line's `error` field says why.
 
@@ -311,7 +332,7 @@ The expiry job deletes rows whose `expires_at` has passed, in seven tables: `ses
 
 - Each table is its own transaction. If one table's delete fails, the log says `Expiry job could not delete expired rows; continuing with the other tables` and the pass carries on. For that table the start-up guarantee does not hold: an expired outbox item or approved action in a table whose delete failed can still be delivered or sent. Each pass logs `Expiry pass complete` with `deleted` (rows per table) and `failed` (the tables whose delete failed); at start, `failed` should be empty.
 - Expired outbox rows are deleted through the outbox's own code, which logs each expired item. Izzy is not told that such a message was dropped (issue #147).
-- Expired memories lose their vector row in the same transaction.
+- Expired memories lose their vector row and their keyword index entry (by trigger) in the same transaction.
 - Each pass then wakes the embedding worker.
 - Reads of memories also ignore an expired row, so a memory disappears exactly on time, not at the next pass. Other tables depend on the job.
 

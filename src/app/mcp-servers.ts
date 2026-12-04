@@ -1,7 +1,7 @@
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { Client } from 'discord.js';
-import { createMemoryMCPServer, createDiscordMCPServer, createDiscordInboxMCPServer, createBskyMCPServer, createBrowserMCPServer, createCaldavMCPServer, createWikipediaMCPServer, createContactsMCPServer, createPersonContextMCPServer, createMediaMCPServer, createHealthMCPServer, createZoteroMCPServer, type BrowserAdapter, type BrowserHostPolicy, type QuestionRegistry, type PersonHistoryCoordinator, type SessionRole, type MemorySearchVectors } from '@/agent';
+import { createMemoryMCPServer, createDiscordMCPServer, createDiscordInboxMCPServer, createBskyMCPServer, createBrowserMCPServer, createCaldavMCPServer, createWikipediaMCPServer, createContactsMCPServer, createPersonContextMCPServer, createMediaMCPServer, createHealthMCPServer, createZoteroMCPServer, type BrowserAdapter, type BrowserHostPolicy, type QuestionRegistry, type PersonHistoryCoordinator, type SessionRole, type MemorySearchVectors, type MemoryKeywordSearch } from '@/agent';
 import { BskyCheckpointManager, type BlueskyClient, type BskyRejectionBackend, type BskyReplyInput } from '@/integrations/bsky';
 import type { CalDAVClient, CalendarRegistryBackend } from '@/integrations/caldav';
 import { DMTracker, resolveChannelId, splitMessage, withDiscordRetry, buildQuestionButtons, type DiscordCapability, type MessageSearchService, type ChannelRegistryManager, type InboxManager } from '@/integrations/discord';
@@ -17,6 +17,12 @@ export interface MCPServersOptions {
      * Memory tool backend for the memory MCP server.
      */
     memoryBackend: MemoryToolBackend
+
+    /**
+     * The keyword read of the memory content search: synchronous, over the storage layer's one
+     * connection. Required because the `search_content` tool is always registered.
+     */
+    memoryKeywordSearch: MemoryKeywordSearch
 
     /**
      * Operational-state store for the Bluesky checkpoint manager.
@@ -174,13 +180,13 @@ export interface MCPServersOptions {
 
     /**
      * Optional vector store for semantic memory search.
-     * When provided alongside `embedder`, enables the `semantic_search` MCP tool.
+     * When provided alongside `embedder`, the `search_content` MCP tool also ranks by meaning.
      */
     vectors?: MemorySearchVectors
 
     /**
      * Optional embedder for encoding semantic search queries.
-     * When provided alongside `vectors`, enables the `semantic_search` MCP tool.
+     * When provided alongside `vectors`, the `search_content` MCP tool also ranks by meaning.
      */
     embedder?: EmbedderLike
 
@@ -377,9 +383,10 @@ export function createMcpServerInstances(shared: McpSharedDeps, params: CreateMc
     const { options, dmTracker, bskyCheckpointManager } = shared;
 
     const memoryMcpServer = createMemoryMCPServer(options.memoryBackend, {
-        recordAccess: options.recordAccess,
-        vectors:      options.vectors,
-        embedder:     options.embedder,
+        keywordSearch: options.memoryKeywordSearch,
+        recordAccess:  options.recordAccess,
+        vectors:       options.vectors,
+        embedder:      options.embedder,
     });
 
     const discordMcpServer = createDiscordMCPServer({

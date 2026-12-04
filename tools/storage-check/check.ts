@@ -4,6 +4,10 @@
  * its schema version and a row count per table, with a verdict that is clean only when nothing is
  * wrong. It runs only reads, through a connection the caller opened read-only.
  *
+ * The keyword index (`memory_fts`, FTS5, and its triggers) is inspected in `sqlite_schema` and, when
+ * complete, verified against the memories with FTS5's `integrity-check`. That command writes, so it
+ * runs on a private in-memory copy of the file made with `VACUUM INTO`; the file itself is only read.
+ *
  * The vector tables (`memory_vec`, a sqlite-vec virtual table, and the shadow tables it keeps) are
  * never queried: that needs the sqlite-vec extension, and the check must work, and say so, without
  * it. `memory_embeddings` is an ordinary table and supplies the informational vector checks.
@@ -11,7 +15,7 @@
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { checkVectors, formatVectorCheck, type VectorCheckOptions, type VectorCheckResult } from './vectors';
-import { MEMORY_DATABASE_PATH, readUserVersion, SCHEMA_VERSION } from '@/storage';
+import { checkMemoryFtsIntegrity, inspectMemoryFts, MEMORY_DATABASE_PATH, MEMORY_FTS_TABLE, readUserVersion, SCHEMA_VERSION } from '@/storage';
 
 export class UsageError extends Error {
     override readonly name = 'UsageError';
@@ -28,6 +32,15 @@ export interface TableCount {
     readonly rows:  number
 }
 
+/** The keyword index (`memory_fts` and its three triggers), derived data Izzy builds at start. */
+export interface KeywordIndexCheck {
+    /** The index objects the file holds. All absent is normal for a file Izzy has not started on since the feature. */
+    readonly present:        readonly string[]
+    readonly missing:        readonly string[]
+    /** What FTS5's integrity-check reported against the content; `undefined` when it passed or the index is absent or incomplete. */
+    readonly integrityError: string | undefined
+}
+
 export interface StorageCheckResult {
     /** The rows `PRAGMA integrity_check` returned; exactly `['ok']` when the file is sound. */
     readonly integrityCheck:         readonly string[]
@@ -37,6 +50,7 @@ export interface StorageCheckResult {
     readonly tables:                 readonly TableCount[]
     /** Virtual tables, left unqueried because they need an extension; their shadow tables are left out too. */
     readonly unqueriedVirtualTables: readonly string[]
+    readonly keywordIndex:           KeywordIndexCheck
     readonly vectors:                VectorCheckResult | undefined
 }
 
@@ -81,6 +95,9 @@ export function checkStorage(db: Database, options: VectorCheckOptions = {}): St
     const userVersion = readUserVersion(db);
     const entries = db.query<TableEntry, []>("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
     const virtualTables = entries.filter(entry => entry.name === 'memory_vec' || entry.sql.startsWith('CREATE VIRTUAL TABLE')).map(entry => entry.name);
+    const { present, missing } = inspectMemoryFts(db);
+    // The index is verified on a private in-memory copy (the check may not write the file), and only when complete.
+    const keywordIndex = { present, missing, integrityError: missing.length === 0 ? checkMemoryFtsIntegrity(db) : undefined };
     const tables = entries
         .filter(entry => !isLeftOut(entry.name, virtualTables))
         .map(({ name }) => ({
@@ -89,18 +106,34 @@ export function checkStorage(db: Database, options: VectorCheckOptions = {}): St
             rows:  (db.query<{ rows: number }, []>(`SELECT count(*) AS rows FROM ${quoteIdentifier(name)}`).get() as { rows: number }).rows,
         }));
     const vectors = tables.some(({ table }) => table === 'memory_embeddings') ? checkVectors(db, options) : undefined;
-    return { integrityCheck, foreignKeyViolations, userVersion, tables, unqueriedVirtualTables: virtualTables, vectors };
+    // The keyword index is an FTS5 table, queryable without an extension: it is checked above, not left unqueried.
+    const unqueriedVirtualTables = virtualTables.filter(name => name !== MEMORY_FTS_TABLE);
+    return { integrityCheck, foreignKeyViolations, userVersion, tables, unqueriedVirtualTables, keywordIndex, vectors };
 }
 
 /** Every problem that fails the check, one sentence each. The application refuses to open a file with any foreign-key violation. */
 export function problems(result: StorageCheckResult): string[] {
     const integrityCheck = result.integrityCheck.join('; ');
+    const { present, missing, integrityError } = result.keywordIndex;
     return [
         ...integrityCheck === 'ok' ? [] : [`integrity_check: ${integrityCheck}`],
+        // None present is not a problem: Izzy builds the index at start. Some present is a half-removed index.
+        ...present.length > 0 && missing.length > 0 ? [`keyword index is incomplete (missing ${missing.join(', ')}); Izzy rebuilds it at next start`] : [],
+        ...integrityError === undefined ? [] : [`keyword index integrity-check: ${integrityError}`],
         ...result.foreignKeyViolations
             .map(({ table, rowid, parent }) => `foreign_key_check: ${table} row ${rowid} references a missing ${parent} row`),
         ...result.userVersion === SCHEMA_VERSION ? [] : [`user_version: ${result.userVersion}, but this code expects ${SCHEMA_VERSION}`],
     ];
+}
+
+function formatKeywordIndex({ present, missing, integrityError }: KeywordIndexCheck): string {
+    if(present.length === 0) {
+        return 'Keyword index: not built yet (created at next start)';
+    }
+    if(missing.length > 0) {
+        return `Keyword index: incomplete, missing ${missing.join(', ')}`;
+    }
+    return integrityError === undefined ? 'Keyword index: integrity-check ok' : `Keyword index: integrity-check FAILED: ${integrityError}`;
 }
 
 /** The report, one line per element, ending in the verdict. */
@@ -116,6 +149,7 @@ export function formatReport(file: string, result: StorageCheckResult): string[]
         ...(result.unqueriedVirtualTables.length > 0
             ? [`Not queried (virtual tables, need the sqlite-vec extension): ${result.unqueriedVirtualTables.join(', ')}`]
             : []),
+        formatKeywordIndex(result.keywordIndex),
         ...formatVectorCheck(result.vectors),
         ...(found.length === 0 ? ['CLEAN'] : ['NOT CLEAN:', ...found.map(problem => `  ${problem}`)]),
     ];

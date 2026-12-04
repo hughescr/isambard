@@ -34,8 +34,8 @@ function registeredTools(server: McpSdkServerConfigWithInstance): RegisteredTool
 }
 
 // Construction only registers tools, so empty stand-ins are enough for every dependency; no
-// handler runs in this file. The memory server gets truthy vector deps so its conditional
-// semantic_search tool is registered too.
+// handler runs in this file. The memory server gets no vector deps: its search_content tool is
+// registered without them.
 const serverFactories: Record<string, () => McpSdkServerConfigWithInstance> = {
     createBrowserMCPServer:       () => agent.createBrowserMCPServer({} as never),
     createBskyMCPServer:          () => agent.createBskyMCPServer({} as never),
@@ -46,7 +46,7 @@ const serverFactories: Record<string, () => McpSdkServerConfigWithInstance> = {
     createEmailMCPServer:         () => agent.createEmailMCPServer({} as never),
     createHealthMCPServer:        () => agent.createHealthMCPServer({} as never),
     createMediaMCPServer:         () => agent.createMediaMCPServer(),
-    createMemoryMCPServer:        () => agent.createMemoryMCPServer({} as never, { vectors: {} as never, embedder: {} as never }),
+    createMemoryMCPServer:        () => agent.createMemoryMCPServer({} as never, { keywordSearch: () => [] }),
     createPersonContextMCPServer: () => agent.createPersonContextMCPServer({} as never),
     createWikipediaMCPServer:     () => agent.createWikipediaMCPServer(),
     createZoteroMCPServer:        () => agent.createZoteroMCPServer({} as never),
@@ -65,7 +65,6 @@ const defaultedFields = [
     { factory: 'createEmailMCPServer',   tool: 'sendEmail',             field: 'senderProfile',      value: 'formal',       args: { to: 'a@example.com', subject: 's', body: 'b' } },
     { factory: 'createEmailMCPServer',   tool: 'replyToEmail',          field: 'senderProfile',      value: 'formal',       args: { message: 'CleanInbox:42', body: 'b', mode: 'reply' } },
     { factory: 'createEmailMCPServer',   tool: 'amendAndResubmitDraft', field: 'senderProfile',      value: 'formal',       args: { message: 'Drafts:42' } },
-    { factory: 'createMemoryMCPServer',  tool: 'semantic_search',       field: 'limit',              value: 5,              args: { query: 'q' } },
     { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'inTrash',            value: false,          args: {} },
     { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'limit',              value: 25,             args: {} },
     { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'start',              value: 0,              args: {} },
@@ -97,8 +96,29 @@ describe('SDK MCP tool input schema guard', () => {
         expect(exported).toEqual(Object.keys(serverFactories).toSorted(byName));
     });
 
-    test('the memory server stand-ins register the conditional semantic_search tool', () => {
-        expect(advertised.get('createMemoryMCPServer')!.map(tool => tool.name)).toContain('semantic_search');
+    test('the memory server registers search_content even with no vector store or embedder, and no semantic_search', () => {
+        const names = advertised.get('createMemoryMCPServer')!.map(tool => tool.name);
+
+        expect(names).toContain('search_content');
+        expect(names).not.toContain('semantic_search');
+    });
+
+    test('search_content advertises only its query as required and no default, accepts the omitted limit and mode, and caps limit at 50', async () => {
+        const searchContent = advertised.get('createMemoryMCPServer')!.find(tool => tool.name === 'search_content')!;
+        const schema = registeredTools(built.get('createMemoryMCPServer')!).search_content.inputSchema;
+
+        const [minimal, atCap, overCap, badMode] = await Promise.all([
+            schema.safeParseAsync({ query: 'q' }),
+            schema.safeParseAsync({ query: 'q', limit: 50, mode: 'semantic' }),
+            schema.safeParseAsync({ query: 'q', limit: 51 }),
+            schema.safeParseAsync({ query: 'q', mode: 'both' }),
+        ]);
+
+        expect(searchContent.inputSchema.required).toEqual(['query']);
+        expect(minimal.success && minimal.data).toEqual({ query: 'q' });
+        expect(atCap.success && atCap.data).toEqual({ query: 'q', limit: 50, mode: 'semantic' });
+        expect(overCap.success).toBe(false);
+        expect(badMode.success).toBe(false);
     });
 
     test('every field a registered SDK tool advertises as optional is accepted when omitted', async () => {

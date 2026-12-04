@@ -120,50 +120,93 @@ describe('Vector feature wiring', () => {
         const layer = await (makeStorage.mock.results[0].value as ReturnType<typeof appModule.createStorageLayer>);
         const vectors = layer.vectors!;
         const wake = spyOn(vectors.worker, 'wake');
-        expect(makeMemoryMcp.mock.calls[0]).toEqual([layer.memoryBackend, { vectors, embedder, recordAccess: expect.any(Function) }]);
+        expect(makeMemoryMcp.mock.calls[0]).toEqual([layer.memoryBackend, { keywordSearch: expect.any(Function), vectors, embedder, recordAccess: expect.any(Function) }]);
         const server = makeMemoryMcp.mock.results[0].value as ReturnType<typeof memoryMcp.createMemoryMCPServer>;
 
         await layer.memoryBackend.create({ path, content: firstContent, contentType });
         expect(wake).toHaveBeenCalledTimes(1);
         await vectors.worker.runPass();
         const query = { query: 'A matching memory.', layer: 'state', limit: 3 };
-        await expect(callSdkTool(server, 'semantic_search', query)).resolves.toMatchObject({
-            content: [{ type: 'text', text: `${path} [distance: 0, layer: state]\n${firstContent}` }],
+        await expect(callSdkTool(server, 'search_content', query)).resolves.toMatchObject({
+            content: [{ type: 'text', text: `${path} [layer: state, matched: keyword + semantic (distance 0)]\n${firstContent}` }],
+        });
+        await expect(callSdkTool(server, 'search_content', { ...query, mode: 'semantic' })).resolves.toMatchObject({
+            content: [{ type: 'text', text: `${path} [layer: state, matched: semantic (distance 0)]\n${firstContent}` }],
         });
 
         await layer.memoryBackend.update(path, { content: updatedContent });
         expect(wake).toHaveBeenCalledTimes(2);
         await vectors.worker.runPass();
-        expect(embedder.encode.mock.calls).toEqual([[[`${path}\n${firstContent}`]], [[query.query]], [[`${path}\n${updatedContent}`]]]);
-        await expect(callSdkTool(server, 'semantic_search', query)).resolves.toMatchObject({
-            content: [{ type: 'text', text: `${path} [distance: 0, layer: state]\n${updatedContent}` }],
+        expect(embedder.encode.mock.calls).toEqual([[[`${path}\n${firstContent}`]], [[query.query]], [[query.query]], [[`${path}\n${updatedContent}`]]]);
+        await expect(callSdkTool(server, 'search_content', query)).resolves.toMatchObject({
+            content: [{ type: 'text', text: `${path} [layer: state, matched: keyword + semantic (distance 0)]\n${updatedContent}` }],
         });
 
         await layer.memoryBackend.delete(path);
         expect(layer.db.query('SELECT memory_id FROM memory_vec').values()).toEqual([]);
         expect(layer.db.query('SELECT memory_id FROM memory_embeddings').values()).toEqual([]);
-        await expect(callSdkTool(server, 'semantic_search', query)).resolves.toMatchObject({
-            content: [{ type: 'text', text: 'No semantically similar memories found' }],
+        await expect(callSdkTool(server, 'search_content', query)).resolves.toMatchObject({
+            content: [{ type: 'text', text: 'No matching memories found' }],
         });
         await app.stop();
         expect(embedder.close).toHaveBeenCalledTimes(1);
         expect(() => layer.db.query('SELECT 1').get()).toThrow('closed');
     });
 
-    it('feature off: does not load an embedder and reports semantic_search as unavailable', async () => {
+    it('fuses the real keyword index with real vector hits across layers, and records the state hit once', async () => {
+        spyOn(configLoader, 'loadConfig').mockReturnValue(appConfig);
+        const embedder = { slug: '4b', quant: 'Q4_K_M', encode: mock(encode), close: mock(async () => undefined) };
+        spyOn(storage, 'loadEmbedder').mockResolvedValue(embedder as unknown as storage.Embedder);
+        const makeStorage = spyOn(appModule, 'createStorageLayer');
+        const makeMemoryMcp = spyOn(memoryMcp, 'createMemoryMCPServer');
+        app = await createApp();
+        const layer = await (makeStorage.mock.results[0].value as ReturnType<typeof appModule.createStorageLayer>);
+        const server = makeMemoryMcp.mock.results[0].value as ReturnType<typeof memoryMcp.createMemoryMCPServer>;
+        const stateNotes = storage.createMemoryPath('/state/notes');
+        const aliceNote = storage.createMemoryPath('/users/alice/note');
+        const values = storage.createMemoryPath('/identity/values');
+        await layer.memoryBackend.create({ path: stateNotes, content: 'The project uses SQLite for storage', contentType });
+        await layer.memoryBackend.create({ path: values, content: 'Curiosity above comfort', contentType });
+        await layer.memoryBackend.create({ path: aliceNote, content: 'Alice likes sqlite too', contentType });
+        await layer.vectors!.worker.runPass();
+
+        const result = await callSdkTool(server, 'search_content', { query: 'sqlite', limit: 3 });
+        await Promise.resolve();
+
+        const text = (result.content[0] as { text: string }).text;
+        const byName = (a: string, b: string): number => a.localeCompare(b);
+        expect(text.split('\n\n').map(block => block.split(' [')[0]).toSorted(byName)).toEqual([values, stateNotes, aliceNote].toSorted(byName));
+        expect(text).toContain(`${stateNotes} [layer: state, matched: keyword + semantic (distance 0)]\nThe project uses SQLite for storage`);
+        expect(text).toContain(`${aliceNote} [layer: users, matched: keyword + semantic (distance 0)]\nAlice likes sqlite too`);
+        expect(text).toContain(`${values} [layer: identity, matched: semantic (distance 0)]\nCuriosity above comfort`);
+        expect(layer.db.query('SELECT path, access_count FROM memories WHERE path LIKE ? ORDER BY path').values('/state/%')).toEqual([[stateNotes, 1]]);
+    });
+
+    it('feature off: does not load an embedder, and search_content still finds memories by words through the real keyword index', async () => {
         spyOn(configLoader, 'loadConfig').mockReturnValue({ ...appConfig, vectorIndex: { ...vectorConfig, enabled: false } });
         const load = spyOn(storage, 'loadEmbedder');
+        const makeStorage = spyOn(appModule, 'createStorageLayer');
         const makeMemoryMcp = spyOn(memoryMcp, 'createMemoryMCPServer');
         app = await createApp();
         expect(load).not.toHaveBeenCalled();
-        expect(makeMemoryMcp.mock.calls[0]?.[1]).toEqual({ vectors: undefined, embedder: undefined, recordAccess: expect.any(Function) });
+        expect(makeMemoryMcp.mock.calls[0]?.[1]).toEqual({ keywordSearch: expect.any(Function), vectors: undefined, embedder: undefined, recordAccess: expect.any(Function) });
         const server = makeMemoryMcp.mock.results[0].value as ReturnType<typeof memoryMcp.createMemoryMCPServer>;
         const tools = await listSdkTools(server);
+        expect(tools.map(tool => tool.name)).toContain('search_content');
         expect(tools.map(tool => tool.name)).not.toContain('semantic_search');
         expect(tools.map(tool => tool.name)).toContain('search');
-        await expect(callSdkTool(server, 'semantic_search', { query: 'not indexed', limit: 3 })).resolves.toMatchObject({
+        const layer = await (makeStorage.mock.results[0].value as ReturnType<typeof appModule.createStorageLayer>);
+        await layer.memoryBackend.create({ path, content: firstContent, contentType });
+
+        await expect(callSdkTool(server, 'search_content', { query: 'semantic', mode: 'keyword' })).resolves.toMatchObject({
+            content: [{ type: 'text', text: `${path} [layer: state, matched: keyword]\n${firstContent}` }],
+        });
+        await expect(callSdkTool(server, 'search_content', { query: 'semantic' })).resolves.toMatchObject({
+            content: [{ type: 'text', text: `${path} [layer: state, matched: keyword]\n${firstContent}\n\nSemantic ranking was unavailable; these results are keyword matches only.` }],
+        });
+        await expect(callSdkTool(server, 'search_content', { query: 'semantic', mode: 'semantic' })).resolves.toMatchObject({
             isError: true,
-            content: [{ type: 'text', text: expect.stringContaining('semantic_search') }],
+            content: [{ type: 'text', text: 'Semantic search is unavailable: the vector index is not enabled' }],
         });
     });
 });

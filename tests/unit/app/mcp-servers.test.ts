@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 import type { Client } from 'discord.js';
+import { noKeywordSearch } from '../../helpers/no-keyword-search';
 import { mockLogger } from '../../setup';
 import type { BrowserAdapter } from '@/agent/browser';
 import * as browserMcpModule from '@/agent/browser-mcp-server';
@@ -63,6 +64,7 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
         // Create mock options with all required properties
         mockOptions = {
             memoryBackend:         {} as unknown as MemoryToolBackend,
+            memoryKeywordSearch:   noKeywordSearch,
             operationalStateStore: {} as unknown as OperationalStateStore,
             messageSearchService:  {} as unknown as MessageSearchService,
             discordClient:         {} as unknown as Client,
@@ -192,7 +194,8 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
         // Verify createMemoryMCPServer was called with correct args
         expect(createMemoryMcpServerSpy).toHaveBeenCalledTimes(1);
         expect(createMemoryMcpServerSpy).toHaveBeenCalledWith(mockOptions.memoryBackend, {
-            recordAccess: undefined,
+            keywordSearch: noKeywordSearch,
+            recordAccess:  undefined,
         });
     });
 
@@ -212,7 +215,8 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
         buildConversationServers(optionsWithRecordAccess);
 
         expect(createMemoryMcpServerSpy).toHaveBeenCalledWith(mockOptions.memoryBackend, {
-            recordAccess: mockRecordAccess,
+            keywordSearch: noKeywordSearch,
+            recordAccess:  mockRecordAccess,
         });
     });
 
@@ -613,6 +617,7 @@ describe('createMcpSharedDeps / createMcpServerInstances', () => {
         spies = [];
         mockOptions = {
             memoryBackend:         {} as unknown as MemoryToolBackend,
+            memoryKeywordSearch:   noKeywordSearch,
             operationalStateStore: {} as unknown as OperationalStateStore,
             messageSearchService:  {} as unknown as MessageSearchService,
             discordClient:         {} as unknown as Client,

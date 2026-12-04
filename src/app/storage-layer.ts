@@ -8,7 +8,7 @@ import type { StorageConfig, VectorIndexConfig } from '@/config';
 import { TransactionRollbackFailedError } from '@/errors';
 import { OutboxBackend } from '@/services';
 import {
-    openExistingDatabase, selectSqliteLibrary, createExpiryJob, type ExpiryJob,
+    openExistingDatabase, selectSqliteLibrary, createExpiryJob, type ExpiryJob, ensureMemoryFts,
     loadVecExtension, ensureVecTables, deleteMemoryVector, deleteMemoryVectors, createEmbeddingWorker, ggufFilename,
     MemoryToolBackend, SessionResumeBackend, ContactBackend, SessionJournalBackend, OperationalStateBackend,
     type OperationalStateStore, type EmbedderLike, type EmbeddingWorker, type Embedder, type VecDatabase
@@ -137,8 +137,8 @@ async function releaseFailedStorage(db: Database, vectors: StorageVectors | unde
 
 /**
  * Creates the storage layer: opens the existing database at `storage.dbPath` (failing closed),
- * builds every store on the one connection, sets up vectors when enabled and available, and
- * creates the expiry job.
+ * ensures the keyword index (failing startup if it cannot), builds every store on the one
+ * connection, sets up vectors when enabled and available, and creates the expiry job.
  *
  * @throws DatabaseOpenRefusedError if the database fails a startup check
  */
@@ -154,6 +154,10 @@ export async function createStorageLayer(options: CreateStorageLayerOptions): Pr
 
     let vectors: StorageVectors | undefined;
     try {
+        // The keyword index is derived data every start verifies; a failure fails startup rather than serving keyword search from a bad index.
+        if(ensureMemoryFts(db)) {
+            logger.info({ msg: 'Keyword index built' });
+        }
         const vectorStorage = vectorsEnabled ? openVectors(db, embedder, onWorkerEmbedderCloseAttempt) : undefined;
         const connection = vectorStorage?.connection;
         const ready = vectorStorage?.vectors;

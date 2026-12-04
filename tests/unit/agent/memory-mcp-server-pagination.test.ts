@@ -4,6 +4,7 @@ import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import type { TagSearchItem } from '../../../src/storage/memory-tool/queries';
 import type { MemoryPath, MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { noKeywordSearch } from '../../helpers/no-keyword-search';
 import { mockLogger, textContent } from '../../setup';
 
 // Helper to create mock memory item data
@@ -55,7 +56,7 @@ describe('Memory MCP Server Pagination', () => {
     describe('list tool pagination', () => {
         describe('schema', () => {
             test('should have pagination parameters in input schema', () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
 
                 expect(listTool.inputSchema.shape.limit).toBeDefined();
@@ -68,7 +69,7 @@ describe('Memory MCP Server Pagination', () => {
                 ['negative', -5, false],
                 ['non-integer', 1.5, false],
             ])('should validate limit: %s', (_label, value, shouldPass) => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
                 const result = listTool.inputSchema.shape.limit.unwrap().safeParse(value);
                 expect(result.success).toBe(shouldPass);
@@ -77,7 +78,7 @@ describe('Memory MCP Server Pagination', () => {
 
         describe('backend calls with options', () => {
             test('logs which listing backend served a layer root and a directory', async () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
                 await handler({ path: '/state' });
                 await handler({ path: '/diagnostic-directory' });
@@ -94,7 +95,7 @@ describe('Memory MCP Server Pagination', () => {
                 ['both limit and cursor', { limit: 5, cursor: 'Y3Vyc29y' }, { limit: 5, cursor: 'Y3Vyc29y' }],
                 ['no options', {}, undefined],
             ])('should pass %s to backend.list for non-layer paths', async (_label, handlerArgs, expectedOptions) => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path: '/users/alice', ...handlerArgs });
@@ -113,7 +114,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path: '/events', ...handlerArgs });
@@ -132,7 +133,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: returnedCursor,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 const result = await handler({ path: '/users/alice', limit: 1 });
@@ -152,7 +153,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: returnedCursor,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 const result = await handler({ path: '/events', limit: 1 });
@@ -170,7 +171,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 const result = await handler({ path: '/users/alice' });
@@ -188,7 +189,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 const result = await handler({ path: '/state/' });
@@ -208,7 +209,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 const result = await handler({ path: '/identity//' });
@@ -221,7 +222,7 @@ describe('Memory MCP Server Pagination', () => {
 
         describe('default path', () => {
             test('should use root path "/" when path is not provided', async () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({});
@@ -231,7 +232,7 @@ describe('Memory MCP Server Pagination', () => {
             });
 
             test('should use root path "/" when path is explicitly undefined', async () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path: undefined });
@@ -244,7 +245,7 @@ describe('Memory MCP Server Pagination', () => {
     describe('search tool pagination', () => {
         describe('schema', () => {
             test('should have cursor parameter in input schema', () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const searchTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.search;
 
                 expect(searchTool.inputSchema.shape.cursor).toBeDefined();
@@ -260,7 +261,7 @@ describe('Memory MCP Server Pagination', () => {
                 ['layer, limit, and cursor', { tags: ['active'], layer: 'state', limit: 5, cursor: 'c3RhdGU=' }, new Set(['active']), 'state', { limit: 5, cursor: 'c3RhdGU=' }],
                 ['layer and cursor only', { tags: ['test'], layer: 'identity', cursor: 'aWRlbnRpdHk=' }, new Set(['test']), 'identity', { cursor: 'aWRlbnRpdHk=' }],
             ])('should pass %s to backend.searchByTags', async (_label, handlerArgs, expectedTags, expectedLayer, expectedOptions) => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'search');
 
                 await handler(handlerArgs);
@@ -284,7 +285,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: returnedCursor,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'search');
 
                 const result = await handler({ tags: ['important'], limit: 1 });
@@ -307,7 +308,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'search');
 
                 const result = await handler({ tags: ['tag1'] });
@@ -335,7 +336,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: returnedCursor,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'search');
 
                 const result = await handler({ tags: ['tag1'], limit: 2 });
@@ -351,7 +352,7 @@ describe('Memory MCP Server Pagination', () => {
     describe('list tool date filtering', () => {
         describe('schema', () => {
             test('should have date parameters in input schema', () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
 
                 expect(listTool.inputSchema.shape.startDate).toBeDefined();
@@ -362,7 +363,7 @@ describe('Memory MCP Server Pagination', () => {
                 ['valid ISO8601', '2024-01-01T00:00:00.000Z', true],
                 ['invalid string', 'not-a-date', false],
             ])('should validate startDate: %s', (_label, value, shouldPass) => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
                 const result = listTool.inputSchema.shape.startDate.unwrap().safeParse(value);
                 expect(result.success).toBe(shouldPass);
@@ -381,7 +382,7 @@ describe('Memory MCP Server Pagination', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path: '/events', ...handlerArgs });
@@ -390,7 +391,7 @@ describe('Memory MCP Server Pagination', () => {
             });
 
             test('should pass dates to backend.list for non-layer paths', async () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path: '/users/alice', startDate: '2024-01-01T00:00:00.000Z' });
@@ -403,7 +404,7 @@ describe('Memory MCP Server Pagination', () => {
     describe('search tool date filtering', () => {
         describe('schema', () => {
             test('should have date parameters in input schema', () => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const searchTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.search;
 
                 expect(searchTool.inputSchema.shape.startDate).toBeDefined();
@@ -421,7 +422,7 @@ describe('Memory MCP Server Pagination', () => {
                 ['layer and dates', { layer: 'identity', startDate: '2024-01-01T00:00:00.000Z' }, { startDate: '2024-01-01T00:00:00.000Z' }],
                 ['all options', { layer: 'events', limit: 5, cursor: 'Y3Vyc29y', startDate: '2024-01-01T00:00:00.000Z', endDate: '2024-12-31T23:59:59.999Z' }, { limit: 5, cursor: 'Y3Vyc29y', startDate: '2024-01-01T00:00:00.000Z', endDate: '2024-12-31T23:59:59.999Z' }],
             ])('should pass %s to backend.searchByTags', async (_label, handlerArgs, expectedOptions) => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'search');
                 const tags = ['test'];
                 const handlerRecord = handlerArgs as Record<string, unknown>;

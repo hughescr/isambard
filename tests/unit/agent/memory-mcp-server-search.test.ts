@@ -3,6 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import type { MemoryPath, MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { noKeywordSearch } from '../../helpers/no-keyword-search';
 import { textContent } from '../../setup';
 
 // Helper to create mock memory item data
@@ -39,7 +40,7 @@ describe('Memory MCP Server Search and List Tools', () => {
 
     describe('search tool', () => {
         test('accepts and forwards users layer filter while rejecting arbitrary namespaces', async () => {
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const registered = (server.instance as unknown as { _registeredTools: Record<string, { inputSchema: { shape: { layer: { safeParse: (value: string) => { success: boolean } } } } }> })._registeredTools.search;
             expect(registered.inputSchema.shape.layer.safeParse('users').success).toBe(true);
             expect(registered.inputSchema.shape.layer.safeParse('unknown').success).toBe(false);
@@ -71,7 +72,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -90,7 +91,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['nonexistent'] });
@@ -122,7 +123,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -161,7 +162,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -175,7 +176,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 throw new Error('Search failed');
             });
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -191,7 +192,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 throw 'Database timeout';
             });
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -206,7 +207,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 throw Symbol('search failure');
             });
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             let outcome: { kind: 'result', result: CallToolResult } | { kind: 'error', error: unknown };
@@ -241,7 +242,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -265,7 +266,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -292,7 +293,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -319,7 +320,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'search');
 
             const result = await handler({ tags: ['tag1'] });
@@ -354,7 +355,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'list');
 
             const result = await handler({ path: '/' });
@@ -372,7 +373,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'list');
 
             const result = await handler({ path: '/empty' });
@@ -388,7 +389,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 throw new Error('Database connection failed');
             });
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'list');
 
             const result = await handler({ path: '/' });
@@ -404,7 +405,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 throw 'Network error';
             });
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'list');
 
             const result = await handler({ path: '/' });
@@ -418,7 +419,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 throw Symbol('list failure');
             });
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'list');
             let outcome: { kind: 'result', result: CallToolResult } | { kind: 'error', error: unknown };
             try {
@@ -457,7 +458,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 nextCursor: undefined,
             }));
 
-            const server = createMemoryMCPServer(mockBackend);
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const handler = getToolHandler(server, 'list');
 
             const result = await handler({ path: '/users/alice' });
@@ -481,7 +482,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 const result = await handler({ path: '/events' });
@@ -497,7 +498,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path: '/identity' });
@@ -512,7 +513,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                     nextCursor: undefined,
                 }));
 
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path: '/state' });
@@ -526,7 +527,7 @@ describe('Memory MCP Server Search and List Tools', () => {
                 ['root path', '/'],
                 ['nested layer path', '/events/conversation'],
             ])('should use regular list for %s', async (_description, path) => {
-                const server = createMemoryMCPServer(mockBackend);
+                const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
                 const handler = getToolHandler(server, 'list');
 
                 await handler({ path });
