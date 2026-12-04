@@ -1,7 +1,8 @@
 /* eslint-disable n/no-sync -- real files: node:fs/promises is mocked by tests/setup.ts, and bun:sqlite is synchronous */
 /**
  * The few SQLite checks that need a real file: WAL, file and directory modes, a second
- * connection's lock, the open-time foreign-key check, the pre-change copy, and the read-only open.
+ * connection's lock, the open-time foreign-key check, a migration that leaves no other file beside
+ * the database, and the read-only open.
  * They are the only tests of the sqlite module allowed above 1 ms (real file creation and an fsync
  * per commit), so each carries an explicit timeout; every other test uses an in-memory database.
  * Each test works in its own fresh directory under $TMPDIR, removed afterwards.
@@ -12,7 +13,7 @@ import * as fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseOpenRefusedError, SchemaCopyExistsError } from '@/errors';
+import { DatabaseOpenRefusedError } from '@/errors';
 import { checkMemoryFtsIntegrity, ensureMemoryFts, inspectMemoryFts } from '@/storage/memory-fts/fts-index';
 import { openDatabase, openDatabaseReadOnly, openExistingDatabase } from '@/storage/sqlite/open';
 import { SCHEMA_V1_SQL, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
@@ -24,6 +25,12 @@ const ISO = '2026-12-02T00:00:00.000Z';
 /** The permission bits of a file, as octal text (e.g. '600'). */
 function modeOf(file: string): string {
     return statSync(file).mode.toString(8).slice(-3);
+}
+
+/** The files in `dir` that are not the database `isambard.sqlite` or its WAL and shared-memory side files. */
+function strayFiles(dir: string): string[] {
+    const own = new Set(['isambard.sqlite', 'isambard.sqlite-wal', 'isambard.sqlite-shm']);
+    return readdirSync(dir).filter(name => !own.has(name));
 }
 
 describe('SQLite on a real file', () => {
@@ -47,7 +54,7 @@ describe('SQLite on a real file', () => {
         rmSync(dir, { recursive: true, force: true });
     });
 
-    test('a new file is in WAL mode, in a new directory of mode 0700, with mode 0600 (its WAL and shared-memory files too), and gets no pre-change copy', () => {
+    test('a new file is in WAL mode, in a new directory of mode 0700, with mode 0600 (its WAL and shared-memory files too), and has no other file beside it', () => {
         const file = path.join(dir, 'Isambard', 'isambard.sqlite');
         const db = track(openDatabase(file));
         expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
@@ -163,7 +170,7 @@ describe('SQLite on a real file', () => {
         expect(() => track(openDatabase(file))).toThrow('(foreign-key-check-failed)');
     }, REAL_FILE_TIMEOUT_MS);
 
-    test('a populated file at version 0 gets its pre-change copy, of mode 0600, before the first step', () => {
+    test('a populated file at version 0 migrates in place and leaves no other file beside it', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const raw = track(new Database(file));
         raw.run('CREATE TABLE legacy (x INTEGER) STRICT');
@@ -171,18 +178,15 @@ describe('SQLite on a real file', () => {
         migrate(raw, file, [{
             version: 1,
             apply:   (target) => {
-                target.run('DELETE FROM legacy');
+                target.run('UPDATE legacy SET x = 43');
             },
         }]);
         expect(readUserVersion(raw)).toBe(1);
-        const copyPath = path.join(dir, 'isambard.pre-v1.sqlite');
-        expect(modeOf(copyPath)).toBe('600');
-        const copy = track(openDatabaseReadOnly(copyPath));
-        expect(readUserVersion(copy)).toBe(0);
-        expect(copy.query('SELECT x FROM legacy').all()).toEqual([{ x: 42 }]);
+        expect(raw.query('SELECT x FROM legacy').all()).toEqual([{ x: 43 }]);
+        expect(readdirSync(dir)).toEqual(['isambard.sqlite']);
     }, REAL_FILE_TIMEOUT_MS);
 
-    test('migrating an existing file writes the pre-change copy (mode 0600) first, and refuses an existing copy path', () => {
+    test('migrating an existing file writes no copy, and a failing step leaves the file at its old version with every earlier step undone', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const db = track(openDatabase(file));
         db.run("INSERT INTO session_resume (role, session_id, updated_at) VALUES ('conversation', 's', ?)", [ISO]);
@@ -200,23 +204,32 @@ describe('SQLite on a real file', () => {
         migrate(db, file, steps);
         expect(earlier).not.toHaveBeenCalled();
         expect(readUserVersion(db)).toBe(3);
+        expect(strayFiles(dir)).toEqual([]);
 
-        expect(modeOf(path.join(dir, 'isambard.pre-v3.sqlite'))).toBe('600');
-        const copy = track(openDatabaseReadOnly(path.join(dir, 'isambard.pre-v3.sqlite')));
-        expect(readUserVersion(copy)).toBe(2);
-        expect(copy.query('SELECT role FROM session_resume').all()).toEqual([{ role: 'conversation' }]);
-        expect(copy.query("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'added_in_v3'").get()).toEqual({ n: 0 });
-
-        const existingCopy = path.join(dir, 'isambard.pre-v4.sqlite');
-        writeFileSync(existingCopy, 'keep me');
-        const v4 = mock(() => undefined);
-        expect(() => migrate(db, file, [...steps, { version: 4, apply: v4 }])).toThrow(SchemaCopyExistsError);
-        expect(v4).not.toHaveBeenCalled();
+        const failure = new RangeError('step 5 failed');
+        const failing: SchemaStep[] = [
+            ...steps,
+            {
+                version: 4,
+                apply:   (target) => {
+                    target.run('CREATE TABLE added_in_v4 (x INTEGER) STRICT');
+                },
+            },
+            {
+                version: 5,
+                apply:   () => {
+                    throw failure;
+                },
+            },
+        ];
+        expect(() => migrate(db, file, failing)).toThrow(failure);
         expect(readUserVersion(db)).toBe(3);
-        expect(readFileSync(existingCopy, 'utf8')).toBe('keep me');
+        expect(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'added_in_v4'").get()).toEqual({ n: 0 });
+        expect(db.query('SELECT role FROM session_resume').all()).toEqual([{ role: 'conversation' }]);
+        expect(strayFiles(dir)).toEqual([]);
     }, REAL_FILE_TIMEOUT_MS);
 
-    test('a populated version 1 file, keyword index and all, migrates to version 2 behind a pre-change copy that still reads as version 1', () => {
+    test('a populated version 1 file, keyword index and all, migrates to version 2 in place, leaving no copy of the old file', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const raw = track(new Database(file));
         raw.run(SCHEMA_V1_SQL);
@@ -241,12 +254,7 @@ describe('SQLite on a real file', () => {
             { content: 'volcano', tags: '["keep"]', cause: 'delete' },
         ]);
 
-        const copyPath = path.join(dir, 'isambard.pre-v2.sqlite');
-        expect(modeOf(copyPath)).toBe('600');
-        const copy = track(openDatabaseReadOnly(copyPath));
-        expect(readUserVersion(copy)).toBe(1);
-        expect(copy.query('SELECT content FROM memories').all()).toEqual([{ content: 'glacier trip' }]);
-        expect(copy.query("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'memory_revisions%'").get()).toEqual({ n: 0 });
+        expect(strayFiles(dir)).toEqual([]);
     }, REAL_FILE_TIMEOUT_MS);
 
     test('an existing-only open refuses a missing file without creating its parent or any side files', () => {

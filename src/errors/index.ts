@@ -19,7 +19,6 @@ export {
     ContactLastIdentifierError,
     ContactNoIdentifiersError,
     DatabaseOpenRefusedError,
-    SchemaCopyExistsError,
     TransactionRollbackFailedError
 } from './storage';
 export type { DatabaseOpenRefusalReason } from './storage';

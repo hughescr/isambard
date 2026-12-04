@@ -29,7 +29,6 @@ export {
     SCHEMA_V2_SQL,
     SCHEMA_VERSION,
     migrate,
-    preChangeCopyPath,
     readUserVersion,
     type SchemaStep
 } from './schema';

@@ -1,9 +1,8 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
-import { existsSync } from 'node:fs';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { DatabaseOpenRefusedError } from '@/errors';
-import { SCHEMA_STEPS, SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_VERSION, migrate, preChangeCopyPath, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
+import { SCHEMA_STEPS, SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_VERSION, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
 
 const EXPECTED_COLUMNS: Record<string, string[]> = {
     memories:               ['id', 'path', 'dir', 'namespace', 'content', 'content_type', 'content_hash', 'metadata', 'access_count', 'last_accessed_at', 'created_at', 'updated_at', 'expires_at'],
@@ -336,10 +335,10 @@ describe('revision capture', () => {
 });
 
 /**
- * A database path in a directory that does not exist: a pre-change copy attempted where none is
- * due (a new file, or one already at the newest version) would fail loudly instead of passing.
+ * A database path in a directory that does not exist: any attempt to write a file beside the
+ * database would fail loudly instead of passing.
  */
-const NO_COPY_PATH = '/nonexistent-isambard-test-dir/isambard.sqlite';
+const MISSING_DIR_PATH = '/nonexistent-isambard-test-dir/isambard.sqlite';
 
 describe('migrate', () => {
     let db: Database;
@@ -367,7 +366,7 @@ describe('migrate', () => {
         ]);
     });
 
-    test('a populated version 1 database migrates to 2: rows kept, pre-change copy skipped in memory, capture working', () => {
+    test('a populated version 1 database migrates to 2: rows kept, capture working', () => {
         db.run(SCHEMA_V1_SQL);
         db.run('PRAGMA user_version = 1');
         db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES ('/state/old', 'before', 'text/plain', 'h', 'c', 'u')");
@@ -391,7 +390,7 @@ describe('migrate', () => {
                 seen.push([version, readUserVersion(target)]);
             },
         }));
-        migrate(db, NO_COPY_PATH, steps);
+        migrate(db, MISSING_DIR_PATH, steps);
         expect(seen).toEqual([[1, 0], [2, 1], [3, 2]]);
         expect(readUserVersion(db)).toBe(3);
     });
@@ -399,8 +398,10 @@ describe('migrate', () => {
     test('does nothing when the database is already at the newest version', () => {
         db.run('PRAGMA user_version = 2');
         const apply = mock(() => undefined);
-        migrate(db, NO_COPY_PATH, [{ version: 1, apply }, { version: 2, apply }]);
+        const run = spyOn(db, 'run');
+        migrate(db, MISSING_DIR_PATH, [{ version: 1, apply }, { version: 2, apply }]);
         expect(apply).not.toHaveBeenCalled();
+        expect(run).not.toHaveBeenCalled();
         expect(db.inTransaction).toBe(false);
     });
 
@@ -478,7 +479,7 @@ describe('migrate', () => {
         db.run('PRAGMA user_version = 1');
         migratedMeanwhile(2);
         const apply = mock(() => undefined);
-        migrate(db, NO_COPY_PATH, [{ version: 1, apply }, { version: 2, apply }]);
+        migrate(db, MISSING_DIR_PATH, [{ version: 1, apply }, { version: 2, apply }]);
         expect(apply).not.toHaveBeenCalled();
         expect(readUserVersion(db)).toBe(2);
         expect(db.inTransaction).toBe(false);
@@ -490,13 +491,13 @@ describe('migrate', () => {
         const apply = mock(() => undefined);
         let caught: unknown;
         try {
-            migrate(db, NO_COPY_PATH, [{ version: 1, apply }, { version: 2, apply }]);
+            migrate(db, MISSING_DIR_PATH, [{ version: 1, apply }, { version: 2, apply }]);
         } catch (error) {
             caught = error;
         }
         expect(caught).toBeInstanceOf(DatabaseOpenRefusedError);
         expect((caught as DatabaseOpenRefusedError).context).toEqual({
-            path:   NO_COPY_PATH,
+            path:   MISSING_DIR_PATH,
             reason: 'schema-too-new',
             detail: 'schema version 3 is newer than version 2, the newest this code knows',
         });
@@ -505,25 +506,14 @@ describe('migrate', () => {
         expect(db.inTransaction).toBe(false);
     });
 
-    test('upgrading a populated in-memory database writes no pre-change copy', () => {
+    test('upgrading a populated database copies nothing: its only statements are the transaction, the steps and the version', () => {
         db.run('CREATE TABLE kept (x INTEGER) STRICT');
         db.run('PRAGMA user_version = 1');
-        const query = db.query.bind(db);
-        const copies: unknown[] = [];
-        spyOn(db, 'query').mockImplementation(((sql: string) => (sql === 'VACUUM INTO ?'
-            ? { run: (target: unknown) => copies.push(target) }
-            : query(sql))) as unknown as typeof db.query); // double cast: a minimal statement stand-in that records a copy instead of writing it
-        migrate(db, ':memory:', [{ version: 1, apply: () => undefined }, { version: 2, apply: () => undefined }]);
-        expect(copies).toEqual([]);
+        const run = spyOn(db, 'run');
+        const query = spyOn(db, 'query');
+        migrate(db, MISSING_DIR_PATH, [{ version: 1, apply: () => undefined }, { version: 2, apply: () => undefined }]);
+        expect(run.mock.calls).toEqual([['BEGIN IMMEDIATE'], ['PRAGMA user_version = 2'], ['COMMIT']]);
+        expect(query.mock.calls.map(([sql]) => sql)).toEqual(['PRAGMA user_version', 'PRAGMA user_version']);
         expect(readUserVersion(db)).toBe(2);
-        // eslint-disable-next-line n/no-sync -- a synchronous probe of the working directory, no I/O beyond a stat
-        expect(existsSync(':memory:.pre-v2.sqlite')).toBe(false);
-    });
-});
-
-describe('preChangeCopyPath', () => {
-    test('is <name>.pre-v<N>.sqlite beside the database', () => {
-        expect(preChangeCopyPath('/data/Isambard/isambard.sqlite', 2)).toBe('/data/Isambard/isambard.pre-v2.sqlite');
-        expect(preChangeCopyPath('/data/store', 3)).toBe('/data/store.pre-v3.sqlite');
     });
 });

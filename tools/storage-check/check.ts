@@ -11,8 +11,9 @@
  * only read. The revision history table and the two permanent triggers that record revisions are
  * inspected too: a missing trigger means changes and deletes of identity, state and users memories
  * are silently not being kept, and a missing table (the triggers live on `memories` and survive it)
- * means the history is gone. All three exist from schema version 2 on; on an older file (such as the
- * `.pre-v2` copy) they are reported as not applicable, and the schema version is the problem.
+ * means the history is gone. All three exist from schema version 2 on; on an older file (such as a
+ * Time Machine copy from before version 2) they are reported as not applicable, and the schema version
+ * is the problem.
  *
  * The vector tables (`memory_vec`, a sqlite-vec virtual table, and the shadow tables it keeps) are
  * never queried: that needs the sqlite-vec extension, and the check must work, and say so, without

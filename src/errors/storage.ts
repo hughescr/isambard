@@ -94,23 +94,6 @@ export class TransactionRollbackFailedError extends StorageError {
     }
 }
 
-/**
- * Error thrown when a schema change would write its pre-change copy (`VACUUM INTO`) to a path
- * that already exists. The copy is never overwritten, so the change does not start.
- */
-export class SchemaCopyExistsError extends StorageError {
-    declare public readonly context: { path: string, copyPath: string };
-
-    constructor(path: string, copyPath: string) {
-        super(
-            `Refusing to change the schema of ${path}: the pre-change copy ${copyPath} already exists. Move it aside and start again; see docs/storage-operations.md.`,
-            ErrorCode.SCHEMA_COPY_EXISTS,
-            { path, copyPath }
-        );
-        this.name = 'SchemaCopyExistsError';
-    }
-}
-
 // ============================================================================
 // Contact Errors
 // ============================================================================

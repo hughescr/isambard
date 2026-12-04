@@ -122,13 +122,12 @@ describe('ErrorCode', () => {
         expect(ErrorCode.ITEM_NOT_FOUND as string).toBe('ITEM_NOT_FOUND');
         expect(ErrorCode.VALIDATION_ERROR as string).toBe('VALIDATION_ERROR');
         expect(ErrorCode.DATABASE_OPEN_REFUSED as string).toBe('DATABASE_OPEN_REFUSED');
-        expect(ErrorCode.SCHEMA_COPY_EXISTS as string).toBe('SCHEMA_COPY_EXISTS');
         expect(ErrorCode.TRANSACTION_ROLLBACK_FAILED as string).toBe('TRANSACTION_ROLLBACK_FAILED');
     });
 
     test('has exactly the documented set of codes, each equal to its own name', () => {
         const expected = [
-            'STORAGE_ERROR', 'ITEM_NOT_FOUND', 'VALIDATION_ERROR', 'DATABASE_OPEN_REFUSED', 'SCHEMA_COPY_EXISTS',
+            'STORAGE_ERROR', 'ITEM_NOT_FOUND', 'VALIDATION_ERROR', 'DATABASE_OPEN_REFUSED',
             'TRANSACTION_ROLLBACK_FAILED',
             'DISCORD_ERROR', 'CHANNEL_NOT_FOUND_BY_ID', 'CHANNEL_NOT_ACCESSIBLE', 'RESPONSE_UNAVAILABLE',
             'MESSAGE_FETCH_ERROR', 'INVALID_SNOWFLAKE', 'INVALID_DELIVERY_TOKEN',

@@ -706,7 +706,7 @@ describe('the revision history table', () => {
     });
 });
 
-describe('a schema version 1 database (such as the pre-v2 copy)', () => {
+describe('a schema version 1 database (such as a Time Machine copy from before version 2)', () => {
     const NOT_APPLICABLE = '(schema version 1)';
 
     /** A database as the version 1 schema step left it: no revision table, triggers or index. */

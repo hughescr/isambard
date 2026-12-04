@@ -10,7 +10,6 @@ import {
     ContactLastIdentifierError,
     ContactNoIdentifiersError,
     DatabaseOpenRefusedError,
-    SchemaCopyExistsError,
     TransactionRollbackFailedError
 } from '@/errors/storage';
 import * as storageErrors from '@/errors/storage';
@@ -23,7 +22,6 @@ describe('storage error module surface', () => {
             'ContactNotFoundError',
             'DatabaseOpenRefusedError',
             'ItemNotFoundError',
-            'SchemaCopyExistsError',
             'StorageError',
             'TransactionRollbackFailedError',
             'ValidationError',
@@ -61,7 +59,6 @@ describe('DatabaseOpenRefusedError', () => {
 
     test('is exported from the errors barrel', () => {
         expect(errorsBarrel.DatabaseOpenRefusedError).toBe(DatabaseOpenRefusedError);
-        expect(errorsBarrel.SchemaCopyExistsError).toBe(SchemaCopyExistsError);
         expect(errorsBarrel.TransactionRollbackFailedError).toBe(TransactionRollbackFailedError);
     });
 });
@@ -81,21 +78,6 @@ describe('TransactionRollbackFailedError', () => {
         );
         expect(error.cause).toBe(failure);
         expect(error.context).toEqual({ rollbackError: rollbackFailure });
-    });
-});
-
-describe('SchemaCopyExistsError', () => {
-    test('names the database, the existing copy and the operations document, and carries its own code', () => {
-        const error = new SchemaCopyExistsError('/db/isambard.sqlite', '/db/isambard.pre-v2.sqlite');
-        expect(error).toBeInstanceOf(SchemaCopyExistsError);
-        expect(error).toBeInstanceOf(StorageError);
-        expect(error.name).toBe('SchemaCopyExistsError');
-        expect(error.code).toBe(ErrorCode.SCHEMA_COPY_EXISTS);
-        expect(error.message).toBe(
-            'Refusing to change the schema of /db/isambard.sqlite: the pre-change copy /db/isambard.pre-v2.sqlite already exists. '
-            + 'Move it aside and start again; see docs/storage-operations.md.'
-        );
-        expect(error.context).toEqual({ path: '/db/isambard.sqlite', copyPath: '/db/isambard.pre-v2.sqlite' });
     });
 });
 

@@ -23,7 +23,6 @@ classDiagram
     StorageError <|-- ContactLastIdentifierError
     StorageError <|-- ContactNoIdentifiersError
     StorageError <|-- DatabaseOpenRefusedError
-    StorageError <|-- SchemaCopyExistsError
     StorageError <|-- TransactionRollbackFailedError
     StorageError <|-- VectorIndexError
 

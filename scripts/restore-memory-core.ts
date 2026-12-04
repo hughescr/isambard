@@ -35,8 +35,8 @@ const USAGE = 'Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-pat
 
 /**
  * The schema versions a backup may have: the source query reads only `memories` and `memory_tags`
- * columns that version 2 left as they were, so a pre-change copy (`<name>.pre-v2.sqlite`, version 1)
- * restores as well as a version 2 backup. Any other version is refused.
+ * columns that version 2 left as they were, so a Time Machine copy from before the version 2
+ * migration (version 1) restores as well as a version 2 backup. Any other version is refused.
  */
 const READABLE_BACKUP_VERSIONS: readonly number[] = [1, 2];
 

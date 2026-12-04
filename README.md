@@ -512,7 +512,7 @@ src/
 │   ├── sqlite/                      # The shared SQLite module: every store receives the one open Database
 │   │   ├── library.ts               # selectSqliteLibrary: Homebrew's libsqlite3 when installed, once per process
 │   │   ├── open.ts                  # openDatabase / openExistingDatabase / openDatabaseReadOnly; pragmas, permission and start checks
-│   │   ├── schema.ts                # The schema (SCHEMA_V1_SQL), PRAGMA user_version steps and the pre-change VACUUM INTO copy
+│   │   ├── schema.ts                # The schema (SCHEMA_V1_SQL), PRAGMA user_version steps, each migration one transaction
 │   │   ├── transaction.ts           # immediateTransaction: BEGIN IMMEDIATE, COMMIT, ROLLBACK on any failure
 │   │   ├── expiry-job.ts            # createExpiryJob: deletes expired rows at start and hourly, then wakes the embedding worker
 │   │   ├── content-hash.ts          # contentHash: sha256 of path + newline + content, shared by memories and vector bookkeeping
@@ -573,7 +573,7 @@ src/
 ├── errors/                          # Centralized error hierarchy
 │   ├── base.ts                      # IsambardError base class with ErrorCode and typed context
 │   ├── codes.ts                     # ErrorCode enum (storage, memory, Discord, presence, email, ...)
-│   ├── storage.ts                   # StorageError subtree (ItemNotFound, Validation, DatabaseOpenRefused, TransactionRollbackFailed, SchemaCopyExists, contacts)
+│   ├── storage.ts                   # StorageError subtree (ItemNotFound, Validation, DatabaseOpenRefused, TransactionRollbackFailed, contacts)
 │   ├── discord.ts                   # DiscordError subtree (InvalidToken, Permission, RateLimit, ...)
 │   ├── email.ts                     # EmailError subtree (WildDuck, classifier, processing errors)
 │   ├── bsky.ts                      # BskyError subtree (AT Protocol auth, rate limit, validation errors)
