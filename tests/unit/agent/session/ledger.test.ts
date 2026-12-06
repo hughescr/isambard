@@ -1676,6 +1676,641 @@ describe('reduceLedger: tasks', () => {
     });
 });
 
+/**
+ * The SDK reuses a task id across runs and stamps each run with its own `run_id` (sdk.d.ts: "a
+ * resumed task keeps its task_id and gets a new one"; run ids of one task sort, by plain string
+ * comparison, in the order the runs opened; "a frame that names a run sorting before the one a
+ * reader shows is late"). A frame that carries a run id must never be applied to a record of a
+ * different run (#240). Every id below sorts as `run-a` < `run-b` < `run-c`.
+ */
+describe('reduceLedger: task run ids', () => {
+    const USAGE = { total_tokens: 99, tool_uses: 7, duration_ms: 500 };
+
+    function frame(ledger: Ledger, at: Date, sdkFrame: SDKMessage): Ledger {
+        return reduceLedger(ledger, frozenEvent({ type: 'sdk_frame', at, frame: sdkFrame }));
+    }
+
+    function notify(ledger: Ledger, status: 'completed' | 'failed' | 'stopped', overrides: Parameters<typeof frames.taskNotification>[1], at: Date): Ledger {
+        return frame(ledger, at, frames.taskNotification(status, overrides));
+    }
+
+    /** Run `run-a` of `task-1` began and was dropped by an empty `background_tasks_changed`, finishing it `'stopped'`. */
+    function runAStopped(): Ledger {
+        const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a', description: 'run A' }, T1);
+        return frame(started, T2, frames.backgroundTasksChanged([]));
+    }
+
+    /** {@link runAStopped}, then run `run-b` reused the id and is still running. */
+    function runBRunning(): Ledger {
+        return startTask(runAStopped(), { task_id: 'task-1', run_id: 'run-b', description: 'run B' }, T3);
+    }
+
+    /** {@link runAStopped}, then run `run-b` reused the id and completed. */
+    function runBFinished(): Ledger {
+        return notify(runBRunning(), 'completed', { task_id: 'task-1', run_id: 'run-b', usage: undefined }, T4);
+    }
+
+    function staleLog(taskId: string, frameRunId: string | undefined, recordRunId: string | undefined, subtype: string): void {
+        expect(mockLogger.debug).toHaveBeenCalledTimes(1);
+        expect(mockLogger.debug).toHaveBeenCalledWith(
+            { taskId, frameRunId, recordRunId, subtype },
+            'Ledger: dropped a task frame that names a different run than the tracked record'
+        );
+    }
+
+    describe('recording the run id', () => {
+        it('task_started records the frame\'s run_id on the running record', () => {
+            const ledger = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            expect(ledger.tasks[0]?.runId).toBe('run-a');
+        });
+
+        it('task_started without a run_id leaves the record without one', () => {
+            const ledger = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
+
+            expect(ledger.tasks[0]?.runId).toBeUndefined();
+        });
+
+        it('a background_tasks_changed entry creates its record with the entry\'s run_id', () => {
+            const ledger = frame(initialLedger('conversation'), T1, frames.backgroundTasksChanged([
+                { task_id: 'task-1', run_id: 'run-a', task_type: 'local_agent', description: 'listed' },
+                { task_id: 'task-2', task_type: 'local_agent', description: 'listed without one' },
+            ]));
+
+            expect(ledger.tasks.map(task => [task.id, task.runId])).toEqual([['task-1', 'run-a'], ['task-2', undefined]]);
+        });
+
+        it('the run id survives onto the finished record (notification, vanishing from the payload)', () => {
+            const started = startTask(startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1), { task_id: 'task-2', run_id: 'run-x' }, T1);
+            const notified = notify(started, 'failed', { task_id: 'task-1', run_id: 'run-a' }, T2);
+            const dropped = frame(notified, T3, frames.backgroundTasksChanged([]));
+
+            expect(dropped.finishedTasks.map(task => [task.id, task.runId, task.status])).toEqual([['task-1', 'run-a', 'failed'], ['task-2', 'run-x', 'stopped']]);
+        });
+
+        it('the run id survives onto the finished record of a foreground task stopped by its turn closing', () => {
+            const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', at: T1, envelope: envelope() }));
+            const started = startTask(opened, { task_id: 'task-1', run_id: 'run-a', is_backgrounded: false }, T1);
+            const closed = frame(started, T2, frames.resultSuccess());
+
+            expect(closed.finishedTasks.map(task => [task.id, task.runId, task.status])).toEqual([['task-1', 'run-a', 'stopped']]);
+        });
+    });
+
+    describe('a late notification for an older run (issue scenarios)', () => {
+        it('applies to the older run\'s own finished record and leaves the newer, finished run untouched', () => {
+            const before = runBFinished();
+            expect(before.finishedTasks.map(task => [task.description, task.runId, task.status])).toEqual([['run A', 'run-a', 'stopped'], ['run B', 'run-b', 'completed']]);
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-a', usage: USAGE }, T4);
+
+            expect(ledger.finishedTasks).toHaveLength(2);
+            expect(ledger.finishedTasks[1]).toBe(before.finishedTasks[1]);
+            expect(ledger.finishedTasks[0]).toMatchObject({ id: 'task-1', description: 'run A', runId: 'run-a', status: 'failed' });
+            expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
+            expect(ledger.finishedTasks[0]?.progress).toEqual({ totalTokens: 99, toolUses: 7, durationMs: 500, at: T4 });
+            expect(ledger.tasks).toEqual([]);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('leaves a still-running newer run in the running list while correcting the older run\'s finished record', () => {
+            const before = runBRunning();
+
+            const ledger = notify(before, 'completed', { task_id: 'task-1', run_id: 'run-a', usage: USAGE }, T4);
+
+            expect(ledger.tasks).toHaveLength(1);
+            expect(ledger.tasks[0]).toBe(before.tasks[0]);
+            expect(ledger.tasks[0]).toMatchObject({ description: 'run B', runId: 'run-b', status: 'running' });
+            expect(ledger.finishedTasks).toHaveLength(1);
+            expect(ledger.finishedTasks[0]).toMatchObject({ description: 'run A', runId: 'run-a', status: 'completed' });
+            expect(ledger.finishedTasks[0]?.progress).toEqual({ totalTokens: 99, toolUses: 7, durationMs: 500, at: T4 });
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('is dropped (same reference, one debug line) when the newer run is running and no record of the older run exists', () => {
+            const before = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-b' }, T1);
+
+            const ledger = notify(before, 'stopped', { task_id: 'task-1', run_id: 'run-a', usage: USAGE }, T2);
+
+            expect(ledger).toBe(before);
+            staleLog('task-1', 'run-a', 'run-b', 'task_notification');
+        });
+
+        it('is dropped (same reference, one debug line) when only a finished record of a different run exists', () => {
+            const before = notify(startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-b' }, T1), 'completed', { task_id: 'task-1', run_id: 'run-b' }, T2);
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-a', usage: USAGE }, T3);
+
+            expect(ledger).toBe(before);
+            staleLog('task-1', 'run-a', 'run-b', 'task_notification');
+        });
+
+        it('reports the LATEST finished record\'s run id when several finished records exist and none matches', () => {
+            const before = runBFinished();
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-c' }, T4);
+
+            expect(ledger).toBe(before);
+            staleLog('task-1', 'run-c', 'run-b', 'task_notification');
+        });
+
+        it('a notification for an id in neither list is ignored silently even when it carries a run id', () => {
+            const ledger = initialLedger('conversation');
+
+            const next = notify(ledger, 'completed', { task_id: 'ghost', run_id: 'run-a' }, T1);
+
+            expect(next).toBe(ledger);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('task_notification matching', () => {
+        it('moves a running record with the same run id to finished with the frame\'s status and usage', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = notify(started, 'failed', { task_id: 'task-1', run_id: 'run-a', usage: USAGE }, T2);
+
+            expect(ledger.tasks).toEqual([]);
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-a', status: 'failed' }]);
+            expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('does not move a running record of a different run, and a running record with an older run is also kept', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = notify(started, 'completed', { task_id: 'task-1', run_id: 'run-b' }, T2);
+
+            expect(ledger).toBe(started);
+            staleLog('task-1', 'run-b', 'run-a', 'task_notification');
+        });
+
+        it('a notice matching no finished record is logged against the running record\'s run, not a finished record\'s', () => {
+            // run-a finished 'stopped', run-b is running; a notice for the older run-0 matches neither.
+            const before = runBRunning();
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-0' }, T4);
+
+            expect(ledger).toBe(before);
+            staleLog('task-1', 'run-0', 'run-b', 'task_notification');
+        });
+
+        it('a running record without a run id adopts the notification\'s and finishes with it', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
+
+            const ledger = notify(started, 'completed', { task_id: 'task-1', run_id: 'run-a' }, T2);
+
+            expect(ledger.tasks).toEqual([]);
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-a', status: 'completed' }]);
+        });
+
+        it('a notification without a run id finishes a running record that has one, keeping its run id', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = notify(started, 'completed', { task_id: 'task-1' }, T2);
+
+            expect(ledger.tasks).toEqual([]);
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-a', status: 'completed' }]);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('a notification without a run id corrects the LATEST finished record, as before', () => {
+            const before = runBFinished();
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', usage: USAGE }, T4);
+
+            expect(ledger.finishedTasks[0]).toBe(before.finishedTasks[0]);
+            expect(ledger.finishedTasks[1]).toMatchObject({ description: 'run B', runId: 'run-b', status: 'failed' });
+            expect(ledger.finishedTasks[1]?.progress).toEqual({ totalTokens: 99, toolUses: 7, durationMs: 500, at: T4 });
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('a repeated notification for the same run corrects the same record to the same values', () => {
+            const before = runBFinished();
+
+            const ledger = notify(before, 'completed', { task_id: 'task-1', run_id: 'run-b', usage: undefined }, T4);
+
+            expect(ledger.finishedTasks).toEqual(before.finishedTasks);
+        });
+    });
+
+    describe('correcting a finished record', () => {
+        /** Two finished records of `task-1` in order, each with the given run id (undefined = unknown). */
+        function finishedRuns(...runIds: (string | undefined)[]): Ledger {
+            let ledger = initialLedger('conversation');
+            for(const [index, runId] of runIds.entries()) {
+                ledger = startTask(ledger, { task_id: 'task-1', run_id: runId, description: `record ${index}` }, T1);
+                ledger = notify(ledger, 'completed', { task_id: 'task-1', run_id: runId }, T2);
+            }
+            return ledger;
+        }
+
+        it('prefers the record with the same run id over a later record without one', () => {
+            const before = finishedRuns('run-a', undefined);
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-a' }, T3);
+
+            expect(ledger.finishedTasks[0]).toMatchObject({ description: 'record 0', runId: 'run-a', status: 'failed' });
+            expect(ledger.finishedTasks[1]).toBe(before.finishedTasks[1]);
+        });
+
+        it('falls back to the latest record without a run id, which adopts the frame\'s', () => {
+            const before = finishedRuns(undefined, 'run-a', undefined);
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-c' }, T3);
+
+            expect(ledger.finishedTasks[0]).toBe(before.finishedTasks[0]);
+            expect(ledger.finishedTasks[1]).toBe(before.finishedTasks[1]);
+            expect(ledger.finishedTasks[2]).toMatchObject({ description: 'record 2', runId: 'run-c', status: 'failed' });
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('with the same run id on two records corrects the later one', () => {
+            const before = finishedRuns('run-a', 'run-a');
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-a' }, T3);
+
+            expect(ledger.finishedTasks[0]).toBe(before.finishedTasks[0]);
+            expect(ledger.finishedTasks[1]).toMatchObject({ description: 'record 1', status: 'failed' });
+        });
+
+        it('leaves a finished record of another id alone even when its run id equals the frame\'s', () => {
+            const other = startTask(initialLedger('conversation'), { task_id: 'task-2', run_id: 'run-a' }, T1);
+            const before = notify(other, 'completed', { task_id: 'task-2', run_id: 'run-a' }, T2);
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-a' }, T3);
+
+            expect(ledger).toBe(before);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('does not adopt into a record without a run id belonging to another id', () => {
+            const other = startTask(initialLedger('conversation'), { task_id: 'task-2' }, T1);
+            const before = notify(other, 'completed', { task_id: 'task-2' }, T2);
+
+            const ledger = notify(before, 'failed', { task_id: 'task-1', run_id: 'run-a' }, T3);
+
+            expect(ledger).toBe(before);
+        });
+    });
+
+    describe('task_progress matching', () => {
+        it('advances a record with the same run id', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = frame(started, T2, frames.taskProgress({ task_id: 'task-1', run_id: 'run-a', summary: 'Halfway' }));
+
+            expect(ledger.tasks[0]?.progress?.summary).toBe('Halfway');
+            expect(ledger.tasks[0]?.runId).toBe('run-a');
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it.each(['run-a', 'run-c'])('does not advance a run-b record from a progress frame of run %s', (runId) => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-b' }, T1);
+
+            const ledger = frame(started, T2, frames.taskProgress({ task_id: 'task-1', run_id: runId, summary: 'Late' }));
+
+            expect(ledger).toBe(started);
+            staleLog('task-1', runId, 'run-b', 'task_progress');
+        });
+
+        it('a stale progress frame for the older run leaves the newer running run\'s progress alone', () => {
+            const advanced = frame(runBRunning(), T3, frames.taskProgress({ task_id: 'task-1', run_id: 'run-b', summary: 'B is at 50%' }));
+            mockLogger.debug.mockClear();
+
+            const ledger = frame(advanced, T4, frames.taskProgress({ task_id: 'task-1', run_id: 'run-a', summary: 'A, late' }));
+
+            expect(ledger).toBe(advanced);
+            expect(ledger.tasks[0]?.progress?.summary).toBe('B is at 50%');
+        });
+
+        it('adopts the frame\'s run id onto a record that had none', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
+
+            const ledger = frame(started, T2, frames.taskProgress({ task_id: 'task-1', run_id: 'run-a', summary: 'Halfway' }));
+
+            expect(ledger.tasks[0]?.runId).toBe('run-a');
+            expect(ledger.tasks[0]?.progress?.summary).toBe('Halfway');
+        });
+
+        it('a frame without a run id advances a record that has one, as before, keeping its run id', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = frame(started, T2, frames.taskProgress({ task_id: 'task-1', summary: 'Halfway' }));
+
+            expect(ledger.tasks[0]?.runId).toBe('run-a');
+            expect(ledger.tasks[0]?.progress?.summary).toBe('Halfway');
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('a progress frame of an unknown id with a run id is ignored silently', () => {
+            const ledger = initialLedger('conversation');
+
+            const next = frame(ledger, T1, frames.taskProgress({ task_id: 'ghost', run_id: 'run-a' }));
+
+            expect(next).toBe(ledger);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('task_started matching', () => {
+        it('a repeated task_started of the same run changes nothing (same reference)', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const again = startTask(started, { task_id: 'task-1', run_id: 'run-a' }, T2);
+
+            expect(again).toBe(started);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('enrichment adopts the run id of a record that had none', () => {
+            const created = frame(initialLedger('conversation'), T1, frames.backgroundTasksChanged([
+                { task_id: 'task-1', task_type: 'local_agent', description: 'from the payload' },
+            ]));
+
+            const ledger = startTask(created, { task_id: 'task-1', run_id: 'run-a', task_type: 'local_agent' }, T2);
+
+            expect(ledger.tasks[0]?.runId).toBe('run-a');
+            expect(ledger.tasks[0]?.description).toBe('from the payload');
+        });
+
+        it('a task_started without a run id leaves a record\'s run id alone (same reference)', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const again = startTask(started, { task_id: 'task-1' }, T2);
+
+            expect(again).toBe(started);
+        });
+
+        it('a task_started of an OLDER run than the running record is dropped and logged', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-b', description: 'run B' }, T1);
+
+            const ledger = startTask(started, { task_id: 'task-1', run_id: 'run-a', description: 'run A, late' }, T2);
+
+            expect(ledger).toBe(started);
+            staleLog('task-1', 'run-a', 'run-b', 'task_started');
+        });
+
+        it('compares run ids as plain strings, not as numbers', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-2', description: 'second' }, T1);
+
+            const ledger = startTask(started, { task_id: 'task-1', run_id: 'run-10', description: 'tenth' }, T2);
+
+            expect(ledger).toBe(started);
+            staleLog('task-1', 'run-10', 'run-2', 'task_started');
+        });
+
+        it('a task_started of a NEWER run than the running record finishes that record as stopped and starts the new run in its place', () => {
+            const other = startTask(initialLedger('conversation'), { task_id: 'task-0', run_id: 'run-z', description: 'zero' }, T1);
+            const first = startTask(other, { task_id: 'task-1', run_id: 'run-a', description: 'run A' }, T1);
+            const both = startTask(first, { task_id: 'task-2', run_id: 'run-y', description: 'two' }, T1);
+
+            const ledger = startTask(both, { task_id: 'task-1', run_id: 'run-b', description: 'run B' }, T3);
+
+            expect(ledger.tasks.map(task => [task.id, task.runId, task.description])).toEqual([['task-0', 'run-z', 'zero'], ['task-1', 'run-b', 'run B'], ['task-2', 'run-y', 'two']]);
+            expect(ledger.tasks[1]).toMatchObject({ status: 'running' });
+            expect(ledger.tasks[1]?.startedAt).toEqual(T3);
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-a', description: 'run A', status: 'stopped' }]);
+            expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T3);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('a task_started of a new run after the old one finished simply starts a record', () => {
+            const ledger = runBRunning();
+
+            expect(ledger.tasks).toMatchObject([{ runId: 'run-b', status: 'running' }]);
+            expect(ledger.finishedTasks).toMatchObject([{ runId: 'run-a', status: 'stopped' }]);
+        });
+
+        it('an ambient task_started is still ignored', () => {
+            const ledger = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a', ambient: true }, T1);
+
+            expect(ledger.tasks).toEqual([]);
+        });
+    });
+
+    describe('background_tasks_changed matching', () => {
+        const entry = (runId: string | undefined, description: string): Parameters<typeof frames.backgroundTasksChanged>[0][number] => (
+            { task_id: 'task-1', run_id: runId, task_type: 'local_agent', description }
+        );
+
+        it('refreshes a record whose run id matches the entry\'s', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = frame(started, T2, frames.backgroundTasksChanged([entry('run-a', 'refreshed')]));
+
+            expect(ledger.tasks).toMatchObject([{ id: 'task-1', runId: 'run-a', description: 'refreshed', background: true }]);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('refreshes a record from an entry without a run id as before, keeping the record\'s run id', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = frame(started, T2, frames.backgroundTasksChanged([entry(undefined, 'refreshed')]));
+
+            expect(ledger.tasks).toMatchObject([{ id: 'task-1', runId: 'run-a', description: 'refreshed' }]);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('a record without a run id adopts the entry\'s', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
+
+            const ledger = frame(started, T2, frames.backgroundTasksChanged([entry('run-a', 'refreshed')]));
+
+            expect(ledger.tasks).toMatchObject([{ id: 'task-1', runId: 'run-a', description: 'refreshed' }]);
+        });
+
+        it('an entry of an OLDER run leaves the newer record untouched in place, logging the drop', () => {
+            const started = startTask(startTask(initialLedger('conversation'), { task_id: 'task-2', run_id: 'run-x', is_backgrounded: false }, T1), { task_id: 'task-1', run_id: 'run-b', description: 'run B' }, T1);
+
+            const ledger = frame(started, T2, frames.backgroundTasksChanged([entry('run-a', 'run A, late')]));
+
+            expect(ledger.tasks.map(task => task.id)).toEqual(['task-2', 'task-1']);
+            expect(ledger.tasks).toEqual(started.tasks);
+            expect(ledger.tasks[1]).toBe(started.tasks[1]);
+            expect(ledger.finishedTasks).toEqual([]);
+            staleLog('task-1', 'run-a', 'run-b', 'background_tasks_changed');
+        });
+
+        describe('an ambient entry', () => {
+            const ambientEntry = (runId: string | undefined): Parameters<typeof frames.backgroundTasksChanged>[0][number] => (
+                { task_id: 'task-1', run_id: runId, task_type: 'local_agent', description: 'ambient', ambient: true }
+            );
+            const backgroundedB = (): Ledger => startTask(startTask(initialLedger('conversation'), { task_id: 'task-2', run_id: 'run-x', is_backgrounded: false }, T1), { task_id: 'task-1', run_id: 'run-b', description: 'run B' }, T1);
+
+            it('of an OLDER run than a tracked background record is a stale listing: the record is left untouched, logging the drop', () => {
+                const started = backgroundedB();
+
+                const ledger = frame(started, T2, frames.backgroundTasksChanged([ambientEntry('run-a')]));
+
+                expect(ledger.tasks).toEqual(started.tasks);
+                expect(ledger.tasks[1]).toBe(started.tasks[1]);
+                expect(ledger.finishedTasks).toEqual([]);
+                staleLog('task-1', 'run-a', 'run-b', 'background_tasks_changed');
+            });
+
+            it('of an OLDER run than a tracked foreground record is logged as stale too', () => {
+                const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-b', is_backgrounded: false }, T1);
+
+                const ledger = frame(started, T2, frames.backgroundTasksChanged([ambientEntry('run-a')]));
+
+                expect(ledger.tasks).toEqual(started.tasks);
+                expect(ledger.finishedTasks).toEqual([]);
+                staleLog('task-1', 'run-a', 'run-b', 'background_tasks_changed');
+            });
+
+            it.each([
+                ['the SAME run', 'run-b'],
+                ['a NEWER run', 'run-c'],
+            ])('naming %s is not background activity: a background record absent from the payload still stops', (_name, runId) => {
+                const ledger = frame(backgroundedB(), T2, frames.backgroundTasksChanged([ambientEntry(runId)]));
+
+                expect(ledger.tasks.map(task => task.id)).toEqual(['task-2']);
+                expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-b', status: 'stopped' }]);
+                expect(mockLogger.debug).not.toHaveBeenCalled();
+            });
+
+            it('naming no run is not background activity either', () => {
+                const ledger = frame(backgroundedB(), T2, frames.backgroundTasksChanged([ambientEntry(undefined)]));
+
+                expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-b', status: 'stopped' }]);
+                expect(mockLogger.debug).not.toHaveBeenCalled();
+            });
+
+            it('naming a run, against a record that knows none, is not background activity: the record stops', () => {
+                const started = startTask(initialLedger('conversation'), { task_id: 'task-1', description: 'no run id' }, T1);
+
+                const ledger = frame(started, T2, frames.backgroundTasksChanged([ambientEntry('run-a')]));
+
+                expect(ledger.tasks).toEqual([]);
+                expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped' }]);
+                expect(mockLogger.debug).not.toHaveBeenCalled();
+            });
+
+            it('of an older run does not hide a real listing of the record in the same payload', () => {
+                const ledger = frame(backgroundedB(), T2, frames.backgroundTasksChanged([ambientEntry('run-a'), entry('run-b', 'refreshed')]));
+
+                expect(ledger.tasks[1]).toMatchObject({ id: 'task-1', runId: 'run-b', description: 'refreshed', background: true });
+                expect(ledger.finishedTasks).toEqual([]);
+                expect(mockLogger.debug).not.toHaveBeenCalled();
+            });
+
+            it('of an older run than the record, for ANOTHER task id, leaves a background record absent from the payload to stop', () => {
+                const other = { ...ambientEntry('run-a'), task_id: 'task-9' };
+
+                const ledger = frame(backgroundedB(), T2, frames.backgroundTasksChanged([other]));
+
+                expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped' }]);
+                expect(mockLogger.debug).not.toHaveBeenCalled();
+            });
+        });
+
+        it('an entry of a NEWER run finishes the old record as stopped and lists the new run in its place', () => {
+            const first = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a', description: 'run A' }, T1);
+            const withForeground = startTask(first, { task_id: 'task-2', run_id: 'run-y', is_backgrounded: false }, T1);
+
+            const ledger = frame(withForeground, T3, frames.backgroundTasksChanged([entry('run-b', 'run B')]));
+
+            expect(ledger.tasks).toMatchObject([{ id: 'task-2', runId: 'run-y' }, { id: 'task-1', runId: 'run-b', description: 'run B', background: true, status: 'running' }]);
+            expect(ledger.tasks[1]?.startedAt).toEqual(T3);
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-a', description: 'run A', status: 'stopped' }]);
+            expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T3);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('an entry of a newer run does not stop a record of ANOTHER id that is absent from the payload when it is foreground', () => {
+            const foreground = startTask(initialLedger('conversation'), { task_id: 'task-9', run_id: 'run-q', is_backgrounded: false }, T1);
+
+            const ledger = frame(foreground, T2, frames.backgroundTasksChanged([entry('run-b', 'run B')]));
+
+            expect(ledger.tasks.map(task => task.id)).toEqual(['task-9', 'task-1']);
+            expect(ledger.finishedTasks).toEqual([]);
+        });
+
+        it('a record that vanishes from the payload is stopped and keeps its run id', () => {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
+
+            const ledger = frame(started, T2, frames.backgroundTasksChanged([]));
+
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-a', status: 'stopped' }]);
+        });
+
+        it('creates a record for an id that only has a finished record of an earlier run', () => {
+            const ledger = frame(runAStopped(), T3, frames.backgroundTasksChanged([entry('run-b', 'run B')]));
+
+            expect(ledger.tasks).toMatchObject([{ id: 'task-1', runId: 'run-b', description: 'run B' }]);
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', runId: 'run-a' }]);
+        });
+    });
+
+    describe('an exact finished match beats adoption by a running record without a run id', () => {
+        /** `task-1` run A (foreground) ended by its tool_result and kept `run-a`; a record without a run id then started. */
+        function runAFinishedThenRunWithoutId(): Ledger {
+            const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a', tool_use_id: 'toolu-a', is_backgrounded: false, description: 'run A' }, T1);
+            const finished = frame(started, T2, toolResult('toolu-a'));
+            return startTask(finished, { task_id: 'task-1', description: 'run B' }, T3);
+        }
+
+        it('a late notice of the finished run corrects that record and leaves the record without a run id running', () => {
+            const ledger = notify(runAFinishedThenRunWithoutId(), 'failed', { task_id: 'task-1', run_id: 'run-a', usage: USAGE }, T4);
+
+            expect(ledger.tasks).toMatchObject([{ id: 'task-1', description: 'run B', status: 'running' }]);
+            expect(ledger.tasks[0]?.runId).toBeUndefined();
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', description: 'run A', runId: 'run-a', status: 'failed' }]);
+            expect(mockLogger.debug).not.toHaveBeenCalled();
+        });
+
+        it('a finished record of ANOTHER id with the notice\'s run id does not stop the notice finishing the record without a run id', () => {
+            const other = notify(startTask(initialLedger('conversation'), { task_id: 'task-2', run_id: 'run-a' }, T1), 'completed', { task_id: 'task-2', run_id: 'run-a' }, T2);
+            const running = startTask(other, { task_id: 'task-1', description: 'no run id' }, T3);
+
+            const ledger = notify(running, 'failed', { task_id: 'task-1', run_id: 'run-a' }, T4);
+
+            expect(ledger.tasks).toEqual([]);
+            expect(ledger.finishedTasks).toMatchObject([{ id: 'task-2', status: 'completed' }, { id: 'task-1', runId: 'run-a', status: 'failed' }]);
+        });
+
+        it('a notice naming a run no finished record has still finishes the record without a run id, which adopts it', () => {
+            const ledger = notify(runAFinishedThenRunWithoutId(), 'completed', { task_id: 'task-1', run_id: 'run-b' }, T4);
+
+            expect(ledger.tasks).toEqual([]);
+            expect(ledger.finishedTasks).toMatchObject([{ description: 'run A', runId: 'run-a', status: 'completed' }, { description: 'run B', runId: 'run-b', status: 'completed' }]);
+        });
+
+        it('a notice naming no run still finishes the record without a run id', () => {
+            const ledger = notify(runAFinishedThenRunWithoutId(), 'completed', { task_id: 'task-1' }, T4);
+
+            expect(ledger.tasks).toEqual([]);
+            expect(ledger.finishedTasks).toMatchObject([{ description: 'run A', runId: 'run-a', status: 'completed' }, { description: 'run B', status: 'completed' }]);
+        });
+    });
+
+    describe('finishedTaskStatus with a run id', () => {
+        it('reads the status of the record of that run, not of the latest one', () => {
+            const ledger = notify(runBFinished(), 'failed', { task_id: 'task-1', run_id: 'run-a' }, T4);
+
+            expect(finishedTaskStatus(ledger, 'task-1')).toBe('completed');
+            expect(finishedTaskStatus(ledger, 'task-1', 'run-a')).toBe('failed');
+            expect(finishedTaskStatus(ledger, 'task-1', 'run-b')).toBe('completed');
+        });
+
+        it('is undefined when no finished record of that id has that run id and none lacks one', () => {
+            expect(finishedTaskStatus(runBFinished(), 'task-1', 'run-c')).toBeUndefined();
+            expect(finishedTaskStatus(runBFinished(), 'ghost', 'run-a')).toBeUndefined();
+        });
+
+        it('falls back to the latest record without a run id when none has that run id', () => {
+            const unknownRun = notify(startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1), 'failed', { task_id: 'task-1' }, T2);
+
+            expect(finishedTaskStatus(unknownRun, 'task-1', 'run-a')).toBe('failed');
+        });
+
+        it('with no run id reads the latest record of the id, as before', () => {
+            expect(finishedTaskStatus(runBFinished(), 'task-1', undefined)).toBe('completed');
+        });
+    });
+});
+
 describe('reduceLedger: compaction', () => {
     it('compaction_started with a turn open flips the compaction flag and leaves the turn untouched', () => {
         const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));

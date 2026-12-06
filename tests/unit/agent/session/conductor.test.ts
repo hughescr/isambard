@@ -15,7 +15,7 @@ import { createConductor, type BootBundleRequest, type Conductor, type CreateCon
 import { createCostCeiling } from '@/agent/session/cost-ceiling';
 import { createLedgerStore, type LedgerStore } from '@/agent/session/ledger';
 import { createTaskLaunchRegistry } from '@/agent/session/task-launch-registry';
-import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, QueryEnvelope, SessionQueryFn } from '@/agent/session/types';
+import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, JournalEntry, QueryEnvelope, SessionQueryFn, TaskFinishedOutcome } from '@/agent/session/types';
 import { createChannelId, createUserId } from '@/agent/types';
 import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
@@ -1594,6 +1594,242 @@ describe('createConductor', () => {
             expect(h.journal.byKind('task_finished').at(-1)).toEqual(
                 { type: 'task_finished', at: expect.any(Date), taskId: 'task-1', description: 'second run', outcome: 'stopped' }
             );
+        });
+
+        describe('task run ids (#240)', () => {
+            /** Opens the conductor with a turn submitted, so task frames reach the ledger like in a live session. */
+            async function openedHarness(): Promise<ReturnType<typeof build>> {
+                const h = build();
+                await openWith(h);
+                void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+                await flush();
+                return h;
+            }
+
+            async function emitAll(h: ReturnType<typeof build>, ...emitted: Parameters<typeof h.instances[0]['emit']>[0][]): Promise<void> {
+                for(const frame of emitted) {
+                    h.instances[0].emit(frame);
+                    // eslint-disable-next-line no-await-in-loop -- each frame must be folded before the next is emitted
+                    await flush();
+                }
+            }
+
+            /** A `user` frame carrying one `tool_result` block: the SDK's end-of-foreground-task signal. */
+            const toolResultFrame = (toolUseId: string): SDKUserMessage => ({
+                type:               'user',
+                message:            { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'done' }] },
+                parent_tool_use_id: null,
+            });
+
+            const finished = (description: string, outcome: TaskFinishedOutcome, taskId = 'task-1'): Extract<JournalEntry, { type: 'task_finished' }> => (
+                { type: 'task_finished', at: expect.any(Date), taskId, description, outcome }
+            );
+            const started = (description: string, taskId = 'task-1'): Extract<JournalEntry, { type: 'task_started' }> => (
+                { type: 'task_started', at: expect.any(Date), taskId, description }
+            );
+
+            it('a late notification for an older run journals that run\'s own record, not the newer finished run\'s', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-a', description: 'run A' }),
+                    frames.backgroundTasksChanged([]),
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-b', description: 'run B' }),
+                    frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-b' }),
+                    // Run A's notice arrives late: it corrects A's 'stopped' record, never B's 'completed' one.
+                    frames.taskNotification('failed', { task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([
+                    finished('run A', 'stopped'),
+                    finished('run B', 'completed'),
+                    finished('run A', 'failed'),
+                ]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run A'), started('run B')]);
+            });
+
+            it('a late notification for a finished run journals that run\'s correction while a record without a run id keeps running', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-a', tool_use_id: 'toolu-a', is_backgrounded: false, description: 'run A' }),
+                    toolResultFrame('toolu-a'),
+                    frames.taskStarted({ task_id: 'task-1', description: 'run B' }),
+                    frames.taskNotification('failed', { task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([finished('run A', 'completed'), finished('run A', 'failed')]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run A'), started('run B')]);
+                expect(h.journal.byKind('task_lost')).toEqual([]);
+            });
+
+            it('a late notification for an older run while the newer run is still running journals only the older run\'s correction', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-a', description: 'run A' }),
+                    frames.backgroundTasksChanged([]),
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-b', description: 'run B' }),
+                    frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([finished('run A', 'stopped'), finished('run A', 'completed')]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run A'), started('run B')]);
+                expect(h.journal.byKind('task_lost')).toEqual([]);
+            });
+
+            it('a stale notification that changes nothing (the newer run running, no record of the older one) journals nothing', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-b', description: 'run B' }),
+                    frames.taskNotification('failed', { task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run B')]);
+            });
+
+            it('a repeated late notification for an older run journals its correction once', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-a', description: 'run A' }),
+                    frames.backgroundTasksChanged([]),
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-b', description: 'run B' }),
+                    frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-a' }),
+                    frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([finished('run A', 'stopped'), finished('run A', 'completed')]);
+            });
+
+            it('a correction that gives a run-less finished record its run id is journaled', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', description: 'run A' }),
+                    frames.backgroundTasksChanged([]),
+                    frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([finished('run A', 'stopped'), finished('run A', 'completed')]);
+            });
+
+            it('a correction that gives a run-less finished record its run id journals that record\'s outcome, not the latest record of the id', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', description: 'run A' }),
+                    frames.backgroundTasksChanged([]),
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-b', description: 'run B' }),
+                    frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-b' }),
+                    // The late notice adopts into run A's run-less record; the newest record of the id is run B's, 'completed'.
+                    frames.taskNotification('failed', { task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([
+                    finished('run A', 'stopped'),
+                    finished('run B', 'completed'),
+                    finished('run A', 'failed'),
+                ]);
+            });
+
+            it('corrects each of two tasks stopped by the same payload separately', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', description: 'one' }),
+                    frames.taskStarted({ task_id: 'task-2', description: 'two' }),
+                    frames.backgroundTasksChanged([]),
+                    frames.taskNotification('completed', { task_id: 'task-1' }),
+                    frames.taskNotification('completed', { task_id: 'task-2' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([
+                    finished('one', 'stopped', 'task-1'),
+                    finished('two', 'stopped', 'task-2'),
+                    finished('one', 'completed', 'task-1'),
+                    finished('two', 'completed', 'task-2'),
+                ]);
+            });
+
+            it('a payload naming a newer run of a running task id journals the old run finished as stopped and the new run started', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-a', description: 'run A' }),
+                    frames.backgroundTasksChanged([{ task_id: 'task-1', run_id: 'run-b', task_type: 'local_agent', description: 'run B' }])
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([finished('run A', 'stopped')]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run A'), started('run B')]);
+            });
+
+            it('one payload swapping more tasks to a newer run than the finished cap holds journals every old run as stopped', async () => {
+                const h = await openedHarness();
+                const ids = Array.from({ length: 21 }, (_unused, index) => `task-${index}`);
+
+                await emitAll(
+                    h,
+                    ...ids.map(id => frames.taskStarted({ task_id: id, run_id: 'run-a', description: `${id} A` })),
+                    frames.backgroundTasksChanged(ids.map(id => ({ task_id: id, run_id: 'run-b', task_type: 'local_agent', description: `${id} B` })))
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual(ids.map(id => finished(`${id} A`, 'stopped', id)));
+                expect(h.journal.byKind('task_started')).toEqual([...ids.map(id => started(`${id} A`, id)), ...ids.map(id => started(`${id} B`, id))]);
+            });
+
+            it('a task_started naming a newer run of a running task id journals the swap the same way', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-a', description: 'run A' }),
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-b', description: 'run B' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([finished('run A', 'stopped')]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run A'), started('run B')]);
+            });
+
+            it.each([
+                ['the same run id', 'run-a'],
+                ['no run id', undefined],
+            ])('progress frames carrying %s journal no swap', async (_label, runId) => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', run_id: 'run-a', description: 'run A' }),
+                    frames.taskProgress({ task_id: 'task-1', run_id: runId })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run A')]);
+            });
+
+            it('a record adopting its first run id journals no swap', async () => {
+                const h = await openedHarness();
+
+                await emitAll(
+                    h,
+                    frames.taskStarted({ task_id: 'task-1', description: 'run A' }),
+                    frames.taskProgress({ task_id: 'task-1', run_id: 'run-a' })
+                );
+
+                expect(h.journal.byKind('task_finished')).toEqual([]);
+                expect(h.journal.byKind('task_started')).toEqual([started('run A')]);
+            });
         });
 
         it('a finished task whose record the ledger later evicts journals nothing more for it', async () => {

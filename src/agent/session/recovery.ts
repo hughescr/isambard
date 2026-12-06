@@ -69,10 +69,13 @@ interface RecoveryAccumulator {
 /**
  * Folds a task-lifecycle entry (`task_started`/`task_finished`/`task_lost`) into `acc`; every other
  * entry type is a no-op here. A finished task resolves whatever its outcome, and so does a lost one.
+ * The SDK reuses a task id for a new run, so a `task_started` for an id already resolved makes it
+ * unresolved again (that new run is running) and carries the new run's description.
  */
 function applyTaskEntry(acc: RecoveryAccumulator, entry: JournalEntry): void {
     if(entry.type === 'task_started') {
         acc.taskDescriptions.set(entry.taskId, entry.description);
+        acc.resolvedTaskIds.delete(entry.taskId);
     } else if(entry.type === 'task_finished' || entry.type === 'task_lost') {
         acc.resolvedTaskIds.add(entry.taskId);
     }

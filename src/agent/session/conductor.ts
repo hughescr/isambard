@@ -700,9 +700,24 @@ function isBackgroundKind(kind: TurnKind): boolean {
     return kind === 'notification' || kind === 'task' || kind === 'peer';
 }
 
-/** `ledger.finishedTasks` keyed by task id, the LATEST record winning for a reused id (as {@link finishedTaskStatus} reads it). */
-function latestFinishedTasks(ledger: Ledger): Map<string, LedgerTask> {
-    return new Map(ledger.finishedTasks.map(task => [task.id, task] as const));
+/**
+ * True when `after` is `before` as the ledger corrected it in place. A correction spreads the
+ * record, so the corrected one is a new object that still holds `before`'s own `finishedAt` (the
+ * moment the task actually stopped, which no correction touches) — and, unlike the task id or run
+ * id, that survives a correction that adopts a run id. The id is compared too: one event can stop
+ * several tasks at the same instant, and those records share the very same `Date`.
+ */
+function isCorrectionOf(after: LedgerTask, before: LedgerTask): boolean {
+    return after.id === before.id && after.finishedAt === before.finishedAt;
+}
+
+/**
+ * True when `after` tracks a LATER run of the task id than `before` did: the SDK reused the id for
+ * a new run, and the ledger swapped the record in place. A record that merely adopted its first
+ * run id (`before` knew none) is the same run, not a new one.
+ */
+function isLaterRunOf(before: LedgerTask | undefined, after: LedgerTask): before is LedgerTask {
+    return before?.runId !== undefined && after.runId !== before.runId;
 }
 
 /**
@@ -790,7 +805,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     const turnSubscribers = new Set<(turnId: string, frame: SDKMessage) => void>();
     const turnEndedWaiters: (() => void)[] = [];
     let previousTasks = new Map(ledgerStore.get().tasks.map(task => [task.id, task] as const));
-    let previousFinishedTasks = latestFinishedTasks(ledgerStore.get());
+    let previousFinishedTasks = ledgerStore.get().finishedTasks;
     let previousCompaction = ledgerStore.get().compaction;
     /**
      * Adoptions waiting for a spontaneous assistant frame to attach themselves to, OLDEST FIRST —
@@ -853,8 +868,16 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // Stryker disable next-line llm: LedgerTask.id is always a string (built from the SDK frame's task_id), so `task.id + ''` is the identity and the id set is unchanged
         const currentTaskIds = new Set(ledger.tasks.map(task => task.id));
         for(const task of ledger.tasks) {
+            const before = previousTasks.get(task.id);
             // Stryker disable next-line llm: previousTasks is keyed by LedgerTask.id strings, so String(task.id) is the identity and the lookup is unchanged
             if(!previousTasks.has(task.id)) {
+                journal.append({ type: 'task_started', at: now(), taskId: task.id, description: task.description });
+            } else if(isLaterRunOf(before, task)) {
+                // The SDK reused the id for a new run: the ledger finished the old record as
+                // 'stopped' and started the new one in the same slot, so by id nothing moved. A swap
+                // can only ever stop the old run, so the outcome is journaled directly rather than read
+                // back from the finished list, which a swap of more tasks than its cap holds has evicted.
+                journal.append({ type: 'task_finished', at: now(), taskId: task.id, description: before.description, outcome: 'stopped' });
                 journal.append({ type: 'task_started', at: now(), taskId: task.id, description: task.description });
             }
         }
@@ -869,26 +892,29 @@ export function createConductor(params: CreateConductorParams): Conductor {
                     : { type: 'task_finished', at: now(), taskId: id, description: task.description, outcome: finishedOutcomeOf(ledger, id) });
             }
         }
-        const currentFinishedTasks = latestFinishedTasks(ledger);
-        journalFinishedCorrections(ledger, currentFinishedTasks);
+        journalFinishedCorrections(ledger);
         previousTasks = new Map(ledger.tasks.map(task => [task.id, task] as const));
-        previousFinishedTasks = currentFinishedTasks;
+        previousFinishedTasks = ledger.finishedTasks;
     }
 
     /**
-     * Journals a fresh `task_finished` for every task that was already finished (and not running)
-     * before this event but whose latest finished status the event changed. The ledger corrects a
-     * finished record in place when a task's `task_notification` arrives after the task left
-     * `tasks`, so the row journaled when it left would otherwise stay wrong. A repeated identical
-     * notification leaves the status unchanged and journals nothing; a record the event evicted
-     * past the finished-tasks cap has no status to compare and journals nothing; a reused id that
-     * was running again before this event is left to the running-set diff above.
+     * Journals a fresh `task_finished` for every finished record the event corrected in place and
+     * whose status it changed. The ledger corrects a finished record when a task's
+     * `task_notification` arrives after the task left `tasks`, so the row journaled when it left
+     * would otherwise stay wrong. The record that changed is found by identity ({@link
+     * isCorrectionOf}), not by task id, because the SDK reuses task ids: a late notice for an OLDER
+     * run (#240) corrects that run's record, which is not the latest one for the id, and the entry
+     * journals that record's own description and outcome. A repeated identical notification leaves
+     * the status unchanged and journals nothing; a record the event evicted past the finished-tasks
+     * cap is not in the new list and journals nothing; a record that finished in this very event
+     * has no earlier version and is left to the running-set diff above.
      */
-    function journalFinishedCorrections(ledger: Ledger, currentFinishedTasks: ReadonlyMap<string, LedgerTask>): void {
-        for(const [id, { status: statusBefore }] of previousFinishedTasks) {
-            const after = currentFinishedTasks.get(id);
-            if(after !== undefined && after.status !== statusBefore && !previousTasks.has(id)) {
-                journal.append({ type: 'task_finished', at: now(), taskId: id, description: after.description, outcome: finishedOutcomeOf(ledger, id) });
+    function journalFinishedCorrections(ledger: Ledger): void {
+        for(const after of ledger.finishedTasks) {
+            // Stryker disable next-line LlmArgument: isCorrectionOf (conductor.ts:710-712) compares id and finishedAt with === on both records, so it is symmetric and `isCorrectionOf(task, after)` returns the same value for every pair; no other LlmArgument mutant sits on this line
+            const before = previousFinishedTasks.find(task => isCorrectionOf(after, task));
+            if(before !== undefined && before.status !== after.status) {
+                journal.append({ type: 'task_finished', at: now(), taskId: after.id, description: after.description, outcome: finishedOutcomeOf(ledger, after.id, after.runId) });
             }
         }
     }
@@ -900,10 +926,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * end stopping that many foreground tasks, or one `background_tasks_changed` dropping that
      * many), which evicts the earliest of them on the spot. With the record gone this does not
      * guess from the event: it journals `'completed'`, the pre-#61 reading of every finished task,
-     * and logs at debug.
+     * and logs at debug. With a `runId` it reads that run's record rather than the latest one for
+     * the id (see {@link finishedTaskStatus}).
      */
-    function finishedOutcomeOf(ledger: Ledger, taskId: string): TaskFinishedOutcome {
-        const outcome = finishedTaskStatus(ledger, taskId);
+    function finishedOutcomeOf(ledger: Ledger, taskId: string, runId?: string): TaskFinishedOutcome {
+        const outcome = finishedTaskStatus(ledger, taskId, runId);
         if(outcome === undefined) {
             logger.debug({ taskId }, 'Conductor: finished task has no finished record in the ledger; journaling outcome completed');
             return 'completed';

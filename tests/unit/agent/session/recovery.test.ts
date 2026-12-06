@@ -53,6 +53,43 @@ describe('computeRecovery', () => {
         expect(computeRecovery(entries).lostTasks).toEqual([]);
     });
 
+    describe('a task id reused by a new run', () => {
+        const started = (description: string): JournalEntry => ({ type: 'task_started', at: AT, taskId: 'task-1', description });
+        const finished: JournalEntry = { type: 'task_finished', at: AT, taskId: 'task-1', outcome: 'stopped' };
+        const lost: JournalEntry = { type: 'task_lost', at: AT, taskId: 'task-1' };
+
+        test('started, finished, started is lost, with the latest description', () => {
+            const result = computeRecovery([started('run A'), finished, started('run B')]);
+
+            expect(result.lostTasks).toEqual([{ taskId: 'task-1', description: 'run B' }]);
+        });
+
+        test('started, finished is not lost', () => {
+            expect(computeRecovery([started('run A'), finished]).lostTasks).toEqual([]);
+        });
+
+        test('started, finished, started, finished is not lost', () => {
+            expect(computeRecovery([started('run A'), finished, started('run B'), finished]).lostTasks).toEqual([]);
+        });
+
+        test('started, lost, started is lost', () => {
+            const result = computeRecovery([started('run A'), lost, started('run B')]);
+
+            expect(result.lostTasks).toEqual([{ taskId: 'task-1', description: 'run B' }]);
+        });
+
+        test('only the id that restarted is lost; an id that stayed finished is not', () => {
+            const other: JournalEntry[] = [
+                { type: 'task_started', at: AT, taskId: 'task-2', description: 'other' },
+                { type: 'task_finished', at: AT, taskId: 'task-2', outcome: 'completed' },
+            ];
+
+            const result = computeRecovery([started('run A'), ...other, finished, started('run B')]);
+
+            expect(result.lostTasks).toEqual([{ taskId: 'task-1', description: 'run B' }]);
+        });
+    });
+
     test('a discord envelope with turn_completed and no response_delivered is undelivered, carrying the response text', () => {
         const entries: JournalEntry[] = [
             { type: 'envelope_submitted', at: AT, envelopeId: 'env-1', kind: 'discord' },

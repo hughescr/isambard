@@ -87,6 +87,13 @@ export interface LedgerTaskWorkflow {
  */
 export interface LedgerTask {
     id:          string
+    /**
+     * The SDK's `run_id` of the run this record tracks, from the first frame that named one (the
+     * SDK reuses a task id across runs, and a late frame of an older run can still arrive). Absent
+     * until some frame carries one — from CLIs that predate it, or for a task this process did not
+     * register — and then adopted from the first frame that does. See {@link runRelation}.
+     */
+    runId?:      string
     /** The `tool_use_id` of the Task tool call that launched this task; the join key for a foreground task's finishing `tool_result`. */
     toolUseId?:  string
     taskType:    string
@@ -442,8 +449,84 @@ function moveToFinished(ledger: Ledger, finished: LedgerTask): Ledger {
     };
 }
 
+/**
+ * How a task frame's `run_id` relates to the run a {@link LedgerTask} record tracks. The SDK
+ * (`sdk.d.ts`, `run_id` on every `task_*` frame and `background_tasks_changed` entry) reuses a task
+ * id across runs, gives each run its own id, and promises only that the run ids of one task sort,
+ * by plain string comparison, in the order the runs opened — "a frame that names a run sorting
+ * before the one a reader shows is late".
+ *
+ * - `'same'`: the frame belongs to the record — it names no run (so the match is by task id alone,
+ *   as it was before run ids existed), or names exactly the record's.
+ * - `'adopt'`: the frame names a run and the record knows none yet; it belongs to the record,
+ *   which takes the run id.
+ * - `'older'`: the frame names an earlier run than the record's: late, applied to nothing.
+ * - `'newer'`: the frame names a later run than the record's: a new run of the same task id.
+ *
+ * The contract (#240): a frame of an OLDER run of a task id never changes a NEWER run's record, and
+ * a frame naming no run behaves as it did before run ids existed. It assumes that within one run
+ * `task_started` precedes that run's other frames, that only queued `task_notification`s arrive
+ * late, that a `background_tasks_changed` listing may be unordered against start and notification
+ * frames, and that a CLI either sends run ids or does not. Deliberately NOT handled: a notification
+ * or progress frame of a NEWER run arriving before that run's start; a start frame or listing of a
+ * run older than an already FINISHED run; records without a run id meeting frames with one, beyond
+ * the single rule that an exact finished run match beats adoption by a running record without a
+ * run id; and any history beyond the finished-tasks cap.
+ */
+type RunRelation = 'same' | 'adopt' | 'older' | 'newer';
+
+/** See {@link RunRelation}. The comparison order puts the equal case last so each operator is observable. */
+function runRelation(recordRunId: string | undefined, frameRunId: string | undefined): RunRelation {
+    if(frameRunId === undefined) {
+        return 'same';
+    }
+    if(recordRunId === undefined) {
+        // Stryker disable next-line LlmString: 'adopt' and 'same' are never told apart — belongsToRun (ledger.ts:497-499), applyTaskStarted (ledger.ts:604-612) and applyBackgroundTasksChanged (ledger.ts:849-868) test only 'older'/'newer' or treat 'same' and 'adopt' alike, and the adoption itself is adoptRunId's `??` (ledger.ts:504), so 'same' here changes no result; no other LlmString mutant sits on this line
+        return 'adopt';
+    }
+    if(frameRunId < recordRunId) {
+        return 'older';
+    }
+    if(frameRunId > recordRunId) {
+        return 'newer';
+    }
+    return 'same';
+}
+
+/** True when a frame naming `frameRunId` (or none) may be applied to `task`: the frame is for its run, or the task knows no run yet. */
+function belongsToRun(task: LedgerTask, frameRunId: string | undefined): boolean {
+    const relation = runRelation(task.runId, frameRunId);
+    return relation === 'same' || relation === 'adopt';
+}
+
+/** `task` with the frame's run id filled in when the task knew none; a known run id, or a frame naming none, changes nothing. */
+function adoptRunId(task: LedgerTask, frameRunId: string | undefined): LedgerTask {
+    return { ...task, runId: task.runId ?? frameRunId };
+}
+
+/**
+ * Logs, at debug level, a frame that names a different run than the record it matched by task id
+ * and so was applied to nothing (#240). Observes only; the fold stays pure.
+ */
+function logStaleTaskFrame(subtype: string, taskId: string, frameRunId: string | undefined, recordRunId: string | undefined): void {
+    logger.debug({ taskId, frameRunId, recordRunId, subtype }, 'Ledger: dropped a task frame that names a different run than the tracked record');
+}
+
+/**
+ * The finished record a frame naming `runId` belongs to: the latest record of `taskId` with that
+ * exact run id, else the latest record of `taskId` that knows no run id (the frame then adopts
+ * into it), else nothing. A frame naming no run takes the latest record of the id, as it always did.
+ */
+function findFinishedRecord(finished: readonly LedgerTask[], taskId: string, runId: string | undefined): LedgerTask | undefined {
+    if(runId === undefined) {
+        return finished.findLast(task => task.id === taskId);
+    }
+    const exact = finished.findLast(task => task.id === taskId && task.runId === runId);
+    return exact ?? finished.findLast(task => task.id === taskId && task.runId === undefined);
+}
+
 /** The fields a `task_started` can contribute to a task another frame created first. */
-const TASK_STARTED_FIELDS = ['toolUseId', 'label', 'channelId', 'turnId', 'background'] as const;
+const TASK_STARTED_FIELDS = ['runId', 'toolUseId', 'label', 'channelId', 'turnId', 'background'] as const;
 
 /**
  * A `task_started` for an id that is already tracked — `background_tasks_changed` can create the
@@ -457,6 +540,8 @@ function enrichStartedTask(ledger: Ledger, current: LedgerTask, frame: TaskStart
     const kind = taskKindFor(frame.task_type);
     const enriched: LedgerTask = {
         ...current,
+        // Stryker disable next-line LlmNullish: enrichStartedTask is reached only when applyTaskStarted (ledger.ts:604-612) found the relation neither 'older' nor 'newer', i.e. the frame names no run, the record names none, or both name the same run; in each case `current.runId ?? frame.run_id` and `frame.run_id ?? current.runId` agree; the sibling LogicalOperator (`&&`) mutant on this line is pinned by 'enrichment adopts the run id of a record that had none' (ledger.test.ts, task_started matching), and no other LlmNullish mutant sits here
+        runId:      current.runId ?? frame.run_id,
         toolUseId:  current.toolUseId ?? frame.tool_use_id,
         label:      current.label ?? taskLabelFor(kind, frame),
         channelId:  current.channelId ?? ledger.turn?.channelId,
@@ -469,18 +554,12 @@ function enrichStartedTask(ledger: Ledger, current: LedgerTask, frame: TaskStart
     return { ...ledger, tasks: ledger.tasks.map(task => (task.id === enriched.id ? enriched : task)) };
 }
 
-/** Adds a non-ambient task — foreground or background — exactly once (enriching a repeated `task_id`). */
-function applyTaskStarted(ledger: Ledger, frame: TaskStartedFrame, at: Date): Ledger {
-    if(frame.ambient === true) {
-        return ledger;
-    }
-    const current = ledger.tasks.find(task => task.id === frame.task_id);
-    if(current !== undefined) {
-        return enrichStartedTask(ledger, current, frame);
-    }
+/** A fresh running record for the run a `task_started` announces, stamped with the open turn and `at`. */
+function startedTaskOf(ledger: Ledger, frame: TaskStartedFrame, at: Date): LedgerTask {
     const kind = taskKindFor(frame.task_type);
-    const task: LedgerTask = {
+    return {
         id:          frame.task_id,
+        runId:       frame.run_id,
         toolUseId:   frame.tool_use_id,
         taskType:    frame.task_type ?? 'unknown',
         kind,
@@ -492,7 +571,45 @@ function applyTaskStarted(ledger: Ledger, frame: TaskStartedFrame, at: Date): Le
         startedAt:   at,
         status:      'running',
     };
-    return { ...ledger, tasks: [...ledger.tasks, task] };
+}
+
+/**
+ * A `task_started` naming a LATER run than the one `current` tracks: the SDK reused the task id
+ * for a new run and the old one's end was never seen, so the old record finishes as `'stopped'`
+ * (the way a task vanishing from `background_tasks_changed` does) and the new run takes its place
+ * in the list.
+ */
+function replaceStartedRun(ledger: Ledger, current: LedgerTask, frame: TaskStartedFrame, at: Date): Ledger {
+    const replacement = startedTaskOf(ledger, frame, at);
+    return {
+        ...ledger,
+        tasks:         ledger.tasks.map(task => (task === current ? replacement : task)),
+        finishedTasks: appendFinished(ledger.finishedTasks, { ...current, status: 'stopped', finishedAt: at }),
+    };
+}
+
+/**
+ * Adds a non-ambient task — foreground or background — exactly once (enriching a repeated
+ * `task_id` of the same run). A frame naming an OLDER run than the tracked one is dropped; one
+ * naming a NEWER run replaces the tracked record (see {@link replaceStartedRun}).
+ */
+function applyTaskStarted(ledger: Ledger, frame: TaskStartedFrame, at: Date): Ledger {
+    if(frame.ambient === true) {
+        return ledger;
+    }
+    const current = ledger.tasks.find(task => task.id === frame.task_id);
+    if(current === undefined) {
+        return { ...ledger, tasks: [...ledger.tasks, startedTaskOf(ledger, frame, at)] };
+    }
+    const relation = runRelation(current.runId, frame.run_id);
+    if(relation === 'older') {
+        logStaleTaskFrame(frame.subtype, frame.task_id, frame.run_id, current.runId);
+        return ledger;
+    }
+    if(relation === 'newer') {
+        return replaceStartedRun(ledger, current, frame, at);
+    }
+    return enrichStartedTask(ledger, current, frame);
 }
 
 /** The usage numbers of a `task_progress`/`task_notification` frame, in {@link LedgerTaskProgress} terms. */
@@ -587,11 +704,17 @@ function parseWorkflowProgress(raw: unknown): LedgerTaskWorkflow | undefined {
  * never creates a task). Workflow frames additionally refresh {@link LedgerTask.workflow}, and the
  * first `workflow_progress` array seen for a task id is logged raw at debug level so the shape the
  * CLI actually emits can be checked against `docs/plans/task-board.md` on the first real run. That
- * one debug line is this module's only side effect; the fold itself stays pure.
+ * one debug line (plus the stale-run drop below) is this module's only side effect; the fold itself
+ * stays pure. A frame naming a different run than the tracked record's is dropped (#240); one
+ * naming a run for a record that knows none yet gives the record that run id.
  */
 function applyTaskProgress(ledger: Ledger, frame: TaskProgressWithWorkflow, at: Date): Ledger {
-    const isTarget = (task: LedgerTask): boolean => task.id === frame.task_id;
-    if(!ledger.tasks.some(isTarget)) {
+    const current = ledger.tasks.find(task => task.id === frame.task_id);
+    if(current === undefined) {
+        return ledger;
+    }
+    if(!belongsToRun(current, frame.run_id)) {
+        logStaleTaskFrame(frame.subtype, frame.task_id, frame.run_id, current.runId);
         return ledger;
     }
     const workflow = parseWorkflowProgress(frame.workflow_progress);
@@ -603,7 +726,8 @@ function applyTaskProgress(ledger: Ledger, frame: TaskProgressWithWorkflow, at: 
         // Stryker disable next-line LlmNullish: workflow is parseWorkflowProgress's result, an object or undefined and never another falsy value, so || and ?? agree here.
         return { ...task, progress, workflow: workflow ?? task.workflow };
     };
-    return { ...ledger, tasks: ledger.tasks.map(task => (isTarget(task) ? advance(task) : task)) };
+    // Stryker disable next-line LlmMethod,LlmIdentifier: `advance` (spreads progress and workflow) and `adoptRunId` (spreads runId) touch disjoint fields so they commute (`advance(adoptRunId(task))` and `adoptRunId(advance(task))` are deep-equal, and advance's log reads only task.workflow), and inside the `task === current` branch `task` and `current` are the same object. Siblings on this line are pinned by tests/unit/agent/session/ledger.test.ts: dropping advance by 'task_notification merges its final usage into progress, keeping the last summary', dropping adoptRunId by 'adopts the frame's run id onto a record that had none', `task === task` by 'task_progress only touches the task it names'
+    return { ...ledger, tasks: ledger.tasks.map(task => (task === current ? advance(adoptRunId(task, frame.run_id)) : task)) };
 }
 
 /** A `task_notification`'s terminal status, defaulting to `'completed'` for a missing or unrecognised value. */
@@ -622,10 +746,12 @@ function finishedStatusOf(status: string | undefined): Exclude<LedgerTask['statu
  * holds no finished record for that id (still running, never tracked, or already evicted past
  * the finished-tasks cap). The LATEST record wins, since the SDK can reuse a task id and the one
  * just finished is appended last. Lets a caller journal how a task ended without re-deriving
- * {@link finishedStatusOf}'s mapping.
+ * {@link finishedStatusOf}'s mapping. With a `runId`, the record of THAT run is read (see
+ * {@link findFinishedRecord}) — what a caller journaling a late correction of an older run needs,
+ * since the latest record of the id is then a different run's.
  */
-export function finishedTaskStatus(ledger: Ledger, taskId: string): Exclude<LedgerTask['status'], 'running'> | undefined {
-    const finished = ledger.finishedTasks.findLast(task => task.id === taskId);
+export function finishedTaskStatus(ledger: Ledger, taskId: string, runId?: string): Exclude<LedgerTask['status'], 'running'> | undefined {
+    const finished = findFinishedRecord(ledger.finishedTasks, taskId, runId);
     // Stryker disable next-line llm: LedgerTask.status is always defined, and finishedStatusOf maps both undefined and 'running' to 'completed', so the `?? 'running'` fallback cannot change the result
     return finished === undefined ? undefined : finishedStatusOf(finished.status);
 }
@@ -643,26 +769,50 @@ function notifiedProgress(task: LedgerTask, frame: TaskNotificationFrame, at: Da
  * it from the payload a tick before the notification arrives, and a closing turn or `task_lost`
  * stops it outright — corrects that finished row in place: the frame's status wins and its final
  * usage merges into `progress`, while `finishedAt` keeps the moment the task actually stopped.
- * The SDK can reuse a task id, so only the MOST RECENT finished record with that id is corrected
- * (the notice belongs to the run that finished last); earlier records keep their own description,
- * status and progress. An id in neither list is ignored (returned by reference).
+ * The SDK can reuse a task id, so only ONE finished record with that id is corrected, and earlier
+ * or later records keep their own description, status and progress: the record of the notice's
+ * own run when it names one (a late notice for an older run corrects that run's record, #240), else
+ * a record that knows no run yet (which adopts the notice's), and for a notice naming no run the
+ * MOST RECENT record of the id (the notice belongs to the run that finished last; see
+ * {@link findFinishedRecord}). An id in neither list is ignored (returned by reference); an id
+ * whose records all belong to other runs drops the notice, logging it. `running` is the tracked
+ * running record of the id when the caller found one that this notice does not belong to.
  */
-function correctFinishedTask(ledger: Ledger, frame: TaskNotificationFrame, at: Date): Ledger {
-    const current = ledger.finishedTasks.findLast(task => task.id === frame.task_id);
+function correctFinishedTask(ledger: Ledger, frame: TaskNotificationFrame, at: Date, running: LedgerTask | undefined): Ledger {
+    const current = findFinishedRecord(ledger.finishedTasks, frame.task_id, frame.run_id);
     if(current === undefined) {
+        const known = running ?? ledger.finishedTasks.findLast(task => task.id === frame.task_id);
+        if(known !== undefined) {
+            logStaleTaskFrame(frame.subtype, frame.task_id, frame.run_id, known.runId);
+        }
         return ledger;
     }
-    const corrected: LedgerTask = { ...current, progress: notifiedProgress(current, frame, at), status: finishedStatusOf(frame.status) };
+    const corrected: LedgerTask = { ...adoptRunId(current, frame.run_id), progress: notifiedProgress(current, frame, at), status: finishedStatusOf(frame.status) };
     return { ...ledger, finishedTasks: ledger.finishedTasks.map(task => (task === current ? corrected : task)) };
 }
 
-/** Moves a task to `finishedTasks` with the frame's status and its final usage, or corrects it there. */
+/**
+ * True when `running` knows no run id (so it would adopt the notice's) while a FINISHED record of
+ * the same task id carries exactly the run id the notice names: the notice is then that record's
+ * late correction, not the end of the running record.
+ */
+function hasFinishedRunMatch(ledger: Ledger, running: LedgerTask, frame: TaskNotificationFrame): boolean {
+    return running.runId === undefined && frame.run_id !== undefined && ledger.finishedTasks.some(task => task.id === frame.task_id && task.runId === frame.run_id);
+}
+
+/**
+ * Moves a task to `finishedTasks` with the frame's status and its final usage, or corrects it
+ * there. A notice naming a different run than the running record's does not finish that record:
+ * it is a late notice of an older run, so it falls through to the finished list. So does a notice
+ * naming a run that a finished record of the id already carries, even when the running record
+ * knows no run yet and would otherwise adopt the notice.
+ */
 function applyTaskNotification(ledger: Ledger, frame: TaskNotificationFrame, at: Date): Ledger {
     const current = ledger.tasks.find(task => task.id === frame.task_id);
-    if(current === undefined) {
-        return correctFinishedTask(ledger, frame, at);
+    if(current === undefined || !belongsToRun(current, frame.run_id) || hasFinishedRunMatch(ledger, current, frame)) {
+        return correctFinishedTask(ledger, frame, at, current);
     }
-    return moveToFinished(ledger, { ...current, progress: notifiedProgress(current, frame, at), status: finishedStatusOf(frame.status), finishedAt: at });
+    return moveToFinished(ledger, { ...adoptRunId(current, frame.run_id), progress: notifiedProgress(current, frame, at), status: finishedStatusOf(frame.status), finishedAt: at });
 }
 
 /**
@@ -672,6 +822,15 @@ function applyTaskNotification(ledger: Ledger, frame: TaskNotificationFrame, at:
  * already tracked; a newly-seen id is stamped `at`. A tracked background task that vanishes from
  * the payload without a `task_notification` is finished as `'stopped'` rather than dropped. A
  * task id repeated within one payload counts once, from its first non-ambient listing.
+ *
+ * An entry carries the `run_id` of the run it lists (#240). One naming the tracked record's run
+ * (or naming none, or meeting a record that knows no run, which adopts it) refreshes the record. One
+ * naming a LATER run is the SDK reusing the task id for a new run whose predecessor's end was never
+ * seen: the old record finishes as `'stopped'` and the new run is listed in its place. One naming
+ * an EARLIER run is late and is dropped (logged), leaving the record exactly as it was. An ambient
+ * entry is not background activity and never lists a record, but one naming an EARLIER run than a
+ * tracked record's marks the whole listing stale for that id: the record is left as it was (logged)
+ * rather than stopped for being absent.
  */
 function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChangedFrame, at: Date): Ledger {
     const byId = new Map<string, BackgroundTasksChangedFrame['tasks'][number]>();
@@ -683,25 +842,40 @@ function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChang
         }
     }
     const entries = [...byId.values()];
-    const knownIds = new Set(ledger.tasks.map(task => task.id));
     const tasks: LedgerTask[] = [];
     let finishedTasks = ledger.finishedTasks;
     for(const task of ledger.tasks) {
         const entry = byId.get(task.id);
-        if(entry !== undefined) {
-            // Present in the payload: refresh from it, and mark it background — a foreground task
-            // that was later backgrounded reaches us only through this frame.
-            tasks.push({ ...task, background: true, taskType: entry.task_type, kind: taskKindFor(entry.task_type), description: entry.description });
-        } else if(task.background) {
+        const relation = runRelation(task.runId, entry?.run_id);
+        if(entry === undefined) {
+            // No non-ambient entry names this id, so any listing of it in the payload is an ambient one.
+            const staleAmbient = frame.tasks.find(listed => listed.task_id === task.id && runRelation(task.runId, listed.run_id) === 'older');
+            if(staleAmbient !== undefined) {
+                // An ambient listing of an OLDER run says nothing about this run: the payload is stale for the id.
+                logStaleTaskFrame(frame.subtype, task.id, staleAmbient.run_id, task.runId);
+                tasks.push(task);
+            } else if(task.background) {
+                finishedTasks = appendFinished(finishedTasks, { ...task, status: 'stopped', finishedAt: at });
+            } else {
+                tasks.push(task);
+            }
+        } else if(relation === 'older') {
+            logStaleTaskFrame(frame.subtype, task.id, entry.run_id, task.runId);
+            tasks.push(task);
+        } else if(relation === 'newer') {
             finishedTasks = appendFinished(finishedTasks, { ...task, status: 'stopped', finishedAt: at });
         } else {
-            tasks.push(task);
+            // Present in the payload: refresh from it, and mark it background — a foreground task
+            // that was later backgrounded reaches us only through this frame.
+            tasks.push({ ...adoptRunId(task, entry.run_id), background: true, taskType: entry.task_type, kind: taskKindFor(entry.task_type), description: entry.description });
         }
     }
+    const keptIds = new Set(tasks.map(task => task.id));
     for(const entry of entries) {
-        if(!knownIds.has(entry.task_id)) {
+        if(!keptIds.has(entry.task_id)) {
             tasks.push({
                 id:          entry.task_id,
+                runId:       entry.run_id,
                 taskType:    entry.task_type,
                 kind:        taskKindFor(entry.task_type),
                 description: entry.description,
