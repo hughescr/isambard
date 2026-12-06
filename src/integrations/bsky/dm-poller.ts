@@ -11,8 +11,9 @@
  * newly-unread conversations is non-empty, `notify()` is called exactly once (never per-convo),
  * keyed on the newest candidate's `lastMessage.id` (under source `bsky-dm`) so the bridge's dedupe set —
  * not this poller — decides whether a repeat of the very same newest message is worth another
- * notification. A tick that throws or rejects (a transient Bluesky API failure, most likely) is
- * caught and logged, never propagated into the `setInterval` callback.
+ * notification. A tick that throws or rejects (a transient Bluesky API failure, most likely, or a
+ * throwing health check) is caught and logged, never propagated into the `setInterval` callback;
+ * the tick promise itself can never reject, even when the logger throws.
  *
  * @module integrations/bsky/dm-poller
  */
@@ -68,11 +69,26 @@ export function createBskyDmPoller(options: BskyDmPollerOptions): BskyDmPoller {
 
     let intervalHandle: ReturnType<typeof setInterval> | null = null;
 
-    async function tick(): Promise<void> {
-        if(!healthRegistry.isAvailable('bsky')) {
-            return;
-        }
+    /**
+     * Reports a failed tick. The logger is itself fallible, and this runs inside tick()'s catch
+     * handler, so a throw here would reject the unawaited tick() promise (fatal under Bun). When the
+     * logger is the thing that is broken there is nowhere left to report to, so that case alone is
+     * swallowed.
+     */
+    function logTickFailure(err: unknown): void {
         try {
+            log.error({ err, msg: 'Bluesky DM poll tick failed' });
+        } catch{
+            // The logger itself failed: there is no remaining channel to report through.
+        }
+    }
+
+    /** Never rejects: every failure, from the health check through to the logger, is contained here. */
+    async function tick(): Promise<void> {
+        try {
+            if(!healthRegistry.isAvailable('bsky')) {
+                return;
+            }
             const { conversations } = await client.listConversations(undefined, undefined, 'unread');
             const { newConvos } = await checkpointManager.processDirectMessages(conversations);
             if(newConvos.length > 0) {
@@ -93,7 +109,7 @@ export function createBskyDmPoller(options: BskyDmPollerOptions): BskyDmPoller {
                 }
             }
         } catch (err) {
-            log.error({ err, msg: 'Bluesky DM poll tick failed' });
+            logTickFailure(err);
         }
     }
 
@@ -103,7 +119,7 @@ export function createBskyDmPoller(options: BskyDmPollerOptions): BskyDmPoller {
                 return;
             }
             intervalHandle = setInterval(() => {
-                // Stryker disable next-line LlmMethod: an added .catch on the returned promise differs from the original only when the injected health registry's isAvailable() or the injected logger's error() throws, which leaves an unhandled rejection in the original (tracked in #236); Bun fails a test on an unhandled rejection, so that case cannot be pinned. Being the same kind, this also hides the proposal that drops the call (`void tick`), which the start tests would otherwise measure.
+                // Stryker disable next-line LlmMethod: an added .catch on the returned promise is an equivalent mutant: tick() never rejects, because every failure inside it (the health check, the Bluesky calls, the logger itself) is contained, so the handler can never run. Being the same kind, this also hides the proposal that drops the call (`void tick`), which the start tests would otherwise measure.
                 void tick();
             }, intervalMs);
         },

@@ -507,7 +507,7 @@ describe('createReconnectionLoop', () => {
             expect(result).toBe(false);
         });
 
-        test('triggerNow() rejects with the registry error when recording the failure itself throws', async () => {
+        test('triggerNow() resolves false (it no longer rejects) when recording the failure itself throws', async () => {
             const sendEvent = mock((_service: ServiceName, event: { type: string }) => {
                 if(event.type === 'CONNECT_FAIL') {
                     throw new Error('registry refused CONNECT_FAIL');
@@ -518,7 +518,7 @@ describe('createReconnectionLoop', () => {
             });
             const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
 
-            await expect(loop.triggerNow()).rejects.toThrow('registry refused CONNECT_FAIL');
+            expect(await loop.triggerNow()).toBe(false);
         });
 
         test('when in-flight attempt exists: returns same promise, no parallel call', async () => {
@@ -960,6 +960,112 @@ describe('createReconnectionLoop', () => {
             const attempts = sendEventMock.mock.calls.filter(c => c[1].type === 'RECONNECT_ATTEMPT');
             expect(attempts).toHaveLength(1);
             loop.stop();
+        });
+    });
+
+    // -------------------------------------------------------------------------
+    // connectFn that throws or re-enters before returning its promise
+    // -------------------------------------------------------------------------
+
+    describe('connectFn that misbehaves synchronously', () => {
+        test('a synchronous throw resolves triggerNow() false and the next triggerNow() starts a fresh attempt', async () => {
+            const connectFn = mock((): Promise<void> => {
+                throw new Error('sync boom');
+            });
+            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
+
+            expect(await loop.triggerNow()).toBe(false);
+            expect(connectFn).toHaveBeenCalledTimes(1);
+            expect(registry.sendEvent).toHaveBeenCalledWith(SERVICE, expect.objectContaining({ type: 'CONNECT_FAIL', error: 'sync boom' }));
+
+            expect(await loop.triggerNow()).toBe(false);
+            expect(connectFn).toHaveBeenCalledTimes(2);
+        });
+
+        test('a synchronous throw under start() arms exactly one retry timer, and a later triggerNow() reconnects instead of joining a dead attempt', async () => {
+            let attempts = 0;
+            const connectFn = mock((): Promise<void> => {
+                attempts += 1;
+                if(attempts <= 2) {
+                    throw new Error('sync boom');
+                }
+                return Promise.resolve();
+            });
+            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
+
+            loop.start();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(connectFn).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(1);
+
+            expect(await loop.triggerNow()).toBe(false);
+            expect(connectFn).toHaveBeenCalledTimes(2);
+            expect(jest.getTimerCount()).toBe(1);
+
+            expect(await loop.triggerNow()).toBe(true);
+            expect(connectFn).toHaveBeenCalledTimes(3);
+            expect(loop.isRunning()).toBe(false);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('a connectFn that calls triggerNow() synchronously joins its own attempt instead of starting a second one', async () => {
+            const loopRef: { loop?: ReturnType<typeof createReconnectionLoop> } = {};
+            const joined: Promise<boolean>[] = [];
+            const connectFn = mock((): Promise<void> => {
+                joined.push(loopRef.loop!.triggerNow());
+                return Promise.resolve();
+            });
+            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
+            loopRef.loop = loop;
+
+            loop.start();
+            const results = await Promise.all(joined);
+
+            expect(connectFn).toHaveBeenCalledTimes(1);
+            expect(results).toEqual([true]);
+            const attempts = (registry.sendEvent as Mock<typeof registry.sendEvent>).mock.calls
+                .filter(call => call[1].type === 'RECONNECT_ATTEMPT');
+            expect(attempts).toHaveLength(1);
+        });
+
+        test('an unexpected throw while handling a failure rejects the attempt and still releases the slot', async () => {
+            const connectFn = mock(async () => {
+                throw new Error('offline');
+            });
+            const loop = createReconnectionLoop({
+                service: SERVICE,
+                registry,
+                connectFn,
+                policy:  DETERMINISTIC_POLICY,
+                deps:    {
+                    now: () => {
+                        throw new Error('clock broke');
+                    },
+                },
+            });
+
+            await expect(loop.triggerNow()).rejects.toThrow('clock broke');
+            await expect(loop.triggerNow()).rejects.toThrow('clock broke');
+
+            expect(connectFn).toHaveBeenCalledTimes(2);
+        });
+
+        test('a connectFn that calls restart() synchronously does not start a second attempt', async () => {
+            const loopRef: { loop?: ReturnType<typeof createReconnectionLoop> } = {};
+            const connectFn = mock((): Promise<void> => {
+                loopRef.loop!.restart();
+                return Promise.resolve();
+            });
+            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
+            loopRef.loop = loop;
+
+            loop.start();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(connectFn).toHaveBeenCalledTimes(1);
         });
     });
 

@@ -1,4 +1,6 @@
+import { logger } from '@hughescr/logger';
 import type { ServiceHealthRegistry } from './health-registry';
+import type { ServiceLifecycleEvent } from './lifecycle-orchestrator';
 import { markLoopRunning, markLoopStopped } from './running-reconnection-loops';
 import type { ServiceName } from './types';
 import { setupRetryContext, calculateDelay, type RetryDeps, type RetryPolicy } from '@/utils';
@@ -51,53 +53,94 @@ export function createReconnectionLoop(options: ReconnectionLoopOptions): Reconn
         pendingTimer = undefined;
     }
 
+    /**
+     * Records a lifecycle event with the health registry. A registry that throws must never
+     * wedge the loop (a stuck attempt promise, a dead retry timer, a throw out of a timer
+     * callback), so the failure is logged and swallowed here — the loop's own state is the
+     * source of truth for what to do next. A logger that throws while reporting it is swallowed
+     * too, for the same reason.
+     */
+    function recordEvent(event: ServiceLifecycleEvent): void {
+        try {
+            registry.sendEvent(service, event);
+        } catch (err: unknown) {
+            try {
+                logger.error({ err, service, eventType: event.type }, 'Failed to record reconnection event in the health registry');
+            } catch{
+                // The logger itself failed: there is no remaining channel to report through, and
+                // letting it throw would change the loop's control flow.
+            }
+        }
+    }
+
+    function handleConnectFailure(err: unknown): boolean {
+        const errorMessage = err instanceof Error ? err.message : String(err);
+
+        attemptCount += 1;
+        const delayMs = calculateDelay(attemptCount, policy);
+        const nextRetryAt = new Date(deps.now() + delayMs);
+
+        recordEvent({ type: 'CONNECT_FAIL', error: errorMessage, nextRetryAt });
+
+        if(running) {
+            pendingTimer = setTimeout(() => {
+                recordEvent({ type: 'RECONNECT_ATTEMPT' });
+                void attemptConnect();
+            }, delayMs);
+        }
+
+        return false;
+    }
+
+    function handleConnectSuccess(): boolean {
+        recordEvent({ type: 'CONNECT_SUCCESS' });
+        running = false;
+        markLoopStopped(registryId);
+        return true;
+    }
+
     function attemptConnect(): Promise<boolean> {
         if(currentAttemptPromise !== undefined) {
             return currentAttemptPromise;
         }
 
-        currentAttemptPromise = (async (): Promise<boolean> => {
+        // Install the in-flight promise BEFORE connectFn runs: connectFn can throw (or re-enter
+        // triggerNow()/restart()) synchronously, and the attempt below then runs its `finally`
+        // before this function returns. Assigning the attempt's own promise afterwards would
+        // leave the slot holding a settled promise forever, and re-entrant calls would find it
+        // empty and start a second concurrent attempt.
+        const inFlight = Promise.withResolvers<boolean>();
+        currentAttemptPromise = inFlight.promise;
+
+        const run = async (): Promise<boolean> => {
             try {
-                await connectFn();
-                registry.sendEvent(service, { type: 'CONNECT_SUCCESS' });
-                running = false;
-                markLoopStopped(registryId);
-                currentAttemptPromise = undefined;
-                return true;
-            } catch (err: unknown) {
-                const errorMessage = err instanceof Error ? err.message : String(err);
-
-                attemptCount += 1;
-                const delayMs = calculateDelay(attemptCount, policy);
-                const nextRetryAt = new Date(deps.now() + delayMs);
-
-                registry.sendEvent(service, { type: 'CONNECT_FAIL', error: errorMessage, nextRetryAt });
-
-                currentAttemptPromise = undefined;
-
-                if(running) {
-                    pendingTimer = setTimeout(() => {
-                        registry.sendEvent(service, { type: 'RECONNECT_ATTEMPT' });
-                        void attemptConnect();
-                    }, delayMs);
+                try {
+                    await connectFn();
+                } catch (err: unknown) {
+                    return handleConnectFailure(err);
                 }
-
-                return false;
+                return handleConnectSuccess();
+            } finally {
+                // Always release the in-flight slot, so a later triggerNow()/restart() starts a
+                // fresh attempt instead of joining a dead promise.
+                currentAttemptPromise = undefined;
             }
-        })();
+        };
+        run().then(inFlight.resolve).catch(inFlight.reject);
 
-        return currentAttemptPromise;
+        return inFlight.promise;
     }
 
     return {
         start(): void {
             clearTimeout(pendingTimer);
+            // Stryker disable next-line LlmStatement: pendingTimer is only ever read as clearTimeout's argument (stopLoop, start, restart, triggerNow) and clearing an already-cleared or fired handle is a no-op, so a stale handle is indistinguishable from undefined.
             pendingTimer = undefined;
             stopped = false;
             running = true;
             markLoopRunning(registryId, service, stopLoop);
             attemptCount = 0;
-            registry.sendEvent(service, { type: 'RECONNECT_ATTEMPT' });
+            recordEvent({ type: 'RECONNECT_ATTEMPT' });
             void attemptConnect();
         },
 
@@ -114,8 +157,9 @@ export function createReconnectionLoop(options: ReconnectionLoopOptions): Reconn
             running = true;
             markLoopRunning(registryId, service, stopLoop);
             clearTimeout(pendingTimer);
+            // Stryker disable next-line LlmConstant: pendingTimer is only ever read as clearTimeout's argument (stopLoop, start, restart, triggerNow) and clearing an already-cleared or fired handle is a no-op, so a stale handle is indistinguishable from undefined.
             pendingTimer = undefined;
-            registry.sendEvent(service, { type: 'RECONNECT_ATTEMPT' });
+            recordEvent({ type: 'RECONNECT_ATTEMPT' });
             void attemptConnect();
         },
 
@@ -129,7 +173,7 @@ export function createReconnectionLoop(options: ReconnectionLoopOptions): Reconn
             clearTimeout(pendingTimer);
             pendingTimer = undefined;
 
-            registry.sendEvent(service, { type: 'RECONNECT_ATTEMPT' });
+            recordEvent({ type: 'RECONNECT_ATTEMPT' });
             return attemptConnect();
         },
 
