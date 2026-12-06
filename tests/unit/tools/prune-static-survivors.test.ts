@@ -54,6 +54,14 @@ describe('pruneStaticSurvivors', () => {
         expect(pruneStaticSurvivors(report)).toEqual({ report, removed: 0 });
     });
 
+    test.each([
+        ['a missing static flag', {}],
+        ['a string static flag', { 'static': 'true' }],
+    ])('keeps a Survived mutant with %s: only static === true is stale', (_name, flag) => {
+        const report = { files: { 'a.ts': { mutants: [{ id: '1', status: 'Survived', ...flag }, { id: '2', status: 'NoCoverage', ...flag }] } } };
+        expect(pruneStaticSurvivors(report)).toEqual({ report, removed: 0 });
+    });
+
     test('preserves order of remaining mutants and files, across multiple files', () => {
         const report = {
             files: {
@@ -207,6 +215,17 @@ describe('runCli', () => {
             },
         });
         expect(sawPath).toBe('reports/stryker-incremental.json');
+    });
+
+    test('an explicitly empty argv[2] is used as given, not replaced by the default path', async () => {
+        let sawPath: string | undefined;
+        await runCli(['bun', 'script.ts', ''], {
+            fileExists: async (p) => {
+                sawPath = p;
+                return false;
+            },
+        });
+        expect(sawPath).toBe('');
     });
 
     test('uses the given path from argv[2]', async () => {

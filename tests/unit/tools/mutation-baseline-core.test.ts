@@ -144,6 +144,7 @@ describe('parseJson / loadMeta / serializeMeta', () => {
         ['null', 'null'],
         ['a wrong schema', JSON.stringify({ schema: 2, sliceCount: 14, slices: { '2': stamp(FP, NOW_ISO) } })],
         ['a wrong slice count', JSON.stringify({ schema: 1, sliceCount: 13, slices: { '2': stamp(FP, NOW_ISO) } })],
+        ['a slice count spelled as a string', JSON.stringify({ schema: 1, sliceCount: '14', slices: { '2': stamp(FP, NOW_ISO) } })],
     ])('%s reads as an empty meta', (_name, raw) => {
         expect(loadMeta(raw)).toEqual(emptyMeta());
     });
@@ -327,6 +328,22 @@ describe('evaluateGate', () => {
         expect(result.errors).toHaveLength(1);
     });
 
+    test('a refresh time in the future rounds down to a negative whole day', () => {
+        const stamps = { '0': stamp(FP, daysAgo(0, -DAY_MS / 2)) };
+        const result = gate({ meta: metaOf(stamps), files: [P[0]] });
+        expect(result.summary).toContain(`| 0 | 1 | current | ${daysAgo(0, -DAY_MS / 2)} | -1 |\n`);
+    });
+
+    test('the error annotation of a red gate escapes percent signs and newlines in the message, while the summary keeps them', () => {
+        const odd = 'Linux-100%\nbun';
+        const result = gate({ meta: metaOf({ ...allStamped(FP, daysAgo(1)), '4': stamp(odd, daysAgo(12)) }) });
+        expect(result.exitCode).toBe(1);
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toContain('slice(s) 4 (inherited from Linux-100%25%0Abun, refreshed ');
+        expect(result.errors[0]).not.toContain('\n');
+        expect(result.summary).toContain('inherited from Linux-100%\nbun, refreshed');
+    });
+
     test('an inherited slice refreshed exactly 10 days ago is not yet overdue', () => {
         const result = gate({ meta: metaOf(allStamped(OLD_FP, daysAgo(OVERDUE_DAYS))) });
         expect(result.exitCode).toBe(0);
@@ -431,6 +448,21 @@ describe('pickSlice', () => {
         expect(pick(metaOf(stamps), [P[0], P[1]]).slice).toBe(0);
     });
 
+    test('an unstamped slice beats an inherited slice stamped before 1970', () => {
+        const stamps = { '0': stamp(OLD_FP, '1960-01-01T00:00:00.000Z') };
+        expect(pick(metaOf(stamps), [P[0], P[1]]).slice).toBe(1);
+    });
+
+    test('a current slice stamped with an unparseable refreshedAt ties with every other and keeps the lowest index', () => {
+        const stamps = { '0': stamp(FP, 'bad'), '1': stamp(FP, '1960-01-01T00:00:00.000Z') };
+        expect(pick(metaOf(stamps), [P[0], P[1]]).slice).toBe(0);
+    });
+
+    test('refreshedAt orders by the millisecond, not the second', () => {
+        const stamps = { '0': stamp(FP, '2026-11-01T00:00:00.900Z'), '1': stamp(FP, '2026-11-01T00:00:00.100Z') };
+        expect(pick(metaOf(stamps), [P[0], P[1]]).slice).toBe(1);
+    });
+
     test('empty slices are never picked', () => {
         expect(pick(emptyMeta(), [P[7]]).slice).toBe(7);
     });
@@ -509,6 +541,11 @@ describe('collectSurvivors / dropSurvivors', () => {
         const r = { files: { 'src/a.ts': { mutants: [{ status: 'Survived' }, { status: 'Survived', location: {} }, { status: 'Survived', location: { start: { line: 'x', column: 'y' } } }] } } };
         const bare = { file: 'src/a.ts', line: 0, column: 0, mutator: 'unknown', status: 'Survived' as const, replacement: '' };
         expect(collectSurvivors(r)).toEqual({ total: 3, survivors: [bare, bare, bare] });
+    });
+
+    test('reports a negative line and a NaN column as they are, without normalising them', () => {
+        const r = report({ 'src/a.ts': [{ status: 'Survived', line: -1, column: Number.NaN }] });
+        expect(collectSurvivors(r)?.survivors).toEqual([{ file: 'src/a.ts', line: -1, column: Number.NaN, mutator: 'ConditionalExpression', status: 'Survived', replacement: 'true' }]);
     });
 
     test('a non-string mutatorName or replacement falls back', () => {
@@ -679,6 +716,17 @@ describe('finishSlice', () => {
         expect(result.annotations[0]).toEndWith('replaced with x');
     });
 
+    test('every whitespace run in the annotation replacement collapses to one space', () => {
+        const result = finishSlice({ ...base, report: report({ 'a.ts': [{ status: 'Survived', replacement: 'a\n  b\t\tc   d' }] }) });
+        expect(result.annotations[0]).toEndWith('replaced with a b c d');
+    });
+
+    test('the 120 character cut applies to the collapsed replacement, not to the raw text', () => {
+        const spaced = `x${' '.repeat(200)}y`;
+        const result = finishSlice({ ...base, report: report({ 'a.ts': [{ status: 'Survived', replacement: spaced }] }) });
+        expect(result.annotations[0]).toEndWith('replaced with x y');
+    });
+
     test('annotation replacement is cut at 120 characters with an ellipsis, but 120 is kept whole', () => {
         const exact = 'x'.repeat(120);
         const over = 'x'.repeat(121);
@@ -750,6 +798,11 @@ describe('parseArgs', () => {
         ['a stray positional', ['gate', 'extra']],
     ])('%s is a usage error', (_name, rest) => {
         expect(parseArgs(argv(...rest))).toEqual({ ok: false, message: USAGE });
+    });
+
+    test('an empty --slice or --stryker-exit is not a number', () => {
+        expect(parseArgs(argv('finish', '--slice', '', '--stryker-exit', '0'))).toEqual({ ok: false, message: USAGE });
+        expect(parseArgs(argv('finish', '--slice', '1', '--stryker-exit', ''))).toEqual({ ok: false, message: USAGE });
     });
 
     test('an invalid --slice on gate is ignored, not an error', () => {

@@ -165,6 +165,17 @@ describe('vector bookkeeping', () => {
         expect(lines).not.toContain('Active model not given; reporting pending embeddings per model found in memory_embeddings.');
     });
 
+    it('truncates the supplied clock to whole seconds rather than rounding it up', () => {
+        insertMemory('/state/expired-at-the-boundary');
+        insertMemory('/state/live');
+        db.run('UPDATE memories SET expires_at = 1000 WHERE id = 1');
+        db.run('UPDATE memories SET expires_at = 1001 WHERE id = 2');
+        const lines: string[] = [];
+        const deps = { selectSqliteLibrary: () => undefined, openReadOnly: () => db, log: (line: string) => lines.push(line), now: () => 1_000_999 };
+        expect(run(['--model', 'a', 'test'], deps)).toBe(0);
+        expect(lines).toContain('Pending embeddings for model "a": 1');
+    });
+
     it('reports pending embeddings as information: exit 0 and CLEAN', () => {
         insertMemory('/state/only');
         const lines: string[] = [];

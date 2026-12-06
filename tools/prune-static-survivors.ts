@@ -75,6 +75,7 @@ export function pruneStaticSurvivors(report: unknown): PruneResult {
             continue;
         }
         const mutants = (entry as FileEntryLike).mutants as unknown[];
+        // Stryker disable next-line LlmLogical: isStaleStaticMutant returns false for a null or undefined entry, so `!isStaleStaticMutant(m)` is already true for every value the extra `|| m == null` would also keep.
         const kept = mutants.filter(m => !isStaleStaticMutant(m));
         if(kept.length === mutants.length) {
             newFiles[path] = entry;

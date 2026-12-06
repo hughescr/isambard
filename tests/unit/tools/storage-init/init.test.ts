@@ -55,7 +55,7 @@ describe('storage init', () => {
         expect(close).not.toHaveBeenCalled();
     });
 
-    it.each([['', ''], [explicit, explicit], ['--unknown'], ['']].map(args => [args] as const))('rejects bad usage %j without calling any machine bindings', (args) => {
+    it.each([['', ''], [explicit, explicit], ['--unknown'], ['-x'], ['-'], ['']].map(args => [args] as const))('rejects bad usage %j without calling any machine bindings', (args) => {
         const { deps } = setup();
         expect(run(args, deps)).toBe(2);
         expect(deps.log.mock.calls).toEqual([['UsageError: Usage: bun tools/storage-init.ts [<database-file>]']]);
@@ -89,6 +89,14 @@ describe('storage init', () => {
         const { deps } = setup();
         const file = '/test/my-file:x.sqlite';
         expect(run([file], deps)).toBe(0);
+        expect(deps.log.mock.calls).toEqual([[`Initialized SQLite storage at ${file}`]]);
+    });
+
+    // Only the exact scheme prefix 'file:' is a URI; a relative name that merely starts with the letters is an ordinary path.
+    it('initializes a relative path whose name starts with file but has no colon', () => {
+        const { deps } = setup();
+        const file = path.resolve('filename.sqlite');
+        expect(run(['filename.sqlite'], deps)).toBe(0);
         expect(deps.log.mock.calls).toEqual([[`Initialized SQLite storage at ${file}`]]);
     });
 

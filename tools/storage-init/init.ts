@@ -53,6 +53,7 @@ export function run(argv: readonly string[], deps: StorageInitDeps): number {
 
     let reservedFile: string | undefined;
     try {
+        // Stryker disable next-line llm: parseFile returns undefined or path.resolve of a non-empty argument, which is never the empty string, so `||=` and `??=` assign for exactly the same values.
         file ??= deps.loadStorageDbPath();
         const target = file;
         for(const candidate of [target, `${target}-wal`, `${target}-shm`, `${target}-journal`]) {

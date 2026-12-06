@@ -32,6 +32,11 @@ const KNOWN_MUTATORS = new Set([
     'logicaloperator', 'methodexpression', 'numberliteralvalue', 'objectliteral',
     'optionalchaining', 'promisecombinatorswap', 'regex', 'spreadoperanddrop',
     'stringliteral', 'stringmethodargswap', 'unaryoperator', 'updateoperator', 'llm',
+    // Per-kind names the @hughescr/stryker-llm-mutator plugin gives its mutants (LLM_CATEGORIES in dist/pipeline/classify.d.ts).
+    'llmcomparison', 'llmarithmetic', 'llmlogical', 'llmnullish',
+    'llmnegate', 'llmawait', 'llmternary', 'llmmethod',
+    'llmargument', 'llmproperty', 'llmidentifier', 'llmnumber',
+    'llmstring', 'llmconstant', 'llmstatement', 'llmother',
 ]);
 // Stryker disable next-line StringLiteral: under Babel 7.29.8 these metadata keys lead only to primitives, inert comment records, or non-enumerable location metadata.
 const SKIP_KEYS = new Set(['loc', 'start', 'end', 'range', 'leadingComments', 'trailingComments', 'innerComments', 'extra', 'tokens']);

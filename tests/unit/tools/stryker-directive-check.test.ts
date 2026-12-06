@@ -7,6 +7,7 @@ describe('checkSource', () => {
         ['a disable next-line above a multi-line statement, when the comment attaches to line N+1', '// Stryker disable next-line ObjectLiteral: reason\nconst obj = {\n    a: 1,\n};\n'],
         ['`all` as the mutator name', '// Stryker disable next-line all: reason\nconst x = 1;\n'],
         ['a properly paired `disable X` … `restore X` region', "// Stryker disable StringLiteral: reason\nconst a = 'x';\n// Stryker restore StringLiteral\nconst b = 'y';\n"],
+        ['a `restore X` closing an open `disable all` region', '// Stryker disable all: reason\nconst a = 1;\n// Stryker restore StringLiteral\nconst b = 2;\n'],
         ['a `restore all` closing an open `disable X` region', "// Stryker disable StringLiteral: reason\nconst a = 'x';\n// Stryker restore all\nconst b = 'y';\n"],
         ['nested disable regions that close in order', ['// Stryker disable all: reason', 'const a = 1;', '// Stryker disable StringLiteral: nested', "const b = 'x';", '// Stryker restore StringLiteral', 'const c = 2;', '// Stryker restore all', 'const d = 3;', ''].join('\n')],
         ['a `/* block */` comment directive', '/* Stryker disable next-line StringLiteral: reason */\nconst x = 1;\n'],
@@ -42,6 +43,24 @@ describe('checkSource', () => {
             const code = `// Stryker disable next-line ${name}: reason\nconst x = 1;\n`;
             expect(checkSource(code, 'f.ts')).toEqual([]);
         }
+    });
+
+    // The per-kind names the @hughescr/stryker-llm-mutator plugin gives its mutants (LLM_CATEGORIES in dist/pipeline/classify.d.ts).
+    test.each([
+        'LlmComparison', 'LlmArithmetic', 'LlmLogical', 'LlmNullish', 'LlmNegate', 'LlmAwait',
+        'LlmTernary', 'LlmMethod', 'LlmArgument', 'LlmProperty', 'LlmIdentifier', 'LlmNumber',
+        'LlmString', 'LlmConstant', 'LlmStatement', 'LlmOther',
+    ])('a disable next-line naming the plugin category %s produces no problems', (name) => {
+        const code = `// Stryker disable next-line ${name}: reason\nconst x = 1;\n`;
+        expect(checkSource(code, 'f.ts')).toEqual([]);
+    });
+
+    test('a near-miss of a plugin category name, LlmBogus, is still UNKNOWN-MUTATOR', () => {
+        const code = '// Stryker disable next-line LlmBogus: reason\nconst x = 1;\n';
+        const problems = checkSource(code, 'f.ts');
+        expect(problems).toHaveLength(1);
+        expect(problems[0]?.kind).toBe('unknown-mutator');
+        expect(problems[0]?.message).toBe('Unknown Stryker mutator name: LlmBogus');
     });
 
     test.each([
@@ -199,6 +218,17 @@ describe('checkFiles', () => {
         expect(problems).toHaveLength(1);
         expect(problems[0]?.file).toBe('missing-file.ts');
         expect(problems[0]?.kind).toBe('error');
+    });
+
+    test('an unreadable file reports the error as its string form, error name included', () => {
+        const [problem] = checkFiles(['/does/not/exist/missing-file.ts']);
+        expect(problem.message).toBe("cannot read file: Error: ENOENT: no such file or directory, open '/does/not/exist/missing-file.ts'");
+    });
+
+    test('reads files as UTF-8, so a non-ASCII directive reason comes back intact', () => {
+        const problems = checkFiles(['tests/fixtures/stryker-directive-check/non-ascii-directive.ts']);
+        expect(problems).toHaveLength(1);
+        expect(problems[0]?.message).toEndWith('ArithmeticOperator: café');
     });
 
     test('multiple unreadable files each produce an error problem, in file order', () => {

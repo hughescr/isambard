@@ -1,8 +1,10 @@
 #!/usr/bin/env sh
 # Run Stryker mutation testing with OS-appropriate low-priority scheduling and a file lock
 # to prevent concurrent runs from corrupting the incremental cache.
-# Locally, CLAUDE_CODE_OAUTH_TOKEN is used from the environment when set and non-empty;
-# otherwise it is read from 1Password (`op read`).
+# The gate (`bun mutate`) runs the LLM mutator frozen: cache-only, no model calls, no
+# credentials, so it never calls `op`. Only a discovery run (MUTATE_DISCOVER set, as
+# `bun run mutate:discover` does) needs CLAUDE_CODE_OAUTH_TOKEN: it is used from the environment
+# when set and non-empty, otherwise read from 1Password (`op read`).
 set -e
 
 # CI path (GITHUB_SHA is set — the same isCI signal stryker.conf.mjs uses): run stryker directly.
@@ -16,10 +18,11 @@ if [ -n "${GITHUB_SHA:-}" ]; then
 fi
 
 LOCKFILE="reports/.stryker.lock"
-if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+# Same test as stryker.conf.mjs's `frozen: !process.env.MUTATE_DISCOVER`: unset or empty is frozen.
+if [ -n "${MUTATE_DISCOVER:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
   CLAUDE_CODE_OAUTH_TOKEN=$(op read "op://Private/Anthropic/Isambard API Key")
+  export CLAUDE_CODE_OAUTH_TOKEN
 fi
-export CLAUDE_CODE_OAUTH_TOKEN
 
 # Parse optional --wait flag (must be first arg).
 # Without --wait: non-blocking (-t 0); exits 75 if lock is held.

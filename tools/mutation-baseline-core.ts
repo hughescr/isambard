@@ -61,6 +61,7 @@ function isIsoTime(value: unknown): value is string {
  * @returns The parsed value; `undefined` when there was no text, `null` when it was malformed
  */
 export function parseJson(text: string | undefined): unknown {
+    // Stryker disable next-line llm: text is typed string | undefined and every caller passes a file's text or undefined; a null would only swap this undefined for the null result, and callers treat undefined and null alike (neither is a record).
     if(text === undefined) {
         return undefined;
     }
@@ -293,6 +294,7 @@ function gateFailure(rows: readonly SliceRow[], fingerprint: string, now: Date):
     }
     const overdue = rows.filter((r): r is StampedRow => r.state === 'inherited' && ageMs(r, now) > OVERDUE_DAYS * MS_PER_DAY);
     if(overdue.length > 0) {
+        // Stryker disable next-line llm: SliceStamp.refreshedAt is a string, and loadMeta only keeps stamps whose refreshedAt is an ISO string, so it is never nullish and a ?? fallback is unreachable.
         const detail = overdue.map(r => `${r.slice} (${stateLabel(r)}, refreshed ${r.stamp.refreshedAt})`).join(', ');
         return `BASELINE OVERDUE: slice(s) ${detail} have not been refreshed under toolchain ${fingerprint} within ${OVERDUE_DAYS} days. Check the nightly refresh runs: ${REFRESH_RUNS_COMMAND}`;
     }
