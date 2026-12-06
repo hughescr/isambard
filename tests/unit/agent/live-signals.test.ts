@@ -397,6 +397,11 @@ describe('LiveSignals.snapshot()', () => {
             expect(signals.find(s => s.kind === 'previous')).toBeUndefined();
         });
 
+        test('is omitted when the stored previous status is the empty string', async () => {
+            const signals = await new LiveSignals(makeDefaultDeps({ getPreviousStatus: () => '' })).snapshot();
+            expect(signals.find(s => s.kind === 'previous')).toBeUndefined();
+        });
+
         test('is included with previous status text', async () => {
             const signals = await new LiveSignals(makeDefaultDeps({
                 getPreviousStatus: () => 'Mind tangled in diaspora threads',

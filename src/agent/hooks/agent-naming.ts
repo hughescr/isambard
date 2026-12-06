@@ -73,9 +73,9 @@ interface AgentNamingHookResult {
     hookSpecificOutput?: PreToolUseHookSpecificOutput
 }
 
-/** The tool input as a plain record, or `undefined` when it is not an object. */
+/** The tool input as a plain record, or `undefined` when it is not an object (an array is not a record). */
 function asRecord(toolInput: unknown): Record<string, unknown> | undefined {
-    if(toolInput === null || typeof toolInput !== 'object') {
+    if(toolInput === null || typeof toolInput !== 'object' || Array.isArray(toolInput)) {
         return undefined;
     }
     return toolInput as Record<string, unknown>;

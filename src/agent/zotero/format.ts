@@ -33,6 +33,7 @@ function stringField(data: Record<string, unknown>, field: string): string | und
 }
 
 function optional<T>(name: string, value: T | undefined): Record<string, T> {
+    // Stryker disable next-line LlmComparison: every caller passes T | undefined from stringField, clip or enclosureLength, none of which ever yields null, so `== null` and `=== undefined` agree.
     return value === undefined ? {} : { [name]: value };
 }
 
@@ -76,8 +77,8 @@ function isDeleted(data: Record<string, unknown>): boolean {
 }
 
 function tagNames(data: Record<string, unknown>): string[] {
-    const tags = Array.isArray(data.tags) ? data.tags as { tag?: unknown }[] : [];
-    return tags.map(tag => tag.tag).filter((tag): tag is string => typeof tag === 'string');
+    const tags = Array.isArray(data.tags) ? data.tags as ({ tag?: unknown } | null)[] : [];
+    return tags.map(tag => tag?.tag).filter((tag): tag is string => typeof tag === 'string');
 }
 
 export interface ItemSummary {
@@ -142,6 +143,7 @@ export function formatAnnotation(annotation: ZoteroItem, izzyUserId: number): Re
     const comment = stringField(data, 'annotationComment');
     const clippedText = text === undefined ? undefined : clip(text);
     const clippedComment = comment === undefined ? undefined : clip(comment);
+    // Stryker disable next-line llm: clip() sets `truncated` only to the literal true (else the key is absent), so `||` equals `??` and, with values only true or undefined, the order of the two operands cannot change the result.
     const truncated = clippedText?.truncated ?? clippedComment?.truncated;
     return {
         key:     annotation.key,

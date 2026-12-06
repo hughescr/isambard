@@ -105,7 +105,8 @@ describe('createTaskLaunchHooks', () => {
         it('records a Workflow launch, falling back to tool_input.prompt (capped) for the description when there is no description field', async () => {
             const h = build();
             const fn = getHook(h.hooks, 'PostToolUse');
-            const longPrompt = 'x'.repeat(200);
+            // Distinct head and tail, so keeping the last 120 characters instead of the first 120 is visible.
+            const longPrompt = `${'h'.repeat(100)}${'x'.repeat(100)}${'t'.repeat(100)}`;
 
             await fn(
                 postToolUseInput({
@@ -117,6 +118,25 @@ describe('createTaskLaunchHooks', () => {
 
             expect(h.record.mock.calls[0][0]).toMatchObject({ taskId: 'wf-1', toolName: 'Workflow' });
             expect(h.record.mock.calls[0][0].description).toBe(longPrompt.slice(0, 120));
+        });
+
+        it('falls back to the capped prompt when tool_input.description is the empty string', async () => {
+            const h = build();
+            const fn = getHook(h.hooks, 'PostToolUse');
+            const longPrompt = `${'h'.repeat(100)}${'x'.repeat(100)}`;
+
+            await fn(postToolUseInput({ tool_input: { description: '', prompt: longPrompt } }), undefined, { signal: makeSignal() });
+
+            expect(h.record.mock.calls[0][0].description).toBe(longPrompt.slice(0, 120));
+        });
+
+        it('records no description when tool_input.description is empty and there is no prompt', async () => {
+            const h = build();
+            const fn = getHook(h.hooks, 'PostToolUse');
+
+            await fn(postToolUseInput({ tool_input: { description: '' } }), undefined, { signal: makeSignal() });
+
+            expect(h.record.mock.calls[0][0].description).toBeUndefined();
         });
 
         it('records a Bash run_in_background launch', async () => {

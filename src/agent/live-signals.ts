@@ -392,6 +392,7 @@ export class LiveSignals {
     }
 
     private getNowMs(): number {
+        // Stryker disable next-line LlmNullish: nowMs is an optional function whose result is a number, so `nowMs?.() ?? Date.now()` selects the same clock as the ternary; the fallback clock itself is pinned by the exact-instant age test.
         return this.deps.nowMs ? this.deps.nowMs() : Date.now();
     }
 
@@ -484,7 +485,7 @@ export class LiveSignals {
 
     private previousSignal(): Signal | undefined {
         const prev = this.deps.getPreviousStatus();
-        if(prev === undefined) {
+        if(!prev) {
             return undefined;
         }
         return {

@@ -43,7 +43,7 @@ function describeToolInput(toolInput: unknown): string | undefined {
         return undefined;
     }
     const input = toolInput as Record<string, unknown>;
-    if(typeof input.description === 'string') {
+    if(typeof input.description === 'string' && input.description !== '') {
         return input.description;
     }
     if(typeof input.prompt === 'string') {

@@ -152,6 +152,20 @@ describe('createCompactionHooks', () => {
             });
         });
 
+        test('logs the untrimmed length of a summary with surrounding whitespace', async () => {
+            const hooks = createCompactionHooks(sink);
+            const fn = getHook(hooks, 'PostCompact');
+            const input: PostCompactHookInput = {
+                ...BASE_HOOK_FIELDS,
+                hook_event_name: 'PostCompact',
+                trigger:         'manual',
+                compact_summary: '  Summary \n',
+            };
+            await fn(input, undefined, { signal: makeSignal() });
+            expect(sink.onCompactionEnd).toHaveBeenCalledWith('  Summary \n');
+            expect(mockLogger.info).toHaveBeenCalledWith(expect.objectContaining({ msg: 'Context compaction completed', summaryLength: 11 }));
+        });
+
         test('does not throw if onCompactionEnd throws', async () => {
             sink.onCompactionEnd.mockImplementation(() => {
                 throw new Error('sink error');

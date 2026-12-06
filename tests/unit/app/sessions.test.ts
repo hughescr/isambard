@@ -267,6 +267,24 @@ describe('createConversationConductor', () => {
         await discordResult;
     });
 
+    it('reports the process resident set size, not its heap use, to the ledger when a turn ends', async () => {
+        const h = build();
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+        jest.spyOn(process, 'memoryUsage').mockReturnValue({ rss: 123_456_789, heapTotal: 3, heapUsed: 2, external: 4, arrayBuffers: 5 });
+
+        const { conductor, ledgerStore } = await createConversationConductor(h.params);
+        const openPromise = conductor.open();
+        await flush();
+        h.instances[0].emit(frames.init('sess-1'));
+        await openPromise;
+        const turn = conductor.submit({ id: 'env-rss', mode: 'query', kind: 'notification', text: 'tick', createdAt: new Date(0) }, { priority: 'normal' });
+        await flush();
+        h.instances[0].emit(frames.resultSuccess());
+        await turn;
+
+        expect(ledgerStore.get().process.rssBytes).toBe(123_456_789);
+    });
+
     it('builds the system prompt once at construction, and not again per open', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
@@ -626,6 +644,18 @@ describe('createConversationConductor', () => {
         expect(h.channelListProvider).not.toHaveBeenCalled();
         // Fired anyway (as #465's fix would), the callback adds nothing for resume.
         await expect(bootContextOf(h.instances[0], 'resume')).resolves.toBeUndefined();
+    });
+
+    it('a lost task whose description is the empty string is listed by its task id, not as a blank line', async () => {
+        const h = build();
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+        h.journal.scriptReadSince([
+            { type: 'task_started', at: new Date(0), taskId: 'task-orphan', description: '' },
+        ]);
+
+        const { bootLostTasks } = await createConversationConductor(h.params);
+
+        expect(bootLostTasks).toEqual(['task-orphan']);
     });
 
     it('R1: a fresh boot bundle renders no lost tasks either, though the conductor offers its recovery', async () => {
@@ -1391,6 +1421,24 @@ describe('createPerchConductor', () => {
         const mcpServersOption = h.instances[0].receivedParams?.options.mcpServers as Record<string, unknown>;
         expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.emailMcpServer);
         expect(h.instances[0].receivedParams?.options.allowedTools).toContain('mcp__email__*');
+    });
+
+    it('reports the process resident set size, not its heap use, to the ledger when a turn ends', async () => {
+        const h = buildPerch();
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+        jest.spyOn(process, 'memoryUsage').mockReturnValue({ rss: 987_654_321, heapTotal: 3, heapUsed: 2, external: 4, arrayBuffers: 5 });
+
+        const { conductor, ledgerStore } = await createPerchConductor(h.params);
+        const openPromise = conductor.open();
+        await flush();
+        h.instances[0].emit(frames.init('sess-1'));
+        await openPromise;
+        const turn = conductor.submit({ id: 'env-rss', mode: 'query', kind: 'notification', text: 'tick', createdAt: new Date(0) }, { priority: 'normal' });
+        await flush();
+        h.instances[0].emit(frames.resultSuccess());
+        await turn;
+
+        expect(ledgerStore.get().process.rssBytes).toBe(987_654_321);
     });
 
     it('wires no browser MCP server for perch (the single WebView belongs to conversation), but does wire email, health and zotero', async () => {

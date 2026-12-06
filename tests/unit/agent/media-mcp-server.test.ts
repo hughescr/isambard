@@ -105,6 +105,68 @@ describe('analyzeVideoFromUrl tool — path validation', () => {
             processVideoSpy.mockRestore();
         }
     });
+
+    test('should permit a hidden output directory directly inside cwd', async () => {
+        const processVideoSpy = spyOn(utils, 'processVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeVideoFromUrl');
+            const result = await handler({ url: 'https://example.com/video.m3u8', outputDir: '.hidden-output' });
+            expect(processVideoSpy).toHaveBeenCalled();
+            expect(textContent(result.content[0])).not.toContain('Output directory must be within the working directory');
+        } finally {
+            processVideoSpy.mockRestore();
+        }
+    });
+
+    test('should permit an output directory whose name ends in dot-dot, so the relative path contains dot-dot-slash only after its start', async () => {
+        const processVideoSpy = spyOn(utils, 'processVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeVideoFromUrl');
+            const result = await handler({ url: 'https://example.com/video.m3u8', outputDir: 'foo../x' });
+            expect(processVideoSpy).toHaveBeenCalled();
+            expect(textContent(result.content[0])).not.toContain('Output directory must be within the working directory');
+        } finally {
+            processVideoSpy.mockRestore();
+        }
+    });
+
+    test('should permit a child directory directly inside cwd whose name begins with dot-dot', async () => {
+        const processVideoSpy = spyOn(utils, 'processVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeVideoFromUrl');
+            const result = await handler({ url: 'https://example.com/video.m3u8', outputDir: '..archive' });
+            expect(processVideoSpy).toHaveBeenCalled();
+            expect(textContent(result.content[0])).not.toContain('Output directory must be within the working directory');
+        } finally {
+            processVideoSpy.mockRestore();
+        }
+    });
+
+    test('should reject a directory beside cwd reached through the parent', async () => {
+        const processVideoSpy = spyOn(utils, 'processVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeVideoFromUrl');
+            const result = await handler({ url: 'https://example.com/video.m3u8', outputDir: '../x' });
+            expect(result.isError).toBe(true);
+            expect(textContent(result.content[0])).toBe('Error: Output directory must be within the working directory');
+            expect(processVideoSpy).not.toHaveBeenCalled();
+        } finally {
+            processVideoSpy.mockRestore();
+        }
+    });
+
+    test('should reject the parent of cwd itself as the output directory', async () => {
+        const processVideoSpy = spyOn(utils, 'processVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeVideoFromUrl');
+            const result = await handler({ url: 'https://example.com/video.m3u8', outputDir: '..' });
+            expect(result.isError).toBe(true);
+            expect(textContent(result.content[0])).toBe('Error: Output directory must be within the working directory');
+            expect(processVideoSpy).not.toHaveBeenCalled();
+        } finally {
+            processVideoSpy.mockRestore();
+        }
+    });
 });
 
 // analyzeLocalVideo tool — path validation
@@ -141,6 +203,64 @@ describe('analyzeLocalVideo tool — path validation', () => {
             const result = await handler({ videoPath: 'video.mp4', outputDir: 'recordings/..archive' });
             expect(processSpy).toHaveBeenCalled();
             expect(textContent(result.content[0])).not.toContain('Output directory must be within the working directory');
+        } finally {
+            processSpy.mockRestore();
+            pathSpy.mockRestore();
+        }
+    });
+
+    test('should permit a hidden output directory directly inside cwd', async () => {
+        const pathSpy = spyOn(utils, 'validateFilePath').mockResolvedValue('/safe/video.mp4');
+        const processSpy = spyOn(utils, 'processLocalVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeLocalVideo');
+            const result = await handler({ videoPath: 'video.mp4', outputDir: '.hidden-output' });
+            expect(processSpy).toHaveBeenCalled();
+            expect(textContent(result.content[0])).not.toContain('Output directory must be within the working directory');
+        } finally {
+            processSpy.mockRestore();
+            pathSpy.mockRestore();
+        }
+    });
+
+    test('should permit a child directory directly inside cwd whose name begins with dot-dot', async () => {
+        const pathSpy = spyOn(utils, 'validateFilePath').mockResolvedValue('/safe/video.mp4');
+        const processSpy = spyOn(utils, 'processLocalVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeLocalVideo');
+            const result = await handler({ videoPath: 'video.mp4', outputDir: '..archive' });
+            expect(processSpy).toHaveBeenCalled();
+            expect(textContent(result.content[0])).not.toContain('Output directory must be within the working directory');
+        } finally {
+            processSpy.mockRestore();
+            pathSpy.mockRestore();
+        }
+    });
+
+    test('should reject a directory beside cwd reached through the parent', async () => {
+        const pathSpy = spyOn(utils, 'validateFilePath').mockResolvedValue('/safe/video.mp4');
+        const processSpy = spyOn(utils, 'processLocalVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeLocalVideo');
+            const result = await handler({ videoPath: 'video.mp4', outputDir: '../x' });
+            expect(result.isError).toBe(true);
+            expect(textContent(result.content[0])).toBe('Error: Output directory must be within the working directory');
+            expect(processSpy).not.toHaveBeenCalled();
+        } finally {
+            processSpy.mockRestore();
+            pathSpy.mockRestore();
+        }
+    });
+
+    test('should reject the parent of cwd itself as the output directory', async () => {
+        const pathSpy = spyOn(utils, 'validateFilePath').mockResolvedValue('/safe/video.mp4');
+        const processSpy = spyOn(utils, 'processLocalVideo').mockRejectedValue(new Error('mocked subprocess error'));
+        try {
+            const handler = getToolHandler(createMediaMCPServer(), 'analyzeLocalVideo');
+            const result = await handler({ videoPath: 'video.mp4', outputDir: '..' });
+            expect(result.isError).toBe(true);
+            expect(textContent(result.content[0])).toBe('Error: Output directory must be within the working directory');
+            expect(processSpy).not.toHaveBeenCalled();
         } finally {
             processSpy.mockRestore();
             pathSpy.mockRestore();

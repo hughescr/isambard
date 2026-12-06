@@ -163,7 +163,8 @@ async function loadBootRecovery(
         const entries = await journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
         const recovery = computeRecovery(entries);
         return {
-            lostTasks:    recovery.lostTasks.map(task => task.description ?? task.taskId),
+            // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty description is as useless as a missing one, so it also falls back to the task id
+            lostTasks:    recovery.lostTasks.map(task => task.description || task.taskId),
             undelivered:  recovery.undelivered.map(envelope => envelope.responseText),
             taskLaunches: taskLaunchEntries(entries),
         };
@@ -711,6 +712,7 @@ export async function createConversationConductor(params: CreateConversationCond
     const conductor: Conductor = {
         ...innerConductor,
         submit: (envelope: QueryEnvelope, options) => {
+            // Stryker disable next-line LlmComparison: QueryEnvelope.kind is the closed EnvelopeKind union, and 'discord' is the only member that starts with 'discord', so startsWith('discord') selects exactly the same envelopes as ===.
             if(envelope.kind === 'discord') {
                 recordRecentAuthor(envelope.authorId);
             }

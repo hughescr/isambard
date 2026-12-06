@@ -90,6 +90,7 @@ export function htmlDigest(html: string): string {
 
 /** The upload-time metaData marker for an HTML part: `{ htmlSha256 }`, or nothing for a body without HTML. */
 export function htmlMarker(html: string | undefined): { htmlSha256?: string } {
+    // Stryker disable next-line LlmComparison: html is typed string | undefined and every caller passes a rendered string or undefined, never null, so == null and === undefined agree. (The LlmNegate variant on this line is not equivalent and is killed by a test.)
     return html === undefined ? {} : { htmlSha256: htmlDigest(html) };
 }
 
@@ -168,6 +169,7 @@ export function hasDecisionMarker(meta: DraftApprovalMeta): boolean {
  */
 export function amendedDraftMeta(metaData: unknown): Record<string, unknown> {
     const card = readDraftApprovalMeta(metaData).card;
+    // Stryker disable next-line LlmComparison: card comes from readDraftApprovalMeta, which drops undefined keys and never yields null, so card is a link object or undefined and == null agrees with === undefined.
     return card === undefined ? {} : { approvalCard: { ...card, edits: card.edits + 1 } };
 }
 
@@ -186,7 +188,7 @@ export function newPreviewToken(): string {
 
 /** Whether `candidate` is the draft's preview token, compared in constant time; never matches a draft without one. */
 export function previewTokenMatches(stored: string | undefined, candidate: string): boolean {
-    if(stored === undefined) {
+    if(!stored) {
         return false;
     }
     const expected = Buffer.from(stored);

@@ -7,6 +7,14 @@ import { buildChildEnvironment, type EnvSource } from '@/config';
 import { createBinarySpawnRunner, createSpawnRunner, extractFramesInRange, generateSpectrogram, processLocalVideo, processVideo, validateFilePath } from '@/utils';
 
 /**
+ * Whether `relative` (a `path.relative(cwd, target)` result) names the working directory itself
+ * or somewhere outside it. A child whose name merely begins with two dots (`..archive`) is inside.
+ */
+function isOutsideWorkingDirectory(relative: string): boolean {
+    return !relative || relative === '..' || relative.startsWith(`..${path.sep}`);
+}
+
+/**
  * The media tools run ffmpeg, ffprobe, yt-dlp and WhisperKit as child processes. They get the
  * environment of `envSource` (the process environment by default) without the secrets.
  */
@@ -26,7 +34,7 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                 withToolErrorHandling('analyzeVideoFromUrl', async (args): Promise<CallToolResult> => {
                     const resolved = path.resolve(process.cwd(), args.outputDir);
                     const relative = path.relative(process.cwd(), resolved);
-                    if(!relative || relative.startsWith('..')) {
+                    if(isOutsideWorkingDirectory(relative)) {
                         return mcpErrorResult('Output directory must be within the working directory');
                     }
                     const result = await processVideo(args.url, args.outputDir, {
@@ -59,7 +67,7 @@ export function createMediaMCPServer(envSource?: EnvSource) {
                 withToolErrorHandling('analyzeLocalVideo', async (args): Promise<CallToolResult> => {
                     const resolved = path.resolve(process.cwd(), args.outputDir);
                     const relative = path.relative(process.cwd(), resolved);
-                    if(!relative || relative.startsWith('..')) {
+                    if(isOutsideWorkingDirectory(relative)) {
                         return mcpErrorResult('Output directory must be within the working directory');
                     }
                     let safeVideoPath: string;

@@ -79,6 +79,16 @@ describe('mergeDraftMeta', () => {
         expect(Object.hasOwn(merged, 'approval')).toBe(false);
     });
 
+    test('keeps a key whose patch value is null: only undefined deletes', () => {
+        const merged = mergeDraftMeta({ keep: 1, reason: 'old' }, { reason: null });
+        expect(merged).toStrictEqual({ keep: 1, reason: null });
+    });
+
+    test('deletes only keys the patch names, leaving an existing key that is undefined alone', () => {
+        const merged = mergeDraftMeta({ unset: undefined, keep: 1 }, { added: 2 });
+        expect(Object.keys(merged)).toEqual(['unset', 'keep', 'added']);
+    });
+
     test('treats a missing or non-object existing metaData as empty', () => {
         expect(mergeDraftMeta(undefined, { a: 1 })).toEqual({ a: 1 });
         expect(mergeDraftMeta('junk', { a: 1 })).toEqual({ a: 1 });
@@ -203,9 +213,38 @@ describe('previewTokenMatches', () => {
         expect(previewTokenMatches(token, candidate)).toBe(false);
     });
 
+    describe('a token taken from a URL is compared exactly, never trimmed', () => {
+        const real = newPreviewToken();
+
+        test('the exact token matches', () => {
+            expect(previewTokenMatches(real, real)).toBe(true);
+        });
+
+        test.each([
+            ['a trailing space', `${real} `],
+            ['a leading space', ` ${real}`],
+            ['a leading newline', `\n${real}`],
+            ['a trailing tab', `${real}\t`],
+            ['whitespace on both sides', ` \t${real}\n `],
+        ])('rejects %s', (_label, candidate) => {
+            expect(previewTokenMatches(real, candidate)).toBe(false);
+        });
+    });
+
     test('rejects any candidate when the draft has no token', () => {
         expect(previewTokenMatches(undefined, token)).toBe(false);
         expect(previewTokenMatches(undefined, '')).toBe(false);
+    });
+
+    test('an empty stored token is no token: it matches nothing, not even an empty candidate', () => {
+        expect(previewTokenMatches('', '')).toBe(false);
+        expect(previewTokenMatches('', token)).toBe(false);
+    });
+
+    test('a draft whose metaData holds an empty previewToken never matches', () => {
+        const stored = readDraftApprovalMeta({ previewToken: '' }).previewToken;
+
+        expect(previewTokenMatches(stored, '')).toBe(false);
     });
 });
 
@@ -221,6 +260,10 @@ describe('the HTML part marker (htmlSha256)', () => {
     test('htmlMarker is the digest under htmlSha256, or nothing without HTML', () => {
         expect(htmlMarker(HTML)).toStrictEqual({ htmlSha256: DIGEST });
         expect(htmlMarker(undefined)).toStrictEqual({});
+    });
+
+    test('htmlMarker marks an empty HTML string too: only undefined means no HTML', () => {
+        expect(htmlMarker('')).toStrictEqual({ htmlSha256: createHash('sha256').update('', 'utf8').digest('hex') });
     });
 
     test('readDraftApprovalMeta reads a well-formed digest and drops a malformed one', () => {

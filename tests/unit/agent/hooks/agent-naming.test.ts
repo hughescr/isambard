@@ -307,6 +307,14 @@ describe('createAgentNamingHooks', () => {
             expect(await run(h, preToolUseInput({ tool_input: 'reviewer' }))).toBeUndefined();
         });
 
+        it('ignores a tool_input that is an array, for both tools, rather than rewriting it into an object', async () => {
+            const h = build();
+
+            expect(await run(h, preToolUseInput({ tool_input: ['reviewer'] }))).toBeUndefined();
+            expect(await run(h, preToolUseInput({ tool_name: 'Workflow', tool_input: [WORKFLOW_SCRIPT] }))).toBeUndefined();
+            expect(h.logger.warn).not.toHaveBeenCalled();
+        });
+
         it('degrades to a logged no-op when reading the tool input throws, never blocking the turn', async () => {
             const h = build();
             const exploding = {
