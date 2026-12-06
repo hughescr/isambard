@@ -202,6 +202,185 @@ describe('checkSource', () => {
     });
 });
 
+// Region bookkeeping mirrors Stryker's DirectiveBookkeeper: each name is tracked on its own, `all` covers every name, and the
+// @hughescr/stryker-llm-mutator plugin reads a bare `llm` in any directive name list as also naming its 16 `Llm<Category>` names.
+describe('checkSource region bookkeeping', () => {
+    const LLM_CATEGORY_NAMES = [
+        'LlmComparison', 'LlmArithmetic', 'LlmLogical', 'LlmNullish', 'LlmNegate', 'LlmAwait',
+        'LlmTernary', 'LlmMethod', 'LlmArgument', 'LlmProperty', 'LlmIdentifier', 'LlmNumber',
+        'LlmString', 'LlmConstant', 'LlmStatement', 'LlmOther',
+    ];
+
+    /** One persistent directive per odd line (`// Stryker <directive>`), each followed by a statement, so directive i sits on line 2i+1. */
+    function regions(directives: string[]): string {
+        return directives.map((d, i) => `// Stryker ${d}\nconst v${i} = ${i};\n`).join('');
+    }
+
+    function orphanLines(directives: string[]): number[] {
+        const problems = checkSource(regions(directives), 'f.ts');
+        expect(problems.every(p => p.kind === 'orphan-restore')).toBe(true);
+        return problems.map(p => p.line);
+    }
+
+    test.each([
+        ['a bare `llm` disable is closed by a restore of one category', ['disable llm: r', 'restore LlmNumber']],
+        ['a category disable is closed by a bare `llm` restore', ['disable LlmNumber: r', 'restore llm']],
+        ['`LLM` upper case counts as the wildcard on the disable side', ['disable LLM: r', 'restore LlmNumber']],
+        ['`LLM` upper case counts as the wildcard on the restore side', ['disable LlmOther: r', 'restore LLM']],
+        ['`llm` in second list position on the disable side', ['disable StringLiteral, llm: r', 'restore LlmString']],
+        ['`llm` in second list position on the restore side', ['disable LlmString: r', 'restore StringLiteral, llm']],
+        ['a bare `llm` disable restores category by category', ['disable llm: r', 'restore LlmNumber', 'restore LlmString']],
+        ['a bare `llm` disable survives a one-category restore and is then restored whole', ['disable llm: r', 'restore LlmNumber', 'restore llm']],
+        ['`llm` restore closes `llm` disable', ['disable llm: r', 'restore llm']],
+        ['a stock name disabled next to `llm` is still restorable', ['disable llm, StringLiteral: r', 'restore StringLiteral']],
+        ['a list naming two stock mutators is restored one name at a time', ['disable StringLiteral, Regex: r', 'restore StringLiteral', 'restore Regex']],
+        ['a list naming two stock mutators is restored in the other order', ['disable StringLiteral, Regex: r', 'restore Regex', 'restore StringLiteral']],
+        ['mutator names compare case-insensitively between disable and restore', ['disable stringliteral: r', 'restore STRINGLITERAL']],
+        ['`ALL` upper case is the wildcard', ['disable ALL: r', 'restore StringLiteral']],
+        ['`disable all` is restored name by name', ['disable all: r', 'restore StringLiteral', 'restore Regex']],
+        ['`disable all`, a one-name restore, then `restore all`', ['disable all: r', 'restore StringLiteral', 'restore all']],
+        ['a name disabled before `disable all` is still restorable afterwards', ['disable StringLiteral: r', 'disable all: r', 'restore StringLiteral']],
+        ['a second `disable all` forgets earlier one-name restores', ['disable all: r', 'restore StringLiteral', 'disable all: r', 'restore StringLiteral']],
+        ['a name disabled inside a `disable all` region is restorable', ['disable all: r', 'disable StringLiteral: r', 'restore StringLiteral']],
+        ['`restore all` after a two-name disable', ['disable StringLiteral, Regex: r', 'restore all']],
+        ['`all` anywhere in a disable list means everything is disabled', ['disable StringLiteral, all: r', 'restore Regex']],
+        ['`all` anywhere in a restore list restores everything', ['disable StringLiteral: r', 'restore Regex, all']],
+        ['re-disabling an already disabled name is never a problem', ['disable StringLiteral: r', 'disable StringLiteral: r', 'restore StringLiteral']],
+        ['a restore of several names where one is disabled is not an orphan', ['disable StringLiteral: r', 'restore Regex, StringLiteral']],
+        ['`disable llm` then a restore listing a category and a stock name', ['disable llm: r', 'restore StringLiteral, LlmNumber']],
+        ['a disable after a restore re-opens the name', ['disable StringLiteral: r', 'restore StringLiteral', 'disable StringLiteral: r', 'restore StringLiteral']],
+    ])('%s produces no problems', (_label, directives) => {
+        expect(checkSource(regions(directives), 'f.ts')).toEqual([]);
+    });
+
+    test.each(LLM_CATEGORY_NAMES)('a bare `llm` disable covers %s', (name) => {
+        expect(checkSource(regions(['disable llm: r', `restore ${name}`]), 'f.ts')).toEqual([]);
+    });
+
+    test.each(LLM_CATEGORY_NAMES)('a bare `llm` restore covers %s', (name) => {
+        expect(checkSource(regions([`disable ${name}: r`, 'restore llm']), 'f.ts')).toEqual([]);
+    });
+
+    test.each([
+        ['a restore of a stock name inside an `llm`-only region', ['disable llm: r', 'restore StringLiteral'], [3]],
+        ['restoring the same category twice', ['disable llm: r', 'restore LlmNumber', 'restore LlmNumber'], [5]],
+        ['restoring the same category twice, spelled with different case', ['disable LlmNumber: r', 'restore LlmNumber', 'restore LLMNUMBER'], [5]],
+        ['a bare `llm` restore when only a stock name is disabled', ['disable StringLiteral: r', 'restore llm'], [3]],
+        ['a bare `llm` restore after the whole `llm` region is already closed', ['disable llm: r', 'restore llm', 'restore llm'], [5]],
+        ['a bare `llm` restore after every category was restored one by one', ['disable llm: r', ...LLM_CATEGORY_NAMES.map(n => `restore ${n}`), 'restore llm'], [35]],
+        ['`restore all` after `disable llm` and nothing else is not an orphan, but a later category restore is', ['disable llm: r', 'restore all', 'restore LlmNumber'], [5]],
+        ['restoring a name twice after a one-name disable', ['disable StringLiteral: r', 'restore StringLiteral', 'restore StringLiteral'], [5]],
+        ['restoring a name that was disabled twice twice (one restore is enough)', ['disable StringLiteral: r', 'disable StringLiteral: r', 'restore StringLiteral', 'restore StringLiteral'], [7]],
+        ['restoring a list where the first name was already restored', ['disable StringLiteral, Regex: r', 'restore StringLiteral', 'restore StringLiteral'], [5]],
+        ['restoring the other half of a two-name disable twice', ['disable StringLiteral, Regex: r', 'restore StringLiteral', 'restore Regex', 'restore Regex'], [7]],
+        ['`restore all` with nothing disabled at all', ['restore all'], [1]],
+        ['`restore all` after `restore all`', ['disable StringLiteral: r', 'restore all', 'restore all'], [5]],
+        ['a name restore after `restore all` cleared a one-name disable', ['disable StringLiteral: r', 'restore all', 'restore StringLiteral'], [5]],
+        ['a name restore after `restore all` cleared a `disable all` region', ['disable all: r', 'restore all', 'restore StringLiteral'], [5]],
+        ['`restore all` after `disable all` plus a one-name restore, then another `restore all`', ['disable all: r', 'restore StringLiteral', 'restore all', 'restore all'], [7]],
+        ['a restore of an unrelated name while a one-name disable is open', ['disable StringLiteral: r', 'restore Regex'], [3]],
+        ['a restore listing only names that are not disabled', ['disable StringLiteral: r', 'restore Regex, ArithmeticOperator'], [3]],
+        ['a restore inside a `disable all` region is fine but a repeat restore of that name is an orphan', ['disable all: r', 'restore StringLiteral', 'restore StringLiteral'], [5]],
+        ['a `next-line` disable never opens a persistent region', ['disable next-line StringLiteral: r', 'restore StringLiteral'], [3]],
+    ])('%s is an ORPHAN-RESTORE', (_label, directives, expectedLines) => {
+        expect(orphanLines(directives)).toEqual(expectedLines);
+    });
+
+    const STOCK_MUTATOR_NAMES = [
+        'ArithmeticOperator', 'ArrayDeclaration', 'ArrayMethodSwap', 'ArrowFunction',
+        'AssignmentOperator', 'AwaitDrop', 'BlockStatement', 'BooleanLiteral',
+        'CallArgumentTweak', 'CallExpression', 'ConditionalExpression', 'EqualityOperator',
+        'LogicalOperator', 'MethodExpression', 'NumberLiteralValue', 'ObjectLiteral',
+        'OptionalChaining', 'PromiseCombinatorSwap', 'Regex', 'SpreadOperandDrop',
+        'StringLiteral', 'StringMethodArgSwap', 'UnaryOperator', 'UpdateOperator',
+    ];
+    const EVERY_MUTANT_NAME = [...STOCK_MUTATOR_NAMES, ...LLM_CATEGORY_NAMES];
+
+    /** `line:kind` for every problem, in report order. */
+    function summary(code: string): string[] {
+        return checkSource(code, 'f.ts').map(p => `${p.line}:${p.kind}`);
+    }
+
+    test('an unknown name never counts as disabled: `restore all` after `disable DoesNotExist` is an orphan', () => {
+        expect(summary(regions(['disable DoesNotExist: r', 'restore all']))).toEqual(['1:unknown-mutator', '3:orphan-restore']);
+    });
+
+    test('an unknown name in a restore does not restore anything inside a `disable all` region', () => {
+        expect(summary(regions(['disable all: r', 'restore DoesNotExist']))).toEqual(['3:unknown-mutator', '3:orphan-restore']);
+    });
+
+    test('an unknown name beside a known one in a disable does not hide a later orphan `restore all`', () => {
+        expect(summary(regions(['disable DoesNotExist, StringLiteral: r', 'restore StringLiteral', 'restore all']))).toEqual(['1:unknown-mutator', '5:orphan-restore']);
+    });
+
+    test('`disable all`, then one restore listing every mutant name, then `restore all`: the last is an orphan', () => {
+        expect(summary(regions(['disable all: r', `restore ${EVERY_MUTANT_NAME.join(', ')}`, 'restore all']))).toEqual(['5:orphan-restore']);
+    });
+
+    test('the same exhaustive restore split over many directives leaves nothing for `restore all` to do', () => {
+        expect(summary(regions(['disable all: r', ...EVERY_MUTANT_NAME.map(n => `restore ${n}`), 'restore all']))).toEqual([`${(EVERY_MUTANT_NAME.length * 2) + 3}:orphan-restore`]);
+    });
+
+    test.each(EVERY_MUTANT_NAME)('`restore all` after `disable all` and a restore of every mutant name except %s is not an orphan', (kept) => {
+        const others = EVERY_MUTANT_NAME.filter(n => n !== kept);
+        expect(summary(regions(['disable all: r', `restore ${others.join(', ')}`, 'restore all']))).toEqual([]);
+    });
+
+    test('a bare `llm` in the exhaustive restore stands for the categories, not for a mutant name of its own', () => {
+        expect(summary(regions(['disable all: r', `restore ${STOCK_MUTATOR_NAMES.join(', ')}, llm`, 'restore all']))).toEqual(['5:orphan-restore']);
+    });
+
+    test('disabling every mutant name one by one is not the same as nothing being disabled', () => {
+        expect(summary(regions([`disable ${EVERY_MUTANT_NAME.join(', ')}: r`, 'restore all']))).toEqual([]);
+    });
+
+    test('a misplaced restore does not close a region: the later leading restore of the same name is not an orphan', () => {
+        const code = [
+            '// Stryker disable StringLiteral: r',
+            "const a = 'x';",
+            'function f() {',
+            '    const b = 1;',
+            '    // Stryker restore StringLiteral',
+            '}',
+            '// Stryker restore StringLiteral',
+            'const c = 2;',
+            '',
+        ].join('\n');
+        expect(summary(code)).toEqual(['5:misplaced']);
+    });
+
+    test('a misplaced disable does not open a region: the later leading restore is an orphan', () => {
+        const code = 'const a = 1\n    // Stryker disable StringLiteral: r\n    + 2;\n// Stryker restore StringLiteral\nconst b = 1;\n';
+        expect(summary(code)).toEqual(['2:misplaced', '4:orphan-restore']);
+    });
+
+    test('a misplaced `disable all` does not open a region either', () => {
+        const code = 'const a = 1\n    // Stryker disable all: r\n    + 2;\n// Stryker restore all\nconst b = 1;\n';
+        expect(summary(code)).toEqual(['2:misplaced', '4:orphan-restore']);
+    });
+
+    test('a misplaced `restore all` does not close a region: a later leading restore is still not an orphan', () => {
+        const code = 'const a = 1\n    // Stryker restore all\n    + 2;\n';
+        expect(summary(`// Stryker disable StringLiteral: r\n${code}// Stryker restore StringLiteral\nconst b = 1;\n`)).toEqual(['3:misplaced']);
+    });
+
+    test('a misplaced restore of an unrelated name inside a `disable all` region neither closes it nor is an orphan', () => {
+        const code = '// Stryker disable all: r\nconst a = 1\n    // Stryker restore Regex\n    + 2;\n// Stryker restore Regex\nconst b = 1;\n';
+        expect(summary(code)).toEqual(['3:misplaced']);
+    });
+
+    test('an orphan under the new model keeps the exact message', () => {
+        const problems = checkSource(regions(['disable llm: r', 'restore StringLiteral']), 'f.ts');
+        expect(problems).toEqual([{
+            file:    'f.ts',
+            line:    3,
+            col:     1,
+            kind:    'orphan-restore',
+            message: 'Stryker restore has no matching open disable: Stryker restore StringLiteral',
+        }]);
+    });
+});
+
 describe('checkFiles', () => {
     test('a file that cannot be read produces a single ERROR problem tagged with its path, at line 1 col 1', () => {
         const problems = checkFiles(['/does/not/exist/missing-file.ts']);

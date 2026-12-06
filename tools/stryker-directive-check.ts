@@ -12,12 +12,19 @@
  * silently be ignored, so `bun run lint` catches the mistake instead of a mutation report
  * quietly under-testing a line a developer believed was protected.
  *
+ * Persistent (region) directives are also paired up: names are tracked one by one, `all` is a wildcard, and a bare `llm`
+ * covers all 16 model-proposed categories. A persistent restore that matches no disabled name is reported. `next-line`
+ * directives are checked for placement and names only. A misplaced directive never changes the tracked state.
+ *
  * Problem kinds:
  *   - misplaced:       the comment is not attached as any node's leading comment
  *   - wrong-line:      a `next-line` directive is attached to a node that does not start on
  *                       the line immediately after the comment (e.g. a blank line between them)
  *   - unknown-mutator:  a mutator name in the directive is not a known Stryker mutator
- *   - orphan-restore:   a `restore` directive has no matching open `disable`
+ *   - orphan-restore:   a `restore` directive names nothing that is currently disabled, so Stryker
+ *                       treats it as a no-op. Disabled names are tracked one by one, as Stryker does:
+ *                       `all` on either side covers every name, and a bare `llm` also names every
+ *                       `Llm<Category>` (the @hughescr/stryker-llm-mutator plugin expands it)
  *   - error:            the file could not be read or parsed
  */
 import { readFileSync } from 'node:fs';
@@ -25,20 +32,29 @@ import { parse } from '@babel/parser';
 
 // Stryker disable next-line Regex: the uncaptured reason suffix is optional in a deliberately prefix-matching regex, so shortening it cannot change the consumed groups.
 const DIRECTIVE_RE = /^\s?Stryker (disable|restore)(?: (next-line))? ([a-zA-Z, ]+)(?::.+)?/;
-const KNOWN_MUTATORS = new Set([
+const WILDCARD_ALL = 'all';
+const WILDCARD_LLM = 'llm';
+// Per-kind names the @hughescr/stryker-llm-mutator plugin gives its mutants (LLM_CATEGORIES in dist/pipeline/classify.d.ts), lower case.
+// The plugin reads a bare `llm` in any directive name list as also naming all of these, so one constant feeds both the known-name set and that expansion.
+const LLM_CATEGORIES = [
+    'llmcomparison', 'llmarithmetic', 'llmlogical', 'llmnullish',
+    'llmnegate', 'llmawait', 'llmternary', 'llmmethod',
+    'llmargument', 'llmproperty', 'llmidentifier', 'llmnumber',
+    'llmstring', 'llmconstant', 'llmstatement', 'llmother',
+];
+const STOCK_MUTATORS = [
     'arithmeticoperator', 'arraydeclaration', 'arraymethodswap', 'arrowfunction',
     'assignmentoperator', 'awaitdrop', 'blockstatement', 'booleanliteral',
     'callargumenttweak', 'callexpression', 'conditionalexpression', 'equalityoperator',
     'logicaloperator', 'methodexpression', 'numberliteralvalue', 'objectliteral',
     'optionalchaining', 'promisecombinatorswap', 'regex', 'spreadoperanddrop',
-    'stringliteral', 'stringmethodargswap', 'unaryoperator', 'updateoperator', 'llm',
-    // Per-kind names the @hughescr/stryker-llm-mutator plugin gives its mutants (LLM_CATEGORIES in dist/pipeline/classify.d.ts).
-    'llmcomparison', 'llmarithmetic', 'llmlogical', 'llmnullish',
-    'llmnegate', 'llmawait', 'llmternary', 'llmmethod',
-    'llmargument', 'llmproperty', 'llmidentifier', 'llmnumber',
-    'llmstring', 'llmconstant', 'llmstatement', 'llmother',
-]);
-// Stryker disable next-line StringLiteral: under Babel 7.29.8 these metadata keys lead only to primitives, inert comment records, or non-enumerable location metadata.
+    'stringliteral', 'stringmethodargswap', 'unaryoperator', 'updateoperator',
+];
+// The names that produce mutants. A directive can disable or restore only these (plus the `all` and `llm` wildcards), so they alone take part in the region bookkeeping.
+const MUTANT_NAMES = new Set([...STOCK_MUTATORS, ...LLM_CATEGORIES]);
+// Every name a directive may legally list: the mutant names plus `llm`, a registered mutator that produces no mutants of its own.
+const KNOWN_MUTATORS = new Set([...MUTANT_NAMES, WILDCARD_LLM]);
+// Stryker disable next-line StringLiteral: under the @babel/parser 8.x this file imports, these metadata keys lead only to primitives, inert comment records, or non-enumerable location metadata.
 const SKIP_KEYS = new Set(['loc', 'start', 'end', 'range', 'leadingComments', 'trailingComments', 'innerComments', 'extra', 'tokens']);
 
 /** One Stryker-directive placement problem found in a source file. */
@@ -54,7 +70,13 @@ interface BabelLoc { start: { line: number, column: number }, end: { line: numbe
 interface BabelComment { type: string, value: string, start: number, end: number, loc: BabelLoc }
 interface BabelNode { type?: string, loc?: BabelLoc, leadingComments?: BabelComment[], [key: string]: unknown }
 interface BabelFile { program: BabelNode, comments?: BabelComment[] }
-interface OpenDisable { names: Set<string>, isAll: boolean }
+/**
+ * Which mutator names the persistent (non-next-line) directives seen so far leave disabled, tracked the way Stryker's
+ * DirectiveBookkeeper resolves them: the most recent `disable`/`restore` naming a mutator (or `all`) decides that mutator.
+ * `all` is the status of every name not listed in `exceptions`; `exceptions` holds the names whose status is the opposite
+ * (enabled names while `all` is true, disabled names while it is false).
+ */
+interface DisabledState { all: boolean, exceptions: Set<string> }
 
 // Recursively walk every AST node, invoking `visit` on each. A simple object-key walk over
 // anything carrying a `type` field is enough — no scope/parent bookkeeping needed, just "does
@@ -118,30 +140,77 @@ function checkMutatorNames(names: string[], file: string, line: number, col: num
     return problems;
 }
 
-/** Close the nearest open disable region this restore matches (by name, or `all` on either side). Returns whether one was found. */
-function closeMatchingRegion(lowerNames: Set<string>, isAll: boolean, openDisables: OpenDisable[]): boolean {
-    for(let i = openDisables.length - 1; i >= 0; i--) {
-        const d = openDisables[i];
-        if(isAll || d.isAll || [...lowerNames].some(n => d.names.has(n))) {
-            openDisables.splice(i, 1);
-            return true;
+/**
+ * The names a directive effectively lists, as Stryker's bookkeeping can act on them: `all`, and every name that produces mutants.
+ * A bare `llm` stands for every `Llm<Category>`, as the @hughescr/stryker-llm-mutator plugin reads it; `llm` itself produces no
+ * mutants, so it never appears in the result, and a restore that could only ever re-enable `llm` is a no-op, and so an orphan.
+ * An unknown name matches no mutant and is dropped too (it is reported separately), so it can never count as disabled.
+ */
+function effectiveNames(lowerNames: string[]): Set<string> {
+    const names = new Set<string>();
+    for(const name of lowerNames) {
+        if(name === WILDCARD_LLM) {
+            for(const category of LLM_CATEGORIES) {
+                names.add(category);
+            }
+        } else if(name === WILDCARD_ALL || MUTANT_NAMES.has(name)) {
+            names.add(name);
         }
     }
-    return false;
+    return names;
 }
 
-/** Non-next-line region bookkeeping: opens a disable, or closes the matching one on a restore. */
-function updateOpenRegions(directiveType: string, lowerNames: Set<string>, openDisables: OpenDisable[]): boolean {
-    const isAll = lowerNames.has('all');
+function isNameDisabled(state: DisabledState, name: string): boolean {
+    return state.all !== state.exceptions.has(name);
+}
+
+/**
+ * Whether a restore listing `names` would change anything: other names while one of them is disabled, `all` while any mutant name is.
+ * `exceptions` only ever holds mutant names, so with `all` set a mutant name is still disabled unless every one of them is excepted,
+ * and with `all` unset one is disabled as soon as `exceptions` is not empty.
+ */
+function restoresSomething(state: DisabledState, names: Set<string>): boolean {
+    if(names.has(WILDCARD_ALL)) {
+        return state.all ? state.exceptions.size < MUTANT_NAMES.size : state.exceptions.size > 0;
+    }
+    return [...names].some(name => isNameDisabled(state, name));
+}
+
+/** Apply one persistent directive to `state`: `all` in the list sets every name at once (Stryker's rule matches on `all` before any other name), otherwise each listed name is set on its own. */
+function setNamesDisabled(state: DisabledState, names: Set<string>, disabled: boolean): void {
+    if(names.has(WILDCARD_ALL)) {
+        state.all = disabled;
+        state.exceptions.clear();
+        return;
+    }
+    for(const name of names) {
+        if(state.all === disabled) {
+            state.exceptions.delete(name);
+        } else {
+            state.exceptions.add(name);
+        }
+    }
+}
+
+/**
+ * Non-next-line region bookkeeping. A `disable` is never a problem. A `restore` is an orphan, a no-op for Stryker, when none of the
+ * names it lists is currently disabled (`all` counts as listing every name). A restore naming several mutators of which at least
+ * one is disabled is not an orphan: Stryker applies each name on its own, and the others it lists are harmlessly already enabled.
+ * Returns false for an orphan restore.
+ */
+function updateOpenRegions(directiveType: string, lowerNames: string[], state: DisabledState): boolean {
+    const names = effectiveNames(lowerNames);
     if(directiveType === 'disable') {
-        openDisables.push({ names: lowerNames, isAll });
+        setNamesDisabled(state, names, true);
         return true;
     }
-    return closeMatchingRegion(lowerNames, isAll, openDisables);
+    const restores = restoresSomething(state, names);
+    setNamesDisabled(state, names, false);
+    return restores;
 }
 
-/** Analyse one already-matched directive comment, updating `openDisables` bookkeeping in place. */
-function processDirectiveComment(comment: BabelComment, leadingLineByCommentStart: Map<number, number>, openDisables: OpenDisable[], file: string): Problem[] {
+/** Analyse one already-matched directive comment, updating `state` bookkeeping in place (a misplaced directive leaves `state` untouched). */
+function processDirectiveComment(comment: BabelComment, leadingLineByCommentStart: Map<number, number>, state: DisabledState, file: string): Problem[] {
     const m = DIRECTIVE_RE.exec(comment.value);
     if(!m) {
         return [];
@@ -169,11 +238,10 @@ function processDirectiveComment(comment: BabelComment, leadingLineByCommentStar
     const names = mutatorsRaw.split(',').map(s => s.trim());
     problems.push(...checkMutatorNames(names, file, line, col));
 
-    if(scope !== 'next-line') {
-        const lowerNames = new Set(names.map(n => n.toLowerCase()));
-        if(!updateOpenRegions(directiveType, lowerNames, openDisables)) {
-            problems.push({ file, line, col, kind: 'orphan-restore', message: `Stryker restore has no matching open disable: ${trimmed}` });
-        }
+    // Stryker never sees a misplaced directive, so it is judged against the state but cannot change it.
+    const regionState = isLeading ? state : { all: state.all, exceptions: new Set(state.exceptions) };
+    if(scope !== 'next-line' && !updateOpenRegions(directiveType, names.map(n => n.toLowerCase()), regionState)) {
+        problems.push({ file, line, col, kind: 'orphan-restore', message: `Stryker restore has no matching open disable: ${trimmed}` });
     }
 
     return problems;
@@ -193,10 +261,10 @@ export function checkSource(code: string, file: string): Problem[] {
     }
 
     const leadingLineByCommentStart = findLeadingCommentLines(ast.program);
-    const openDisables: OpenDisable[] = [];
+    const state: DisabledState = { all: false, exceptions: new Set() };
     const problems: Problem[] = [];
     for(const comment of ast.comments ?? []) {
-        problems.push(...processDirectiveComment(comment, leadingLineByCommentStart, openDisables, file));
+        problems.push(...processDirectiveComment(comment, leadingLineByCommentStart, state, file));
     }
 
     return problems;
