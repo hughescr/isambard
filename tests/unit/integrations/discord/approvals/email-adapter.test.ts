@@ -442,20 +442,37 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(deferUpdate).not.toHaveBeenCalled();
         });
 
-        test('should read the customId uid as decimal, never as a 0x-prefixed hexadecimal number', async () => {
+        test('should reject a 0x-prefixed hexadecimal customId uid as invalid, acting on no draft', async () => {
             const deps    = makeDeps();
             const handler = makeAdapter(deps);
-            const { interaction, cardFetch } = makeButtonInteraction('email-send-approve:0x2a');
-            cardFetch.mockImplementation(async () => liveCard(0));
+            const { interaction, deferUpdate, cardFetch } = makeButtonInteraction('email-send-approve:0x2a');
 
             await handler.handleButton(interaction);
 
-            const createArg = (deps.sagaBackend.create as ReturnType<typeof mock>).mock.calls[0]?.[0] as {
-                params: Record<string, unknown>
-            };
-            // parseInt('0x2a', 10) stops at 'x' and yields 0; a radix of 0 would read it as hex (42)
-            // and approve a draft the admin never selected.
-            expect(createArg.params.uid).toBe(0);
+            expect(deferUpdate).not.toHaveBeenCalled();
+            expect(cardFetch).not.toHaveBeenCalled();
+            expect(deps.sagaBackend.create).not.toHaveBeenCalled();
+        });
+
+        describe('parseId', () => {
+            const parseIdOf = (raw: string): number | null =>
+                (makeAdapter(makeDeps()) as unknown as { parseId: (raw: string) => number | null }).parseId(raw);
+
+            test.each([
+                ['0', 0],
+                ['42', 42],
+                ['0042', 42],
+                ['9007199254740991', Number.MAX_SAFE_INTEGER],
+            ] as [string, number][])('accepts the decimal digit string %p as %p', (raw, expected) => {
+                expect(parseIdOf(raw)).toBe(expected);
+            });
+
+            test.each([
+                '', '42abc', 'x42', '42.5', '-5', '+5', ' 42', '42 ', '4 2', '0x2a', '1e3', 'notanumber', '٤٢',
+                '9007199254740992', '99999999999999999999',
+            ])('rejects %p as null', (raw) => {
+                expect(parseIdOf(raw)).toBeNull();
+            });
         });
 
         describe('approve (email-send-approve)', () => {
@@ -662,7 +679,6 @@ describe('EmailApprovalInteractionAdapter', () => {
                 expect(deps.wildDuckClient.submitMessage).not.toHaveBeenCalled();
                 expect(editReply).toHaveBeenCalledTimes(1);
                 const replyArg = editReply.mock.calls[0]?.[0];
-                expect(replyArg.components).toBeDefined();
                 expect(replyArg.components).toHaveLength(1);
             });
 
@@ -737,7 +753,6 @@ describe('EmailApprovalInteractionAdapter', () => {
                 // The select menu component should have deduplicated options
                 const menuOptions = (replyArg as { components: { components: { options: { data: { value: string } }[] }[] }[] })
                     .components[0].components[0].options;
-                expect(menuOptions).toBeDefined();
                 // 'duplicate@example.com' should appear only once; 'other@example.com' once → total 2
                 expect(menuOptions).toHaveLength(2);
                 const values = menuOptions.map((o: { data: { value: string } }) => o.data.value);
@@ -1100,7 +1115,8 @@ describe('EmailApprovalInteractionAdapter', () => {
             await handler.handleModalSubmit(interaction);
 
             const updateArgs = (deps.wildDuckClient.updateMessageMetadata as ReturnType<typeof mock>).mock.calls[0];
-            expect((updateArgs[2] as Record<string, unknown>).rejectedAt).toBeDefined();
+            const rejectedAt = (updateArgs[2] as { rejectedAt: string }).rejectedAt;
+            expect(new Date(rejectedAt).toISOString()).toBe(rejectedAt);
         });
 
         test('should NOT include to or subject in updateMessageMetadata call (stored as message fields)', async () => {
@@ -1474,19 +1490,16 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(createArg.params.uid).toBe(99);
         });
 
-        test('should read the customId uid as decimal, never as a 0x-prefixed hexadecimal number', async () => {
+        test.each(['0x2a', '42abc', '42.5', '-5'])('should reject the customId uid %p as invalid, acting on no draft', async (rawUid) => {
             const deps    = makeDeps();
             const handler = makeAdapter(deps);
-            const { interaction, cardFetch } = makeSelectMenuInteraction('email-allowlist-select:0x2a', []);
-            cardFetch.mockImplementation(async () => liveCard(0));
+            const { interaction, deferUpdate, cardFetch } = makeSelectMenuInteraction(`email-allowlist-select:${rawUid}`, []);
 
             await handler.handleSelectMenu(interaction);
 
-            const createArg = (deps.sagaBackend.create as ReturnType<typeof mock>).mock.calls[0]?.[0] as {
-                params: Record<string, unknown>
-            };
-            // parseInt('0x2a', 10) stops at 'x' and yields 0; a radix of 0 would read it as hex (42).
-            expect(createArg.params.uid).toBe(0);
+            expect(deferUpdate).not.toHaveBeenCalled();
+            expect(cardFetch).not.toHaveBeenCalled();
+            expect(deps.sagaBackend.create).not.toHaveBeenCalled();
         });
 
         test('should create the saga with a fresh UUID id, not the id parsed from the customId', async () => {
@@ -2009,22 +2022,13 @@ describe('EmailApprovalInteractionAdapter over mocked operations', () => {
         expect(events).toEqual([]);
     });
 
-    test('a fractional uid in the custom id is read as its integer part and acts on that draft', async () => {
+    test.each(['42.5', '-5', '42abc'])('a uid of %p in the custom id is not a decimal-digit id: no operation, no acknowledgement', async (rawUid) => {
         const { adapter, events } = makeOpsAdapter(['a@example.com']);
-        const { interaction } = trackInteraction(makeButtonInteraction('email-send-approve:42.5'), events);
+        const { interaction } = trackInteraction(makeButtonInteraction(`email-send-approve:${rawUid}`), events);
 
         await adapter.handleButton(interaction);
 
-        expect(events).toEqual(['deferUpdate', 'cardFetch', 'approveSend:42:direct', 'editReply', 'announceApproved:42']);
-    });
-
-    test('a negative uid is not discarded as unparseable: it is acknowledged and refused as a card that does not match', async () => {
-        const { adapter, events } = makeOpsAdapter(['a@example.com']);
-        const { interaction } = trackInteraction(makeButtonInteraction('email-send-approve:-5'), events);
-
-        await adapter.handleButton(interaction);
-
-        expect(events).toEqual(['deferUpdate', 'cardFetch', 'followUp']);
+        expect(events).toEqual([]);
     });
 
     interface Refusal { status: 'refused', reason: string, detail: string }

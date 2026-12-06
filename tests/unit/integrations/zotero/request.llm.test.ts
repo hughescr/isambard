@@ -53,13 +53,18 @@ describe('ZoteroRequester LLM mutants', () => {
         expect(() => new ZoteroRequester({ apiKey: TEST_API_KEY, groupId })).toThrow(InvariantViolationError);
     });
 
-    test('an empty base URL is used as given, so building the URL fails and nothing is sent', async () => {
+    test.each([
+        ['an absent base URL', undefined, 'https://api.zotero.org/groups/5/items'],
+        ['an empty base URL', '', 'https://api.zotero.org/groups/5/items'],
+        ['a given base URL', 'https://zotero.test', 'https://zotero.test/groups/5/items'],
+    ])('%s: the request goes to the right host', async (_label, baseUrl, expected) => {
         const clock = fakeClock();
         const { fetch, calls } = recordingFetch(() => json([]), clock);
-        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 5, baseUrl: '', fetch, sleep: clock.sleep, now: clock.now });
+        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 5, baseUrl, fetch, sleep: clock.sleep, now: clock.now });
 
-        expect(await caught(requester.request('GET', ITEMS, { idempotent: true }))).toBeInstanceOf(TypeError);
-        expect(calls).toHaveLength(0);
+        await requester.request('GET', ITEMS, { idempotent: true });
+
+        expect(calls.map(call => call.url)).toEqual([expected]);
     });
 
     test('the default clock is Date.now: a Retry-After wait is slept off against it', async () => {

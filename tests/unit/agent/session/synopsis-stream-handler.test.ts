@@ -389,15 +389,162 @@ describe('createSynopsisStreamHandler', () => {
         expect(sink.dispatch).toHaveBeenCalledTimes(1);
     });
 
-    it('treats whitespace-only thinking content as context, so a thinking transition still generates from it', async () => {
+    it.each(['  ', '\n\t ', ' \r\n '])('whitespace-only thinking content %j is no context: a thinking transition with no tool history spends no budget and generates nothing', async (thinking) => {
         const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+        onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking }] } } as unknown as AgentStreamEvent);
+        await flushPromises();
+
+        expect(budget.shouldGenerate).not.toHaveBeenCalled();
+        expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
+        expect(sink.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('thinking content with a non-whitespace character amid whitespace still generates', async () => {
+        const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+        onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: ' \n x \t' }] } } as unknown as AgentStreamEvent);
+        await flushPromises();
+
+        expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith({
+            phase: 'thinking', userMessage: 'Test message', thinkingContent: ' \n x \t', recentToolCalls: [], subagentSummary: undefined,
+        });
+        expect(sink.dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    describe('a blank thinking frame leaves the thinking transition pending', () => {
+        const thinkingFrame = (thinking: string): AgentStreamEvent =>
+            ({ type: 'assistant', message: { content: [{ type: 'thinking', thinking }] } }) as unknown as AgentStreamEvent;
+        const textFrame = (text: string): AgentStreamEvent =>
+            ({ type: 'assistant', message: { content: [{ type: 'text', text }] } }) as unknown as AgentStreamEvent;
+        const toolFrame = (name: string): AgentStreamEvent =>
+            ({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `id-${name}`, name, input: {} }] } }) as unknown as AgentStreamEvent;
+        const generationsOf = (phase: string): unknown[][] =>
+            (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mock.calls.filter(call => (call[0] as { phase: string }).phase === phase);
+
+        it('blank then real text in the same phase generates exactly once, carrying the thinking text', async () => {
+            const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+            onStreamEvent(thinkingFrame('  '));
+            await flushPromises();
+            expect(budget.shouldGenerate).not.toHaveBeenCalled();
+            expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
+
+            onStreamEvent(thinkingFrame('weighing options'));
+            await flushPromises();
+
+            expect(budget.shouldGenerate).toHaveBeenCalledTimes(1);
+            // The blank frame's whitespace is part of the accumulated thinking text, passed through verbatim.
+            expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
+            expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith({
+                phase: 'thinking', userMessage: 'Test message', thinkingContent: '  weighing options', recentToolCalls: [], subagentSummary: undefined,
+            });
+            expect(sink.dispatch).toHaveBeenCalledTimes(1);
+        });
+
+        it('blank, blank, then real text generates exactly once with the real text', async () => {
+            const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+            onStreamEvent(thinkingFrame(' '));
+            onStreamEvent(thinkingFrame('\n'));
+            await flushPromises();
+            expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
+            expect(budget.shouldGenerate).not.toHaveBeenCalled();
+
+            onStreamEvent(thinkingFrame('x'));
+            await flushPromises();
+
+            expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
+            expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ phase: 'thinking', thinkingContent: ' \nx' }));
+        });
+
+        it('real text first, then more frames in the same phase, still generates once', async () => {
+            const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+            onStreamEvent(thinkingFrame('first thought'));
+            onStreamEvent(thinkingFrame('second thought'));
+            onStreamEvent(thinkingFrame('   '));
+            await flushPromises();
+
+            expect(budget.shouldGenerate).toHaveBeenCalledTimes(1);
+            expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
+            expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ thinkingContent: 'first thought' }));
+        });
+
+        it('a budget refusal settles the transition: later frames in the phase do not ask again', async () => {
+            budget.shouldGenerate.mockImplementation(() => false);
+            const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+            onStreamEvent(thinkingFrame('first thought'));
+            onStreamEvent(thinkingFrame('second thought'));
+            await flushPromises();
+
+            expect(budget.shouldGenerate).toHaveBeenCalledTimes(1);
+            expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
+        });
+
+        it('a settled thinking phase followed by a response does not generate a second thinking synopsis', async () => {
+            const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+            onStreamEvent(thinkingFrame('real thought'));
+            onStreamEvent(textFrame('Here is the answer'));
+            await flushPromises();
+
+            expect(generationsOf('thinking')).toHaveLength(1);
+            expect(generationsOf('responding')).toHaveLength(1);
+        });
+
+        it('blank thinking followed by a response generates only the responding synopsis, never a stale thinking one', async () => {
+            const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+            onStreamEvent(thinkingFrame('  '));
+            onStreamEvent(textFrame('Here is the answer'));
+            await flushPromises();
+            // A new thinking phase after the reply starts blank, with no thinking text of its own.
+            onStreamEvent(thinkingFrame('\t'));
+            await flushPromises();
+
+            expect(generationsOf('thinking')).toHaveLength(0);
+            expect(generationsOf('responding')).toHaveLength(1);
+        });
+
+        it('blank thinking followed by a tool call generates only the tool synopsis; back in thinking, the tool history is usable context so the first frame generates once', async () => {
+            const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+            onStreamEvent(thinkingFrame(' '));
+            onStreamEvent(toolFrame('Read'));
+            await flushPromises();
+
+            expect(generationsOf('thinking')).toHaveLength(0);
+            expect(generationsOf('using_tool')).toHaveLength(1);
+
+            // Back to thinking after the tool: tool history makes even a blank first frame usable, and
+            // the later real-text frame in the same phase does not generate again.
+            onStreamEvent(thinkingFrame('\t'));
+            onStreamEvent(thinkingFrame('after the tool'));
+            await flushPromises();
+
+            expect(generationsOf('thinking')).toHaveLength(1);
+            expect(generationsOf('thinking')[0]?.[0]).toEqual({
+                phase: 'thinking', userMessage: 'Test message', thinkingContent: ' \t', recentToolCalls: ['Read'], subagentSummary: undefined,
+            });
+        });
+    });
+
+    it('whitespace-only thinking content does not suppress regeneration once tool history exists', async () => {
+        const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+        onStreamEvent({
+            type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
+        } as unknown as AgentStreamEvent);
+        await flushPromises();
+        (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '  ' }] } } as unknown as AgentStreamEvent);
         await flushPromises();
 
-        expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith({
-            phase: 'thinking', userMessage: 'Test message', thinkingContent: '  ', recentToolCalls: [], subagentSummary: undefined,
-        });
+        expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
+        expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ phase: 'thinking', recentToolCalls: ['Read'] }));
     });
 
     it('lists the recent tool calls most recent first when a thinking transition regenerates', async () => {

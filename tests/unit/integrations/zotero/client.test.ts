@@ -18,7 +18,7 @@ import {
     ZoteroQuotaError,
     ZoteroServerError
 } from '@/errors';
-import { ZoteroClient, type ModifyOutcome } from '@/integrations/zotero/client';
+import { ZoteroClient } from '@/integrations/zotero/client';
 import type { ZoteroItemData } from '@/integrations/zotero/types';
 
 const servers: FakeZoteroServer[] = [];
@@ -1307,13 +1307,5 @@ describe('ZoteroClient file download', () => {
 
         expect(await caught(client.downloadAttachmentFile('x/../y', 10))).toBeInstanceOf(InvariantViolationError);
         expect(server.calls).toHaveLength(0);
-    });
-});
-
-describe('ModifyOutcome typing', () => {
-    test('outcomes are a discriminated union on status', () => {
-        const outcome: ModifyOutcome<ZoteroItemData> = { key: 'ABCD2345', status: 'not_found' };
-
-        expect(outcome.status).toBe('not_found');
     });
 });

@@ -223,7 +223,8 @@ function renderFinishedWorkflowValue(task: TaskBoardTask, workflow: TaskBoardWor
 function renderTaskValue(task: TaskBoardTask): string {
     if(task.status === 'running') {
         return [
-            task.summary ?? 'Starting up',
+            // typeof, not `=== undefined`: the summary is forwarded from the runtime frame unvalidated, so a null must read as no summary too.
+            typeof task.summary === 'string' && task.summary.trim() !== '' ? task.summary : 'Starting up',
             `${formatTokens(task.totalTokens)} tokens`,
             formatDuration(task.elapsedMs),
         ].join(SEPARATOR);

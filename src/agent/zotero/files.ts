@@ -69,7 +69,7 @@ export function isPdf(bytes: Uint8Array): boolean {
 /** A safe file name ending in `extension`: sanitised, capped, and the extension appended when it is not already there. */
 export function forceExtension(name: string, extension: string): string {
     const base = sanitizeFilename(name).slice(0, MAX_BASENAME);
-    return base.toLowerCase().endsWith(extension) ? base : `${base}${extension}`;
+    return base.toLowerCase().endsWith(extension.toLowerCase()) ? base : `${base}${extension}`;
 }
 
 /** The decoded last path segment of a URL, or `download`. */
@@ -192,7 +192,7 @@ export async function attachPdfs(deps: ZoteroFileDeps, inputs: AttachPdfInput[])
     for(const [index, result] of loaded.entries()) {
         if(result.ok) {
             const input = inputs[index]!;
-            toStore.push({ index, pdf: { parentKey: input.parentKey, title: input.title ?? 'Full Text PDF', ...result.pdf } });
+            toStore.push({ index, pdf: { parentKey: input.parentKey, title: input.title?.trim() ? input.title : 'Full Text PDF', ...result.pdf } });
         }
     }
     const stored = await storePdfs(deps.client, toStore.map(entry => entry.pdf), deps.now);

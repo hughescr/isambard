@@ -29,7 +29,7 @@ export function htmlToText(html: string): string {
 
 function stringField(data: Record<string, unknown>, field: string): string | undefined {
     const value = data[field];
-    return typeof value === 'string' && value !== '' ? value : undefined;
+    return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
 function optional<T>(name: string, value: T | undefined): Record<string, T> {
@@ -78,7 +78,7 @@ function isDeleted(data: Record<string, unknown>): boolean {
 
 function tagNames(data: Record<string, unknown>): string[] {
     const tags = Array.isArray(data.tags) ? data.tags as ({ tag?: unknown } | null)[] : [];
-    return tags.map(tag => tag?.tag).filter((tag): tag is string => typeof tag === 'string');
+    return tags.map(tag => tag?.tag).filter((tag): tag is string => typeof tag === 'string' && tag.trim() !== '');
 }
 
 export interface ItemSummary {
@@ -118,7 +118,7 @@ export function summarizeItem(item: ZoteroItem, izzyUserId: number): ItemSummary
 
 /** The item's non-empty string metadata fields, for Izzy to read before an edit. */
 export function itemFields(data: Record<string, unknown>): Record<string, string> {
-    return Object.fromEntries(Object.entries(data).filter((entry): entry is [string, string] => !NON_FIELD_KEYS.has(entry[0]) && typeof entry[1] === 'string' && entry[1] !== ''));
+    return Object.fromEntries(Object.entries(data).filter((entry): entry is [string, string] => !NON_FIELD_KEYS.has(entry[0]) && typeof entry[1] === 'string' && entry[1].trim() !== ''));
 }
 
 export function formatNote(note: ZoteroItem, izzyUserId: number): Record<string, unknown> {

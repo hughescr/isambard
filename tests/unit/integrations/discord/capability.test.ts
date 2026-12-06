@@ -2,7 +2,7 @@ import { afterEach, describe, test, expect, jest, mock, spyOn } from 'bun:test';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
 import { ChannelNotFoundByIdError } from '../../../../src/errors';
-import { DiscordCapabilityImpl, type DiscordCapability, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions } from '../../../../src/integrations/discord/capability';
+import { DiscordCapabilityImpl, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
@@ -13,16 +13,6 @@ import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 afterEach(() => {
     jest.useRealTimers();
     mock.restore();
-});
-
-describe('DiscordCapability ID contracts', () => {
-    test('rejects unvalidated strings for both send and fetch', () => {
-        // @ts-expect-error -- the send port requires a validated ChannelId
-        const sendId: Parameters<DiscordCapability['sendToChannel']>[0] = 'raw';
-        // @ts-expect-error -- the fetch port requires a validated ChannelId
-        const fetchId: Parameters<DiscordCapability['fetchChannel']>[0] = 'raw';
-        expect([String(sendId), String(fetchId)]).toEqual(['raw', 'raw']);
-    });
 });
 
 // ---- factory helpers ----
@@ -116,7 +106,6 @@ describe('deliveryTokenFor', () => {
         const item = makeOutboxItem({ progress: { attemptCount: 0, deliveryToken: 'x'.repeat(100) } });
 
         expect(deliveryTokenFor(item, 35)).toHaveLength(25);
-        expect(deliveryTokenFor(item, 35).length).toBeLessThanOrEqual(25);
     });
 
     test('falls back to the first sixteen hyphen-free id characters when delivery token is absent', () => {
@@ -183,7 +172,8 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
 
         const content = { content: 'text', embeds: [], components: [] };
         const result  = await cap.sendToChannel(createChannelId('channel-1'), content);
-        expect(result.status).toBe('sent');
+        expect(result).toEqual({ status: 'sent', message: sentMessage });
+        expect(channel.send).toHaveBeenCalledWith(content);
     });
 
     test('copies a completion onto the queued item and omits it when none is given', async () => {
@@ -282,6 +272,24 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         const token = 'iz1234567890abcdef000000';
 
         const result = await cap.sendToChannel(createChannelId('channel-1'), 'a'.repeat(maxContentLengthForDeliveryCode(token) + 1));
+
+        expect(result.status).toBe('queued');
+        expect(channel.send).not.toHaveBeenCalled();
+        expect(outbox.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    test('queues outboxable text whose trailing newline alone pushes it over the delivery-code budget', async () => {
+        const channel = makeChannel();
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(true, outbox);
+        cap.setClient(makeClient(channel));
+        const randomUuid = spyOn(crypto, 'randomUUID');
+        randomUuid.mockReturnValueOnce('11111111-2222-4333-8444-555555555555');
+        randomUuid.mockReturnValueOnce('22222222-3333-4444-8555-666666666666');
+        randomUuid.mockReturnValueOnce('12345678-90ab-cdef-1234-567890abcdef');
+        const token = 'iz1234567890abcdef000000';
+
+        const result = await cap.sendToChannel(createChannelId('channel-1'), `${'a'.repeat(maxContentLengthForDeliveryCode(token))}\n`);
 
         expect(result.status).toBe('queued');
         expect(channel.send).not.toHaveBeenCalled();

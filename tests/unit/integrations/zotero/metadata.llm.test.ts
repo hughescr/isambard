@@ -62,12 +62,21 @@ describe('ArxivResolver LLM mutants', () => {
         expect(found.get(ID)?.creators).toEqual([{ creatorType: 'author', firstName: 'Ada', lastName: 'Lovelace' }]);
     });
 
-    test('an empty journal_ref still yields its bare label, with the trailing space kept', async () => {
-        const { resolver } = arxivSetup(() => atom('<author><name>A B</name></author><arxiv:journal_ref></arxiv:journal_ref>'));
+    test.each([
+        ['an empty journal_ref', '<arxiv:journal_ref></arxiv:journal_ref>', ''],
+        ['a whitespace-only journal_ref', '<arxiv:journal_ref> \n\t </arxiv:journal_ref>', ''],
+        ['an empty doi', '<arxiv:doi></arxiv:doi>', ''],
+        ['a whitespace-only doi', '<arxiv:doi>   </arxiv:doi>', ''],
+        ['an empty journal_ref beside a real doi', '<arxiv:doi>10.1/x</arxiv:doi><arxiv:journal_ref></arxiv:journal_ref>', 'Published version DOI: 10.1/x'],
+        ['an empty doi beside a real journal_ref', '<arxiv:doi></arxiv:doi><arxiv:journal_ref>J 1</arxiv:journal_ref>', 'Journal ref: J 1'],
+        ['a whitespace-only doi beside a real journal_ref', '<arxiv:doi>  </arxiv:doi><arxiv:journal_ref>J 1</arxiv:journal_ref>', 'Journal ref: J 1'],
+    ])('%s is left out of extra, exactly as an absent one is', async (_label, elements, extra) => {
+        const { resolver } = arxivSetup(() => atom(`<author><name>A B</name></author>${elements}`));
 
         const found = await resolver.lookupIds([ID]);
 
-        expect(found.get(ID)?.fields.extra).toBe('Journal ref: ');
+        expect(found.get(ID)?.fields.extra).toBe(extra === '' ? undefined : extra);
+        expect(Object.keys(found.get(ID)?.fields ?? {}).includes('extra')).toBe(extra !== '');
     });
 
     test.each([
@@ -125,13 +134,29 @@ describe('CrossrefResolver LLM mutants', () => {
         expect([...found.keys()]).toEqual(['10.1234/abc.def']);
     });
 
-    test('a person with only a given name and a name is the name; an empty name is no creator', async () => {
+    test('a person with no family name is their name when they have one, else their given name; a blank name counts as absent', async () => {
         const found = await resolverFor([{
             DOI:    '10.1234/x',
-            author: [{ name: 'The Consortium', given: 'G' }, { name: '', given: 'Solo' }],
+            author: [
+                { name: 'The Consortium', given: 'G' },
+                { name: ' Padded ', given: 'G' },
+                { name: '', given: 'Solo' },
+                { name: ' \t\n', given: 'Cher' },
+                { name: ' ', given: 'Ada', family: 'Lovelace' },
+                { name: '', family: 'Mononym' },
+                { name: '', given: '' },
+                { name: '  ' },
+            ],
         }]).lookupDois(['10.1234/x']);
 
-        expect(found.get('10.1234/x')?.creators).toEqual([{ creatorType: 'author', name: 'The Consortium' }]);
+        expect(found.get('10.1234/x')?.creators).toEqual([
+            { creatorType: 'author', name: 'The Consortium' },
+            { creatorType: 'author', name: ' Padded ' },
+            { creatorType: 'author', name: 'Solo' },
+            { creatorType: 'author', name: 'Cher' },
+            { creatorType: 'author', firstName: 'Ada', lastName: 'Lovelace' },
+            { creatorType: 'author', firstName: '', lastName: 'Mononym' },
+        ]);
     });
 
     test('a book editor with only a name keeps the editor creator type', async () => {

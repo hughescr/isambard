@@ -56,7 +56,14 @@ export class AllowlistInteractionHandler {
         await interaction.deferUpdate();
 
         try {
-            const displayName = interaction.fields.getTextInputValue('display-name');
+            const displayName = interaction.fields.getTextInputValue('display-name').trim();
+            if(displayName === '') {
+                // A blank name would match every contact as a prefix. Tell the admin privately and
+                // leave the flow's own message (with its "Set up allowlist entry" button) as it is,
+                // so they can retry; the saga is untouched.
+                await interaction.followUp({ content: 'A display name is required. Click "Set up allowlist entry" again and enter one.', ephemeral: true });
+                return;
+            }
             const result = await this.deps.executor.submitName(sagaId, displayName);
             await this.renderResult(interaction, result);
         } catch (err) {

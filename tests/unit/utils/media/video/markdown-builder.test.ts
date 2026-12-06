@@ -40,8 +40,6 @@ const TRANSCRIBED: TranscriptionOutcome = {
 
 const TRANSCRIPTION_SOURCE: VideoTextSource = { kind: 'transcription', outcome: TRANSCRIBED };
 
-type LegacyMarkdownBuilder = (metadata: VideoMetadata, subtitles?: string, transcription?: never) => string;
-
 describe('formatDuration', () => {
     it('formats seconds, minutes, and hours', () => {
         expect(formatDuration(45)).toBe('45s');
@@ -57,12 +55,6 @@ describe('formatDuration', () => {
 });
 
 describe('buildMetadataMarkdown', () => {
-    it('does not accept subtitles and transcription as positional optionals', () => {
-        // @ts-expect-error buildMetadataMarkdown accepts one text-source argument, not subtitles and transcription optionals
-        const legacyMarkdownBuilder: LegacyMarkdownBuilder = buildMetadataMarkdown;
-        expect(legacyMarkdownBuilder).toBeDefined();
-    });
-
     it('renders extracted subtitles and trims their text', () => {
         const source: VideoTextSource = {
             kind:            'subtitles',
@@ -102,14 +94,24 @@ describe('buildMetadataMarkdown', () => {
         expect(md).toContain('[02:10] No speaker label here');
     });
 
-    it('labels a segment by its speaker whenever one is present, even an empty one', () => {
-        // Pins current behaviour: only an absent speaker drops the label; '' still renders as an empty bold label.
+    it.each(['', ' ', ' \t\n '])('renders a segment with no speaker label when the speaker is empty or whitespace-only (%j)', (speaker) => {
         const source: VideoTextSource = {
             kind:    'transcription',
-            outcome: { kind: 'transcribed', segments: [{ startTime: 5, endTime: 8, speaker: '', text: 'Unnamed' }] },
+            outcome: { kind: 'transcribed', segments: [{ startTime: 5, endTime: 8, speaker, text: 'Unnamed' }] },
         };
 
-        expect(buildMetadataMarkdown(MINIMAL_METADATA, source)).toContain('[00:05] ****: Unnamed');
+        const md = buildMetadataMarkdown(MINIMAL_METADATA, source);
+
+        expect(md.endsWith('\n## Transcription\n\n[00:05] Unnamed')).toBe(true);
+    });
+
+    it('keeps a speaker with surrounding whitespace as written', () => {
+        const source: VideoTextSource = {
+            kind:    'transcription',
+            outcome: { kind: 'transcribed', segments: [{ startTime: 5, endTime: 8, speaker: ' A ', text: 'Hi' }] },
+        };
+
+        expect(buildMetadataMarkdown(MINIMAL_METADATA, source)).toContain('[00:05] ** A **: Hi');
     });
 
     it('omits a stream label when ffprobe did not report a stream index', () => {

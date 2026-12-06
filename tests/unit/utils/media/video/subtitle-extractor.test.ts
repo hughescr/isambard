@@ -137,10 +137,17 @@ describe('getSubtitlesOrTranscription', () => {
         });
     });
 
-    it('keeps whitespace-only ffmpeg stderr as the failure detail rather than the exit-code fallback', async () => {
-        await expect(extractEmbeddedSubtitles('/test/video.mp4', 0, makeFailRunner('\n', 3))).rejects.toMatchObject({
-            message: 'Subtitle extraction failed with exit code 3: \n',
-            context: { operation: 'ffmpeg-subtitle', detail: '\n' },
+    it.each(['\n', ' ', ' \t\r\n '])('uses the exit-code fallback detail when ffmpeg stderr is whitespace-only (%j)', async (stderr) => {
+        await expect(extractEmbeddedSubtitles('/test/video.mp4', 0, makeFailRunner(stderr, 3))).rejects.toMatchObject({
+            message: 'Subtitle extraction failed with exit code 3: ffmpeg exited with code 3',
+            context: { operation: 'ffmpeg-subtitle', detail: 'ffmpeg exited with code 3' },
+        });
+    });
+
+    it('keeps non-blank ffmpeg stderr verbatim, whitespace included', async () => {
+        await expect(extractEmbeddedSubtitles('/test/video.mp4', 0, makeFailRunner(' bad stream\n', 3))).rejects.toMatchObject({
+            message: 'Subtitle extraction failed with exit code 3:  bad stream\n',
+            context: { operation: 'ffmpeg-subtitle', detail: ' bad stream\n' },
         });
     });
 

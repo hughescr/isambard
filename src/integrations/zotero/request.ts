@@ -144,7 +144,7 @@ export class ZoteroRequester {
         this.#apiKey = deps.apiKey;
         this.#groupId = deps.groupId;
         this.#libraryPrefix = `/groups/${deps.groupId}`;
-        this.#baseUrl = deps.baseUrl ?? 'https://api.zotero.org';
+        this.#baseUrl = deps.baseUrl === undefined || deps.baseUrl === '' ? 'https://api.zotero.org' : deps.baseUrl;
         this.#fetch = deps.fetch ?? realFetch;
         this.#sleep = deps.sleep ?? realSleep;
         this.#now = deps.now ?? (() => Date.now());

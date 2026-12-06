@@ -159,6 +159,7 @@ function mapEntry(id: string, entry: ArxivEntry, accessDate: string): MappedItem
     const fields: Record<string, string> = {};
     const set = (field: string, value: string | undefined) => {
         if(value) {
+            // Stryker disable next-line LlmMethod: every value reaching set() is already trimmed (title, summary, DOI and journal ref are collapse()d, which trims, in parseFeed or html-meta's readHead; DOI_PATTERN ends in \S+; the rest are the digit-only date match, constants, the normalized id and Zotero's fixed-format timestamp), so value.trim() is the identity. The other LlmMethod mutant of this line (value.slice(0, -1)) is observable and is pinned by arxiv.test.ts "maps each entry to a preprint keyed by its version-less id; absent and error entries are skipped".
             fields[field] = value;
         }
     };
@@ -173,8 +174,8 @@ function mapEntry(id: string, entry: ArxivEntry, accessDate: string): MappedItem
     set('libraryCatalog', 'arXiv.org');
     set('accessDate', accessDate);
     const extra = [
-        entry.doi === undefined ? undefined : `Published version DOI: ${entry.doi}`,
-        entry.journalRef === undefined ? undefined : `Journal ref: ${entry.journalRef}`,
+        entry.doi ? `Published version DOI: ${entry.doi}` : undefined,
+        entry.journalRef ? `Journal ref: ${entry.journalRef}` : undefined,
     ].filter(line => line !== undefined);
     set('extra', extra.join('\n'));
 

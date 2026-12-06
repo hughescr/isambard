@@ -590,20 +590,20 @@ function parseWorkflowProgress(raw: unknown): LedgerTaskWorkflow | undefined {
  * one debug line is this module's only side effect; the fold itself stays pure.
  */
 function applyTaskProgress(ledger: Ledger, frame: TaskProgressWithWorkflow, at: Date): Ledger {
-    const current = ledger.tasks.find(task => task.id === frame.task_id);
-    if(current === undefined) {
+    const isTarget = (task: LedgerTask): boolean => task.id === frame.task_id;
+    if(!ledger.tasks.some(isTarget)) {
         return ledger;
     }
     const workflow = parseWorkflowProgress(frame.workflow_progress);
-    if(workflow !== undefined && current.workflow === undefined) {
-        logger.debug({ taskId: frame.task_id, frame }, 'Ledger: first workflow_progress frame for a task');
-    }
-    const next: LedgerTask = {
-        ...current,
-        progress: { summary: frame.summary, lastToolName: frame.last_tool_name, ...usageFields(frame.usage), at },
-        workflow: workflow ?? current.workflow,
+    const progress: LedgerTaskProgress = { summary: frame.summary, lastToolName: frame.last_tool_name, ...usageFields(frame.usage), at };
+    const advance = (task: LedgerTask): LedgerTask => {
+        if(workflow !== undefined && task.workflow === undefined) {
+            logger.debug({ taskId: frame.task_id, frame }, 'Ledger: first workflow_progress frame for a task');
+        }
+        // Stryker disable next-line LlmNullish: workflow is parseWorkflowProgress's result, an object or undefined and never another falsy value, so || and ?? agree here.
+        return { ...task, progress, workflow: workflow ?? task.workflow };
     };
-    return { ...ledger, tasks: ledger.tasks.map(task => (task.id === next.id ? next : task)) };
+    return { ...ledger, tasks: ledger.tasks.map(task => (isTarget(task) ? advance(task) : task)) };
 }
 
 /** A `task_notification`'s terminal status, defaulting to `'completed'` for a missing or unrecognised value. */
@@ -643,15 +643,17 @@ function notifiedProgress(task: LedgerTask, frame: TaskNotificationFrame, at: Da
  * it from the payload a tick before the notification arrives, and a closing turn or `task_lost`
  * stops it outright — corrects that finished row in place: the frame's status wins and its final
  * usage merges into `progress`, while `finishedAt` keeps the moment the task actually stopped.
- * An id in neither list is ignored (returned by reference).
+ * The SDK can reuse a task id, so only the MOST RECENT finished record with that id is corrected
+ * (the notice belongs to the run that finished last); earlier records keep their own description,
+ * status and progress. An id in neither list is ignored (returned by reference).
  */
 function correctFinishedTask(ledger: Ledger, frame: TaskNotificationFrame, at: Date): Ledger {
-    const current = ledger.finishedTasks.find(task => task.id === frame.task_id);
+    const current = ledger.finishedTasks.findLast(task => task.id === frame.task_id);
     if(current === undefined) {
         return ledger;
     }
     const corrected: LedgerTask = { ...current, progress: notifiedProgress(current, frame, at), status: finishedStatusOf(frame.status) };
-    return { ...ledger, finishedTasks: ledger.finishedTasks.map(task => (task.id === corrected.id ? corrected : task)) };
+    return { ...ledger, finishedTasks: ledger.finishedTasks.map(task => (task === current ? corrected : task)) };
 }
 
 /** Moves a task to `finishedTasks` with the frame's status and its final usage, or corrects it there. */
@@ -668,11 +670,19 @@ function applyTaskNotification(ledger: Ledger, frame: TaskNotificationFrame, at:
  * payload (minus ambient entries), while foreground tasks — which never appear in this frame —
  * are kept untouched. `startedAt` (and everything else already recorded) is preserved for an id
  * already tracked; a newly-seen id is stamped `at`. A tracked background task that vanishes from
- * the payload without a `task_notification` is finished as `'stopped'` rather than dropped.
+ * the payload without a `task_notification` is finished as `'stopped'` rather than dropped. A
+ * task id repeated within one payload counts once, from its first non-ambient listing.
  */
 function applyBackgroundTasksChanged(ledger: Ledger, frame: BackgroundTasksChangedFrame, at: Date): Ledger {
-    const entries = frame.tasks.filter(task => task.ambient !== true);
-    const byId = new Map(entries.map(entry => [entry.task_id, entry] as const));
+    const byId = new Map<string, BackgroundTasksChangedFrame['tasks'][number]>();
+    for(const entry of frame.tasks) {
+        // A task id listed twice in one payload is one task: the FIRST listing wins, as it does for
+        // `task_progress`'s `find`. Ambient listings are skipped before they can claim the id.
+        if(entry.ambient !== true && !byId.has(entry.task_id)) {
+            byId.set(entry.task_id, entry);
+        }
+    }
+    const entries = [...byId.values()];
     const knownIds = new Set(ledger.tasks.map(task => task.id));
     const tasks: LedgerTask[] = [];
     let finishedTasks = ledger.finishedTasks;

@@ -7,6 +7,7 @@ import {
     collectionRows,
     formatAnnotation,
     formatAttachment,
+    formatNote,
     itemFields,
     summarizeItem
 } from '../../../../src/agent/zotero/format';
@@ -49,12 +50,19 @@ describe('trash flag is strict', () => {
 });
 
 describe('summarizeItem', () => {
-    test('keeps a whitespace-only title and date verbatim; only an empty string is dropped', () => {
-        const summary = summarizeItem(item({ title: '  ', date: ' ', url: '' }), IZZY);
+    test('treats an empty or whitespace-only title, date, DOI and url as absent', () => {
+        const summary = summarizeItem(item({ title: '  ', date: ' ', DOI: '\t\n', url: '' }), IZZY);
 
-        expect(summary.title).toBe('  ');
-        expect(summary.date).toBe(' ');
+        expect(summary.title).toBe('');
+        expect(summary).not.toHaveProperty('date');
+        expect(summary).not.toHaveProperty('DOI');
         expect(summary).not.toHaveProperty('url');
+    });
+
+    test('keeps a title, date, DOI and url with surrounding whitespace verbatim', () => {
+        const summary = summarizeItem(item({ title: ' T ', date: ' 2026 ', DOI: '10.1/x ', url: ' https://x.test' }), IZZY);
+
+        expect(summary).toMatchObject({ title: ' T ', date: ' 2026 ', DOI: '10.1/x ', url: ' https://x.test' });
     });
 
     test('echoes the key exactly as given', () => {
@@ -66,14 +74,18 @@ describe('summarizeItem', () => {
         expect(summarizeItem(item({ tags: { tag: 'x' } }), IZZY).tags).toEqual([]);
     });
 
-    test('keeps an empty-string tag name, and skips entries whose tag is not a string', () => {
-        expect(summarizeItem(item({ tags: [{ tag: '' }, { tag: 'x' }, { tag: 5 }, {}] }), IZZY).tags).toEqual(['', 'x']);
+    test('skips a tag whose name is empty or whitespace-only, or not a string, and keeps a padded name verbatim', () => {
+        expect(summarizeItem(item({ tags: [{ tag: '' }, { tag: 'x' }, { tag: 5 }, {}, { tag: '  \t' }, { tag: ' y ' }, null] }), IZZY).tags).toEqual(['x', ' y ']);
+    });
+
+    test('skips blank tag names in a note too', () => {
+        expect(formatNote(item({ itemType: 'note', tags: [{ tag: ' ' }, { tag: 'todo' }, { tag: '' }] }), IZZY).tags).toEqual(['todo']);
     });
 });
 
 describe('itemFields', () => {
-    test('keeps a whitespace-only string field', () => {
-        expect(itemFields({ title: 'T', publisher: '   ', place: '' })).toEqual({ title: 'T', publisher: '   ' });
+    test('drops an empty or whitespace-only string field and keeps one with padding verbatim', () => {
+        expect(itemFields({ title: 'T', publisher: '   ', place: '', series: '\t\n', edition: ' 2nd ' })).toEqual({ title: 'T', edition: ' 2nd ' });
     });
 });
 

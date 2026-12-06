@@ -55,9 +55,16 @@ afterEach(() => {
 
 describe('ZoteroClient LLM mutants: values passed through verbatim', () => {
     test.each([
-        ['an empty username', '', 'bob'],
-        ['a username with surrounding spaces', ' alice ', undefined],
-    ])('a conflict reports the last modifier as %s, untouched', async (_label, username, creator) => {
+        ['a username with surrounding spaces, untouched', ' alice ', undefined, ' alice '],
+        ['a username with surrounding spaces, untouched even beside a creator', ' alice ', 'bob', ' alice '],
+        ['a single-character username, untouched even beside a creator', 'a', 'bob', 'a'],
+        ['an empty username: the creator', '', 'bob', 'bob'],
+        ['a whitespace-only username: the creator', ' \t\n ', 'bob', 'bob'],
+        ['a single-space username: the creator', ' ', 'bob', 'bob'],
+        ['an empty username with no creator: nobody', '', undefined, undefined],
+        ['a whitespace-only username with an empty creator: nobody', '  ', '', undefined],
+        ['an empty username with a whitespace-only creator: nobody', '', '  ', undefined],
+    ])('a conflict reports the last modifier as %s', async (_label, username, creator, expected) => {
         const { client } = setup((s) => {
             s.addItem({ key: ITEM, version: 5 }, {
                 lastModifiedByUser: { username },
@@ -67,7 +74,8 @@ describe('ZoteroClient LLM mutants: values passed through verbatim', () => {
 
         const [outcome] = await client.modifyItems([{ key: ITEM, expectedVersion: 4, apply: data => data }]);
 
-        expect(outcome).toEqual({ key: ITEM, status: 'conflict', expectedVersion: 4, currentVersion: 5, lastModifiedBy: username });
+        expect(outcome).toEqual({ key: ITEM, status: 'conflict', expectedVersion: 4, currentVersion: 5, ...expected === undefined ? {} : { lastModifiedBy: expected } });
+        expect(Object.hasOwn(outcome, 'lastModifiedBy')).toBe(expected !== undefined);
     });
 
     test('a key with surrounding whitespace is not a key, and nothing is requested', async () => {

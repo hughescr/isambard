@@ -95,8 +95,11 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
     }
 
     protected parseId(raw: string): number | null {
-        const uid = Number.parseInt(raw, 10);
-        return Number.isNaN(uid) ? null : uid;
+        if(!/^\d+$/.test(raw)) {
+            return null;
+        }
+        const uid = Number(raw);
+        return Number.isSafeInteger(uid) ? uid : null;
     }
 
     protected rejectModalCustomId(_buttonPrefix: string, rawId: string): string {
@@ -180,8 +183,8 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
             return;
         }
 
-        const uid = Number.parseInt(parsed.id, 10);
-        if(Number.isNaN(uid)) {
+        const uid = this.parseId(parsed.id);
+        if(uid === null) {
             return;
         }
 

@@ -254,10 +254,23 @@ describe('renderTaskBoardEmbed', () => {
             expect(rendered.fields[0].value).toBe('Starting up · 0 tokens · 0:04');
         });
 
-        test('a running task with an empty summary shows it as given, not as Starting up', () => {
-            const rendered = renderTaskBoardEmbed(board([boardTask({ summary: '' })]), at(4));
+        test.each(['', ' ', '   ', '\t\n '])('a running task with the blank summary %p reads Starting up', (summary) => {
+            const rendered = renderTaskBoardEmbed(board([boardTask({ summary })]), at(4));
 
-            expect(rendered.fields[0].value).toBe(' · 0 tokens · 0:04');
+            expect(rendered.fields[0].value).toBe('Starting up · 0 tokens · 0:04');
+        });
+
+        test('a running task whose runtime frame carries summary: null reads Starting up instead of throwing', () => {
+            // The SDK types summary as an optional string, but the value is forwarded from the runtime frame unvalidated.
+            const task = boardTask({ summary: null as unknown as string });
+
+            expect(renderTaskBoardEmbed(board([task]), at(4)).fields[0].value).toBe('Starting up · 0 tokens · 0:04');
+        });
+
+        test('a running task with a summary that has surrounding blanks shows it untouched', () => {
+            const rendered = renderTaskBoardEmbed(board([boardTask({ summary: ' Reading ' })]), at(4));
+
+            expect(rendered.fields[0].value).toBe(' Reading  · 0 tokens · 0:04');
         });
 
         test('an elapsed time that is not a number renders as NaN on both sides of the colon', () => {

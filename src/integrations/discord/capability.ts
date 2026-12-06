@@ -1,10 +1,9 @@
 import type { Client, Message, TextChannel, EmbedBuilder, ActionRowBuilder } from 'discord.js';
 import type { ChannelId } from '@/config';
-import { DISCORD_MAX_LENGTH } from '@/integrations/discord/messages';
-import { deliveryTokenFor, isIndeterminateDiscordError, messageChunksFor, textPartPayload } from '@/integrations/discord/outbox-replay';
+import { deliveryTokenFor, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, textPartPayload } from '@/integrations/discord/outbox-replay';
 import { withDiscordRetry } from '@/integrations/discord/retry';
 import { serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxPriority, type OutboxItemType } from '@/services';
-import { appendDeliveryCode, maxContentLengthForDeliveryCode } from '@/utils';
+import { appendDeliveryCode } from '@/utils';
 
 /**
  * Result of a Discord send operation.
@@ -183,12 +182,7 @@ function sendPayloadWithDeliveryToken(content: ChannelContent, item: OutboxItem)
 
 function exceedsOutboxDeliveryBudget(content: ChannelContent, item: OutboxItem): boolean {
     const text = typeof content === 'string' ? content : content.content;
-    // Any part index gives the same budget: the part suffix is fixed-width, so every delivery code has the same length.
-    return text !== undefined && text.length > maxContentLengthForDeliveryCode(
-        // Stryker disable next-line llm: the part index only feeds the fixed-width (six base-36 digits) part suffix of the token, so any index below 36^6 yields a code of the same length, and an attempt count is nowhere near that.
-        deliveryTokenFor(item, item.progress.attemptCount),
-        DISCORD_MAX_LENGTH
-    );
+    return text !== undefined && text.length > maxPartTextLengthFor(item);
 }
 
 function canAttemptImmediateSend(content: ChannelContent, item: OutboxItem | undefined, ready: boolean): boolean {

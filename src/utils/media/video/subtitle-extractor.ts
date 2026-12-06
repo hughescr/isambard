@@ -54,7 +54,7 @@ export async function extractEmbeddedSubtitles(
     ]);
 
     if(result.exitCode !== 0) {
-        const detail = result.stderr === '' ? `ffmpeg exited with code ${result.exitCode}` : result.stderr;
+        const detail = result.stderr.trim() === '' ? `ffmpeg exited with code ${result.exitCode}` : result.stderr;
         throw new MediaProcessingError(
             `Subtitle extraction failed with exit code ${result.exitCode}: ${detail}`,
             'ffmpeg-subtitle',

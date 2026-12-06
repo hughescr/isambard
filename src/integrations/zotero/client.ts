@@ -152,10 +152,10 @@ interface Versioned {
     data:    Record<string, unknown>
 }
 
-/** `meta.<field>.username` when it is a string. */
+/** `meta.<field>.username` when it is a string with something other than whitespace in it (a blank one counts as absent). */
 function usernameOf(meta: Record<string, unknown> | undefined, field: string): string | undefined {
     const username = (meta?.[field] as { username?: unknown } | null | undefined)?.username;
-    return typeof username === 'string' ? username : undefined;
+    return typeof username === 'string' && username.trim() !== '' ? username : undefined;
 }
 
 interface PendingWrite {

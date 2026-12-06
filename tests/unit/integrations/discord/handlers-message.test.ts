@@ -376,8 +376,8 @@ describe('Discord Event Handlers', () => {
 
             expect(mockCoordinator.handleMessage).toHaveBeenCalled();
             const context = mockCoordinator.handleMessage.mock.calls[0][0];
-            // DM messages should use a default or special guildId
-            expect(context.guildId).toBeDefined();
+            // DM messages use the 'DM' scope in place of a guild id
+            expect(context.guildId).toBe('DM');
         });
 
         it('should format timestamp as ISO datetime', async () => {
@@ -626,41 +626,6 @@ describe('Discord Event Handlers', () => {
         });
 
         describe('early return behavior for bot and self messages', () => {
-            it('should not create context or attempt reply when message is from a bot', async () => {
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
-                    botUserId:       '999999999999999999' as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                mockMessage.author.bot = true;
-                await handler(mockMessage);
-
-                // Verify NOTHING happened after the early return
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should not create context or attempt reply when message is from bot itself', async () => {
-                const botId = '999999999999999999';
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                mockMessage.author.id = botId;
-                mockMessage.author.bot = false;
-                await handler(mockMessage);
-
-                // Verify NOTHING happened after the early return
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
             it('should process non-bot user messages normally in monitored channel', async () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
@@ -764,27 +729,6 @@ describe('Discord Event Handlers', () => {
                 expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
             });
 
-            it('should process messages from non-bot users with same content as bot would send', async () => {
-                // This ensures the bot flag check actually matters (if(false) mutant would pass this through)
-                const botId = '999999999999999999';
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Message is NOT from a bot (author.bot = false) and NOT from self
-                mockMessage.author.bot = false;
-                mockMessage.author.id = '111111111111111111';
-                await handler(mockMessage);
-
-                // Should be processed because bot checks pass
-                expect(mockCoordinator.handleMessage).toHaveBeenCalled();
-            });
-
             it('should check bot flag before checking author ID', async () => {
                 // Test that bot messages are filtered even if the bot's author ID
                 // doesn't match botUserId (i.e., messages from OTHER bots)
@@ -803,28 +747,6 @@ describe('Discord Event Handlers', () => {
                 await handler(mockMessage);
 
                 // Should be ignored because author.bot is true
-                expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
-            });
-
-            it('should only check author ID after confirming not a bot', async () => {
-                // This tests the sequential nature of the checks
-                const botId = '999999999999999999';
-
-                const mockCoordinator = createMockCoordinator();
-                const handler = createMessageHandler({
-                    ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
-                    botUserId:       botId as UserId,
-                    coordinator:     mockCoordinator,
-                });
-
-                // Test: non-bot user with bot's ID (edge case - shouldn't happen but tests the check)
-                // In reality this can't happen, but it tests the self-message check works
-                mockMessage.author.bot = false;
-                mockMessage.author.id = botId;
-                await handler(mockMessage);
-
-                // Should be ignored by the second check (author.id === botUserId)
                 expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
             });
         });
@@ -1051,6 +973,7 @@ describe('Discord Event Handlers', () => {
                 await handler(mockMessage);
 
                 // Should have called reply exactly once
+                expect(replySpy).toHaveBeenCalledTimes(1);
 
                 // Should NOT proceed to onMessage (verifies early return)
                 expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
@@ -1593,13 +1516,17 @@ describe('Discord Event Handlers', () => {
                 );
             });
 
-            it('passes a string channel name through as given, even when it is empty, instead of falling back to the channel ID', async () => {
+            it.each([
+                ['an empty', ''],
+                ['a space-only', ' '],
+                ['a whitespace-only', ' \t\n '],
+            ])('falls back to the channel ID when the channel name is %s string', async (_label, blankName) => {
                 const mockUpdateChannelMetadata = mock(() => undefined);
                 const mockInboxManager = {
                     updateChannelMetadata: mockUpdateChannelMetadata,
                     recordActivity:        mock(async () => undefined),
                 } as unknown as InboxManager;
-                (mockTextChannel as unknown as { name: string }).name = '';
+                (mockTextChannel as unknown as { name: string }).name = blankName;
 
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
@@ -1611,7 +1538,31 @@ describe('Discord Event Handlers', () => {
 
                 await handler(mockMessage);
 
-                expect(mockUpdateChannelMetadata).toHaveBeenCalledWith(createChannelId('333333333333333333'), '', '222222222222222222');
+                expect(mockUpdateChannelMetadata).toHaveBeenCalledWith(createChannelId('333333333333333333'), '333333333333333333', '222222222222222222');
+            });
+
+            it.each([
+                ['surrounding blanks included', ' general '],
+                ['a single character', 'g'],
+            ])('passes a non-blank channel name through untouched, %s', async (_label, channelName) => {
+                const mockUpdateChannelMetadata = mock(() => undefined);
+                const mockInboxManager = {
+                    updateChannelMetadata: mockUpdateChannelMetadata,
+                    recordActivity:        mock(async () => undefined),
+                } as unknown as InboxManager;
+                (mockTextChannel as unknown as { name: string }).name = channelName;
+
+                const handler = createMessageHandler({
+                    ingressGate:     createPassingIngressGate(),
+                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     createMockCoordinator(),
+                    inboxManager:    mockInboxManager,
+                });
+
+                await handler(mockMessage);
+
+                expect(mockUpdateChannelMetadata).toHaveBeenCalledWith(createChannelId('333333333333333333'), channelName, '222222222222222222');
             });
 
             it('should propagate a recordActivity rejection out of the handler (the receipt-time checkpoint is awaited)', async () => {

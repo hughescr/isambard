@@ -833,7 +833,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     getRecentChannels,
                     resolveChannelName: (id) => {
                         const ch = readyClient.channels.cache.get(id);
-                        return ch && 'name' in ch ? (ch as { name: string }).name : undefined;
+                        // A group DM's name is null at runtime although typed string; null and '' fall back like a nameless channel.
+                        const name = ch && 'name' in ch ? (ch as { name: string | null }).name : undefined;
+                        return typeof name === 'string' && name !== '' ? name : undefined;
                     },
                     getPreviousStatus,
                     // Step 4: network-fetched signals

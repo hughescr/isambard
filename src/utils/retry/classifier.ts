@@ -45,7 +45,7 @@ function getRetryAfter(error: unknown): number | undefined {
     }
 
     // Check response body first (already in ms)
-    if('retryAfter' in error) {
+    if('retryAfter' in error && error.retryAfter !== undefined && error.retryAfter !== null) {
         const retryAfter = typeof error.retryAfter === 'string'
             ? Number.parseInt(error.retryAfter, 10)
             : (error.retryAfter as number);

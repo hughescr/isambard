@@ -443,7 +443,8 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                             z.strictObject({ url: z.string().min(1) }),
                             z.strictObject({ path: z.string().min(1).describe('Relative to your working directory') }),
                         ]).describe('{url} or {path}'),
-                        title: z.string().min(1).optional().describe('Attachment title (default "Full Text PDF")'),
+                        // No .min(1): a blank title ('' or whitespace) is defaulted by attachPdfs, the same either way.
+                        title: z.string().optional().describe('Attachment title (default "Full Text PDF")'),
                     })).min(1).max(10).describe('Up to 10 PDFs'),
                 },
                 withToolErrorHandling('attachPdfs', async args => mcpJsonResult({ results: await attachPdfs(fileDeps(), args.attachments) })),

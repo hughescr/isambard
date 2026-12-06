@@ -1571,7 +1571,7 @@ describe('createConductor', () => {
             ]);
         });
 
-        it('a late stopped notification for a twice-finished reused id journals the corrected record under the description the ledger now holds', async () => {
+        it('a late stopped notification for a twice-finished reused id journals the latest run\'s own record, corrected, under its own description', async () => {
             const h = build();
             await openWith(h);
             void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
@@ -1585,15 +1585,14 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.taskNotification('failed', { task_id: 'task-1' }));
             await flush();
 
-            // The ledger corrects the FIRST finished record with this id and rewrites every record
-            // sharing it, so the latest record now carries the first run's description. The
-            // journal reports exactly what the ledger holds (a possible defect of the original:
-            // the second run's record is overwritten by the first run's).
+            // The ledger corrects only the MOST RECENT finished record with this id, so the journal
+            // entry carries the second run's own description, and the first run's record is left alone.
             h.instances[0].emit(frames.taskNotification('stopped', { task_id: 'task-1' }));
             await flush();
 
+            expect(h.journal.byKind('task_finished')).toHaveLength(3);
             expect(h.journal.byKind('task_finished').at(-1)).toEqual(
-                { type: 'task_finished', at: expect.any(Date), taskId: 'task-1', description: 'first run', outcome: 'stopped' }
+                { type: 'task_finished', at: expect.any(Date), taskId: 'task-1', description: 'second run', outcome: 'stopped' }
             );
         });
 

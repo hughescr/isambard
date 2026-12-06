@@ -327,6 +327,17 @@ describe('createZoteroMCPServer', () => {
             expect(writes(server).some(entry => entry.url.startsWith(`${LIBRARY}/items`))).toBe(true);
         });
 
+        test.each(['', ' '])('a blank title %j goes through the tool schema and is defaulted to Full Text PDF', async (title) => {
+            const { server, mcp } = setup(s => s.addItem({ key: 'ITEM2345' }));
+
+            // Through the SDK's tools/call path, so the tool's input schema validates the blank title.
+            const body = await callJson(mcp, 'attachPdfs', { attachments: [{ parentKey: 'ITEM2345', title, source: { url: 'https://papers.test/a.pdf' } }] });
+
+            expect(body.results).toEqual([{ parentKey: 'ITEM2345', pdf: 'attached', attachmentKey: expect.any(String) }]);
+            const attachmentKey = (body.results as { attachmentKey: string }[])[0].attachmentKey;
+            expect(server.items.get(attachmentKey)!.data.title).toBe('Full Text PDF');
+        });
+
         test('downloads an attachment into the root with the untrusted-content notice', async () => {
             const { mcp } = setup((s) => {
                 s.addItem({ key: 'DWNL2345', itemType: 'attachment', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'x.pdf' });

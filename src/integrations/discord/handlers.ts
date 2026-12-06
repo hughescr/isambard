@@ -21,7 +21,7 @@ function isTypingChannel(channel: unknown): channel is { sendTyping(): Promise<v
 }
 
 function channelDisplayName(message: Message): string {
-    return 'name' in message.channel && typeof message.channel.name === 'string'
+    return 'name' in message.channel && typeof message.channel.name === 'string' && message.channel.name.trim() !== ''
         ? message.channel.name
         : message.channel.id;
 }

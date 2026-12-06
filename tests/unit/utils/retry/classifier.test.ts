@@ -539,14 +539,37 @@ describe('createHttpStatusClassifier', () => {
             expect(result.retryAfterMs).toBeUndefined();
         });
 
-        it.each([
-            ['an undefined', undefined],
-            ['a negative', -100],
-        ])('lets %s retryAfter property override a retry-after header', (_label, retryAfter) => {
-            const result = createHttpStatusClassifier()({ status: 429, retryAfter, headers: { 'retry-after': '7' } });
+        it('lets a negative retryAfter property override a retry-after header', () => {
+            const result = createHttpStatusClassifier()({ status: 429, retryAfter: -100, headers: { 'retry-after': '7' } });
 
             expect(result.category).toBe('rate_limited');
             expect(result.retryAfterMs).toBeUndefined();
+        });
+
+        it.each([
+            ['an undefined', undefined],
+            ['a null', null],
+        ])('falls through to the retry-after header when the retryAfter property is %s', (_label, retryAfter) => {
+            const result = createHttpStatusClassifier()({ status: 429, retryAfter, headers: { 'retry-after': '7' } });
+
+            expect(result.category).toBe('rate_limited');
+            expect(result.retryAfterMs).toBe(7000);
+        });
+
+        it.each([
+            ['an undefined', undefined],
+            ['a null', null],
+        ])('has no retry delay when the retryAfter property is %s and there is no header', (_label, retryAfter) => {
+            const result = createHttpStatusClassifier()({ status: 429, retryAfter });
+
+            expect(result.category).toBe('rate_limited');
+            expect(result.retryAfterMs).toBeUndefined();
+        });
+
+        it('lets a zero retryAfter property override a retry-after header', () => {
+            const result = createHttpStatusClassifier()({ status: 429, retryAfter: 0, headers: { 'retry-after': '7' } });
+
+            expect(result.retryAfterMs).toBe(0);
         });
 
         it('should handle decimal retryAfter values', () => {

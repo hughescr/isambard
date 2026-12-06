@@ -210,7 +210,10 @@ export async function checkDmDelivered(
             if(sentAt > previousSentAt) {
                 return 'out-of-order';
             }
-            previousSentAt = sentAt;
+            // An unreadable sentAt (NaN) is left out of the ordering comparison so it cannot turn the check off for later messages.
+            if(!Number.isNaN(sentAt)) {
+                previousSentAt = sentAt;
+            }
             if(sentAt < window.floor) {
                 return 'older';
             }

@@ -105,8 +105,14 @@ describe('MailboxMessageRef', () => {
         expect(parseMailboxMessageRef(raw)).toBeUndefined();
     });
 
-    test('reads the uid part with Number, so a line break around the digits is whitespace, not part of the folder', () => {
-        expect(parseMailboxMessageRef('Drafts:12\n')).toEqual({ folder: 'Drafts', uid: 12 });
+    test.each(['Drafts:12\n', 'Drafts:12\r\n', 'Drafts:12 ', 'Drafts: 12', 'Drafts:\n12', 'Drafts:+12', 'Drafts:1e1', 'Drafts:0x10', 'Drafts:12abc', 'Drafts:1_2'])('requires the uid to be digits end to end, rejecting %j', (raw) => {
+        expect(parseMailboxMessageRef(raw)).toBeUndefined();
+        expect(mailboxMessageRefSchema.safeParse(raw).success).toBe(false);
+    });
+
+    test('accepts a plain digit uid, with leading zeros read as decimal', () => {
+        expect(parseMailboxMessageRef('Drafts:12')).toEqual({ folder: 'Drafts', uid: 12 });
+        expect(parseMailboxMessageRef('Drafts:007')).toEqual({ folder: 'Drafts', uid: 7 });
     });
 
     test('rejects malformed, non-positive, fractional, and unsafe references', () => {
@@ -156,19 +162,13 @@ describe('classifierVerdictSchema', () => {
     test('keeps a valid unsafe category', () => {
         const result = classifierVerdictSchema.safeParse({ ...validVerdict, verdict: 'unsafe', category: 'phishing' });
 
-        expect(result.success).toBe(true);
-        if(result.success && result.data.verdict === 'unsafe') {
-            expect(result.data.category).toBe('phishing');
-        }
+        expect(result.success && result.data).toEqual({ ...validVerdict, verdict: 'unsafe', category: 'phishing' });
     });
 
     test('drops a spam category that belongs to the unsafe vocabulary', () => {
         const result = classifierVerdictSchema.safeParse({ ...validVerdict, verdict: 'spam', category: 'phishing' });
 
-        expect(result.success).toBe(true);
-        if(result.success && result.data.verdict === 'spam') {
-            expect(result.data.category).toBeUndefined();
-        }
+        expect(result.success && result.data).toEqual({ ...validVerdict, verdict: 'spam' });
     });
 
     test('drops categories from safe verdicts', () => {

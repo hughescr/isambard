@@ -133,7 +133,7 @@ export class CalDAVClient {
             // boundary cast: tsdav DAVCalendar omits calendarColor/calendarDescription from its .d.ts; these properties exist at runtime per CalDAV RFC 4791
             const calRecord = cal as unknown as Record<string, unknown>;
             const rawDisplayName = cal.displayName;
-            const displayName = typeof rawDisplayName === 'string' ? rawDisplayName : cal.url;
+            const displayName = typeof rawDisplayName === 'string' && rawDisplayName.trim() !== '' ? rawDisplayName : cal.url;
             return {
                 path:        cal.url,
                 displayName,

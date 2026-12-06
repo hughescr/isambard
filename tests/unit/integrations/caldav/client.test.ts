@@ -225,15 +225,37 @@ describe('CalDAVClient.discoverCalendars', () => {
         expect(result[0]?.displayName).toBe('/calendars/testuser/default/');
     });
 
-    test('keeps an empty displayName instead of replacing it with the url', async () => {
+    test.each(['', ' ', '  \t\n '])('uses url as displayName when displayName is empty or whitespace-only (%j)', async (displayName) => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
-            { url: '/calendars/testuser/default/', displayName: '' },
+            { url: '/calendars/testuser/default/', displayName },
         ]);
 
         const result = await createClient().discoverCalendars('https://caldav.example.com', 'user', 'pass');
 
-        expect(result[0]?.displayName).toBe('');
+        expect(result[0]?.displayName).toBe('/calendars/testuser/default/');
+    });
+
+    test('keeps a single-character displayName', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
+            { url: '/calendars/testuser/default/', displayName: 'W' },
+        ]);
+
+        const result = await createClient().discoverCalendars('https://caldav.example.com', 'user', 'pass');
+
+        expect(result[0]?.displayName).toBe('W');
+    });
+
+    test('keeps a non-empty displayName untrimmed', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
+            { url: '/calendars/testuser/default/', displayName: ' Work ' },
+        ]);
+
+        const result = await createClient().discoverCalendars('https://caldav.example.com', 'user', 'pass');
+
+        expect(result[0]?.displayName).toBe(' Work ');
     });
 
     test('calls createDAVClient with correct params', async () => {
@@ -1796,16 +1818,6 @@ describe('CalDAVClient timeout', () => {
 
     afterEach(() => {
         jest.useRealTimers();
-    });
-
-    test('constructor accepts custom timeoutMs', () => {
-        const client = createClient(300_000, 5000);
-        expect(client).toBeDefined();
-    });
-
-    test('constructor uses default timeoutMs when not provided', () => {
-        const client = createClient();
-        expect(client).toBeDefined();
     });
 
     test.each([

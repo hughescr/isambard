@@ -52,7 +52,9 @@ export function parseMailboxMessageRef(raw: string): MailboxMessageRef | undefin
     // here would be dead code, and — worse — would silently stand in for the guard above if that
     // boundary were ever weakened, masking the bug instead of catching it.
     const folder = raw.slice(0, delimiter);
-    const uid    = Number(raw.slice(delimiter + 1));
+    const digits = raw.slice(delimiter + 1);
+    // `Number` would read `12\n`, ` 12`, `+12`, `1e1` and `0x10` as numbers, so the tail must be digits end to end first.
+    const uid    = /^\d+$/.test(digits) ? Number(digits) : Number.NaN;
     if(/[\r\n]/.test(folder) || !Number.isSafeInteger(uid) || uid <= 0) {
         return undefined;
     }

@@ -138,7 +138,10 @@ function creator(person: Person, creatorType: string): MappedCreator | undefined
     if(person.family) {
         return { creatorType, firstName: person.given ?? '', lastName: person.family };
     }
-    const name = person.name ?? person.given;
+    // A blank name or given is no name at all: the fallback is used only when it has content, so a
+    // whitespace-only value never becomes a creator.
+    const given = person.given?.trim() ? person.given : undefined;
+    const name = person.name?.trim() ? person.name : given;
     return name ? { creatorType, name } : undefined;
 }
 

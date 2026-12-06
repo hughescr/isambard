@@ -4,7 +4,7 @@ import type { NotifyFn } from '../../../../src/agent';
 import { createChannelId } from '../../../../src/agent/types';
 import { DiscordCapabilityImpl, type DiscordCapabilityLogger } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
-import { boundNoticeText, createOutboxReplayDeliverFn, deliveryTokenFor, describeDroppedReply, DISCARD_NOTICE_TEXT_LIMIT, isIndeterminateDiscordError, messageChunksFor, textPartPayload } from '../../../../src/integrations/discord/outbox-replay';
+import { boundNoticeText, createOutboxReplayDeliverFn, deliveryTokenFor, describeDroppedReply, DISCARD_NOTICE_TEXT_LIMIT, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, textPartPayload } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
 import { OutboxDeliveryDeferredError, OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxBackend, type OutboxItem } from '../../../../src/services/outbox';
 import { outboxItemSchema } from '../../../../src/services/outbox/types';
@@ -160,24 +160,46 @@ describe('isIndeterminateDiscordError', () => {
 });
 
 describe('messageChunksFor', () => {
-    // The budget is sized by the token of part `attemptCount`; the part suffix is six base-36 digits
-    // wide up to 36^6 - 1 and seven digits from 36^6, where the token (and so the budget) is one
-    // character longer. The outbox schema accepts any non-negative integer attempt count.
+    test.each([
+        ['no text', {}],
+        ['an empty text', { text: '' }],
+    ])('yields no parts for an item with %s', (_label, payload) => {
+        expect(messageChunksFor(makeItem({ payload }))).toEqual([]);
+    });
+
+    // The budget is sized by the token of part 0, not by the attempt count: chunk boundaries must
+    // not move between attempts, because `progress.deliveredParts` counts parts by them. The
+    // outbox schema accepts any non-negative integer attempt count, including ones past 36^6 where
+    // an attempt-count-sized token would be one character longer.
     const LAST_SIX_DIGIT_PART = 36 ** 6 - 1;
     const sixDigitBudget = maxContentLengthForDeliveryCode(deliveryTokenFor(makeItem({}), 0), DISCORD_MAX_LENGTH);
 
-    test('keeps text of exactly the six-digit budget in one part for the last attempt count whose token has six suffix digits', () => {
+    test.each([0, 1, LAST_SIX_DIGIT_PART, LAST_SIX_DIGIT_PART + 1, Number.MAX_SAFE_INTEGER])('keeps text of exactly the six-digit budget in one part at attempt count %p', (attemptCount) => {
         const text = 'a'.repeat(sixDigitBudget);
-        const item = makeItem({ payload: { text }, progress: { attemptCount: LAST_SIX_DIGIT_PART, deliveryToken: BUDGET_TOKEN } });
+        const item = makeItem({ payload: { text }, progress: { attemptCount, deliveryToken: BUDGET_TOKEN } });
 
         expect(messageChunksFor(item)).toEqual([text]);
     });
 
-    test('splits the same text once the attempt count needs a seventh suffix digit', () => {
-        const text = 'a'.repeat(sixDigitBudget);
-        const item = makeItem({ payload: { text }, progress: { attemptCount: LAST_SIX_DIGIT_PART + 1, deliveryToken: BUDGET_TOKEN } });
+    test.each([0, LAST_SIX_DIGIT_PART + 1])('splits text one character over the budget into two parts at attempt count %p', (attemptCount) => {
+        const text = 'a'.repeat(sixDigitBudget + 1);
+        const item = makeItem({ payload: { text }, progress: { attemptCount, deliveryToken: BUDGET_TOKEN } });
 
-        expect(messageChunksFor(item)).toHaveLength(2);
+        expect(messageChunksFor(item).map(chunk => chunk.length)).toEqual([sixDigitBudget, 1]);
+    });
+});
+
+describe('maxPartTextLengthFor', () => {
+    test('is Discord\'s limit less one separator and the delivery code of the item\'s token', () => {
+        const item = makeItem({});
+
+        expect(maxPartTextLengthFor(item)).toBe(DISCORD_MAX_LENGTH - 1 - deliveryCodeFor(deliveryTokenFor(item, 0)).length);
+    });
+
+    test('does not depend on the attempt count', () => {
+        const first = maxPartTextLengthFor(makeItem({ progress: { attemptCount: 0, deliveryToken: BUDGET_TOKEN } }));
+
+        expect(maxPartTextLengthFor(makeItem({ progress: { attemptCount: 36 ** 6, deliveryToken: BUDGET_TOKEN } }))).toBe(first);
     });
 });
 

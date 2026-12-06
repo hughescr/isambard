@@ -36,6 +36,16 @@ export function deliveryTokenFor(item: OutboxItem, part: number): string {
 }
 
 /**
+ * The most text one delivery part may carry once its invisible delivery code is appended. The
+ * six-character part suffix makes every part's token (and so every code) the same size, so the
+ * budget measured on part 0, which every item has, applies to every part.
+ */
+export function maxPartTextLengthFor(item: OutboxItem): number {
+    // Stryker disable next-line NumberLiteralValue,LlmNumber: the part index only feeds the fixed-width (six base-36 digits) part suffix, so any index below 36^6 yields a code of the same length and the same budget.
+    return maxContentLengthForDeliveryCode(deliveryTokenFor(item, 0), DISCORD_MAX_LENGTH);
+}
+
+/**
  * Splits an item's text into its delivery parts. The first send and every replay must use this
  * one function, because `progress.deliveredParts` counts parts by these boundaries.
  */
@@ -43,14 +53,7 @@ export function messageChunksFor(item: OutboxItem): string[] {
     if(!item.payload.text) {
         return [];
     }
-    // The six-character chunk suffix makes every delivery token (and therefore every
-    // invisible code) the same size, so this budget safely applies to every chunk.
-    // Any part index below 36^6 gives the same budget: the part suffix is six base-36 digits wide, so every delivery code has the same length.
-    const maxContentLength = maxContentLengthForDeliveryCode(
-        deliveryTokenFor(item, item.progress.attemptCount),
-        DISCORD_MAX_LENGTH
-    );
-    return splitMessage(item.payload.text, maxContentLength);
+    return splitMessage(item.payload.text, maxPartTextLengthFor(item));
 }
 
 /**

@@ -377,6 +377,26 @@ describe('Crossref type mapping', () => {
         }
     });
 
+    test('a family-less author whose name and given are both blank yields no creator; a non-blank fallback is kept untouched', async () => {
+        const item = await mapOne({
+            type:   'journal-article',
+            author: [
+                { name: '', given: '   ', family: null },
+                { name: '  ', given: '' },
+                { given: '\t' },
+                { name: '', given: ' Given Only ' },
+                { name: ' ', given: 'Fallback' },
+                { name: ' Org ', given: 'Ignored' },
+            ],
+        });
+
+        expect(item.creators).toEqual([
+            { creatorType: 'author', name: ' Given Only ' },
+            { creatorType: 'author', name: 'Fallback' },
+            { creatorType: 'author', name: ' Org ' },
+        ]);
+    });
+
     test('a JATS abstract becomes plain text with paragraphs separated', async () => {
         const item = await mapOne({ 'abstract': '<jats:title>Abstract</jats:title><jats:p>One &amp; <jats:italic>two</jats:italic></jats:p>\n<jats:p>Three</jats:p><jats:sec><jats:p>Four</jats:p></jats:sec>' });
 

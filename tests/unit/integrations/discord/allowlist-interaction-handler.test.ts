@@ -50,9 +50,11 @@ function makeModalInteraction(customId: string, displayName = DISPLAY_NAME): {
     interaction: ModalSubmitInteraction
     deferUpdate: ReturnType<typeof mock>
     editReply:   ReturnType<typeof mock>
+    followUp:    ReturnType<typeof mock>
 } {
     const deferUpdate = mock(async () => ({}));
     const editReply   = mock(async () => ({}));
+    const followUp    = mock(async () => ({}));
     const interaction = {
         customId,
         fields: {
@@ -60,8 +62,9 @@ function makeModalInteraction(customId: string, displayName = DISPLAY_NAME): {
         },
         deferUpdate,
         editReply,
+        followUp,
     } as unknown as ModalSubmitInteraction;
-    return { interaction, deferUpdate, editReply };
+    return { interaction, deferUpdate, editReply, followUp };
 }
 
 function makeContact(overrides: Partial<Contact> = {}): Contact {
@@ -145,12 +148,50 @@ describe('AllowlistInteractionHandler', () => {
             expect(deps.executor.submitName).toHaveBeenCalledWith(rawSagaId, 'Bob Smith');
         });
 
-        test('forwards the display-name field value to submitName verbatim, without trimming', async () => {
-            const { interaction } = makeModalInteraction(`allowlist-name:${SAGA_ID}`, '  Bob Smith  ');
+        test.each([
+            { desc: 'leading whitespace', raw: '  Bob Smith', expected: 'Bob Smith' },
+            { desc: 'trailing whitespace', raw: 'Bob Smith  ', expected: 'Bob Smith' },
+            { desc: 'both ends', raw: '  Bob Smith  ', expected: 'Bob Smith' },
+            { desc: 'tabs and newlines at both ends', raw: '\t\nBob Smith\n\t', expected: 'Bob Smith' },
+            { desc: 'inner whitespace kept', raw: ' Bob   Smith ', expected: 'Bob   Smith' },
+            { desc: 'nothing to trim', raw: 'Bob Smith', expected: 'Bob Smith' },
+        ])('trims the display-name field value before submitName ($desc)', async ({ raw, expected }) => {
+            const { interaction } = makeModalInteraction(`allowlist-name:${SAGA_ID}`, raw);
 
             await handler.handleModalSubmit(interaction);
 
-            expect(deps.executor.submitName).toHaveBeenCalledWith(SAGA_ID, '  Bob Smith  ');
+            expect(deps.executor.submitName).toHaveBeenCalledWith(SAGA_ID, expected);
+        });
+
+        test.each(['', '   ', '\t\n '])('a blank display name %j is not submitted: the admin gets an ephemeral "name required" reply and the flow stays open', async (blank) => {
+            const { interaction, deferUpdate, editReply, followUp } = makeModalInteraction(`allowlist-name:${SAGA_ID}`, blank);
+
+            await handler.handleModalSubmit(interaction);
+
+            expect(deferUpdate).toHaveBeenCalledTimes(1);
+            expect(deps.executor.submitName).not.toHaveBeenCalled();
+            expect(followUp).toHaveBeenCalledTimes(1);
+            expect(followUp).toHaveBeenCalledWith({
+                content:   'A display name is required. Click "Set up allowlist entry" again and enter one.',
+                ephemeral: true,
+            });
+            // The original message (with its button) is left alone, so the admin can retry.
+            expect(editReply).not.toHaveBeenCalled();
+            expect(mockLogger.error).not.toHaveBeenCalled();
+        });
+
+        test('a failing "name required" reply is logged and shown as the error embed', async () => {
+            const { interaction, editReply, followUp } = makeModalInteraction(`allowlist-name:${SAGA_ID}`, '  ');
+            const followUpError = new Error('interaction expired');
+            followUp.mockImplementation(async () => {
+                throw followUpError;
+            });
+
+            await handler.handleModalSubmit(interaction);
+
+            expect(deps.executor.submitName).not.toHaveBeenCalled();
+            expect(mockLogger.error).toHaveBeenCalledWith({ err: followUpError, sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process name submission' });
+            expect(editReply).toHaveBeenCalledTimes(1);
         });
 
         test('renders completed embed when submitName returns completed', async () => {
@@ -468,7 +509,6 @@ describe('AllowlistInteractionHandler', () => {
             const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { fields?: { name: string, value: string }[] } }[] };
             const fields = call.embeds[0].data.fields ?? [];
             const identifiersField = fields.find(f => f.name === 'Identifiers');
-            expect(identifiersField).toBeDefined();
             expect(identifiersField?.value).toContain('email: alice@example.com');
             expect(identifiersField?.value).toContain('bsky: @alice.bsky.social');
             // Both entries separated by newline

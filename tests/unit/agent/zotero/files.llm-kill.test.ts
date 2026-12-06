@@ -195,9 +195,16 @@ describe('storePdfs when uploads fail out of input order', () => {
     });
 });
 
-describe('forceExtension with an extension that is not lower case', () => {
-    test('compares the name, lowered, against the extension exactly as given', () => {
-        expect(forceExtension('paper.pdf', '.PDF')).toBe('paper.pdf.PDF');
+describe('forceExtension compares the extension case-insensitively', () => {
+    test.each([
+        ['paper.pdf', '.PDF', 'paper.pdf'],
+        ['paper.PDF', '.pdf', 'paper.PDF'],
+        ['paper.PdF', '.pDf', 'paper.PdF'],
+        ['paper', '.PDF', 'paper.PDF'],
+        ['paper.pdfx', '.PDF', 'paper.pdfx.PDF'],
+        ['paper.pdf', '.PDFX', 'paper.pdf.PDFX'],
+    ])('%s with %s is %s', (name, extension, expected) => {
+        expect(forceExtension(name, extension)).toBe(expected);
     });
 });
 
@@ -219,15 +226,17 @@ describe('attachPdfs by URL', () => {
         expect(server.files.get(key)).toEqual(PDF_B);
     });
 
-    test('sends an empty title as given, and the default only when no title is given', async () => {
+    test('an empty or whitespace-only title gets the default, exactly as no title does; a real title is sent as given', async () => {
         const { server, deps } = setup();
 
         const results = await attachPdfs(deps, [
             { parentKey: PARENT, source: { url: 'https://papers.test/a.pdf' }, title: '' },
             { parentKey: PARENT, source: { url: 'https://papers.test/b.pdf' } },
+            { parentKey: PARENT, source: { url: 'https://papers.test/c.pdf' }, title: ' \t\n ' },
+            { parentKey: PARENT, source: { url: 'https://papers.test/d.pdf' }, title: ' Padded ' },
         ]);
 
-        expect(results.map(result => server.items.get(result.attachmentKey!)!.data.title)).toEqual(['', 'Full Text PDF']);
+        expect(results.map(result => server.items.get(result.attachmentKey!)!.data.title)).toEqual(['Full Text PDF', 'Full Text PDF', 'Full Text PDF', ' Padded ']);
     });
 
     test('pairs every result with its own input when some inputs fail to load', async () => {

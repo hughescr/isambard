@@ -110,6 +110,8 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
     const { turnId, sink, budget, generator, clock, userMessage, thinkingSynopsis, onThinkingContentUpdate } = deps;
 
     let currentPhase: 'thinking' | 'using_tool' | 'responding' | null = null;
+    /** True while the current thinking phase has not yet had its one synopsis generation (see handleThinkingTransition); set on every phase change, so it is unset until the first frame. */
+    let thinkingTransitionPending: boolean | undefined;
     let lastToolName: string | undefined;
     let completed = false;
     /**
@@ -196,14 +198,18 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
 
     /**
      * Handles the transition into the `thinking` phase: generates a fresh synopsis when there is
-     * context worth generating from (accumulated thinking content or prior tool history). The
+     * context worth generating from (accumulated thinking content with a non-whitespace character,
+     * or prior tool history). The
      * context check comes first, so the budget is never spent on a transition with nothing to
      * say. With no context there is nothing to do here: the seed is already dispatched as soon as
      * it settles (see {@link CreateSynopsisStreamHandlerDeps.thinkingSynopsis}).
+     * @returns True once the transition is settled (a generation was attempted, whether or not
+     * the budget allowed it); false when there was no context yet, so the caller keeps the
+     * transition pending for a later frame of the same phase.
      */
-    function handleThinkingTransition(): void {
-        if(accumulatedThinkingContent === '' && recentToolCalls.length === 0) {
-            return;
+    function handleThinkingTransition(): boolean {
+        if(accumulatedThinkingContent.trim() === '' && recentToolCalls.length === 0) {
+            return false;
         }
         generateAndDispatch({
             phase:           'thinking',
@@ -212,6 +218,7 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
             recentToolCalls: [...recentToolCalls],
             subagentSummary: latestSubagentSummary,
         });
+        return true;
     }
 
     const collectAssistantText = (event: Extract<AgentStreamEvent, { type: 'assistant' }>): string => {
@@ -262,10 +269,11 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
 
         if(newPhase !== currentPhase) {
             currentPhase = newPhase;
+            // A thinking phase owes one synopsis; it stays owed across blank frames (no usable
+            // context yet) and is settled by the first frame that can generate it.
+            thinkingTransitionPending = newPhase === 'thinking';
 
-            if(newPhase === 'thinking') {
-                handleThinkingTransition();
-            } else {
+            if(newPhase === 'responding') {
                 generateAndDispatch({
                     phase:           'responding',
                     userMessage,
@@ -274,6 +282,10 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
                     subagentSummary: latestSubagentSummary,
                 });
             }
+        }
+
+        if(thinkingTransitionPending) {
+            thinkingTransitionPending = !handleThinkingTransition();
         }
     };
 

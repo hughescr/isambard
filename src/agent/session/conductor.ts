@@ -885,9 +885,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * was running again before this event is left to the running-set diff above.
      */
     function journalFinishedCorrections(ledger: Ledger, currentFinishedTasks: ReadonlyMap<string, LedgerTask>): void {
-        for(const [id, before] of previousFinishedTasks) {
+        for(const [id, { status: statusBefore }] of previousFinishedTasks) {
             const after = currentFinishedTasks.get(id);
-            if(after !== undefined && after.status !== before.status && !previousTasks.has(id)) {
+            if(after !== undefined && after.status !== statusBefore && !previousTasks.has(id)) {
                 journal.append({ type: 'task_finished', at: now(), taskId: id, description: after.description, outcome: finishedOutcomeOf(ledger, id) });
             }
         }

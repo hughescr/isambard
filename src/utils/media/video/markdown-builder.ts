@@ -92,7 +92,7 @@ function buildTranscriptionLines(outcome: TranscriptionOutcome): string[] {
         case 'transcribed': {
             for(const segment of outcome.segments) {
                 const timeLabel = formatSegmentTime(segment.startTime);
-                const speaker   = segment.speaker === undefined ? '' : `**${segment.speaker}**: `;
+                const speaker   = segment.speaker === undefined || segment.speaker.trim() === '' ? '' : `**${segment.speaker}**: `;
                 lines.push(`[${timeLabel}] ${speaker}${segment.text}`);
             }
             return lines;

@@ -159,7 +159,7 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
                                 ],
                                 description: '{url} or {path}',
                             },
-                            title: { description: 'Attachment title (default "Full Text PDF")', type: 'string', minLength: 1 },
+                            title: { description: 'Attachment title (default "Full Text PDF")', type: 'string' },
                         },
                         required: ['parentKey', 'source'],
                     },

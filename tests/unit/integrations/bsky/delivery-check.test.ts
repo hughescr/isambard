@@ -435,6 +435,36 @@ describe('checkDmDelivered', () => {
         expect(await check()).toEqual({ verdict: 'delivered' });
     });
 
+    test('a message with an unreadable sentAt does not switch off the out-of-order check for later messages', async () => {
+        pages = [{ messages: [message(SINCE_MS + 300, { text: 'other' }), message(SINCE_MS + 200, { text: 'other', sentAt: 'not a date' }), message(SINCE_MS + 301)] }];
+
+        expect(await check()).toEqual({ verdict: 'undetermined', reason: 'the DMs were not listed newest first' });
+    });
+
+    test('an unreadable sentAt is not compared with the earlier message, so it cannot itself be out of order', async () => {
+        pages = [{ messages: [message(SINCE_MS + 300, { text: 'other' }), message(SINCE_MS + 900, { text: 'other', sentAt: 'not a date' }), message(SINCE_MS + 200)] }];
+
+        expect(await check()).toEqual({ verdict: 'delivered' });
+    });
+
+    test('later messages are compared with the last readable sentAt, not the unreadable one', async () => {
+        pages = [{ messages: [message(SINCE_MS + 300, { text: 'other' }), message(SINCE_MS + 900, { text: 'other', sentAt: 'not a date' }), message(SINCE_MS + 300)] }];
+
+        expect(await check()).toEqual({ verdict: 'delivered' });
+    });
+
+    test('an identical message of ours with an unreadable sentAt cannot be placed', async () => {
+        pages = [{ messages: [message(SINCE_MS + 300, { sentAt: 'not a date' })] }];
+
+        expect(await check()).toEqual({ verdict: 'undetermined', reason: 'an identical DM could not be placed inside or outside the delivery window' });
+    });
+
+    test('a deleted message of ours with an unreadable sentAt cannot be placed', async () => {
+        pages = [{ messages: [message(SINCE_MS + 300, { sentAt: 'not a date', deleted: true, text: undefined })] }];
+
+        expect(await check()).toEqual({ verdict: 'undetermined', reason: 'an identical DM could not be placed inside or outside the delivery window' });
+    });
+
     test('follows the cursor to a match on a later page', async () => {
         pages = [
             { messages: [message(SINCE_MS + 900, { text: 'other' })], cursor: 'older' },
