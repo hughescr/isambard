@@ -3,8 +3,24 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpJsonResult, withHealthGuard, withToolErrorHandling } from './mcp-helpers';
 import type { UserId, UserResolveResult } from './types';
-import type { CalDAVClient, CalendarRegistryBackend, CalendarEvent } from '@/integrations/caldav';
+import type { CalDAVClient, CalendarRegistryBackend, CalendarEvent, UnavailableCalendar } from '@/integrations/caldav';
 import type { ServiceHealthRegistry, ReconnectionLoop } from '@/services';
+
+/**
+ * The fields that mark an event read as incomplete: which registered calendars could not be read
+ * and why, plus a warning, so a gap is never presented as an empty calendar. Both are omitted
+ * (left undefined, which JSON drops) when every calendar was read.
+ */
+function incompleteReadFields(unavailable: UnavailableCalendar[]): { unavailableCalendars?: UnavailableCalendar[], warning?: string } {
+    if(unavailable.length === 0) {
+        return {};
+    }
+    const subject = unavailable.length === 1 ? '1 calendar could not be read (see unavailableCalendars), so its events are' : `${unavailable.length} calendars could not be read (see unavailableCalendars), so their events are`;
+    return {
+        unavailableCalendars: unavailable,
+        warning:              `Incomplete result: ${subject} missing. Do not report this as the user's full schedule.`,
+    };
+}
 
 /** Date-only and floating tool values must never masquerade as ISO instants. */
 function serializeEvent(event: CalendarEvent): Record<string, unknown> {
@@ -98,12 +114,13 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                             return mcpJsonResult({ events: [], message: 'No calendars configured for this user' });
                         }
 
-                        const { events, failed } = await client.getEvents(servers, new Date(args.startDate), new Date(args.endDate));
+                        const { events, failed, unavailable } = await client.getEvents(servers, new Date(args.startDate), new Date(args.endDate));
                         return mcpJsonResult({
                             events:       events.map(event => serializeEvent(event)),
                             count:        events.length,
                             failedCount:  failed.length > 0 ? failed.length : undefined,
                             failedEvents: failed.length > 0 ? failed.map(f => f.uid) : undefined,
+                            ...incompleteReadFields(unavailable),
                         });
                     })),
                 { annotations: { title: 'Get Calendar Events', readOnlyHint: true, idempotentHint: true } }
@@ -131,13 +148,14 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                         const days             = args.days ?? 7;
                         const now              = new Date();
                         const end              = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
-                        const { events, failed } = await client.getEvents(servers, now, end);
+                        const { events, failed, unavailable } = await client.getEvents(servers, now, end);
                         return mcpJsonResult({
                             events:       events.map(event => serializeEvent(event)),
                             count:        events.length,
                             daysAhead:    days,
                             failedCount:  failed.length > 0 ? failed.length : undefined,
                             failedEvents: failed.length > 0 ? failed.map(f => f.uid) : undefined,
+                            ...incompleteReadFields(unavailable),
                         });
                     })),
                 { annotations: { title: 'Get Upcoming Events', readOnlyHint: true, idempotentHint: true } }

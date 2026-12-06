@@ -847,7 +847,7 @@ describe('createContextBuilder loading methods', () => {
 
         beforeEach(() => {
             mockCalDAVClient = {
-                getContextEvents: mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [] })),
+                getContextEvents: mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [], unavailable: [] })),
             } as unknown as CalDAVClient;
 
             mockCalendarRegistry = {
@@ -924,8 +924,9 @@ describe('createContextBuilder loading methods', () => {
 
         test('does not affect #buildCalendarSection: the failed-note behavior still renders after the refactor', async () => {
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
-                events: [fakeEvent],
-                failed: [{ uid: 'bad-recurring', reason: 'malformed RRULE' }],
+                events:      [fakeEvent],
+                failed:      [{ uid: 'bad-recurring', reason: 'malformed RRULE' }],
+                unavailable: [],
             }));
             backend.list = mock(async () => ({ items: [] }));
             backend.getStateItemsScored = mock(async () => []);

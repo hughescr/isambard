@@ -121,11 +121,26 @@ export interface FailedCalendarEvent {
 }
 
 /**
+ * A registered calendar whose events a read could not include: its server failed (connect,
+ * calendar discovery or an event fetch), or the server does not list the calendar's registered
+ * path. Its events are missing from the result, not absent from the calendar.
+ */
+export interface UnavailableCalendar {
+    /** The registered server's description. */
+    server:   string
+    /** The calendar's registered label. */
+    calendar: string
+    reason:   string
+}
+
+/**
  * Result of fetching calendar events.
  * `events` contains successfully parsed events; `failed` contains events that
- * could not be expanded or decoded — never silently dropped.
+ * could not be expanded or decoded; `unavailable` names every registered calendar
+ * the read could not cover — none of them is ever silently dropped.
  */
 export interface CalendarEventsResult {
-    events: CalendarEvent[]
-    failed: FailedCalendarEvent[]
+    events:      CalendarEvent[]
+    failed:      FailedCalendarEvent[]
+    unavailable: UnavailableCalendar[]
 }

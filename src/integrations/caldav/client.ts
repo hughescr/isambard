@@ -5,7 +5,7 @@ import { expandRecurringEvent } from 'node-ical';
 import { createDAVClient, type DAVCalendar, type DAVCalendarObject } from 'tsdav';
 import type { CalendarServerEntry } from './calendar-registry/types';
 import { calendarSortKey } from './time-range';
-import { createCalendarTimeRange, type CalendarInfo, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type CalendarTimeRange } from './types';
+import { createCalendarTimeRange, type CalendarInfo, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type CalendarTimeRange, type UnavailableCalendar } from './types';
 import { CaldavAuthError, CaldavTimeoutError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 
@@ -69,10 +69,87 @@ function compareRawEvents(a: CalendarEvent, b: CalendarEvent): number {
     return calendarSortKey(a.time).localeCompare(calendarSortKey(b.time));
 }
 
+/** The events parsed out of calendar objects, and the VEVENTs that could not be represented. */
+type ParsedEvents = Pick<CalendarEventsResult, 'events' | 'failed'>;
+
+const CALENDAR_NOT_LISTED = 'the server does not list this calendar at its registered path';
+
+/**
+ * A calendar's identity within one server account: its URL path, resolved against the server URL.
+ * The host is deliberately ignored. tsdav 2.5.2 resolves listed calendar hrefs against the
+ * account's calendar-home-set, which iCloud serves from a partition host (pNN-caldav.icloud.com),
+ * while registrations made with earlier tsdav versions stored caldav.icloud.com URLs for the same
+ * calendars; an exact URL comparison then matched none of them.
+ *
+ * `undefined` when the URL cannot be parsed against the server URL.
+ */
+function calendarPathKey(url: string, serverUrl: string): string | undefined {
+    if(!URL.canParse(url, serverUrl)) {
+        return undefined;
+    }
+    return new URL(url, serverUrl).pathname;
+}
+
+const CALENDAR_PATH_INVALID = 'the registered calendar path is not a valid URL';
+const CALENDAR_PATH_AMBIGUOUS = 'the server lists more than one calendar at this path';
+const SERVER_TIMED_OUT = 'the calendar server timed out';
+const SERVER_REJECTED_CREDENTIALS = 'the calendar server could not be reached or rejected the credentials';
+const SERVER_UNREADABLE = 'the calendar server could not be read';
+
+/**
+ * The reason the model is told when a whole server could not be read. It is chosen from the
+ * error's class, never its text: that can carry the configured server URL (userinfo included)
+ * or part of an upstream response body.
+ */
+function serverFailureReason(error: unknown): string {
+    if(error instanceof CaldavTimeoutError) {
+        return SERVER_TIMED_OUT;
+    }
+    if(error instanceof CaldavAuthError) {
+        return SERVER_REJECTED_CREDENTIALS;
+    }
+    return SERVER_UNREADABLE;
+}
+
+/**
+ * Finds the listed calendar for a registered path: the exact listed URL first, then, only when
+ * exactly one listed calendar has the same URL path, that one. `reason` says why none was found.
+ */
+function matchListedCalendar(registeredPath: string, serverUrl: string, byUrl: Map<string, DAVCalendar>, byPath: Map<string, DAVCalendar[]>): { calendar: DAVCalendar } | { reason: string } {
+    const exact = byUrl.get(registeredPath);
+    if(exact) {
+        return { calendar: exact };
+    }
+    const key = calendarPathKey(registeredPath, serverUrl);
+    if(key === undefined) {
+        return { reason: CALENDAR_PATH_INVALID };
+    }
+    const candidates = byPath.get(key) ?? [];
+    if(candidates.length > 1) {
+        return { reason: CALENDAR_PATH_AMBIGUOUS };
+    }
+    const [only] = candidates;
+    return only ? { calendar: only } : { reason: CALENDAR_NOT_LISTED };
+}
+
+/** Indexes the listed calendars by path; a listed URL that cannot be parsed is never a path-fallback candidate. */
+function groupCalendarsByPath(calendars: DAVCalendar[], serverUrl: string): Map<string, DAVCalendar[]> {
+    const byPath = new Map<string, DAVCalendar[]>();
+    for(const calendar of calendars) {
+        const key = calendarPathKey(calendar.url, serverUrl);
+        if(key !== undefined) {
+            // Stryker disable next-line LlmArgument: the only reader of these groups is matchListedCalendar (client.ts:127-132), which uses a group's length and, when it holds exactly one calendar, that sole element, so the order inside a group of two or more is never observed; the other LlmArgument mutants on this line (dropping the new calendar or the existing group) are pinned by the test "reports a registered calendar as unavailable instead of guessing when several listed calendars share its path and none matches exactly".
+            byPath.set(key, [...byPath.get(key) ?? [], calendar]);
+        }
+    }
+    return byPath;
+}
+
 interface CachedResult {
-    events:    CalendarEvent[]
-    failed:    FailedCalendarEvent[]
-    expiresAt: number
+    events:      CalendarEvent[]
+    failed:      FailedCalendarEvent[]
+    unavailable: UnavailableCalendar[]
+    expiresAt:   number
 }
 
 type AttendeeItem = ical.Attendee;
@@ -147,13 +224,16 @@ export class CalDAVClient {
      * Fetch events from specified server entries in a date range.
      * Groups by server to minimize connections.
      *
-     * Returns `{ events, failed }` — `failed` is never silently dropped; each entry
+     * Returns `{ events, failed, unavailable }` — nothing is silently dropped: each entry
      * that could not be expanded (e.g. malformed RRULE) appears in `failed` with
-     * its uid, reason string, and the rrule string if available.
+     * its uid, reason string, and the rrule string if available; each registered calendar
+     * the read could not cover (its server failed, or the server does not list it) appears
+     * in `unavailable` with the reason.
      */
     async getEvents(servers: CalendarServerEntry[], start: Date, end: Date): Promise<CalendarEventsResult> {
-        const allEvents: CalendarEvent[]       = [];
-        const allFailed: FailedCalendarEvent[] = [];
+        const allEvents: CalendarEvent[]             = [];
+        const allFailed: FailedCalendarEvent[]       = [];
+        const allUnavailable: UnavailableCalendar[]  = [];
 
         for(const server of servers) {
             const cacheKey = this.#buildCacheKey(server, start, end);
@@ -161,6 +241,7 @@ export class CalDAVClient {
             if(cached && cached.expiresAt > Date.now()) {
                 allEvents.push(...cached.events);
                 allFailed.push(...cached.failed);
+                allUnavailable.push(...cached.unavailable);
                 continue;
             }
 
@@ -168,24 +249,29 @@ export class CalDAVClient {
                 // eslint-disable-next-line no-await-in-loop -- preserve server-order partial results and consecutive-failure threshold health events
                 const result = await this.#fetchServerEvents(server, start, end);
                 this.#cache.set(cacheKey, {
-                    events:    result.events,
-                    failed:    result.failed,
-                    expiresAt: Date.now() + this.#cacheTtlMs,
+                    events:      result.events,
+                    failed:      result.failed,
+                    unavailable: result.unavailable,
+                    expiresAt:   Date.now() + this.#cacheTtlMs,
                 });
                 allEvents.push(...result.events);
                 allFailed.push(...result.failed);
+                allUnavailable.push(...result.unavailable);
                 this.#recordSuccess();
             } catch (error) {
-                // Log and continue — partial results are better than total failure
+                // Continue with the other servers, but name this server's calendars as unread so the caller never mistakes the gap for an empty calendar.
                 logger.warn({ error, serverUrl: server.serverUrl }, 'Failed to fetch events from CalDAV server, continuing with partial results');
                 this.#recordFailure(error);
+                const reason = serverFailureReason(error);
+                allUnavailable.push(...server.calendars.map(calEntry => ({ server: server.description, calendar: calEntry.label, reason })));
             }
         }
 
         return {
             // Stryker disable next-line llm: sorting mutates only this fresh local array, so returned ordered contents are identical.
-            events: allEvents.toSorted(compareRawEvents),
-            failed: allFailed,
+            events:      allEvents.toSorted(compareRawEvents),
+            failed:      allFailed,
+            unavailable: allUnavailable,
         };
     }
 
@@ -238,11 +324,20 @@ export class CalDAVClient {
         const failed: FailedCalendarEvent[] = [];
 
         const calendarByUrl = new Map(calendars.map((calendar: DAVCalendar) => [calendar.url, calendar]));
-        const matchingCalendars = server.calendars.flatMap((calEntry) => {
-            // Stryker disable next-line llm: calendarPath is required and non-empty in the validated server schema.
-            const davCalendar = calendarByUrl.get(calEntry.calendarPath);
-            return davCalendar ? [{ calEntry, davCalendar }] : [];
-        });
+        const calendarsByPath = groupCalendarsByPath(calendars, server.serverUrl);
+        const matchingCalendars: { calEntry: CalendarServerEntry['calendars'][number], davCalendar: DAVCalendar }[] = [];
+        const unavailable: UnavailableCalendar[] = [];
+        for(const calEntry of server.calendars) {
+            const match = matchListedCalendar(calEntry.calendarPath, server.serverUrl, calendarByUrl, calendarsByPath);
+            if('calendar' in match) {
+                matchingCalendars.push({ calEntry, davCalendar: match.calendar });
+            } else {
+                unavailable.push({ server: server.description, calendar: calEntry.label, reason: match.reason });
+            }
+        }
+        if(unavailable.length > 0) {
+            logger.warn({ serverUrl: server.serverUrl, calendars: unavailable.map(entry => entry.calendar) }, 'Registered calendars are not listed by the CalDAV server; reporting them as unavailable');
+        }
         const fetched: DAVCalendarObject[][] = [];
         let nextIndex = 0;
         let stopped = false;
@@ -278,7 +373,7 @@ export class CalDAVClient {
             }
         }
 
-        return { events, failed };
+        return { events, failed, unavailable };
     }
 
     async #withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -317,7 +412,7 @@ export class CalDAVClient {
         }
     }
 
-    #extractEvents(parsed: ical.CalendarResponse, calendarLabel: string, rangeStart: Date, rangeEnd: Date): CalendarEventsResult {
+    #extractEvents(parsed: ical.CalendarResponse, calendarLabel: string, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         const events: CalendarEvent[]       = [];
         const failed: FailedCalendarEvent[] = [];
 
@@ -342,7 +437,7 @@ export class CalDAVClient {
         return { events, failed };
     }
 
-    #expandRecurringVEvent(vevent: ical.VEvent, calendarLabel: string, rangeStart: Date, rangeEnd: Date): CalendarEventsResult {
+    #expandRecurringVEvent(vevent: ical.VEvent, calendarLabel: string, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         let instances: ical.EventInstance[];
         try {
             instances = this.#dependencies.expandRecurringEvent(vevent, { from: rangeStart, to: rangeEnd, expandOngoing: true });

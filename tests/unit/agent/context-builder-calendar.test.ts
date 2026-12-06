@@ -54,7 +54,7 @@ describe('createContextBuilder calendar context injection', () => {
         backend = new MemoryToolBackend(db);
 
         mockCalDAVClient = {
-            getContextEvents: mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [] })),
+            getContextEvents: mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [], unavailable: [] })),
         } as unknown as CalDAVClient;
 
         mockCalendarRegistry = {
@@ -87,8 +87,9 @@ describe('createContextBuilder calendar context injection', () => {
             setupBackendMocks();
             mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
-                events: [fakeEvent],
-                failed: [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                events:      [fakeEvent],
+                failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                unavailable: [],
             }));
 
             const calendarService: CalendarService = {
@@ -107,8 +108,9 @@ describe('createContextBuilder calendar context injection', () => {
             setupBackendMocks();
             mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
-                events: [],
-                failed: [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                events:      [],
+                failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                unavailable: [],
             }));
 
             const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
@@ -148,7 +150,7 @@ describe('createContextBuilder calendar context injection', () => {
             setupBackendMocks();
 
             mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
-            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [], failed: [] }));
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [], failed: [], unavailable: [] }));
 
             const calendarService: CalendarService = {
                 client:   mockCalDAVClient,
@@ -261,7 +263,7 @@ describe('createContextBuilder calendar context injection', () => {
                 clientOrder.push(servers[0].description);
                 await Promise.resolve();
                 activeClient--;
-                return { events: [fakeEvent], failed: [] };
+                return { events: [fakeEvent], failed: [], unavailable: [] };
             });
 
             const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
@@ -316,7 +318,7 @@ describe('createContextBuilder calendar context injection', () => {
             const clientOrder: string[] = [];
             mockCalDAVClient.getContextEvents = mock(async (servers: CalendarServerEntry[]): Promise<CalendarEventsResult> => {
                 clientOrder.push(servers[0].description);
-                return { events: [fakeEvent], failed: [] };
+                return { events: [fakeEvent], failed: [], unavailable: [] };
             });
 
             const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
@@ -344,7 +346,7 @@ describe('createContextBuilder calendar context injection', () => {
 
             mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice', 'user-bob']);
             mockCalendarRegistry.getAllCalendars = mock(async () => [fakeServer]);
-            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [] }));
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [], unavailable: [] }));
 
             const calendarService: CalendarService = {
                 client:   mockCalDAVClient,
@@ -364,8 +366,9 @@ describe('createContextBuilder calendar context injection', () => {
             mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice', 'user-bob']);
             mockCalendarRegistry.getAllCalendars = mock(async userId => [{ ...fakeServer, description: userId }]);
             mockCalDAVClient.getContextEvents = mock(async (servers): Promise<CalendarEventsResult> => ({
-                events: [{ ...fakeEvent, uid: servers[0]!.description, summary: `${servers[0]!.description} meeting` }],
-                failed: [],
+                events:      [{ ...fakeEvent, uid: servers[0]!.description, summary: `${servers[0]!.description} meeting` }],
+                failed:      [],
+                unavailable: [],
             }));
 
             const contextBuilder = createContextBuilder({
@@ -406,7 +409,7 @@ describe('createContextBuilder calendar context injection', () => {
                 summary:       'UTC perch event',
                 time:          { kind: 'all_day', start: createLocalDate('2026-03-18'), endExclusive: createLocalDate('2026-03-19') },
                 calendarLabel: 'Work',
-            }], failed: [] }));
+            }], failed: [], unavailable: [] }));
 
             const calendarService: CalendarService = {
                 client:   mockCalDAVClient,
@@ -520,7 +523,7 @@ describe('createContextBuilder calendar context injection', () => {
         test('should NOT include calendar section when getContextEvents returns empty', async () => {
             setupBackendMocks();
 
-            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [], failed: [] }));
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [], failed: [], unavailable: [] }));
 
             const calendarService: CalendarService = {
                 client:   mockCalDAVClient,
@@ -536,8 +539,9 @@ describe('createContextBuilder calendar context injection', () => {
         test('shows recurrence failures when a user has no displayable calendar events', async () => {
             setupBackendMocks();
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
-                events: [],
-                failed: [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                events:      [],
+                failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                unavailable: [],
             }));
 
             const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
@@ -769,7 +773,7 @@ describe('createContextBuilder calendar context injection', () => {
                 summary:       'All day event',
                 time:          { kind: 'all_day', start: createLocalDate('2026-03-18'), endExclusive: createLocalDate('2026-03-19') },
                 calendarLabel: 'Main',
-            }], failed: [] }));
+            }], failed: [], unavailable: [] }));
 
             const calendarService: CalendarService = {
                 client:   mockCalDAVClient,
@@ -792,7 +796,7 @@ describe('createContextBuilder calendar context injection', () => {
                 summary:       'UTC event',
                 time:          { kind: 'all_day', start: createLocalDate('2026-03-18'), endExclusive: createLocalDate('2026-03-19') },
                 calendarLabel: 'Work',
-            }], failed: [] }));
+            }], failed: [], unavailable: [] }));
 
             const calendarService: CalendarService = {
                 client:   mockCalDAVClient,
@@ -824,8 +828,9 @@ describe('createContextBuilder calendar context injection', () => {
             setupBackendMocks();
 
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
-                events: [fakeEvent],
-                failed: [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                events:      [fakeEvent],
+                failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                unavailable: [],
             }));
 
             const calendarService: CalendarService = {
@@ -850,6 +855,7 @@ describe('createContextBuilder calendar context injection', () => {
                     { uid: 'bad-1', reason: 'Malformed RRULE' },
                     { uid: 'bad-2', reason: 'Unsupported BYDAY' },
                 ],
+                unavailable: [],
             }));
 
             const calendarService: CalendarService = {

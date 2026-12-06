@@ -1,4 +1,4 @@
-export type { CalendarEvent, CalendarEventsResult, CalendarInfo, FailedCalendarEvent, CalendarTimeRange, CalendarTimeRangeInput, LocalDate, LocalDateTime } from './types';
+export type { CalendarEvent, CalendarEventsResult, CalendarInfo, FailedCalendarEvent, UnavailableCalendar, CalendarTimeRange, CalendarTimeRangeInput, LocalDate, LocalDateTime } from './types';
 export { createLocalDate, createLocalDateTime, createCalendarTimeRange } from './types';
 export { resolveToInstant, displayDay, dayOrderMs } from './time-range';
 export { CaldavAuthError, CaldavTimeoutError } from '@/errors';

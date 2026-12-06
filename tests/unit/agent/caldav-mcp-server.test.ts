@@ -55,8 +55,8 @@ describe('createCaldavMCPServer', () => {
 
     beforeEach(() => {
         mockClient = {
-            getEvents:         mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [] })),
-            getContextEvents:  mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [] })),
+            getEvents:         mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [], unavailable: [] })),
+            getContextEvents:  mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [], unavailable: [] })),
             discoverCalendars: mock(async () => []),
             invalidateCache:   mock(() => undefined),
         } as unknown as CalDAVClient;
@@ -152,7 +152,7 @@ describe('createCaldavMCPServer', () => {
             mockEvent({ uid: 'date', time: { kind: 'all_day', start: createLocalDate('2026-03-01'), endExclusive: createLocalDate('2026-03-02') } }),
             mockEvent({ uid: 'floating', time: { kind: 'floating', start: createLocalDateTime('2026-03-01T09:00:00'), end: createLocalDateTime('2026-03-01T10:00:00') } }),
             mockEvent({ uid: 'timed', time: { kind: 'timed', start: new Date('2026-03-01T09:00:00Z'), end: new Date('2026-03-01T10:00:00Z'), timezone: 'Etc/UTC' } }),
-        ], failed: [] });
+        ], failed: [], unavailable: [] });
         const server = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
         const handler = getToolHandler(server, toolName);
         const result = await handler({ user: 'user-123', startDate: '2026-03-01', endDate: '2026-03-02' });
@@ -163,6 +163,46 @@ describe('createCaldavMCPServer', () => {
             { uid: 'timed', time: { kind: 'timed', start: '2026-03-01T09:00:00.000Z', end: '2026-03-01T10:00:00.000Z', timezone: 'Etc/UTC' } },
         ]);
         expect(parsed.events[0]).not.toHaveProperty('start');
+    });
+
+    test.each(['getCalendarEvents', 'getUpcomingEvents'])('%s names the calendars it could not read and marks the result incomplete', async (toolName) => {
+        const unavailable = [
+            { server: 'Apple', calendar: 'Home', reason: 'CalDAV operation timed out after 15000ms: connect' },
+            { server: 'Apple', calendar: 'Work', reason: 'the server does not list this calendar at its registered path' },
+        ];
+        (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({ events: [], failed: [], unavailable });
+        const handler = getToolHandler(createServerWithStubResolver({ client: mockClient, registry: mockRegistry }), toolName);
+
+        const result = await handler({ user: 'user-123', startDate: '2026-03-01', endDate: '2026-03-02' });
+        const parsed = JSON.parse(textContent(result.content[0])) as Record<string, unknown>;
+
+        expect(parsed.count).toBe(0);
+        expect(parsed.unavailableCalendars).toEqual(unavailable);
+        expect(parsed.warning).toBe('Incomplete result: 2 calendars could not be read (see unavailableCalendars), so their events are missing. Do not report this as the user\'s full schedule.');
+    });
+
+    test.each(['getCalendarEvents', 'getUpcomingEvents'])('%s uses the singular for one unreadable calendar', async (toolName) => {
+        const unavailable = [{ server: 'Apple', calendar: 'Home', reason: 'socket hang up' }];
+        (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({ events: [mockEvent()], failed: [], unavailable });
+        const handler = getToolHandler(createServerWithStubResolver({ client: mockClient, registry: mockRegistry }), toolName);
+
+        const result = await handler({ user: 'user-123', startDate: '2026-03-01', endDate: '2026-03-02' });
+        const parsed = JSON.parse(textContent(result.content[0])) as Record<string, unknown>;
+
+        expect(parsed.count).toBe(1);
+        expect(parsed.unavailableCalendars).toEqual(unavailable);
+        expect(parsed.warning).toBe('Incomplete result: 1 calendar could not be read (see unavailableCalendars), so its events are missing. Do not report this as the user\'s full schedule.');
+    });
+
+    test.each(['getCalendarEvents', 'getUpcomingEvents'])('%s adds no incompleteness fields when every calendar was read', async (toolName) => {
+        (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({ events: [], failed: [], unavailable: [] });
+        const handler = getToolHandler(createServerWithStubResolver({ client: mockClient, registry: mockRegistry }), toolName);
+
+        const result = await handler({ user: 'user-123', startDate: '2026-03-01', endDate: '2026-03-02' });
+        const parsed = JSON.parse(textContent(result.content[0])) as Record<string, unknown>;
+
+        expect(parsed).not.toHaveProperty('unavailableCalendars');
+        expect(parsed).not.toHaveProperty('warning');
     });
 
     describe('getCalendarEvents tool', () => {
@@ -197,8 +237,9 @@ describe('createCaldavMCPServer', () => {
 
         test('should include failedCount and failedEvents when expansion failures occur', async () => {
             (mockClient.getEvents as ReturnType<typeof mock>).mockImplementation(async (): Promise<CalendarEventsResult> => ({
-                events: [mockEvent()],
-                failed: [{ uid: 'bad-event', reason: 'Malformed RRULE' }],
+                events:      [mockEvent()],
+                failed:      [{ uid: 'bad-event', reason: 'Malformed RRULE' }],
+                unavailable: [],
             }));
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'getCalendarEvents');
@@ -228,8 +269,9 @@ describe('createCaldavMCPServer', () => {
 
         test('preserves event identity and calendar metadata while serializing dates', async () => {
             (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({
-                events: [mockEvent({ uid: 'uid-preserved', summary: 'Calendar identity', calendarLabel: 'Shared', location: 'Room 4', timezone: 'America/Los_Angeles' })],
-                failed: [],
+                events:      [mockEvent({ uid: 'uid-preserved', summary: 'Calendar identity', calendarLabel: 'Shared', location: 'Room 4', timezone: 'America/Los_Angeles' })],
+                failed:      [],
+                unavailable: [],
             });
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'getCalendarEvents');
@@ -254,8 +296,9 @@ describe('createCaldavMCPServer', () => {
                 { kind: 'timed', start: new Date('2026-03-18T09:00:00.000Z'), end: new Date('2026-03-18T09:30:00.000Z'), timezone: 'UTC', ...stray },
             ];
             (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({
-                events: dated.map(time => mockEvent({ time: time as CalendarEvent['time'] })),
-                failed: [],
+                events:      dated.map(time => mockEvent({ time: time as CalendarEvent['time'] })),
+                failed:      [],
+                unavailable: [],
             });
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'getCalendarEvents');
@@ -276,8 +319,9 @@ describe('createCaldavMCPServer', () => {
             // on it (a RangeError the wrapper turns into an error result); plain JSON serialization
             // would instead call Date.prototype.toJSON, which quietly emits `null`.
             (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({
-                events: [mockEvent({ end: new Date('undefined') })],
-                failed: [],
+                events:      [mockEvent({ end: new Date('undefined') })],
+                failed:      [],
+                unavailable: [],
             });
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'getCalendarEvents');
@@ -320,7 +364,7 @@ describe('createCaldavMCPServer', () => {
 
     describe('getUpcomingEvents tool', () => {
         test('MCP call applies the seven-day default when days is omitted', async () => {
-            const getEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [] }));
+            const getEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [], unavailable: [] }));
             const client = { getEvents } as unknown as CalDAVClient;
             const registry = { getAllCalendars: mock(async () => [mockServerEntry()]) } as unknown as CalendarRegistryBackend;
             const server = createServerWithStubResolver({ client, registry });
@@ -367,8 +411,9 @@ describe('createCaldavMCPServer', () => {
 
         test('should include failedCount and failedEvents in getUpcomingEvents when expansion failures occur', async () => {
             (mockClient.getEvents as ReturnType<typeof mock>).mockImplementation(async (): Promise<CalendarEventsResult> => ({
-                events: [],
-                failed: [{ uid: 'bad-weekly', reason: 'Unsupported BYDAY' }, { uid: 'bad-monthly', reason: 'Invalid COUNT' }],
+                events:      [],
+                failed:      [{ uid: 'bad-weekly', reason: 'Unsupported BYDAY' }, { uid: 'bad-monthly', reason: 'Invalid COUNT' }],
+                unavailable: [],
             }));
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'getUpcomingEvents');
@@ -447,8 +492,9 @@ describe('createCaldavMCPServer', () => {
 
         test('preserves event identity and reports exactly one failed expansion', async () => {
             (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({
-                events: [mockEvent({ uid: 'upcoming-uid', summary: 'Upcoming identity', calendarLabel: 'Work' })],
-                failed: [{ uid: 'one-failed-event', reason: 'Malformed RRULE' }],
+                events:      [mockEvent({ uid: 'upcoming-uid', summary: 'Upcoming identity', calendarLabel: 'Work' })],
+                failed:      [{ uid: 'one-failed-event', reason: 'Malformed RRULE' }],
+                unavailable: [],
             });
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'getUpcomingEvents');

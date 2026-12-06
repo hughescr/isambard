@@ -61,6 +61,11 @@ function createClient(optionsOrCacheTtlMs: ConstructorParameters<typeof CalDAVCl
 
 const BASE_DATE = new Date('2025-06-15T12:00:00.000Z');
 
+/** The fixed reasons the model is told, never the caught error's own text. */
+const REASON_TIMEOUT = 'the calendar server timed out';
+const REASON_AUTH = 'the calendar server could not be reached or rejected the credentials';
+const REASON_OTHER = 'the calendar server could not be read';
+
 /** Flush the microtask queue N times to let async chains progress without advancing fake timers. */
 async function drainMicrotasks(ticks = 10): Promise<void> {
     for(let i = 0; i < ticks; i++) {
@@ -385,7 +390,7 @@ describe('CalDAVClient.getEvents', () => {
     test('returns empty events and failed arrays for empty servers list', async () => {
         const client = createClient();
         const result = await client.getEvents([], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
-        expect(result).toEqual({ events: [], failed: [] });
+        expect(result).toEqual({ events: [], failed: [], unavailable: [] });
     });
 
     test('fetches independent calendars with at most two requests in flight', async () => {
@@ -422,7 +427,7 @@ describe('CalDAVClient.getEvents', () => {
             firstGate.resolve();
         }
 
-        expect(await pending).toEqual({ events: [], failed: [] });
+        expect(await pending).toEqual({ events: [], failed: [], unavailable: [] });
         expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(3);
     });
 
@@ -467,7 +472,7 @@ describe('CalDAVClient.getEvents', () => {
                 pending,
                 drainMicrotasks(200).then(() => { throw new Error('server result waited for another in-flight calendar'); }),
             ]);
-            expect(result).toEqual({ events: [], failed: [] });
+            expect(result).toEqual({ events: [], failed: [], unavailable: [0, 1, 2].map(index => ({ server: 'Test Server', calendar: `Calendar ${index}`, reason: REASON_OTHER })) });
             expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(2);
             expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         } finally {
@@ -644,7 +649,7 @@ describe('CalDAVClient.getEvents', () => {
         expect(events[0].uid).toBe('event-uid-1');
     });
 
-    test('skips calendar paths not found in fetched calendars', async () => {
+    test('reports a registered calendar the server does not list as unavailable instead of dropping it silently', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
             makeDAVCalendar({ url: '/calendars/testuser/OTHER/' }),
@@ -652,10 +657,194 @@ describe('CalDAVClient.getEvents', () => {
         mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => []);
 
         const client = createClient();
-        const { events } = await client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+        const result = await client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
 
         expect(mockFetchCalendarObjects).not.toHaveBeenCalled();
-        expect(events).toHaveLength(0);
+        expect(result).toEqual({
+            events:      [],
+            failed:      [],
+            unavailable: [{ server: 'Test Server', calendar: 'Personal', reason: 'the server does not list this calendar at its registered path' }],
+        });
+        expect(mockLogger.warn).toHaveBeenCalledWith(
+            { serverUrl: 'https://caldav.example.com', calendars: ['Personal'] },
+            'Registered calendars are not listed by the CalDAV server; reporting them as unavailable'
+        );
+    });
+
+    test('reads the listed calendars and reports only the unlisted ones when a server lists some', async () => {
+        const listed = '/calendars/testuser/listed/';
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar({ url: listed })]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const server = makeServer({ calendars: [
+            { calendarPath: '/calendars/testuser/gone/', label: 'Gone' },
+            { calendarPath: listed, label: 'Listed' },
+            { calendarPath: '/calendars/testuser/also-gone/', label: 'Also gone' },
+        ] });
+
+        const result = await createClient().getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(result.events.map(event => event.calendarLabel)).toEqual(['Listed']);
+        expect(result.unavailable.map(entry => entry.calendar)).toEqual(['Gone', 'Also gone']);
+        expect(mockLogger.warn).toHaveBeenCalledWith(
+            { serverUrl: 'https://caldav.example.com', calendars: ['Gone', 'Also gone'] },
+            'Registered calendars are not listed by the CalDAV server; reporting them as unavailable'
+        );
+    });
+
+    test('logs no unlisted-calendar warning when the server lists every registered calendar', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar()]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => []);
+
+        const result = await createClient().getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(result).toEqual({ events: [], failed: [], unavailable: [] });
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
+
+    test('matches a registered calendar URL to the calendar the server lists on another host by its path', async () => {
+        // tsdav 2.5.2 resolves calendar hrefs against the account's calendar-home-set, which iCloud
+        // serves from a partition host, while registrations made earlier stored caldav.icloud.com URLs.
+        const listed = makeDAVCalendar({ url: 'https://p53-caldav.icloud.com/123/calendars/home/' });
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [listed]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const server = makeServer({
+            serverUrl: 'https://caldav.icloud.com',
+            calendars: [{ calendarPath: 'https://caldav.icloud.com/123/calendars/home/', label: 'Home' }],
+        });
+        const start = BASE_DATE;
+        const end = new Date('2025-06-18T12:00:00.000Z');
+
+        const result = await createClient().getEvents([server], start, end);
+
+        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: listed, timeRange: { start: start.toISOString(), end: end.toISOString() } });
+        expect(result.events.map(event => [event.uid, event.calendarLabel])).toEqual([['event-uid-1', 'Home']]);
+        expect(result.unavailable).toEqual([]);
+    });
+
+    test('reads the calendar listed at the exact registered URL when another listed calendar on a different host shares its path', async () => {
+        const otherHost = makeDAVCalendar({ url: 'https://p53-caldav.icloud.com/123/calendars/home/' });
+        const exact = makeDAVCalendar({ url: 'https://caldav.icloud.com/123/calendars/home/' });
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [exact, otherHost]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const server = makeServer({
+            serverUrl: 'https://caldav.icloud.com',
+            calendars: [{ calendarPath: 'https://caldav.icloud.com/123/calendars/home/', label: 'Home' }],
+        });
+        const start = BASE_DATE;
+        const end = new Date('2025-06-18T12:00:00.000Z');
+
+        const result = await createClient().getEvents([server], start, end);
+
+        expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(1);
+        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: exact, timeRange: { start: start.toISOString(), end: end.toISOString() } });
+        expect(result.events.map(event => event.calendarLabel)).toEqual(['Home']);
+        expect(result.unavailable).toEqual([]);
+    });
+
+    test('reports a registered calendar as unavailable instead of guessing when several listed calendars share its path and none matches exactly', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
+            makeDAVCalendar({ url: 'https://p53-caldav.icloud.com/123/calendars/home/' }),
+            makeDAVCalendar({ url: 'https://p54-caldav.icloud.com/123/calendars/home/' }),
+        ]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const server = makeServer({
+            serverUrl: 'https://caldav.icloud.com',
+            calendars: [{ calendarPath: 'https://caldav.icloud.com/123/calendars/home/', label: 'Home' }],
+        });
+
+        const result = await createClient().getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(mockFetchCalendarObjects).not.toHaveBeenCalled();
+        expect(result).toEqual({
+            events:      [],
+            failed:      [],
+            unavailable: [{ server: 'Test Server', calendar: 'Home', reason: 'the server lists more than one calendar at this path' }],
+        });
+    });
+
+    test('keys the path fallback on the whole URL path, so listed URLs that differ only in the first character of an opaque path stay distinct', async () => {
+        // Opaque paths (no leading slash) are the only URLs whose path does not start with "/"; a key that drops the first character would conflate these two listings.
+        const wanted = makeDAVCalendar({ url: 'urn:ahome' });
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [wanted, makeDAVCalendar({ url: 'urn:bhome' })]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const server = makeServer({ calendars: [{ calendarPath: 'tag:ahome', label: 'Home' }] });
+        const start = BASE_DATE;
+        const end = new Date('2025-06-18T12:00:00.000Z');
+
+        const result = await createClient().getEvents([server], start, end);
+
+        expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(1);
+        expect(mockFetchCalendarObjects).toHaveBeenCalledWith({ calendar: wanted, timeRange: { start: start.toISOString(), end: end.toISOString() } });
+        expect(result.unavailable).toEqual([]);
+    });
+
+    test('reports a malformed registered calendar path as unavailable and still reads its valid sibling', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar()]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const server = makeServer({ calendars: [
+            { calendarPath: 'https://[', label: 'Broken' },
+            { calendarPath: '/calendars/testuser/default/', label: 'Personal' },
+        ] });
+
+        const result = await createClient().getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(result.events.map(event => event.calendarLabel)).toEqual(['Personal']);
+        expect(result.unavailable).toEqual([{ server: 'Test Server', calendar: 'Broken', reason: 'the registered calendar path is not a valid URL' }]);
+        expect(mockLogger.warn).not.toHaveBeenCalledWith(expect.anything(), 'Failed to fetch events from CalDAV server, continuing with partial results');
+    });
+
+    test('ignores a listed calendar whose URL cannot be parsed when falling back to path matching', async () => {
+        const fallback = makeDAVCalendar({ url: 'https://p53-caldav.icloud.com/123/calendars/home/' });
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar({ url: 'https://[' }), fallback]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const server = makeServer({
+            serverUrl: 'https://caldav.icloud.com',
+            calendars: [{ calendarPath: 'https://caldav.icloud.com/123/calendars/home/', label: 'Home' }],
+        });
+
+        const result = await createClient().getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(1);
+        expect(result.events.map(event => event.calendarLabel)).toEqual(['Home']);
+        expect(result.unavailable).toEqual([]);
+    });
+
+    test.each([
+        ['a timeout', new CaldavTimeoutError('timed out talking to https://alice:s3cr3t-token@caldav.example.com', { timeoutMs: 1 }), REASON_TIMEOUT],
+        ['an authentication failure', new CaldavAuthError('Failed to connect to CalDAV server: https://alice:s3cr3t-token@caldav.example.com', { originalError: 's3cr3t-token' }), REASON_AUTH],
+        ['any other error', new Error('upstream said: 500 s3cr3t-token https://alice:s3cr3t-token@caldav.example.com'), REASON_OTHER],
+    ])('tells the model only a fixed reason when a server read fails with %s, while logging the full error', async (_name, error, reason) => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<never> => {
+            throw error;
+        });
+        const server = makeServer({ serverUrl: 'https://alice:s3cr3t-token@caldav.example.com' });
+
+        const result = await createClient().getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(result.unavailable).toEqual([{ server: 'Test Server', calendar: 'Personal', reason }]);
+        const told = JSON.stringify(result);
+        expect(told).not.toContain('s3cr3t-token');
+        expect(told).not.toContain('caldav.example.com');
+        expect(mockLogger.warn).toHaveBeenCalledWith(
+            { error, serverUrl: 'https://alice:s3cr3t-token@caldav.example.com' },
+            'Failed to fetch events from CalDAV server, continuing with partial results'
+        );
     });
 
     test('calls fetchCalendarObjects with correct timeRange', async () => {
@@ -683,12 +872,40 @@ describe('CalDAVClient.getEvents', () => {
         });
 
         const client = createClient();
-        const { events } = await client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+        const { events, unavailable } = await client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
         expect(events).toEqual([]);
+        expect(unavailable).toEqual([{ server: 'Test Server', calendar: 'Personal', reason: REASON_OTHER }]);
         expect(mockLogger.warn).toHaveBeenCalledWith(
             expect.objectContaining({ serverUrl: expect.any(String) }),
             expect.stringContaining('Failed to fetch')
         );
+    });
+
+    test('reports every registered calendar of a failed server as unavailable, beside a healthy server\'s events', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars
+            .mockImplementationOnce(async (): Promise<never> => {
+                throw 'socket hang up';
+            })
+            .mockImplementationOnce(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar()]);
+        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('ics')]);
+        mockParseICS.mockImplementation((): Record<string, unknown> => ({ 'event-uid-1': makeVEvent() }));
+        const failing = makeServer({
+            description: 'Failing',
+            calendars:   [
+                { calendarPath: '/calendars/testuser/a/', label: 'A' },
+                { calendarPath: '/calendars/testuser/b/', label: 'B' },
+            ],
+        });
+        const healthy = makeServer({ serverId: '00000000-0000-0000-0000-000000000002' as CalendarServerEntry['serverId'], description: 'Healthy' });
+
+        const result = await createClient().getEvents([failing, healthy], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        expect(result.events.map(event => event.calendarLabel)).toEqual(['Personal']);
+        expect(result.unavailable).toEqual([
+            { server: 'Failing', calendar: 'A', reason: REASON_OTHER },
+            { server: 'Failing', calendar: 'B', reason: REASON_OTHER },
+        ]);
     });
 
     test('labels event-fetch calendar discovery timeouts as fetchCalendars', async () => {
@@ -700,9 +917,10 @@ describe('CalDAVClient.getEvents', () => {
         const pending = client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
         await drainMicrotasks();
         jest.advanceTimersByTime(50);
-        await pending;
+        const { unavailable } = await pending;
         const loggedError = (mockLogger.warn.mock.calls[0][0] as { error: CaldavTimeoutError }).error;
         expect(loggedError.context).toMatchObject({ operation: 'fetchCalendars' });
+        expect(unavailable).toEqual([{ server: 'Test Server', calendar: 'Personal', reason: REASON_TIMEOUT }]);
     });
 
     test('returns empty results on auth error (partial failure)', async () => {
@@ -758,7 +976,7 @@ describe('CalDAVClient.getEvents', () => {
         // fetch failure, returns empty results, and emits no health events.
         const client = createClient();
         const result = await client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
-        expect(result).toEqual({ events: [], failed: [] });
+        expect(result).toEqual({ events: [], failed: [], unavailable: [{ server: 'Test Server', calendar: 'Personal', reason: REASON_OTHER }] });
     });
 
     test('no CONNECTION_LOST until 3 consecutive server failures', async () => {
@@ -952,6 +1170,46 @@ describe('CalDAVClient cache', () => {
         jest.advanceTimersByTime(1);
         await client.getEvents([server], BASE_DATE, end);
         expect(mockFetchCalendars).toHaveBeenCalledTimes(2);
+    });
+
+    test('a cache hit preserves the calendars the server did not list', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar({ url: '/calendars/testuser/OTHER/' })]);
+        const start  = new Date('2025-06-15T00:00:00.000Z');
+        const end    = new Date('2025-06-18T00:00:00.000Z');
+        const client = createClient(300_000);
+
+        await client.getEvents([makeServer()], start, end);
+        const second = await client.getEvents([makeServer()], start, end);
+
+        expect(mockFetchCalendars).toHaveBeenCalledTimes(1);
+        expect(second.unavailable).toEqual([{ server: 'Test Server', calendar: 'Personal', reason: 'the server does not list this calendar at its registered path' }]);
+    });
+
+    test('unavailable calendars keep server order across fresh, cached and failed servers', async () => {
+        const unlisted = async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar({ url: '/calendars/testuser/OTHER/' })];
+        const failure = async (): Promise<never> => {
+            throw new Error('Network error');
+        };
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars
+            .mockImplementationOnce(unlisted) // primes the cache for 'Cached'
+            .mockImplementationOnce(unlisted) // 'First'
+            .mockImplementationOnce(failure) // 'Failing'
+            .mockImplementationOnce(unlisted); // 'Last'
+        const serverNamed = (description: string, index: number): CalendarServerEntry => makeServer({
+            serverId: `00000000-0000-0000-0000-00000000000${index}` as CalendarServerEntry['serverId'],
+            description,
+        });
+        const cached = serverNamed('Cached', 1);
+        const start  = new Date('2025-06-15T00:00:00.000Z');
+        const end    = new Date('2025-06-18T00:00:00.000Z');
+        const client = createClient(300_000);
+        await client.getEvents([cached], start, end);
+
+        const result = await client.getEvents([serverNamed('First', 2), cached, serverNamed('Failing', 3), serverNamed('Last', 4)], start, end);
+
+        expect(result.unavailable.map(entry => entry.server)).toEqual(['First', 'Cached', 'Failing', 'Last']);
     });
 
     test('a cache hit preserves failed recurrence expansions alongside cached events', async () => {
@@ -1937,7 +2195,7 @@ describe('CalDAVClient timeout', () => {
         await drainMicrotasks(20);
         jest.advanceTimersByTime(50);
         const result = await resultPromise;
-        expect(result).toEqual({ events: [], failed: [] });
+        expect(result).toEqual({ events: [], failed: [], unavailable: [{ server: 'Test Server', calendar: 'Personal', reason: REASON_TIMEOUT }] });
         expect(mockLogger.warn).toHaveBeenCalledWith(
             { error: expect.any(CaldavTimeoutError), serverUrl: server.serverUrl },
             'Failed to fetch events from CalDAV server, continuing with partial results'
