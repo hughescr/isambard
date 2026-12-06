@@ -163,6 +163,12 @@ describe('parseCitationMeta', () => {
         expect(meta.item.fields.title).toBe('Second');
     });
 
+    test('the first title is kept when stray text and a second title follow it', () => {
+        const meta = parseCitationMeta(page('<title>First</title>stray text<title>Second</title>'), PAGE, ACCESSED);
+
+        expect(meta.item.fields.title).toBe('First');
+    });
+
     test('tolerates a prefix truncated mid-tag', () => {
         const meta = parseCitationMeta('<html><head><meta name="citation_title" content="Kept"><meta name="citation_doi" cont', PAGE, ACCESSED);
 

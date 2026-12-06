@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it, jest } from 'bun:test';
 import { type DeliverableEnvelope, type TurnResult, type SendOutcome  } from '@/agent';
 import { createChannelId } from '@/agent/types';
+import { ResponseUnavailableError } from '@/errors';
 import { ResponseRouter } from '@/integrations/discord/channel-registry';
 import * as responseSenderModule from '@/integrations/discord/response-sender';
 import type { SendEnvelopeResponseResult } from '@/integrations/discord/response-sender';
@@ -223,6 +224,18 @@ describe('createWakeTurnDelivery', () => {
         expect(h.conductor.deliver).toHaveBeenCalled();
         await expect(h.conductor.deliver.mock.results[0]?.value).resolves.toEqual({ outcome: 'skipped' });
         expect(h.logger.error).not.toHaveBeenCalled();
+    });
+
+    it('an unavailable send fails the conductor delivery with a ResponseUnavailableError, which is logged and not rethrown', async () => {
+        const h = build();
+        jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'unavailable' });
+
+        await expect(h.deliver(makeEnvelope({ channelId: createChannelId('chan-1') }), makeTurnResult())).resolves.toBeUndefined();
+
+        expect(h.logger.error).toHaveBeenCalledWith(
+            { err: expect.any(ResponseUnavailableError), envelopeId: 'env-1', kind: 'task' },
+            'Wake turn response delivery failed'
+        );
     });
 
     it('an unexpected conductor.deliver rejection (not the not-sent sentinel) is caught and logged, not rethrown', async () => {

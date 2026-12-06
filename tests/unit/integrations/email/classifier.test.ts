@@ -61,6 +61,7 @@ describe('EmailClassifier', () => {
     describe('constructor dependency guard', () => {
         test('throws ClassifierError when generateText is missing', () => {
             expect(() => new EmailClassifier({})).toThrow('generateText is required');
+            expect(() => new EmailClassifier({})).toThrow(ClassifierError);
         });
     });
 

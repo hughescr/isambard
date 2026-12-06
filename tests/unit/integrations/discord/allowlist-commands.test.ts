@@ -1044,6 +1044,19 @@ describe('AllowlistCommandHandler - remove', () => {
         expect(mockLogger.debug).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), personIdStr: 'INVALID ID!!!', msg: 'Invalid personId format in /allowlist remove' }));
     });
 
+    test('rejects an uppercase person ID instead of lowercasing it', async () => {
+        const allowlist = createMockPersonAllowlist({ isPersonAllowed: true });
+        const { backend } = createMockContactBackend();
+        const handler = new AllowlistCommandHandler(allowlist, backend, ADMIN_USER_ID);
+        const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'remove', { person: 'Alice' });
+
+        await handler.handle(asChatInput);
+
+        const arg = editReply.mock.calls[0]?.[0] as { content: string };
+        expect(arg.content).toContain('Invalid person ID format');
+        expect(allowlist.removePerson).not.toHaveBeenCalled();
+    });
+
     test('reports not on allowlist when isPersonAllowed returns false', async () => {
         const allowlist = createMockPersonAllowlist({ isPersonAllowed: false });
         const { backend } = createMockContactBackend();

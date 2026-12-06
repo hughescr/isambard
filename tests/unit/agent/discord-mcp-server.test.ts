@@ -227,6 +227,24 @@ describe('createDiscordMCPServer', () => {
         expect(mockLogger.warn).toHaveBeenCalledWith({ tool: toolName, error: 'route unavailable' }, 'MCP tool error');
     });
 
+    test('listChannels reports each channel under its own id, name, guild, mute flag and well-known type', async () => {
+        const channels = [
+            { channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', isMuted: false, isWellKnown: 'general' },
+            { channelId: 'chan-2', channelName: 'random', guildId: 'guild-2', isMuted: true, isWellKnown: undefined },
+        ];
+        mockChannelRegistry.getUnmutedChannels = mock(() => Promise.resolve(channels));
+
+        const result = await getToolHandler(createServer(), 'listChannels')({});
+
+        expect(JSON.parse(textContent(result.content[0]))).toEqual({
+            channels: [
+                { channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', isMuted: false, wellKnownType: 'general' },
+                { channelId: 'chan-2', channelName: 'random', guildId: 'guild-2', isMuted: true },
+            ],
+            count: 2,
+        });
+    });
+
     test('listChannels identifies its tool when channel enumeration fails', async () => {
         mockChannelRegistry.getUnmutedChannels = mock(() => Promise.reject(new Error('registry unavailable')));
 
@@ -1167,6 +1185,31 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             expect(second.enforceNonce).toBe(true);
         });
 
+        test('sendDirect numbers the chunks of a three-part message 0, 1 and 2 in their delivery tokens', async () => {
+            const nonces: string[] = [];
+            const mockChannel = {
+                isTextBased: () => true,
+                send:        mock(async (options: MessageCreateOptions) => {
+                    nonces.push(options.nonce as string);
+                    return { id: `msg-${nonces.length}` };
+                }),
+            };
+            mockClient.channels.fetch = mock(async () => mockChannel);
+            mockMessageSplitter.splitMessage = mock(() => ['one', 'two', 'three']);
+
+            await getToolHandler(createServer(), 'sendDiscordMessage')({
+                channelId: '123456789012345678',
+                content:   'split message',
+                ...DIRECT_SEND,
+            });
+
+            const base = nonces[0].slice(0, -6);
+            expect(nonces).toEqual([0, 1, 2].map((part) => {
+                const suffix = deliveryTokenForBase('', part).slice(-6);
+                return `${base}${suffix}`;
+            }));
+        });
+
         test('sendDirect reserves the delivery-code budget before splitting', async () => {
             const mockChannel = {
                 isTextBased: () => true,
@@ -1362,6 +1405,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             expect(result.content).toHaveLength(1);
             expect(result.content[0].type).toBe('text');
             expect(textContent(result.content[0])).toBe('Error: threadName is required when createThread is true');
+            expect(mockLogger.warn).toHaveBeenCalledWith({ createThread: true, threadName: '' }, 'Discord tool returned error: threadName required when createThread is true');
         });
 
         test('should not create thread when createThread is false with valid threadName', async () => {
@@ -1787,6 +1831,33 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 expect(parsed.success).toBe(true);
                 expect(parsed.filesAttached).toBe(2);
                 expect(mockChannel.send).toHaveBeenCalled();
+            });
+
+            test('should not start a thread for a files send unless createThread is true', async () => {
+                const testFile = path.join(process.cwd(), 'no-thread-file.txt');
+                await mockFsPromises.writeFile(testFile, 'no thread');
+                const startThread = mock(async () => ({ id: 'unwanted-thread-id' }));
+                const mockChannel = {
+                    id:          '123456789012345678',
+                    send:        mock(async () => ({ id: 'sent-message-id', startThread })),
+                    isTextBased: () => true,
+                    isThread:    () => false,
+                    isDMBased:   () => false,
+                    threads:     {},
+                };
+                mockClient.channels.fetch = mock(async () => mockChannel);
+
+                const result = await getToolHandler(createServer(), 'sendDiscordMessage')({
+                    channelId:  '123456789012345678',
+                    content:    'Attachment with a stray thread name',
+                    files:      testFile,
+                    threadName: 'Stray thread name',
+                });
+
+                const parsed = JSON.parse(textContent(result.content[0])) as { messageIds: string[], threadId?: string };
+                expect(parsed.messageIds).toEqual(['sent-message-id']);
+                expect(parsed.threadId).toBeUndefined();
+                expect(startThread).not.toHaveBeenCalled();
             });
 
             test('should attach one validated file when a single path is provided', async () => {
@@ -2679,6 +2750,27 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             expect(mockQuestionRegistry.register).toHaveBeenCalled();
             const registerCall = mockQuestionRegistry.register.mock.calls[0][0];
             expect(registerCall.targetUserId).toBe('user-456');
+        });
+
+        test('should not include @mention when targetUserId is an empty string', async () => {
+            const mockChannel = {
+                id:          '123456789012345678',
+                isTextBased: () => true,
+                isThread:    () => false,
+                isDMBased:   () => false,
+                send:        mock(async (_content: unknown) => ({ id: 'question-message-id' })),
+            };
+            mockClient.channels.fetch = mock(async () => mockChannel);
+
+            await getToolHandler(createServer(), 'askUserQuestion')({
+                channelId:    '123456789012345678',
+                question:     'What is your favorite color?',
+                targetUserId: '',
+            });
+
+            const sendCall = mockChannel.send.mock.calls[0][0] as { content: string, nonce: string };
+            expect(sendCall.content).toBe(appendDeliveryCode('What is your favorite color?', sendCall.nonce));
+            expect(sendCall.content).not.toContain('<@');
         });
 
         test('should not include @mention when targetUserId not provided', async () => {

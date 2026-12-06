@@ -35,6 +35,7 @@ export function createDeadline(ms: number): Deadline {
  * @returns A function that makes a deadline for a duration
  */
 export function deadlineFactory(inject: ((ms: number) => AbortSignal) | undefined): (ms: number) => Deadline {
+    // Stryker disable next-line llm: inject is typed `((ms) => AbortSignal) | undefined`, so null cannot occur and `== null` accepts exactly the inputs `=== undefined` does.
     if(inject === undefined) {
         return createDeadline;
     }

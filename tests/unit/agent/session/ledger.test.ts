@@ -246,6 +246,7 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
         const afterSecond = reduceLedger(afterFirst, frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('more'), at: T4 }));
 
         expect(afterSecond.turn?.firstTokenAt).toEqual(T3);
+        expect(afterSecond.latency.bySource.discord).toBe(T3.getTime() - T1.getTime());
     });
 
     it('returns the same reference for a second assistant tool_use frame naming the same tool (phase short-circuit)', () => {
@@ -646,6 +647,12 @@ describe('reduceLedger: sdk_frame result', () => {
             expect(ledger.cost.lastTurnUsd).toBeCloseTo(0.0019666, 10);
         });
 
+        it('is a no-op (same reference) when a negative-zero baseline meets a zero running cumulative', () => {
+            const ledger = initialLedger('conversation');
+
+            expect(reduceLedger(ledger, frozenEvent({ type: 'cost_baseline', cumulativeUsd: -0, at: T3 }))).toBe(ledger);
+        });
+
         it('is a no-op (same reference) when the baseline matches the running cumulative', () => {
             const afterTurn = reduceLedger(openTurn(), frozenEvent({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.05 }), at: T2 }));
 
@@ -686,6 +693,8 @@ describe('reduceLedger: sdk_frame result', () => {
 
         expect(ledger.tasks).toMatchObject([{ id: 'bg-1', status: 'running' }]);
         expect(ledger.finishedTasks).toMatchObject([{ id: 'fg-1', status: 'stopped', finishedAt: T2 }]);
+        // toMatchObject treats any two Dates as equal, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
     });
 
     it('keeps tasks and finishedTasks by reference when the closing turn had no foreground task', () => {
@@ -714,6 +723,15 @@ describe('reduceLedger: interrupt_requested', () => {
         const next = reduceLedger(ledger, frozenEvent({ type: 'interrupt_requested', at: T1 }));
 
         expect(next).toBe(ledger);
+    });
+
+    it('is a no-op (same reference) when the open turn is already interrupting', () => {
+        const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
+        const interrupting = reduceLedger(opened, frozenEvent({ type: 'interrupt_requested', at: T2 }));
+
+        const again = reduceLedger(interrupting, frozenEvent({ type: 'interrupt_requested', at: T3 }));
+
+        expect(again).toBe(interrupting);
     });
 
     it('sets turn.interrupting when a turn is open', () => {
@@ -813,6 +831,8 @@ describe('reduceLedger: tasks', () => {
         ['local_workflow', 'plan-review', undefined, 'plan-review'],
         ['local_agent', undefined, 'gpt-terra-high', 'gpt-terra-high'],
         ['local_bash', 'plan-review', 'gpt-terra-high', undefined],
+        ['local_workflow', undefined, 'gpt-terra-high', undefined],
+        ['local_agent', 'plan-review', undefined, undefined],
     ] as const)('task_started on %s labels from workflow_name/subagent_type', (taskType, workflowName, subagentType, label) => {
         const ledger = startTask(initialLedger('conversation'), {
             task_id: 'task-1', task_type: taskType, workflow_name: workflowName, subagent_type: subagentType,
@@ -883,6 +903,31 @@ describe('reduceLedger: tasks', () => {
         });
     });
 
+    it('a second task_started keeps the tool_use_id and label the first one recorded, and changes nothing (same reference)', () => {
+        const started = startTask(initialLedger('conversation'), {
+            task_id: 'task-1', tool_use_id: 'toolu-1', task_type: 'local_agent', subagent_type: 'sonnet-high', is_backgrounded: false,
+        }, T1);
+
+        const again = startTask(started, {
+            task_id: 'task-1', tool_use_id: 'toolu-2', task_type: 'local_agent', subagent_type: 'opus-high', is_backgrounded: false,
+        }, T2);
+
+        expect(again).toBe(started);
+        expect(again.tasks[0]).toMatchObject({ toolUseId: 'toolu-1', label: 'sonnet-high' });
+    });
+
+    it('a task_started with no is_backgrounded makes an entry background_tasks_changed created as background a foreground task', () => {
+        const created = reduceLedger(initialLedger('conversation'), frozenEvent({
+            type:  'sdk_frame', at:    T1,
+            frame: frames.backgroundTasksChanged([{ task_id: 'task-1', task_type: 'local_agent', description: 'from the payload' }]),
+        }));
+        expect(created.tasks[0]?.background).toBe(true);
+
+        const ledger = startTask(created, { task_id: 'task-1', is_backgrounded: undefined }, T2);
+
+        expect(ledger.tasks[0]?.background).toBe(false);
+    });
+
     it('task_started fills the channel and turn of an entry created outside a turn', () => {
         const created = reduceLedger(initialLedger('conversation'), frozenEvent({
             type:  'sdk_frame', at:    T1,
@@ -921,6 +966,16 @@ describe('reduceLedger: tasks', () => {
 
         expect(ledger.tasks).toEqual([]);
         expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status, finishedAt: T2 }]);
+    });
+
+    it.each(['not_failed', 'failed_hard', 'FAILED'])('task_notification with the unrecognised status %s treats the task as completed', (status) => {
+        const started = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
+
+        const ledger = reduceLedger(started, frozenEvent({
+            type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'task-1', status: status as 'completed' }),
+        }));
+
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'completed' }]);
     });
 
     it('task_notification with no status treats the task as completed', () => {
@@ -1168,6 +1223,25 @@ describe('reduceLedger: tasks', () => {
         });
     });
 
+    // The reducer is also fed frames in-process (the store dispatcher and injected queries are not
+    // JSON round-trips), so it reads entry fields by plain property access and keeps a NaN count
+    // as given. Both are quirks rather than designed behaviour: the CLI cannot emit either.
+    it('task_progress reads an inherited entry title and stores an in-process NaN token count as given', () => {
+        const started = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: 'local_workflow' }, T1);
+        const inheritedTitle = Object.assign(Object.create({ title: 'Inherited' }) as object, { type: 'workflow_phase', index: 0 });
+
+        const ledger = reduceLedger(started, frozenEvent({
+            type:  'sdk_frame', at:    T2,
+            frame: workflowProgress('task-1', [
+                inheritedTitle,
+                { type: 'workflow_agent', index: 0, label: 'planner', phaseIndex: 0, state: 'done', tokens: Number.NaN, toolCalls: 2 },
+            ]),
+        }));
+
+        expect(ledger.tasks[0]?.workflow?.phases).toEqual([{ index: 0, title: 'Inherited' }]);
+        expect(Number.isNaN(ledger.tasks[0]?.workflow?.agents[0]?.tokens)).toBe(true);
+    });
+
     it('task_progress with a non-array workflow_progress leaves workflow unset', () => {
         const started = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: 'local_workflow' }, T1);
 
@@ -1213,6 +1287,53 @@ describe('reduceLedger: tasks', () => {
         reduceLedger(started, frozenEvent({ type: 'sdk_frame', at: T2, frame: frames.taskProgress({ task_id: 'task-1' }) }));
 
         expect(mockLogger.debug).not.toHaveBeenCalled();
+    });
+
+    it('a later workflow_progress replaces the workflow parsed from an earlier frame', () => {
+        const started = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: 'local_workflow' }, T1);
+        const withPlan = reduceLedger(started, frozenEvent({
+            type: 'sdk_frame', at: T2, frame: workflowProgress('task-1', [{ type: 'workflow_phase', index: 0, title: 'Plan' }]),
+        }));
+
+        const ledger = reduceLedger(withPlan, frozenEvent({
+            type: 'sdk_frame', at: T3, frame: workflowProgress('task-1', [{ type: 'workflow_phase', index: 0, title: 'Build' }]),
+        }));
+
+        expect(ledger.tasks[0]?.workflow).toEqual({ phases: [{ index: 0, title: 'Build' }], agents: [] });
+    });
+
+    it('task_progress keys workflow entries by any finite index, fractional or beyond the safe-integer range', () => {
+        const started = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: 'local_workflow' }, T1);
+
+        const ledger = reduceLedger(started, frozenEvent({
+            type:  'sdk_frame', at:    T2,
+            frame: workflowProgress('task-1', [
+                { type: 'workflow_phase', index: 1.5, title: 'Half' },
+                { type: 'workflow_agent', index: 2 ** 53, label: 'huge', phaseIndex: 0, state: 'done', tokens: 1, toolCalls: 1 },
+            ]),
+        }));
+
+        expect(ledger.tasks[0]?.workflow).toEqual({
+            phases: [{ index: 1.5, title: 'Half' }],
+            agents: [{ index: 2 ** 53, label: 'huge', phaseIndex: 0, state: 'done', tokens: 1, toolCalls: 1 }],
+        });
+    });
+
+    it('task_progress for a task id listed twice by a background_tasks_changed payload advances from the first entry', () => {
+        const duplicated = reduceLedger(initialLedger('conversation'), frozenEvent({
+            type:  'sdk_frame', at:    T1,
+            frame: frames.backgroundTasksChanged([
+                { task_id: 'task-1', task_type: 'local_agent', description: 'first listing' },
+                { task_id: 'task-1', task_type: 'local_agent', description: 'second listing' },
+            ]),
+        }));
+        expect(duplicated.tasks.map(task => task.description)).toEqual(['first listing', 'second listing']);
+
+        const ledger = reduceLedger(duplicated, frozenEvent({
+            type: 'sdk_frame', at: T2, frame: frames.taskProgress({ task_id: 'task-1', summary: 'Halfway' }),
+        }));
+
+        expect(ledger.tasks.map(task => task.description)).toEqual(['first listing', 'first listing']);
     });
 
     it('background_tasks_changed replaces the background set, drops ambient entries, keeps startedAt for known ids and stamps at for new ids', () => {
@@ -1569,6 +1690,15 @@ describe('reduceLedger: context, process, phase, session', () => {
         expect(next).toBe(ledger);
     });
 
+    it('phase_changed to null clears a phase the open turn already carries', () => {
+        const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
+        const responding = reduceLedger(opened, frozenEvent({ type: 'phase_changed', phase: { type: 'responding', startedAt: T2 }, at: T2 }));
+
+        const cleared = reduceLedger(responding, frozenEvent({ type: 'phase_changed', phase: null, at: T3 }));
+
+        expect(cleared.turn?.phase).toBeNull();
+    });
+
     it('phase_changed with a turn open sets turn.phase', () => {
         const opened = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'turn_submitted', envelope: envelope(), at: T1 }));
 
@@ -1671,6 +1801,13 @@ describe('finishedTaskStatus', () => {
 
         expect(twice.finishedTasks).toMatchObject([{ id: 'task-1', status: 'failed' }, { id: 'task-1', status: 'completed' }]);
         expect(finishedTaskStatus(twice, 'task-1')).toBe('completed');
+    });
+
+    it('matches a task id exactly, including its letter case', () => {
+        const ledger = notified(startTask(initialLedger('conversation'), { task_id: 'Task-A' }, T1), 'Task-A', 'failed');
+
+        expect(finishedTaskStatus(ledger, 'Task-A')).toBe('failed');
+        expect(finishedTaskStatus(ledger, 'task-a')).toBeUndefined();
     });
 
     it('is undefined for a task that is still running or was never tracked', () => {

@@ -268,6 +268,15 @@ describe('ApprovedOutboundActionBackend', () => {
             expect(read !== undefined && field in read).toBe(value !== undefined);
         });
 
+        test.each(BOOLEAN_COLUMNS)('%s (column %s): a stored 2 (a corrupt row the CHECK would refuse) reads as false, only 1 being true', async (field, column) => {
+            await backend.create(REPORTED);
+            db.run('PRAGMA ignore_check_constraints = ON');
+            setColumns({ [column]: 2 });
+
+            const read = await backend.get(ACTION_UUID);
+            expect(read?.[field]).toBe(false);
+        });
+
         test('a second create of the same id replaces the row, as the old unconditional put did', async () => {
             await backend.create(UNVERIFIED);
             await backend.create(BASE_ACTION);

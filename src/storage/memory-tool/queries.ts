@@ -61,6 +61,7 @@ function decodeCursor<T extends readonly CursorPart[]>(cursor: string | undefine
     if(cursor === undefined) {
         return undefined;
     }
+    // Stryker disable next-line llm: Bun's 'base64' and 'base64url' decoders both accept either alphabet, padded or not (checked over 200,000 random strings), so they decode every cursor to the same bytes; the re-encode check below is what fixes the accepted spelling.
     const text = Buffer.from(cursor, 'base64url').toString();
     // Buffer's decoder accepts junk, padding, the regular base64 alphabet and invalid UTF-8. Only the
     // canonical encoding produced here re-encodes to itself, so a malformed cursor starts a new listing.
@@ -79,7 +80,11 @@ const NO_LIMIT = Number.MAX_SAFE_INTEGER;
 
 /** Fetch one extra row to distinguish exactly one full page from a page with a successor. */
 function pageLimit(limit: number | undefined): number {
-    return limit ? limit + 1 : NO_LIMIT;
+    if(!limit) {
+        // Stryker disable next-line LlmArithmetic: NO_LIMIT is already Number.MAX_SAFE_INTEGER, far above the row count of any table, so a LIMIT one larger or smaller returns the same rows and SQLite binds both.
+        return NO_LIMIT;
+    }
+    return limit + 1;
 }
 
 function page<T, Item>(rows: T[], limit: number | undefined, keyOf: (row: T) => readonly CursorPart[], read: (rows: T[]) => Item[]): ListResult<Item> {
@@ -212,7 +217,13 @@ export function listMemoriesIn(db: Database, now: Date, source: MemoryQuerySourc
         ORDER BY updated_at DESC, id DESC
         LIMIT $limit
     `).all({
-        ...placement, nowSeconds: source.epochSeconds(now), limit: pageLimit(options?.limit), ...dateBindings(options), timestamp: cursor?.[0] ?? null, id: cursor?.[1] ?? null,
+        ...placement,
+        nowSeconds: source.epochSeconds(now),
+        // Stryker disable next-line LlmNullish: pageLimit treats an absent limit and a limit of 0 alike (both falsy mean no limit), so `?? 0` cannot change the result.
+        limit:      pageLimit(options?.limit),
+        ...dateBindings(options),
+        timestamp:  cursor?.[0] ?? null,
+        id:         cursor?.[1] ?? null,
     });
     const listing = page(rows, options?.limit, row => [...scope, row.updated_at, row.id], selected => selected.map(row => ({ path: row.path, updatedAt: row.updated_at })));
     return recursive ? listing : { ...listing, total: countDirectMemories(db, now, source, dir, options) };
@@ -290,6 +301,7 @@ function loadCandidates(db: Database, source: MemoryQuerySource, candidates: rea
     const rowById = new Map(rows.map(row => [row.id, row]));
     const found = candidates.flatMap(({ id, score }) => {
         const row = rowById.get(id);
+        // Stryker disable next-line llm: score comes from RankedCandidate.score, a number, so `score === undefined` is never true and only the row check can decide.
         return row === undefined ? [] : [{ row, score }];
     });
     const itemByPath = new Map<string, MemoryToolItemData>(source.hydrate(db, found.map(({ row }) => row)).map(item => [item.path, item]));
@@ -392,7 +404,13 @@ export function searchByTags(db: Database, now: Date, source: MemoryQuerySource,
         layer:      layer ?? null,
         path:       cursor?.[0] ?? null,
     });
-    return page(rows, options?.limit, row => [...scope, row.path], selected => selected.map(row => tagSearchItem(row)));
+    return page(
+        rows,
+        options?.limit,
+        row => [...scope, row.path],
+        // Stryker disable next-line LlmIdentifier: page passes this very `rows` array (after popping the extra row) to the read callback, so `selected` and `rows` are the same array.
+        selected => selected.map(row => tagSearchItem(row))
+    );
 }
 
 /** Exact permanent-memory counts, in the legacy locale order with binary order for ties. @internal */

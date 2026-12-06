@@ -360,6 +360,13 @@ describe('checkMemoryFtsIntegrity', () => {
         expect(checkMemoryFtsIntegrity(db)).toMatch(/malformed/);
     });
 
+    it('reports the failure as the error\'s string form, its class name first', () => {
+        ensureMemoryFts(db);
+        insert('/state/a', 'glacier');
+        db.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
+        expect(checkMemoryFtsIntegrity(db)).toMatch(/^\w*Error: .*malformed/);
+    });
+
     it('closes its private copy, whether the check passes or fails', () => {
         ensureMemoryFts(db);
         insert('/state/a', 'glacier');

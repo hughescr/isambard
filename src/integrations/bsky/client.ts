@@ -46,7 +46,9 @@ export interface BskyOwnPostRecord {
 }
 
 function fieldOf(value: unknown, key: string): unknown {
-    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+    // Stryker disable next-line LlmLogical: the only callers read the keys 'parent' and 'uri' from JSON-decoded repo records, which hold only plain objects, arrays, primitives and null; no array carries those keys and no value is a function, so the typeof 'object' test cannot be told from an array-excluding or function-including one. The null guard is on the next line so that its own `||` proposal stays measured.
+    const isObjectLike = typeof value === 'object';
+    return isObjectLike && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 }
 
 function stringOf(value: unknown): string | undefined {
@@ -212,6 +214,7 @@ export class BlueskyClient {
      * Returns the chat-proxied agent, or throws if login() has not been called.
      */
     private requireChatAgent(): AtpAgent {
+        // Stryker disable next-line LlmNegate: chatAgent is only ever undefined or the object AtpAgent.withProxy() returns, so `!this.chatAgent` and `this.chatAgent === undefined` agree on every reachable value.
         if(!this.chatAgent) {
             throw new BskyError('Chat not available — call login() first');
         }
@@ -559,6 +562,7 @@ export class BlueskyClient {
     async getConversationForMembers(memberDids: string[]): Promise<BskyConversation> {
         try {
             const response = await this.requireChatAgent().chat.bsky.convo.getConvoForMembers({ members: memberDids });
+            // Stryker disable next-line LlmNullish: the lexicon output requires convo, so it is always an object; if it were absent, undefined and null both throw a TypeError at the first `convo.id` read in normalizeConversation and reach the same BskyError, differing only in the engine's wording of originalMessage.
             return await this.normalizeConversation(response.data.convo);
         } catch (err: unknown) {
             if(err instanceof BskyError) {
@@ -796,6 +800,7 @@ export class BlueskyClient {
             handle: profile.handle,
             ...(profile.displayName ? { displayName: profile.displayName } : {}),
             ...(profile.avatar ? { avatar: profile.avatar } : {}),
+            // Stryker disable next-line LlmComparison: ChatBskyActorDefs.ProfileViewBasic.chatDisabled is typed `boolean | undefined`, so null cannot reach this guard and `== null` selects the same arm as `=== undefined`. Other LlmComparison mutants of this line are observable and are pinned by client.test.ts "preserves true chatDisabled on a member" and "preserves false chatDisabled on a member and omits absent conversation status".
             ...(profile.chatDisabled === undefined ? {} : { chatDisabled: profile.chatDisabled }),
         };
     }

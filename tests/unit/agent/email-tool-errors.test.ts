@@ -4,6 +4,7 @@ import {
     EMAIL_TOOL_ERROR_SENTENCES,
     classifyEmailToolError,
     emailToolErrorText,
+    failureDetail,
     newErrorReference,
     recordEmailToolFailure,
     withEmailToolErrorHandling,
@@ -67,6 +68,26 @@ describe('classifyEmailToolError', () => {
         expect(classifyEmailToolError(new Error('boom'))).toBe('unavailable');
         expect(classifyEmailToolError('a string')).toBe('unavailable');
         expect(classifyEmailToolError(undefined)).toBe('unavailable');
+    });
+});
+
+describe('failureDetail', () => {
+    test.each([
+        [0],
+        [200],
+        [399],
+        [400],
+        [404],
+        [503],
+    ])('a WildDuckError with status %i is logged by that status', (status) => {
+        expect(failureDetail(new WildDuckError('detail', undefined, { status, kind: 'http' }))).toEqual({ status });
+    });
+
+    test('a status-less WildDuckError, another service\'s error and any other failure are logged by name, never by message', () => {
+        expect(failureDetail(new WildDuckError('secret body', undefined, { kind: 'timeout' }))).toEqual({ error: 'WildDuckError' });
+        expect(failureDetail(new BskyError('secret body', undefined, { status: 404 }))).toEqual({ error: 'BskyError' });
+        expect(failureDetail(new TypeError('fetch failed'))).toEqual({ error: 'TypeError' });
+        expect(failureDetail('thrown text')).toEqual({ error: 'string' });
     });
 });
 
@@ -145,6 +166,13 @@ describe('recordEmailToolFailure', () => {
         const details = mockLogger.warn.mock.calls.map(([entry]) => (entry as { detail: string }).detail);
         expect(details).toEqual(['x'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS), `${'y'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS)}…`]);
         expect(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS).toBe(500);
+    });
+
+    test('keeps the first characters of a cut detail, not its last', () => {
+        recordEmailToolFailure('t', new Error(`first${'m'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS)}last`), () => 'r');
+
+        const detail = (mockLogger.warn.mock.calls.at(-1)![0] as { detail: string }).detail;
+        expect(detail).toBe(`first${'m'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS - 5)}…`);
     });
 
     test('uses a fresh random reference by default', () => {

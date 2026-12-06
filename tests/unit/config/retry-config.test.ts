@@ -133,6 +133,12 @@ describe('loadRetryConfig', () => {
         expect(() => loadRetryConfig()).toThrow();
     });
 
+    test.each(['abc', '3.5', '0x4'])('should reject %p as not a valid integer, naming the variable', (raw) => {
+        process.env.CLAUDE_RETRY_MAX_ATTEMPTS = raw;
+
+        expect(() => loadRetryConfig()).toThrow('env-var: "CLAUDE_RETRY_MAX_ATTEMPTS" should be a valid integer');
+    });
+
     test('should handle empty string env var by using defaults', () => {
         process.env.CLAUDE_RETRY_MAX_ATTEMPTS = '';
 

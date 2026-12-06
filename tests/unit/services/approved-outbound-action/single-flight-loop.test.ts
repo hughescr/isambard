@@ -466,6 +466,40 @@ describe('createSingleFlightLoop', () => {
         expect(run).toHaveBeenCalledTimes(2);
     });
 
+    test('start() after stop() discards the extended interval, so the next empty pass doubles from base', async () => {
+        loop.start();
+        jest.advanceTimersByTime(BASE);
+        await finish(0);
+        void loop.stop();
+        loop.start();
+        jest.advanceTimersByTime(BASE);
+        await finish(1);
+        expect(run).toHaveBeenCalledTimes(2);
+
+        // The first pass doubled the interval to 2x base, the restart reset it, and the second
+        // empty pass doubled it again to 2x base (not 4x).
+        jest.advanceTimersByTime(BASE * 2 - 1);
+        await flush();
+        expect(run).toHaveBeenCalledTimes(2);
+        jest.advanceTimersByTime(1);
+        await flush();
+        expect(run).toHaveBeenCalledTimes(3);
+    });
+
+    test('runOnce() during a pass keeps a rerun that a wake() already requested', async () => {
+        loop.start();
+        jest.advanceTimersByTime(BASE);
+        await flush();
+
+        loop.wake();
+        void loop.runOnce();
+        await finish(0);
+        jest.advanceTimersByTime(0);
+        await flush();
+
+        expect(run).toHaveBeenCalledTimes(2);
+    });
+
     test('start() after stop() resumes at the base interval', async () => {
         loop.start();
         jest.advanceTimersByTime(BASE);

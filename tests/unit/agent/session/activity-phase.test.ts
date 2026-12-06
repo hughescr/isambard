@@ -168,6 +168,16 @@ describe('phaseFromFrame', () => {
         expect(phase).not.toBe(prev);
     });
 
+    it('opens a new using_tool phase when the new tool name is only a prefix of the tool prev is using', () => {
+        const frame = frames.assistantToolUse('Bash', { command: 'ls' }, 'toolu_2');
+        const prev: ActivityPhase = { type: 'using_tool', toolName: 'BashOutput', startedAt: new Date('2026-09-04T11:00:00Z') };
+
+        const phase = phaseFromFrame(frame, prev, AT);
+
+        expect(phase).toEqual({ type: 'using_tool', toolName: 'Bash', startedAt: AT });
+        expect(phase).not.toBe(prev);
+    });
+
     it('maps an assistant frame with a non-empty text block to responding', () => {
         const frame = frames.assistantText('hello there');
 

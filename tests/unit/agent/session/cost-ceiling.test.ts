@@ -443,6 +443,15 @@ describe('createCostCeiling — restore() re-evaluates the pause against the cur
         expect(ceiling.isPaused()).toBe(true);
     });
 
+    test.each([4, 4.99])('restoring a total of %d, below a ceiling of 5, does not arm the pause even when the persisted flag says paused:true', (totalUsd) => {
+        const clock = new FakeClock(T0);
+        const ceiling = createCostCeiling({ clock, timezone: 'UTC', ceilingUsd: 5 });
+
+        ceiling.restore({ dateKey: '2026-09-05', totalUsd, paused: true });
+
+        expect(ceiling.isPaused()).toBe(false);
+    });
+
     test('a lowered ceiling re-arms the pause immediately on restore, even though the persisted flag says paused:false', () => {
         const clock = new FakeClock(T0);
         const ceiling = createCostCeiling({ clock, timezone: 'UTC', ceilingUsd: 5 });

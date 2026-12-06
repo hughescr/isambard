@@ -125,6 +125,22 @@ describe('EmailHistoryProvider', () => {
             );
         });
 
+        test.each([
+            ['an empty', ''],
+            ['no', undefined],
+        ])('drops and logs a row with %s mailbox id, never taking it for a row of the mailbox searched', async (_label, strayId) => {
+            inbox(makeRow(EmailFolder.CleanInbox, { subject: 'Kept' }), makeRow(EmailFolder.CleanInbox, { subject: 'Stray', mailboxId: strayId as unknown as string }));
+
+            const result = await provider.fetchHistory({ identifier: 'alice@example.com' });
+
+            expect(result.entries.map(entry => entry.summary)).toEqual(['Alice <alice@example.com> — "Kept"']);
+            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn).toHaveBeenCalledWith(
+                { mailbox: EmailFolder.CleanInbox, mailboxId: strayId },
+                'EmailHistoryProvider: dropped a search row from outside the mailbox searched'
+            );
+        });
+
         test('does not search a mailbox whose id is unknown, and reports it as not configured', async () => {
             mailboxIds[EmailFolder.Archive] = undefined;
             inbox(makeRow(EmailFolder.CleanInbox));
@@ -238,6 +254,15 @@ describe('EmailHistoryProvider', () => {
             inbox(makeRow(EmailFolder.CleanInbox, { from: { address: 'BOT@ISAMBARD.AI' } }));
 
             const { entries: result } = await provider.fetchHistory({ identifier: 'alice@example.com' });
+
+            expect(result[0].direction).toBe('outbound');
+        });
+
+        test('is outbound when the bot address itself is configured in mixed case', async () => {
+            const mixedCase = new EmailHistoryProvider('Bot@Isambard.AI', mockClient);
+            inbox(makeRow(EmailFolder.CleanInbox, { from: { address: 'bot@isambard.ai' } }));
+
+            const { entries: result } = await mixedCase.fetchHistory({ identifier: 'alice@example.com' });
 
             expect(result[0].direction).toBe('outbound');
         });

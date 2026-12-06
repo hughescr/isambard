@@ -347,6 +347,17 @@ describe('createConductor', () => {
             expect(handshakeOf(h.instances[0])).toBe('while you were away');
         });
 
+        it('sends a whitespace-only boot bundle as given rather than replacing it with the bare marker (pins current behaviour)', async () => {
+            const h = build({ buildBootBundle: jest.fn(() => '  ') });
+
+            const openPromise = h.conductor.open();
+            await flush();
+
+            expect(handshakeOf(h.instances[0])).toBe('  ');
+            h.instances[0].emit(frames.init('sess-new'));
+            await openPromise;
+        });
+
         it('a boot open whose resume fails builds a FRESH bundle for the fallback, and the fallback handshake carries it rather than the restart_resume text', async () => {
             const h = build({ buildBootBundle: jest.fn(({ kind }: { kind: string }) => `bundle for ${kind}`) });
             await h.resumeStore.save('conversation', 'sess-old');
@@ -552,6 +563,21 @@ describe('createConductor', () => {
             h.resumeStore.scriptSaveRejection(undefined);
             h.instances[1].emit(frames.init('sess-new'));
             await openPromise;
+        });
+
+        it('the compaction guard\'s usage poll asks the live session for the summary detail level', async () => {
+            const h = build();
+            await openWith(h);
+            const usage = jest.fn((_opts?: { detail?: 'summary' | 'full' }) => Promise.resolve(frames.contextUsage({ percentage: 7 })));
+            h.instances[0].getContextUsage = usage;
+            const result = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+
+            h.instances[0].emit(frames.resultSuccess());
+            await result;
+            await flush();
+
+            expect(usage.mock.calls).toEqual([[{ detail: 'summary' }]]);
         });
 
         it('SessionConfig defaults match the design constants', () => {
@@ -1545,6 +1571,32 @@ describe('createConductor', () => {
             ]);
         });
 
+        it('a late stopped notification for a twice-finished reused id journals the corrected record under the description the ledger now holds', async () => {
+            const h = build();
+            await openWith(h);
+            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            h.instances[0].emit(frames.taskStarted({ task_id: 'task-1', description: 'first run' }));
+            await flush();
+            h.instances[0].emit(frames.taskNotification('completed', { task_id: 'task-1' }));
+            await flush();
+            h.instances[0].emit(frames.taskStarted({ task_id: 'task-1', description: 'second run' }));
+            await flush();
+            h.instances[0].emit(frames.taskNotification('failed', { task_id: 'task-1' }));
+            await flush();
+
+            // The ledger corrects the FIRST finished record with this id and rewrites every record
+            // sharing it, so the latest record now carries the first run's description. The
+            // journal reports exactly what the ledger holds (a possible defect of the original:
+            // the second run's record is overwritten by the first run's).
+            h.instances[0].emit(frames.taskNotification('stopped', { task_id: 'task-1' }));
+            await flush();
+
+            expect(h.journal.byKind('task_finished').at(-1)).toEqual(
+                { type: 'task_finished', at: expect.any(Date), taskId: 'task-1', description: 'first run', outcome: 'stopped' }
+            );
+        });
+
         it('a finished task whose record the ledger later evicts journals nothing more for it', async () => {
             const h = build();
             await openWith(h);
@@ -1702,6 +1754,34 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.resultSuccess()); // closes the human's discord turn
             const result = await humanPromise;
             expect(result.envelopeId).toBe(humanEnvelope.id);
+        });
+
+        it('the continuation note keeps its place at the front when another human envelope arrives while the interrupted turn is still being checked for compaction', async () => {
+            const h = build();
+            await openWith(h);
+            h.instances[0].emit(frames.assistantText('composing a reply'));
+            await flush();
+            const first = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            h.clock.advance(10_000);
+            h.instances[0].resolveInterrupt();
+            const usage = h.instances[0].deferContextUsage();
+            h.instances[0].emit(frames.resultInterrupted());
+            await flush();
+            expect(h.journal.byKind('envelope_submitted')).toEqual([]);
+
+            const second = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-2') });
+            await flush();
+
+            expect(h.journal.byKind('envelope_submitted').map(entry => entry.kind)).toEqual(['continuation']);
+
+            usage.resolve(frames.contextUsage({ percentage: 0 }));
+            h.instances[0].emit(frames.resultSuccess()); // closes the continuation turn
+            await flush();
+            h.instances[0].emit(frames.resultSuccess()); // closes the first human's turn
+            await first;
+            h.instances[0].emit(frames.resultSuccess());
+            await second;
         });
 
         it('if the turn ends naturally before 10s, no interrupt ever fires', async () => {
@@ -2366,6 +2446,33 @@ describe('createConductor', () => {
             await expect(resultPromise).resolves.toMatchObject({ status: 'completed' });
         });
 
+        it('caps the exponential backoff at exactly maxDelayMs', async () => {
+            const retryPolicy: RetryPolicy = { ...FAST_RETRY_POLICY, maxAttempts: 3, maxDelayMs: 150 };
+            const h = build({ retryPolicy });
+            await openWith(h);
+            const resultPromise = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'first overload', api_error_status: 529 }));
+            await flush();
+            h.clock.advance(100);
+            await flush();
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
+
+            // The second retry's uncapped delay is 200 ms; the cap is 150 ms.
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'second overload', api_error_status: 529 }));
+            await flush();
+            h.clock.advance(149);
+            await flush();
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
+            h.clock.advance(1);
+            await flush();
+            expect(turnPrompts(h.instances[0])).toHaveLength(3);
+
+            h.instances[0].emit(frames.resultSuccess());
+            await expect(resultPromise).resolves.toMatchObject({ status: 'completed' });
+        });
+
         it('a transient error is resubmitted, and exhausting retryPolicy.maxAttempts journals turn_failed', async () => {
             const h = build();
             await openWith(h);
@@ -2647,6 +2754,32 @@ describe('createConductor', () => {
             await expect(h.conductor.submit(discordEnvelope(), { priority: 'urgent' })).rejects.toThrow('not open');
         });
 
+        it('rejects every queued submit with an Error and clears the AbortSignal listener of each, not only the first', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const inFlight = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            const controllers = [new AbortController(), new AbortController()];
+            const removeSpies = controllers.map(controller => jest.spyOn(controller.signal, 'removeEventListener'));
+            const queued = controllers.map(controller => h.conductor.submit(discordEnvelope(), { priority: 'normal', signal: controller.signal }));
+            await flush();
+
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].fail(new Error('resume also failed'));
+            await flush();
+            h.instances[2].fail(new Error('fresh open also failed'));
+            await flush();
+
+            const failures = await Promise.all(queued.map(promise => promise.catch((error: unknown) => error)));
+            await inFlight.catch(() => undefined);
+            expect(failures).toEqual([expect.any(Error), expect.any(Error)]);
+            expect(failures.map(failure => (failure as Error).message)).toEqual(['fresh open also failed', 'fresh open also failed']);
+            for(const removeSpy of removeSpies) {
+                expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+            }
+        });
+
         it('normalises a non-Error final reopen failure and can be opened and used again after giving up', async () => {
             let saveCalls = 0;
             const resumeStore = {
@@ -2681,6 +2814,37 @@ describe('createConductor', () => {
             await flush();
             h.instances[3].emit(frames.resultSuccess());
             await expect(resultPromise).resolves.toMatchObject({ status: 'completed', sessionId: 'sess-recovered' });
+        });
+
+        it.each([
+            ['undefined', undefined, 'Conductor failed to reopen the session'],
+            ['an empty string', '', 'Conductor failed to reopen the session'],
+            ['a whitespace-only string', '   ', '   '],
+            ['a non-empty string', 'store exploded', 'store exploded'],
+        ])('turns a non-Error final reopen failure of %s into a plain Error with the right message', async (_name, rejection, message) => {
+            let saveCalls = 0;
+            const resumeStore = {
+                load: () => Promise.resolve(undefined),
+                save: () => {
+                    saveCalls += 1;
+                    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- exercises toError's deliberate non-Error handling
+                    return saveCalls === 2 || saveCalls === 3 ? Promise.reject(rejection) : Promise.resolve();
+                },
+            };
+            const h = build({ resumeStore });
+            await openWith(h, 'sess-1');
+            const inFlight = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            h.instances[2].emit(frames.init('sess-fresh'));
+            const failure = await inFlight.catch((error: unknown) => error);
+
+            expect(Object.getPrototypeOf(failure)).toBe(Error.prototype);
+            expect(failure).toHaveProperty('message', message);
         });
 
         it('closes a fresh fallback handle when its own finishOpen fails before giving up', async () => {
@@ -7004,6 +7168,24 @@ describe('createConductor', () => {
                 expect(handshakeTextOf(h.instances[1])).toContain('\n\nYour turn answering a message from peer session uds:/tmp/cc-socks/94548.sock was cut off when the previous session process ended. It will not be sent to you again');
             });
 
+            it('an adopted peer turn whose fromName is the empty string is named in the handshake by that empty name, not its reply address', async () => {
+                // buildPeerEnvelope never produces an empty name, but adoptPeerTurn accepts any
+                // structurally valid envelope: the handshake prints the name as given (a possible
+                // defect of the original, which does not fall back to the address here).
+                const h = build();
+                await openWith(h, 'sess-1');
+                h.conductor.adoptPeerTurn(peerEnvelope({ peer: { from: 'uds:/tmp/cc-socks/94548.sock', fromName: '' } }));
+                h.instances[0].emit(frames.assistantText('answering the peer'));
+                await flush();
+
+                h.instances[0].fail(new Error('worker crashed'));
+                await flush();
+
+                const handshake = handshakeTextOf(h.instances[1]);
+                expect(handshake).toContain('\n\nYour turn answering a message from peer session  was cut off when the previous session process ended.');
+                expect(handshake).not.toContain('uds:/tmp/cc-socks/94548.sock');
+            });
+
             it('an adopted wake cut off by a crash whose resume fails: the fresh fallback handshake quotes it, and it settled once before either reopen attempt', async () => {
                 const onWakeTurnSettled = jest.fn();
                 const h = build({ onWakeTurnSettled });
@@ -7032,6 +7214,19 @@ describe('createConductor', () => {
                 expect(onWakeTurnSettled).toHaveBeenCalledTimes(1);
                 expect(h.journal.byKind('turn_failed').map(entry => entry.envelopeId)).toEqual([wakeId]);
                 expect(h.ledgerStore.get().turn).toBeNull();
+            });
+
+            it('the fresh fallback handshake quotes a wake summary line by line, keeping a trailing blank line', async () => {
+                const h = build();
+                await openWith(h, 'sess-1');
+                await runAdoptedWake(h, 'the archive is indexed\n');
+
+                h.instances[0].fail(new Error('worker crashed'));
+                await flush();
+                h.instances[1].fail(new Error('resume also failed'));
+                await flush();
+
+                expect(handshakeTextOf(h.instances[2])).toContain('here is what it said:\n> the archive is indexed\n> \nIf it still needs a response');
             });
 
             it('an adopted wake cut off by a crash whose resume and fresh fallback both fail settles failed exactly once, and the give-up is still logged', async () => {

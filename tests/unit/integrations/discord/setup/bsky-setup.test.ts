@@ -142,14 +142,39 @@ describe('setupBsky — isSendableChannel type guard', () => {
         expect(sleep.mock.calls[0]?.[0]).toBeGreaterThan(0);
     });
 
+    it('retries a transient DM approval-send failure through the injected sleep dependency', async () => {
+        const sleep = mock(async (_ms: number) => {});
+        const send = mock(async () => {
+            if(send.mock.calls.length === 1) {
+                throw new Error('temporary Discord failure');
+            }
+        });
+        options._deps = { sleep };
+        options.client = { channels: { fetch: mock(async () => ({ send })) } } as unknown as Client;
+
+        const result = await setupBsky(options);
+
+        await result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo');
+
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(sleep).toHaveBeenCalledTimes(1);
+        expect(sleep.mock.calls[0]?.[0]).toBeGreaterThan(0);
+    });
+
     it('sends the reply approval embed and its action row through direct Discord delivery', async () => {
         const send = mock(async () => undefined);
-        options.client = { channels: { fetch: mock(async () => ({ send })) } } as unknown as Client;
+        const fetch = mock(async () => ({ send }));
+        options.client = { channels: { fetch } } as unknown as Client;
         (options.bskyClient.getPost as ReturnType<typeof mock>).mockResolvedValue({ text: 'Parent preview' });
         const result = await setupBsky(options);
 
         await result.sendApprovalRequest('reply text', '@user.bsky.social', { parent: { uri: createAtUri('at://parent'), cid: createCid('cid') } });
 
+        // The preview is fetched by the parent's URI, and the card goes to the admin channel, not the target handle.
+        expect(options.bskyClient.getPost).toHaveBeenCalledTimes(1);
+        expect(options.bskyClient.getPost).toHaveBeenCalledWith('at://parent');
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetch).toHaveBeenCalledWith('admin-channel-id');
         const [payload] = send.mock.calls[0] as unknown as [{ embeds: { toJSON(): { fields?: { name: string, value: string }[] } }[], components: unknown[] }];
         expect(payload.embeds).toHaveLength(1);
         expect(payload.components).toHaveLength(1);
@@ -315,6 +340,19 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
         // The poller's DM checkpoint persists through options.operationalStateStore.
         expect((options.operationalStateStore as FakeOperationalStateStore).stored({ owner: 'bsky', name: 'dm/checkpoint' }))
             .toMatchObject({ processedMessageIds: ['msg-1'] });
+
+        result.dmPoller.stop();
+    });
+
+    it('honours an explicit poll interval of 0 instead of falling back to the default', async () => {
+        options.dmPollIntervalMs = 0;
+        const result = await setupBsky(options);
+
+        result.dmPoller.start();
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+
+        expect(options.bskyClient.listConversations).toHaveBeenCalledTimes(1);
 
         result.dmPoller.stop();
     });

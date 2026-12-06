@@ -346,6 +346,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
 
         markCalendarSeen(userId: string): void {
             const cached = calendarPollCache.get(userId);
+            // Stryker disable next-line llm: calendarPollCache is only ever written with the agenda array calendarDelta just built (always defined), so cached.agenda === undefined can never hold
             if(cached === undefined) {
                 return;
             }

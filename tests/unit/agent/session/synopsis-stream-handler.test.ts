@@ -389,6 +389,34 @@ describe('createSynopsisStreamHandler', () => {
         expect(sink.dispatch).toHaveBeenCalledTimes(1);
     });
 
+    it('treats whitespace-only thinking content as context, so a thinking transition still generates from it', async () => {
+        const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+        onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '  ' }] } } as unknown as AgentStreamEvent);
+        await flushPromises();
+
+        expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith({
+            phase: 'thinking', userMessage: 'Test message', thinkingContent: '  ', recentToolCalls: [], subagentSummary: undefined,
+        });
+    });
+
+    it('lists the recent tool calls most recent first when a thinking transition regenerates', async () => {
+        const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
+
+        for(const toolName of ['Read', 'Bash']) {
+            onStreamEvent({
+                type: 'assistant', message: { content: [{ type: 'tool_use', id: `id-${toolName}`, name: toolName, input: {} }] },
+            } as unknown as AgentStreamEvent);
+        }
+        await flushPromises();
+        (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
+
+        onStreamEvent({ type: 'assistant', message: { content: [] } } as unknown as AgentStreamEvent);
+        await flushPromises();
+
+        expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ phase: 'thinking', recentToolCalls: ['Bash', 'Read'] }));
+    });
+
     it('caps accumulated thinking content at 1500 chars, keeping the most recent tail', () => {
         const capturedUpdates: string[] = [];
         const { onStreamEvent } = createSynopsisStreamHandler({

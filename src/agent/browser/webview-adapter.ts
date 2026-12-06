@@ -291,10 +291,12 @@ export function createWebViewAdapter(
 
     // ---- State getters ----
     function getUrl(): string {
+        // Stryker disable next-line LlmComparison,LlmNullish: view is declared RawWebView | null and only ever assigned a factory result or null, so `== undefined` equals `=== null`; RawWebView.url is typed string, so the `?? ''` fallback can never fire.
         return view === null ? '' : view.url;
     }
 
     function getTitle(): string {
+        // Stryker disable next-line LlmComparison,LlmNullish: view is declared RawWebView | null and only ever assigned a factory result or null, so `== null` equals `=== null`; RawWebView.title is typed string, so the `?? ''` fallback can never fire.
         return view === null ? '' : view.title;
     }
 

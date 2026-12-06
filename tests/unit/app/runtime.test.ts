@@ -142,6 +142,16 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         expect(logger.error).toHaveBeenCalledWith({ error: 'plain failure', msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
     });
 
+    test('an Error is logged by its own message even when that message is undefined', async () => {
+        const rejected = Object.defineProperty(new Error('replaced'), 'message', { value: undefined });
+        const conversation = { conductor: makeConductor(() => Promise.reject(rejected)), journal: makeJournal() };
+        const { supervisor, logger } = build({ conversation });
+
+        await supervisor.openSessions();
+
+        expect(logger.error).toHaveBeenCalledWith({ error: undefined, msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+    });
+
     test('a conversation open that never settles times out at 30s and exits 1', async () => {
         const conversation = { conductor: makeConductor(never), journal: makeJournal() };
         const { supervisor, clock, exit, logger, perch } = build({ conversation });

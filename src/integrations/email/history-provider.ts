@@ -108,6 +108,7 @@ export class EmailHistoryProvider implements PlatformHistoryProvider {
 
         const searches = await Promise.all(HISTORY_FOLDERS.map(folder => this.searchMailbox(folder, params.identifier)));
         const failures = searches.flatMap(search => ('failure' in search ? [search.failure] : []));
+        // Stryker disable next-line llm: flatMap appends a callback result that is not an array as a single element, and search is an object, so returning it bare yields the same list as wrapping it.
         const read = searches.flatMap(search => ('failure' in search ? [] : [search]));
 
         const filtered = read.flatMap(search => search.rows).filter(({ row }) => {

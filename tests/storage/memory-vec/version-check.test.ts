@@ -53,6 +53,7 @@ describe('assertLlamaCppCompatible', () => {
         { label: 'build tag from a fork', repo: 'someone/llama.cpp', release: 'b9999' },
         { label: 'release from a repo that only extends the upstream name', repo: 'ggml-org/llama.cpp-fork', release: 'v0.4.0' },
         { label: 'release with an empty repo', repo: '', release: 'v0.4.0' },
+        { label: 'release from the upstream repo spelled in another case', repo: 'GGML-org/llama.cpp', release: 'v0.4.0' },
     ])('throws IncompatibleLlamaCppError for a $label ($repo $release)', ({ repo, release }) => {
         const error = thrownBy(repo, release);
         expect(error).toBeInstanceOf(IncompatibleLlamaCppError);

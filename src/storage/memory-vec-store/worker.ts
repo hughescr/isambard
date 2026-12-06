@@ -46,6 +46,7 @@ function storeVector({ db }: VecDatabase, row: PendingMemory, vector: Uint8Array
         const live = db.query<{ namespace: string }, [number, string]>(
             'SELECT namespace FROM memories WHERE id = ? AND content_hash = ?'
         ).get(row.id, row.content_hash);
+        // Stryker disable next-line llm: bun:sqlite's get() returns null, never undefined, when no row matches, and a matching row is an object, so `!live` and `live === null` agree.
         if(!live) {
             return;
         }

@@ -101,6 +101,34 @@ describe('one-shot stream log helpers', () => {
     });
 });
 
+describe('logToolUsage details', () => {
+    test('keeps the case of the module and tool names exactly as the SDK reported them', () => {
+        logToolUsage({
+            type:    'assistant',
+            message: { content: [{ type: 'tool_use', id: 'tool_case', name: 'mcp__DevTools__Find_Symbol', input: {} }] },
+        } as SDKMessage);
+
+        expect(mockLogger.debug).toHaveBeenCalledWith({ module: 'DevTools', tool: 'Find_Symbol', args: {} });
+    });
+
+    test('redacts credential-like argument values, including nested ones, before logging', () => {
+        logToolUsage({
+            type:    'assistant',
+            message: {
+                content: [{
+                    type: 'tool_use', id: 'tool_secret', name: 'mcp__web__fetch', input: { url: 'https://example.com', apiKey: 'sk-live-123', options: { password: 'hunter2', depth: 2 } },
+                }],
+            },
+        } as SDKMessage);
+
+        expect(mockLogger.debug).toHaveBeenCalledWith({
+            module: 'web',
+            tool:   'fetch',
+            args:   { url: 'https://example.com', apiKey: '[REDACTED]', options: { password: '[REDACTED]', depth: 2 } },
+        });
+    });
+});
+
 describe('createRoleLogger', () => {
     test('stamps role onto every field object passed to debug/info/warn/error', () => {
         const roleLogger = createRoleLogger('perch', mockLogger);

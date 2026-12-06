@@ -147,6 +147,12 @@ describe('openSession', () => {
         });
     });
 
+    test('maps a frame outside the observability view to a bare system event', () => {
+        const streamFrame = { type: 'stream_event', event: { type: 'message_start' } } as unknown as SDKMessage;
+
+        expect(sdkFrameToAgentStreamEvent(streamFrame)).toStrictEqual({ type: 'system' });
+    });
+
     test('calls queryFn exactly once with prompt === the queue and options === the given options', () => {
         const { queryFn, instances } = fakeQueryFn();
         const queue = stubQueue();

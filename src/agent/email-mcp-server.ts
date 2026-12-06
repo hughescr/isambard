@@ -190,6 +190,7 @@ const BODY_FORMAT_DESCRIPTION = `How body is written: "text" (the default) sends
 
 /** The upload's body fields: the text, and the HTML only when the body has one (a plain-text body uploads exactly its text). */
 function bodyFields(body: ComposedEmailBody): Pick<WildDuckUploadPayload, 'text' | 'html'> {
+    // Stryker disable next-line LlmComparison: ComposedEmailBody.html is typed string | undefined and composeEmailBody never sets it to null, so == null and === undefined agree.
     return body.html === undefined ? { text: body.text } : { text: body.text, html: body.html };
 }
 
@@ -233,6 +234,7 @@ const emailAddressSchema = z.union([
 
 /** Tool-argument addresses (plain or `{name, email_address}`) as WildDuck upload addresses; undefined stays undefined. */
 function uploadAddresses(addresses: z.infer<typeof emailAddressSchema>[] | undefined): { name?: string, address: string }[] | undefined {
+    // Stryker disable next-line LlmNullish: emailAddressSchema's object form requires name: z.string(), so addr.name is always a string and a ?? fallback to the address can never be taken.
     return addresses?.map(addr => (typeof addr === 'string' ? { address: addr } : { name: addr.name, address: addr.email_address }));
 }
 
@@ -335,6 +337,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
     async function failedSendOutcome(uid: number, fingerprint: { messageId?: string, draftDate?: string }): Promise<DeliveryCheck['verdict'] | undefined> {
         const deadline = createDeadline(SEND_OUTCOME_CHECK_DEADLINE_MS);
         try {
+            // Stryker disable next-line LlmArgument: checkEmailSendDelivery looks a Message-ID up in Sent Mail at any time and never reads input.since or input.until, so the placeholder window's instant is unobservable.
             const now = new Date();
             const check = await checkEmailSendDelivery(wildDuckClient, { params: { uid, ...fingerprint }, since: now, until: now, signal: deadline.signal });
             return check.verdict;
@@ -619,6 +622,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                         const readable = new Map(SEARCH_SCOPE.map(readableFolder => [wildDuckClient.getMailboxId(readableFolder), readableFolder]));
                         const shown = page.results.flatMap((row) => {
                             const rowFolder = readable.get(row.mailboxId);
+                            // Stryker disable next-line LlmComparison: Map.get returns an EmailFolder or undefined (the map's values are folders, never null), so == null and === undefined agree.
                             return rowFolder === undefined ? [] : [{ folder: rowFolder, row }];
                         });
                         const leftOut = page.results.length - shown.length;
@@ -719,6 +723,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                         const toArr = Array.isArray(args.to) ? args.to : [args.to];
                         const toAddresses = toArr.map((addr): { name?: string, address: string } => {
                             if(typeof addr === 'string') {
+                                // Stryker disable next-line LlmMethod: the string form is validated by z.email(), which rejects leading and trailing whitespace, so trim() would be the identity.
                                 return { address: addr };
                             }
                             return { name: addr.name, address: addr.email_address };
@@ -857,6 +862,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                                 return { content: [{ type: 'text' as const, text: `Draft ${draftRef} not found.` }], isError: true };
                             }
                             const meta = readDraftApprovalMeta(draft.metaData);
+                            // Stryker disable next-line LlmComparison: readDraftApprovalMeta drops undefined keys and parsed() never yields null, so approval is a marker object or absent and != null agrees with !== undefined.
                             if(meta.approval !== undefined) {
                                 return { content: [{ type: 'text' as const, text: `Draft ${draftRef} has an admin approval recorded; it can't be deleted.` }], isError: true };
                             }

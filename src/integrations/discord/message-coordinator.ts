@@ -303,6 +303,7 @@ export class MessageCoordinator {
                     await postProcess;
                 }
             } catch (err) {
+                // Stryker disable next-line llm: startProcessing's only caller passes the single-element array [context], so contexts.map(...) has one entry and .slice(0, 1) of it is itself.
                 logger.error({ err, channelId, messageIds: contexts.map(context => context.messageId), phase, msg: 'MessageCoordinator: processing failed' });
             } finally {
                 // Stop typing indicator

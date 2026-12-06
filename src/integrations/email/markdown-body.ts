@@ -482,5 +482,9 @@ export function composeEmailBody(body: string, format: EmailBodyFormat | undefin
     if('problem' in rendered) {
         return rendered;
     }
-    return rendered.html === '' ? { text: rendered.text } : rendered;
+    if(rendered.html === '') {
+        // Stryker disable next-line LlmProperty: html is empty only when the walk produced no tokens (every token, hidden tight paragraphs aside, adds a tag or an element, and those sit in a list item that does), and then the text is empty too, so rendered.text and rendered.html are the same empty string here.
+        return { text: rendered.text };
+    }
+    return rendered;
 }

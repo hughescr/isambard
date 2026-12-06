@@ -54,6 +54,22 @@ describe('generateSpectrogram', () => {
         expect((caught as MediaProcessingError).context.operation).toBe('ffmpeg-spectrogram');
     });
 
+    it('treats a negative exit code as a failure even with output', async () => {
+        const killed: BinarySpawnRunner = async () => ({ stdout: FAKE_PNG, stderr: 'killed by signal', exitCode: -1 });
+
+        await expect(generateSpectrogram('/test/video.mp4', killed))
+            .rejects.toThrow('Spectrogram generation failed with exit code -1: killed by signal');
+    });
+
+    it('accepts a one-byte output: only an empty stdout is a failure', async () => {
+        const oneByte: BinarySpawnRunner = async () => ({ stdout: Buffer.from([0x89]), stderr: '', exitCode: 0 });
+
+        const result = await generateSpectrogram('/test/video.mp4', oneByte);
+
+        expect(result.originalSize).toBe(1);
+        expect(result.base64Data).toBe(Buffer.from([0x89]).toString('base64'));
+    });
+
     it('throws when ffmpeg exits zero but stdout is empty', async () => {
         const emptyRunner: BinarySpawnRunner = async (): Promise<{ stdout: Buffer, stderr: string, exitCode: number }> => ({
             stdout:   Buffer.alloc(0),

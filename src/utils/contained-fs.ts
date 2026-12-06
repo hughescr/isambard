@@ -207,7 +207,12 @@ async function walk(bound: Bound, parentFd: number, segments: string[], create: 
 /** `rel` when it is lexically inside (or equal to) `base`, as a relative path; otherwise undefined. */
 function relativeInside(base: string, target: string): string | undefined {
     const rel = path.relative(base, target);
-    if(rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    const isParent = rel === '..';
+    // Stryker disable next-line LlmArgument: contained file access binds only darwin and linux (other platforms throw unsupported_platform first), where path.sep is '/' so '../' equals `..${path.sep}`.
+    const isBelowParent = rel.startsWith(`..${path.sep}`);
+    // Stryker disable next-line LlmMethod: path.relative never returns an absolute path on darwin or linux (only win32 cross-drive results are absolute), so replacing the check with false changes nothing.
+    const isAbsolute = path.isAbsolute(rel);
+    if(isParent || isBelowParent || isAbsolute) {
         return undefined;
     }
     return rel;
@@ -220,7 +225,9 @@ function containedSegments(root: string, realRoot: string, relPath: string): str
     if(rel === undefined) {
         throw new PathSecurityError(`Path is outside the working directory: ${relPath}`, relPath, 'outside_cwd');
     }
-    return rel.split(path.sep).filter(segment => segment !== '');
+    // Stryker disable next-line LlmProperty: contained file access binds only darwin and linux, where path.sep and path.posix.sep are both '/'.
+    const parts = rel.split(path.sep);
+    return parts.filter(segment => segment !== '');
 }
 
 /** Words an already-decided open failure, using a diagnostic-only `lstat`. */

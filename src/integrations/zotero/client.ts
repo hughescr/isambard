@@ -194,6 +194,7 @@ function errorMessage(error: unknown): string {
  * a complete list from a truncated one, so its absence is an error rather than a guess.
  */
 function totalResultsOf(response: ZoteroResponse<unknown[]>, path: string): number {
+    // Stryker disable next-line LlmLogical: totalResults is number | undefined and only ever comes from intHeader, which yields undefined or a non-negative number (possibly positive infinity), never null and never negative, so an added `|| totalResults < 0` test is never true. The other comparison proposals on this line are not covered.
     if(response.totalResults === undefined) {
         throw new ZoteroError(`Zotero did not report Total-Results for ${path}`, undefined, { path });
     }
@@ -318,6 +319,7 @@ export class ZoteroClient {
         if(params.qmode !== undefined) {
             query.qmode = params.qmode;
         }
+        // Stryker disable next-line llm: the requester appends one search parameter per array element, so an empty tag list adds nothing to the URL, exactly as skipping it does
         if(params.tags !== undefined) {
             query.tag = params.tags;
         }
@@ -358,6 +360,7 @@ export class ZoteroClient {
                 { parentKey, totalResults: total }
             )
         ))));
+        // Stryker disable next-line LlmMethod: lists has one entry per element of unique (it is Promise.all over unique.map), so i is always a valid non-negative index and lists.at(i) returns lists[i]. The other LlmMethod mutant of this line that compiles is observable and is pinned by client.kill.test.ts "paged reads keep pages in request order (page 0 before page 1)".
         return new Map(unique.map((key, i) => [key, lists[i]!]));
     }
 

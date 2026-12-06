@@ -415,7 +415,7 @@ class ContextBuilderImpl implements ContextBuilder {
      * or neither events nor recurrence failures were returned.
      * Appends a note when some recurring events could not be parsed.
      */
-    async #buildCalendarSection(userId: string, userTimezone?: string, now: Date = new Date()): Promise<string | undefined> {
+    async #buildCalendarSection(userId: string, userTimezone: string | undefined, now: Date): Promise<string | undefined> {
         if(!this.#calendarService) {
             return undefined;
         }
@@ -443,7 +443,7 @@ class ContextBuilderImpl implements ContextBuilder {
      * or neither events nor recurrence failures were returned.
      * Appends a note when some recurring events could not be parsed.
      */
-    async #buildPerchCalendarSection(now: Date = new Date()): Promise<string | undefined> {
+    async #buildPerchCalendarSection(now: Date): Promise<string | undefined> {
         const calendarService = this.#calendarService;
         if(!calendarService) {
             return undefined;
@@ -772,6 +772,7 @@ class ContextBuilderImpl implements ContextBuilder {
             return undefined;
         }
 
+        // Stryker disable next-line llm: MemoryToolItemData.content is validated as z.string(), so String() returns the same primitive it was given.
         return item.content;
     }
 

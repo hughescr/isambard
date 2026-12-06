@@ -1400,6 +1400,50 @@ describe('provider polling', () => {
         expect(fetch).toHaveBeenCalledTimes(2);
     });
 
+    it('never polls on a result once stopped, even when the debounce has long passed and no poll is in flight', async () => {
+        const { clock, fetch, poller } = harness();
+        poller.start();
+        await poller.poll();
+        poller.stop();
+        clock.advance(DEFAULT_QUOTA_RESULT_DEBOUNCE_MS);
+        poller.noteResult();
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('never polls on a result before it has been started', () => {
+        const { fetch, poller } = harness();
+        poller.noteResult();
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('dispatches nothing from a direct fallback poll made while the poller is not running', async () => {
+        const { fetch, ledgers, poller } = harness({ preferVendorReport: false, fetch: async () => ok({ five_hour: { utilization: 42 } }) });
+        await poller.poll();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(ledgers[0]?.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('does not fall back to the direct endpoint after a missing report route while the poller is not running', async () => {
+        const { fetch, poller } = harness({ fetch: async url => (url === DEFAULT_VENDOR_REPORT_URL
+            ? { ok: false, status: 404, json: async () => ({}) }
+            : ok({ five_hour: { utilization: 42 } })) });
+        await poller.poll();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetch).toHaveBeenCalledWith(DEFAULT_VENDOR_REPORT_URL, expect.any(Object));
+    });
+
+    it('releases the in-flight slot when an attempt rejects, so the next poll makes a new request', async () => {
+        const { fetch, logger, poller } = harness({ fetch: async () => {
+            throw new Error('offline');
+        } });
+        logger.debug.mockImplementation(() => {
+            throw new Error('log sink down');
+        });
+        await expect(poller.poll()).rejects.toThrow('log sink down');
+        await expect(poller.poll()).rejects.toThrow('log sink down');
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps recurring polls scheduled after every interval', async () => {
         const { clock, fetch, poller } = harness();
         poller.start();

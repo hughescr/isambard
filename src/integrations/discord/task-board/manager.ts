@@ -425,6 +425,7 @@ export class TaskBoardManager {
             return;
         }
         if(this.isLive(entry) && entry.phase === attempt) {
+            // Stryker disable next-line llm: previousFinished is read only by applyView's repeat guard, and the only path out of 'finalized' (a running view) re-assigns entry.latest to it first while a terminal view returns early, so whatever this line stores is overwritten with the same latest before any read.
             entry.previousFinished = entry.latest;
             entry.phase = { kind: 'finalized', posted: attempt.posted };
         }

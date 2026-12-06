@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
+import { VectorIndexError } from '@/errors';
 import { deleteMemoryVector, deleteMemoryVectors, dropVecTables, ensureVecTables, loadVecExtension, type VecDatabase } from '@/storage/memory-vec-store/vec-tables';
 import { immediateTransaction } from '@/storage/sqlite';
 
@@ -89,6 +90,8 @@ describe('vector tables in the memory database', () => {
         using other = createTestDatabase();
         expect(() => deleteMemoryVector(ready)(other, 1)).toThrow('different connection');
         expect(() => deleteMemoryVectors(ready)(other, [1])).toThrow('different connection');
+        expect(() => deleteMemoryVector(ready)(other, 1)).toThrow(VectorIndexError);
+        expect(() => deleteMemoryVectors(ready)(other, [1])).toThrow(VectorIndexError);
     });
 
     it('returns the original load failure and leaves storage open', () => {

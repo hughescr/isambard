@@ -224,6 +224,12 @@ describe('buildBskyApprovalEmbed', () => {
                 expect(buttons[2].label).toBe('Reject');
             });
 
+            test('the shared suffix is a full 36-character UUID, not a shortened token', () => {
+                const result  = buildBskyApprovalEmbed(makeParams());
+                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
+                expect(buttons[0].custom_id.split(':')[1]).toMatch(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/);
+            });
+
             test('two calls produce different UUIDs', () => {
                 const result1 = buildBskyApprovalEmbed(makeParams());
                 const result2 = buildBskyApprovalEmbed(makeParams());

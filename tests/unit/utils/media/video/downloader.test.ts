@@ -146,7 +146,33 @@ describe('downloadVideo', () => {
             'ffmpeg', '-i', 'https://example.com/stream.m3u8', '-c', 'copy', resultPath,
         ]);
         expect(options[0]).toEqual({ timeout: 300_000 });
-        expect(resultPath).toContain('video-original.mp4');
+        expect(resultPath).toBe(path.join(TEST_DIR, 'hls', 'video-original.mp4'));
+    });
+
+    it('treats a negative exit code from the HLS download as a failure', async () => {
+        const killedRunner: SpawnRunner = async () => ({ stdout: '', stderr: 'killed', exitCode: -1 });
+
+        await expect(downloadVideo('https://example.com/stream.m3u8', `${TEST_DIR}/hls-killed`, killedRunner))
+            .rejects.toThrow('HLS download failed with exit code -1: killed');
+    });
+
+    it('arms the five-minute deadline on the direct fetch and aborts it exactly then', async () => {
+        jest.useFakeTimers();
+        let signal: AbortSignal | undefined;
+        const gate = Promise.withResolvers<Response>();
+        globalThis.fetch = mock(async (_url: string, options?: RequestInit): Promise<Response> => {
+            signal = options?.signal ?? undefined;
+            return gate.promise;
+        }) as unknown as typeof fetch;
+
+        const pending = downloadVideo('https://example.com/video.mp4', `${TEST_DIR}/deadline`, makeSuccessRunner());
+        jest.advanceTimersByTime(299_999);
+        expect(signal?.aborted).toBe(false);
+        jest.advanceTimersByTime(1);
+        expect(signal?.aborted).toBe(true);
+
+        gate.resolve(new Response(null, { status: 504, statusText: 'Gateway Timeout' }));
+        await expect(pending).rejects.toThrow('HTTP download failed: 504 Gateway Timeout');
     });
 
     it('throws MediaProcessingError when HLS download fails', async () => {
@@ -169,7 +195,7 @@ describe('downloadVideo', () => {
         globalThis.fetch = fetchMock as unknown as typeof fetch;
 
         const resultPath = await downloadVideo('https://example.com/video.mp4', `${TEST_DIR}/direct`, makeSuccessRunner());
-        expect(resultPath).toContain('video-original.mp4');
+        expect(resultPath).toBe(path.join(TEST_DIR, 'direct', 'video-original.mp4'));
         expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
 
         // The download must be guarded by a minutes-long timeout, not a zero-delay one:

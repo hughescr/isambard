@@ -6,6 +6,7 @@
  */
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
 import { EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
+import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import type { DiscordRateLimiter } from '@/integrations/discord/rate-limiter';
 import { TaskBoardManager } from '@/integrations/discord/task-board/manager';
 import type { TaskBoardTask, TaskBoardView } from '@/integrations/discord/task-board/types';
@@ -123,6 +124,7 @@ describe('TaskBoardManager', () => {
             expect(embed.data.footer?.text).toBe('Updates every few seconds · Last update 8:36:43 PM');
             expect(embed.data.fields).toHaveLength(1);
             expect(embed.data.fields?.[0].name).toContain('do a thing');
+            expect((sendPayloadToChannel.mock.calls[0][1] as { embeds: EmbedBuilder[] }).embeds).toHaveLength(1);
             expect(editMessage).not.toHaveBeenCalled();
         });
 
@@ -269,6 +271,17 @@ describe('TaskBoardManager', () => {
             expect(editMessage.mock.calls[0][0]).toBe(sentMessage);
             expect(embedOf(editMessage.mock.calls, 0).data.fields?.[0].name).toBe('🔬 second');
         });
+
+        test('an ordinary edit carries exactly one embed', async () => {
+            const manager = makeManager();
+
+            manager.applyViews([distinct('first')]);
+            await settle();
+            manager.applyViews([distinct('second')]);
+            await settle();
+
+            expect((editMessage.mock.calls[0][1] as { embeds: EmbedBuilder[] }).embeds).toHaveLength(1);
+        });
     });
 
     describe('trailing-edge throttle', () => {
@@ -368,6 +381,7 @@ describe('TaskBoardManager', () => {
 
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(embedOf(editMessage.mock.calls, 0).data.color).toBe(0x3B_A5_5C);
+            expect((editMessage.mock.calls[0][1] as { embeds: EmbedBuilder[] }).embeds).toHaveLength(1);
 
             manager.applyViews([done]);
             await settle();
@@ -521,6 +535,26 @@ describe('TaskBoardManager', () => {
             expect(editMessage).not.toHaveBeenCalled();
         });
 
+        test('a transient send failure is retried inside the same attempt, without counting as a failed attempt', async () => {
+            mockWithDiscordRetry.mockImplementationOnce(async <T>(operation: () => Promise<T>, options?: unknown): Promise<T> => originalWithDiscordRetry(operation, { ...(options as object), deps: { sleep: async () => undefined } }));
+            let attempts = 0;
+            sendPayloadToChannel = mock(async () => {
+                attempts += 1;
+                if(attempts === 1) {
+                    throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+                }
+                return sentMessage;
+            });
+            const manager = makeManager();
+
+            manager.applyViews([distinct('first')]);
+            await settle();
+
+            expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
+            expect(logger.warn).not.toHaveBeenCalled();
+            expect(logger.debug).toHaveBeenCalledWith(expect.objectContaining({ boardKey: 'chan-1:turn-1', messageId: 'msg-1', msg: 'Task board posted' }));
+        });
+
         test('an abandoned key never retries even if a later running view arrives', async () => {
             sendPayloadToChannel = mock(async () => {
                 throw new Error('send failed');
@@ -636,6 +670,40 @@ describe('TaskBoardManager', () => {
             manager.applyViews([settled('second', new Date(clockMs))]);
             await settle();
             expect(editMessage).toHaveBeenCalledTimes(3);
+        });
+
+        test('a running view applied from the failure warning posts once and leaves the retry timer nothing to edit', async () => {
+            let editCalls = 0;
+            editMessage = mock(async () => {
+                editCalls++;
+                if(editCalls === 1) {
+                    throw new Error('edit exploded');
+                }
+                return sentMessage;
+            });
+            const manager = makeManager();
+            manager.applyViews([distinct('first')]);
+            await settle();
+            // The warning is logged before the retry timer is armed; a view applied from inside it
+            // arms its own trailing timer first, which then edits and leaves the board `live`.
+            logger.warn = mock((entry: Record<string, unknown>) => {
+                if(entry.msg === 'Task board final edit failed; retrying once') {
+                    clockMs += 1000;
+                    manager.applyViews([distinct('running again')]);
+                }
+            });
+
+            manager.applyViews([settled('first', new Date(clockMs))]);
+            await settle();
+            advance(2000);
+            await settle();
+            expect(editMessage).toHaveBeenCalledTimes(2);
+            expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toBe('🔬 running again');
+
+            // The retry timer fires into a board with no timer-holding phase, so it edits nothing.
+            advance(1000);
+            await settle();
+            expect(editMessage).toHaveBeenCalledTimes(2);
         });
 
         test('ignores a stale finished update after another task has started on the same board', async () => {
@@ -1023,6 +1091,25 @@ describe('TaskBoardManager', () => {
             await settle();
             advance(100);
             manager.applyViews([distinct('third')]);
+            await settle();
+            expect(editMessage).toHaveBeenCalledTimes(1);
+
+            manager.applyViews([]);
+            advance(10_000);
+            await settle();
+
+            expect(editMessage).toHaveBeenCalledTimes(1);
+        });
+
+        test('cancels the final-edit retry timer when the board disappears during the retry wait', async () => {
+            editMessage = mock(async () => {
+                throw new Error('final edit exploded');
+            });
+            const manager = makeManager();
+
+            manager.applyViews([distinct('first')]);
+            await settle();
+            manager.applyViews([settled('first', new Date(clockMs))]);
             await settle();
             expect(editMessage).toHaveBeenCalledTimes(1);
 

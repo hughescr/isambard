@@ -102,6 +102,23 @@ describe('renderPreviewPage', () => {
         expect(page).toContain('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
     });
 
+    test('shows a header value as it is, its surrounding whitespace included', () => {
+        const page = renderPreviewPage(draft({ subject: '  padded subject ' }), TOKEN);
+
+        expect(headerValue(page, 'Subject')).toBe('  padded subject ');
+        expect(page).toContain('<title>Draft preview:   padded subject </title>');
+        expect(headerValue(renderPreviewPage(draft({ subject: '   ' }), TOKEN), 'Subject')).toBe('   ');
+    });
+
+    test('escapes the token wherever the page uses it', () => {
+        const hostileToken = 'a"><b';
+        const page = renderPreviewPage(draft({ html: ['<p>x</p>'], attachments: [{ id: 'ATT00001', filename: 'f.txt', contentType: 'text/plain', sizeKb: 1 }] }), hostileToken);
+
+        expect(page).toContain('<iframe sandbox src="a&quot;&gt;&lt;b/body" title="HTML body"></iframe>');
+        expect(page).toContain('<a href="a&quot;&gt;&lt;b/a/ATT00001" download>f.txt</a>');
+        expect(page).not.toContain(hostileToken);
+    });
+
     test('shows the full text body in a pre block', () => {
         expect(renderPreviewPage(draft({ text: `${'x'.repeat(5000)}\n<b>` }), TOKEN)).toContain(`<pre>${'x'.repeat(5000)}\n&lt;b&gt;</pre>`);
     });

@@ -981,3 +981,73 @@ describe('truncateToBytes — bytesSaved accuracy', () => {
         expect(result).toContain('[truncated — 2 bytes omitted]');
     });
 });
+
+describe('browserMcpServer — exact tool outputs', () => {
+    test('navigate relays the exact policy rejection reason and never touches the adapter', async () => {
+        const adapter = makeFakeAdapter();
+        const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
+        const result = await callTool(server, 'navigate', { url: 'file:///etc/passwd' });
+        expect(textContent(result.content[0])).toBe("Error: scheme 'file' is not allowed; only http/https");
+        expect(adapter.navigate).not.toHaveBeenCalled();
+    });
+
+    test('navigate loads the requested url, not the url the page is already on', async () => {
+        const adapter = makeFakeAdapter();
+        const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
+        await callTool(server, 'navigate', { url: 'https://other.example.org/page' });
+        expect(adapter.navigate).toHaveBeenCalledTimes(1);
+        expect(adapter.navigate).toHaveBeenCalledWith('https://other.example.org/page');
+    });
+
+    test.each([
+        ['getBodyText', 42, '42'],
+        ['getBodyText', null, 'null'],
+        ['getBodyText', undefined, 'undefined'],
+        ['getFullHTML', 42, '42'],
+        ['getFullHTML', null, 'null'],
+        ['getFullHTML', undefined, 'undefined'],
+    ])('%s stringifies the non-string evaluate result %p instead of dropping or blanking it', async (tool, value, expected) => {
+        const adapter = makeFakeAdapter({
+            evaluate: mock(async (): Promise<unknown> => value) as BrowserAdapter['evaluate'],
+        });
+        const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
+        const result = await callTool(server, tool);
+        expect(result.isError).toBeFalsy();
+        expect(textContent(result.content[0])).toBe(expected);
+    });
+
+    test.each([
+        ['getBodyText', 5, 'abcde', 'abcde'],
+        ['getBodyText', 4, 'abcde', 'abcd[truncated — 1 bytes omitted]'],
+        ['getFullHTML', 5, 'abcde', 'abcde'],
+        ['getFullHTML', 4, 'abcde', 'abcd[truncated — 1 bytes omitted]'],
+    ])('%s with maxTextBytes=%d keeps %j as %j (limit is inclusive)', async (tool, maxTextBytes, page, expected) => {
+        const adapter = makeFakeAdapter({
+            evaluate: mock(async (): Promise<string> => page) as BrowserAdapter['evaluate'],
+        });
+        const server = createBrowserMCPServer({ adapter, policy: noPolicy, maxTextBytes, maxScreenshotBytes: 2_000_000 });
+        const result = await callTool(server, tool);
+        expect(textContent(result.content[0])).toBe(expected);
+    });
+
+    test.each([
+        ['getFullHTML', {}, 'evaluate'],
+        ['resize', { width: 10, height: 20 }, 'resize'],
+        ['waitForSelector', { selector: '#x' }, 'waitForSelector'],
+    ])('%s reports the thrown error as exactly "Error: <message>"', async (tool, args, method) => {
+        const adapter = makeFakeAdapter({
+            [method]: mock((): never => { throw new Error('boom'); }),
+        });
+        const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
+        const result = await callTool(server, tool, args);
+        expect(result.isError).toBe(true);
+        expect(textContent(result.content[0])).toBe('Error: boom');
+    });
+
+    test('scrollTo forwards both the alignment and the timeout to the adapter', async () => {
+        const adapter = makeFakeAdapter();
+        const server = createBrowserMCPServer({ adapter, policy: noPolicy, ...policy2mb });
+        await callTool(server, 'scrollTo', { selector: '#footer', block: 'end', timeout: 1234 });
+        expect(adapter.scrollTo).toHaveBeenCalledWith('#footer', { block: 'end', timeout: 1234 });
+    });
+});

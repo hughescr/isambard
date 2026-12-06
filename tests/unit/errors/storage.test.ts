@@ -57,6 +57,12 @@ describe('DatabaseOpenRefusedError', () => {
         expect(error.cause).toBe(cause);
     });
 
+    test('keeps a null cause, since only an undefined cause means there is none', () => {
+        const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'foreign-key-check-failed', 'PRAGMA foreign_key_check failed', null);
+        expect(Object.hasOwn(error, 'cause')).toBe(true);
+        expect(error.cause).toBeNull();
+    });
+
     test('is exported from the errors barrel', () => {
         expect(errorsBarrel.DatabaseOpenRefusedError).toBe(DatabaseOpenRefusedError);
         expect(errorsBarrel.TransactionRollbackFailedError).toBe(TransactionRollbackFailedError);

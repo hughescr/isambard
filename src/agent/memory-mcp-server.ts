@@ -60,6 +60,7 @@ const LIST_DESCRIPTION = [
  * `2026-12-01T10:00:00.000Z` of the same instant. Digits below the millisecond are dropped.
  */
 function canonicalBound(bound: string | undefined): string | undefined {
+    // Stryker disable next-line LlmComparison: bound is z.string().optional() input, which rejects null before the handler runs, so `bound == null` selects the same branch as `bound === undefined` for every reachable value. The serialization proposals for this line (toUTCString, toJSON) and the empty-string one are pinned by the canonical-bound and unparseable-bound tests.
     return bound === undefined ? undefined : new Date(bound).toISOString();
 }
 

@@ -97,6 +97,7 @@ function routeDoi(doi: string): { kind: 'doi', doi: string } | { kind: 'arxiv', 
 function parseInput(input: PaperInput): Parsed {
     if('doi' in input) {
         const doi = normalizeDoi(input.doi);
+        // Stryker disable next-line LlmNegate: normalizeDoi returns undefined or a string matching DOI_PATTERN (`^10\.\d{4,9}\/\S+$`), never the empty string, so `!doi` and `=== undefined` agree.
         return doi === undefined ? { kind: 'invalid', error: `not a DOI: ${input.doi}` } : routeDoi(doi);
     }
     if('arxivId' in input) {
@@ -113,8 +114,10 @@ function parseInput(input: PaperInput): Parsed {
 /** The identifier a fetched page names, if any: its DOI (routed as above), else its arXiv id. */
 function pageIdentifier(meta: CitationMeta): { kind: 'doi', doi: string } | { kind: 'arxiv', arxiv: ArxivId } | undefined {
     if(meta.doi !== undefined) {
+        // Stryker disable next-line llm: meta.doi comes from parseCitationMeta, which passes every candidate through normalizeDoi (it trims, and DOI_PATTERN's `\S+$` admits no whitespace), so trimming again changes nothing.
         return routeDoi(meta.doi);
     }
+    // Stryker disable next-line llm: meta.arxiv is an ArxivId object or undefined, so `!meta.arxiv` and `=== undefined` agree.
     return meta.arxiv === undefined ? undefined : { kind: 'arxiv', arxiv: meta.arxiv };
 }
 
@@ -146,10 +149,13 @@ async function fetchPageFor(deps: AddPapersDeps, url: string): Promise<Page> {
 function withKeys(mapped: MappedItem, inputKeys: (string | undefined)[], extra: Partial<Resolution> = {}): Resolution {
     const keys = identityKeys(mapped.fields);
     for(const key of inputKeys) {
+        // Stryker disable next-line llm: every input key is undefined or an identity key (`doi:...`, `arxiv:...`, `url:...`), never the empty string, so the extra `!== ''` test never fires.
         if(key !== undefined) {
+            // Stryker disable next-line llm: identity keys are built from a lowercased DOI, an arXiv id or a parsed URL (whose pathname and query percent-encode whitespace), so none carries leading or trailing whitespace for trim() to remove.
             keys.add(key);
         }
     }
+    // Stryker disable next-line llm: `extra` only ever holds pdfBytes and pdfUrl (see resolveUrlInput), never `mapped` or `keys`, so the spread order cannot change which values win.
     return { mapped, keys, ...extra };
 }
 
@@ -178,7 +184,9 @@ function pdfDocument(finalUrl: string, accessDate: string): MappedItem {
 
 /** Round 1 (batched DOIs, arXiv ids, pages) and round 2 (identifiers the pages named), then one resolution per input. */
 async function resolveAll(deps: AddPapersDeps, parsed: Parsed[]): Promise<Resolution[]> {
+    // Stryker disable next-line LlmLogical: p.doi is a normalizeDoi result (non-empty), so `&& p.doi` is always true after the kind test. (A `.trim()` before `.toLowerCase()` is equally a no-op, but it is a method mutant on the expression that also has observable ones, so it is left to survive.)
     const dois = parsed.flatMap(p => (p.kind === 'doi' ? [p.doi.toLowerCase()] : []));
+    // Stryker disable next-line llm: p.arxiv is an ArxivId object, always truthy once p.kind is 'arxiv'.
     const arxivIds = parsed.flatMap(p => (p.kind === 'arxiv' ? [p.arxiv.id] : []));
     const limit = pLimit(3);
     const [doiRound1, arxivRound1, pages] = await Promise.all([
@@ -188,9 +196,11 @@ async function resolveAll(deps: AddPapersDeps, parsed: Parsed[]): Promise<Resolu
     ]);
 
     const pageIds = pages.map(page => (page?.kind === 'html' ? pageIdentifier(page.meta) : undefined));
+    // Stryker disable next-line LlmArgument: pageDois is used only as the ids argument of lookup(), which de-duplicates with a Set before calling the service, so a DOI listed twice in the array changes no call and no result. Other LlmArgument mutants of this line are observable and are pinned by add-papers.test.ts "reports a page naming a DOI already in the library as existing".
     const pageDois = pageIds.flatMap(id => (id?.kind === 'doi' ? [id.doi.toLowerCase()] : [])).filter(doi => !dois.includes(doi));
     const pageArxiv = pageIds.flatMap(id => (id?.kind === 'arxiv' ? [id.arxiv.id] : [])).filter(id => !arxivIds.includes(id));
     const [doiRound2, arxivRound2] = await Promise.all([lookup(deps.metadata.lookupDois, pageDois), lookup(deps.metadata.lookupArxiv, pageArxiv)]);
+    // Stryker disable next-line LlmLogical: doiResult is only called with a lowercased normalizeDoi result, which is never the empty string, so the `|| doi === ''` arm never fires.
     const doiResult = (doi: string) => fromLookup(dois.includes(doi) ? doiRound1 : doiRound2, doi, 'Crossref');
     const arxivResult = (id: string) => fromLookup(arxivIds.includes(id) ? arxivRound1 : arxivRound2, id, 'arXiv');
     const accessDate = zoteroTimestamp(deps.now());
@@ -247,6 +257,7 @@ function groupDuplicates(resolutions: Resolution[]): { root: number[], keysOf: M
     const root = resolutions.map((_, i) => i);
     const find = (i: number): number => {
         let r = i;
+        // Stryker disable next-line llm: root[x] <= x always holds (root starts as the identity, and the only writes are root[max(a, b)] = min(a, b) on two roots and root[i] = find(i), which never exceeds i), so `root[r] !== r` and `root[r] < r` are the same test.
         while(root[r] !== r) {
             r = root[r]!;
         }
@@ -275,6 +286,7 @@ function groupDuplicates(resolutions: Resolution[]): { root: number[], keysOf: M
             for(const key of resolution.keys) {
                 keys.add(key);
             }
+            // Stryker disable next-line llm: the loop is ascending and root[i] <= i, so the group's root has already stored its Set; `keys` is that same Set (mutated in place above), and triage reads keysOf only for root indexes, so also storing it under a member's own index changes nothing it reads.
             keysOf.set(root[i], keys);
         }
     }
@@ -282,6 +294,7 @@ function groupDuplicates(resolutions: Resolution[]): { root: number[], keysOf: M
 }
 
 function libraryIndex(items: ZoteroItem[]): Map<string, ZoteroItem> {
+    // Stryker disable next-line llm: libraryIndex's result is only ever read with .get(key) for identity keys (`doi:`, `arxiv:` or `url:` prefixed, never the empty string), so an extra '' entry is never looked up.
     const index = new Map<string, ZoteroItem>();
     for(const item of items) {
         for(const key of identityKeys(item.data as IdentitySource)) {
@@ -311,7 +324,14 @@ async function buildItems(client: ZoteroClient, entries: { index: number, mapped
         if(template instanceof Error) {
             return { error: `no Zotero template for ${entry.mapped.itemType}: ${template.message}` };
         }
-        return { item: fitToTemplate(entry.mapped, template, { ...options.tags ? { tags: options.tags } : {}, ...options.collectionKeys ? { collections: options.collectionKeys } : {} }) };
+        return {
+            item: fitToTemplate(entry.mapped, template, {
+                // Stryker disable next-line LlmNullish: both operands are arrays, which are always truthy, so `??` and `||` choose the same value.
+                tags:        options.tags ?? [],
+                // Stryker disable next-line LlmNullish: both operands are arrays, which are always truthy, so `??` and `||` choose the same value.
+                collections: options.collectionKeys ?? [],
+            }),
+        };
     });
 }
 
@@ -362,6 +382,7 @@ async function run(deps: AddPapersDeps, papers: PaperInput[], options: AddPapers
     const results: PaperResult[] = papers.map(input => ({ input, status: 'failed' }));
     const parsed = papers.map(input => parseInput(input));
     if(parsed.every(p => p.kind === 'invalid')) {
+        // Stryker disable next-line llm: this branch runs only when every parsed input is 'invalid', and an 'invalid' entry always carries a string `error`, so String() is the identity and `?? input` never falls through.
         return papers.map((input, i) => ({ input, status: 'failed', error: (parsed[i] as { error: string }).error }));
     }
 

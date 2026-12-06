@@ -45,8 +45,11 @@ export function messageChunksFor(item: OutboxItem): string[] {
     }
     // The six-character chunk suffix makes every delivery token (and therefore every
     // invisible code) the same size, so this budget safely applies to every chunk.
-    // Any part index gives the same budget: the part suffix is fixed-width, so every delivery code has the same length.
-    const maxContentLength = maxContentLengthForDeliveryCode(deliveryTokenFor(item, item.progress.attemptCount), DISCORD_MAX_LENGTH);
+    // Any part index below 36^6 gives the same budget: the part suffix is six base-36 digits wide, so every delivery code has the same length.
+    const maxContentLength = maxContentLengthForDeliveryCode(
+        deliveryTokenFor(item, item.progress.attemptCount),
+        DISCORD_MAX_LENGTH
+    );
     return splitMessage(item.payload.text, maxContentLength);
 }
 

@@ -507,6 +507,20 @@ describe('createReconnectionLoop', () => {
             expect(result).toBe(false);
         });
 
+        test('triggerNow() rejects with the registry error when recording the failure itself throws', async () => {
+            const sendEvent = mock((_service: ServiceName, event: { type: string }) => {
+                if(event.type === 'CONNECT_FAIL') {
+                    throw new Error('registry refused CONNECT_FAIL');
+                }
+            });
+            const connectFn = mock(async () => {
+                throw new Error('fail');
+            });
+            const loop = createReconnectionLoop({ service: SERVICE, registry: { sendEvent }, connectFn, policy: DETERMINISTIC_POLICY });
+
+            await expect(loop.triggerNow()).rejects.toThrow('registry refused CONNECT_FAIL');
+        });
+
         test('when in-flight attempt exists: returns same promise, no parallel call', async () => {
             let resolveConnect!: () => void;
             const connectFn = mock(async () => {

@@ -232,6 +232,25 @@ describe('createDraftPreviewHandler', () => {
                 expect(await summarise(await h.handle(get(`/y/d/42/${TOKEN}`)))).toEqual(plain(404, 'Not found.'));
                 expect(h.getMessage).not.toHaveBeenCalled();
             });
+
+            test('strips only one trailing slash from a manually configured mount that ends in several', async () => {
+                // A manual publicBaseUrl may carry a path like "/izzy///"; the configuration removes one
+                // slash, leaving the mount "/izzy//", whose own request path is "/izzy//d/42/<token>".
+                const h = harness(stored(), { mountPath: '/izzy//' });
+
+                expect(await statusOf(h.handle(get(`/izzy//d/42/${TOKEN}`)))).toBe(200);
+                expect(h.getMessage.mock.calls[0][1]).toBe(42);
+            });
+
+            test('does not treat a request path as mounted when it merely begins with the mount text', async () => {
+                // A manual mount of "/d/42/a" must not swallow the first characters of the real path
+                // "/d/42/<a 43-character token starting with a>": only "/d/42/a/…" carries the mount.
+                const token = 'a'.repeat(43);
+                const h = harness(stored({}, { previewToken: token }), { mountPath: '/d/42/a' });
+
+                expect(await statusOf(h.handle(get(`/d/42/${token}`)))).toBe(200);
+                expect(h.getMessage.mock.calls[0][1]).toBe(42);
+            });
         });
     });
 
@@ -442,6 +461,10 @@ describe('attachmentContentDisposition', () => {
 
     test('percent-encodes the characters encodeURIComponent leaves alone but RFC 5987 does not allow', () => {
         expect(attachmentContentDisposition('it\'s (1)*.txt')).toBe('attachment; filename="it\'s (1)*.txt"; filename*=UTF-8\'\'it%27s%20%281%29%2A.txt');
+    });
+
+    test('percent-encodes the reserved characters of a URI too, so none can end the UTF-8 name early', () => {
+        expect(attachmentContentDisposition('a#b?c&d=e+f;g,h/i:j@k$l.pdf')).toBe('attachment; filename="a#b?c&d=e+f;g,h/i:j@k$l.pdf"; filename*=UTF-8\'\'a%23b%3Fc%26d%3De%2Bf%3Bg%2Ch%2Fi%3Aj%40k%24l.pdf');
     });
 
     test('names a nameless attachment "attachment"', () => {

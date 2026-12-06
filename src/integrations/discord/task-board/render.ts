@@ -86,6 +86,7 @@ function plural(count: number, noun: string): string {
 }
 
 function pad2(value: number): string {
+    // Stryker disable next-line LlmMethod: pad2 is called only with minutes and seconds derived from the totalSeconds that formatDuration clamps to >= 0 (render.test.ts pins -5000 ms rendering as 0:00), and NaN stays NaN under Math.abs, so Math.abs never changes the string. Other LlmMethod mutants of this line are observable and are pinned by render.test.ts "an elapsed time that is not a number renders as NaN on both sides of the colon".
     return String(value).padStart(2, '0');
 }
 
@@ -349,5 +350,6 @@ export function renderTaskBoardEmbed(view: TaskBoardView, now: Date, options: Re
     const title = renderTitle(view, now);
     const footer = renderFooter(view, now, options.timeZone ?? DEFAULT_TIME_ZONE, dropped);
 
+    // Stryker disable next-line llm: enforceTotalLimit only adds title.length and footer.length into one total, so swapping the two string arguments leaves that sum unchanged.
     return { title, color: BOARD_COLORS[view.state], fields: enforceTotalLimit(title, footer, fields), footer };
 }

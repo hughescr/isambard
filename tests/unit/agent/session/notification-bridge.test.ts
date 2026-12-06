@@ -147,6 +147,17 @@ describe('createNotificationBridge', () => {
         expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(2);
     });
 
+    test('dedupes a repeated key that contains uppercase letters, while a key differing only in case stays distinct', () => {
+        bridge.notify(baseParams({ key: 'Mixed-CASE' }));
+        bridge.notify(baseParams({ key: 'Mixed-CASE' }));
+
+        expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(1);
+
+        bridge.notify(baseParams({ key: 'mixed-case' }));
+
+        expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(2);
+    });
+
     test('the same key under two different sources is not deduped: each source is its own namespace', () => {
         expect(bridge.notify(baseParams({ source: 'health', key: 'k1' }))).toBe(true);
         expect(bridge.notify(baseParams({ source: 'email', key: 'k1' }))).toBe(true);

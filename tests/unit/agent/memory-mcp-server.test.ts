@@ -446,7 +446,7 @@ describe('createMemoryMCPServer', () => {
 
             const result = await handler({ layer: 'state', name: 'test', content: 'Content' });
 
-            expect(textContent(result.content[0])).toContain('Error storing self memory:');
+            expect(textContent(result.content[0])).toBe('Error storing self memory: [object Object]');
             expect(result.isError).toBe(true);
         });
 
@@ -732,6 +732,18 @@ describe('createMemoryMCPServer', () => {
                     content: 'Learned about mutation testing',
                 })
             );
+        });
+
+        test('should pass no tag set to backend.create when no tags are given', async () => {
+            mockBackend.create = mock(async () => createMockItem());
+
+            const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
+            const handler = getToolHandler(server, 'logEvent');
+
+            await handler({ eventType: 'error', summary: 'An error occurred' });
+
+            const [created] = (mockBackend.create as ReturnType<typeof mock>).mock.calls[0] as [{ tags?: Set<string> }];
+            expect(created.tags).toBeUndefined();
         });
 
         test('should pass tags to backend.create when provided', async () => {

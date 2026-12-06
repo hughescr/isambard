@@ -191,6 +191,20 @@ describe('createWikipediaMCPServer', () => {
             expect(parsed).toEqual(mockPageSource);
         });
 
+        test.each([
+            ['AC/DC', 'AC%2FDC'],
+            ['What?', 'What%3F'],
+            ['C#', 'C%23'],
+            ['Tom & Jerry', 'Tom%20%26%20Jerry'],
+        ])('should percent-encode every reserved character of the title %j in the request path', async (title, encoded) => {
+            mockFetch = mock((_url: string | URL | Request) => Response.json(mockPageSource));
+            globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+            await getHandler()({ title });
+
+            expect(mockFetch.mock.calls[0][0]).toBe(`https://en.wikipedia.org/w/rest.php/v1/page/${encoded}`);
+        });
+
         test('should return error result on HTTP 404 error', async () => {
             mockFetch = mock(() => Promise.resolve(new Response('Not Found', { status: 404, statusText: 'Not Found' })));
             globalThis.fetch = mockFetch as unknown as typeof fetch;

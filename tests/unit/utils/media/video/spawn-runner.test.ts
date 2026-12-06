@@ -176,6 +176,72 @@ describe('video subprocess runners', () => {
         expect(killed).toBe(1);
     });
 
+    it.each([
+        ['text', createSpawnRunner],
+        ['binary', createBinarySpawnRunner],
+    ])('honours an explicit zero timeout on the %s runner instead of the default', async (_label, makeRunner) => {
+        jest.useFakeTimers();
+        let killed = 0;
+        let finish!: (exitCode: number) => void;
+        Bun.spawn = (() => ({
+            stdout: stream(new Uint8Array()), stderr: stream(new Uint8Array()),
+            exited: new Promise<number>((resolve) => { finish = resolve; }),
+            kill() {
+                killed++;
+                finish(143);
+            },
+        })) as unknown as typeof Bun.spawn;
+
+        const task = makeRunner()(['tool'], { timeout: 0 });
+        jest.advanceTimersByTime(0);
+        expect(killed).toBe(1);
+        const result = await task;
+        expect(result.exitCode).toBe(143);
+    });
+
+    it('kills the binary runner process at the 120 s default timeout boundary', async () => {
+        jest.useFakeTimers();
+        let killed = 0;
+        let finish!: (exitCode: number) => void;
+        Bun.spawn = (() => ({
+            stdout: stream(new Uint8Array()), stderr: stream(new Uint8Array()),
+            exited: new Promise<number>((resolve) => { finish = resolve; }),
+            kill() {
+                killed++;
+                finish(143);
+            },
+        })) as unknown as typeof Bun.spawn;
+
+        const task = createBinarySpawnRunner()(['tool']);
+        jest.advanceTimersByTime(119_999);
+        expect(killed).toBe(0);
+        jest.advanceTimersByTime(1);
+        expect(killed).toBe(1);
+        const result = await task;
+        expect(result.exitCode).toBe(143);
+    });
+
+    it.each([
+        ['text', 'stdout', createSpawnRunner],
+        ['text', 'stderr', createSpawnRunner],
+        ['binary', 'stdout', createBinarySpawnRunner],
+        ['binary', 'stderr', createBinarySpawnRunner],
+    ])('rejects the %s runner when its %s stream fails, instead of reporting empty output', async (_label, failing, makeRunner) => {
+        const broken = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.error(new Error('stream broke'));
+            },
+        });
+        Bun.spawn = (() => ({
+            stdout: failing === 'stdout' ? broken : stream(new Uint8Array()),
+            stderr: failing === 'stderr' ? broken : stream(new Uint8Array()),
+            exited: Promise.resolve(0),
+            kill() {},
+        })) as unknown as typeof Bun.spawn;
+
+        await expect(makeRunner()(['tool'])).rejects.toThrow('stream broke');
+    });
+
     it('kills the process at the 120 s default timeout boundary', async () => {
         jest.useFakeTimers();
         let killed = 0;

@@ -254,6 +254,18 @@ describe('renderTaskBoardEmbed', () => {
             expect(rendered.fields[0].value).toBe('Starting up · 0 tokens · 0:04');
         });
 
+        test('a running task with an empty summary shows it as given, not as Starting up', () => {
+            const rendered = renderTaskBoardEmbed(board([boardTask({ summary: '' })]), at(4));
+
+            expect(rendered.fields[0].value).toBe(' · 0 tokens · 0:04');
+        });
+
+        test('an elapsed time that is not a number renders as NaN on both sides of the colon', () => {
+            const rendered = renderTaskBoardEmbed(board([boardTask({ elapsedMs: Number.NaN })]), at(4));
+
+            expect(rendered.fields[0].value).toBe('Starting up · 0 tokens · NaN:NaN');
+        });
+
         test('a running task shows its summary, tokens and elapsed time', () => {
             const task = boardTask({ summary: 'Reading files', totalTokens: 12_400, elapsedMs: 65_000 });
 

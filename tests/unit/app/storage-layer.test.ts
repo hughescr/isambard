@@ -306,6 +306,37 @@ describe('createStorageLayer', () => {
         expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
+    /** Stops construction at the memory backend, which receives the hooks under test, and returns the deps it was given. */
+    async function memoryBackendDeps(options: Partial<CreateStorageLayerOptions>): Promise<storage.MemoryToolBackendDeps | undefined> {
+        const stop = new RangeError('stopped at the memory backend');
+        let received: storage.MemoryToolBackendDeps | undefined;
+        // @ts-expect-error - Replace the constructor with a recording test double.
+        spyOn(storage, 'MemoryToolBackend').mockImplementation((_db: Database, deps?: storage.MemoryToolBackendDeps) => {
+            received = deps;
+            throw stop;
+        });
+        await expect(create(options)).rejects.toBe(stop);
+        return received;
+    }
+
+    test('without an embedder, the memory backend gets the vector delete hook and no embedding wake hook at all', async () => {
+        const deps = await memoryBackendDeps({ vectorIndexConfig });
+
+        expect(deps).toBeDefined();
+        expect(deps?.deleteMemoryVector).toBeFunction();
+        expect(Object.hasOwn(deps ?? {}, 'wakeEmbeddingWorker')).toBe(false);
+    });
+
+    test('with an embedder, the memory backend gets a wake hook that wakes the embedding worker', async () => {
+        const wake = mock();
+        spyOn(storage, 'createEmbeddingWorker').mockReturnValue({ close: mock(async () => undefined), wake, runPass: mock(async () => undefined) });
+        const deps = await memoryBackendDeps({ vectorIndexConfig, embedder: fakeEmbedder() });
+
+        expect(deps?.wakeEmbeddingWorker).toBeFunction();
+        deps?.wakeEmbeddingWorker?.();
+        expect(wake).toHaveBeenCalledTimes(1);
+    });
+
     test('logs the failed extension load once and retains working storage without vector hooks', async () => {
         const error = new Error('extension unavailable');
         const load = spyOn(storage, 'loadVecExtension').mockReturnValue({ ok: false, error });

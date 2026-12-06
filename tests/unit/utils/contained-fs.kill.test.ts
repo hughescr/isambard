@@ -574,6 +574,86 @@ describe('results only the io seam produces on demand', () => {
         expect(fdsOpenUnder(root)).toEqual([]);
     });
 
+    test('a file one byte longer than fstat said, seen only by a continued read, is changed_during_read', async () => {
+        const root = freshRoot();
+        fs.writeFileSync(path.join(root, 'g.pdf'), '0123456789');
+        const io = tracked((real, nameOf) => ({
+            fstat: async (fd) => {
+                const stat = await real.fstat(fd);
+                if(nameOf(fd) === 'g.pdf') {
+                    stat.size -= 1;
+                }
+                return stat;
+            },
+            // Each read returns at most the size fstat reported, so the extra byte needs a second read.
+            read: async (fd, buffer, offset, length, position) => real.read(fd, buffer, offset, Math.min(length, 9), position),
+        }));
+
+        const error = await caught(openContainedForRead(root, 'g.pdf', 1000, { io }));
+
+        expect((error as PathSecurityError).context).toEqual({ path: 'g.pdf', reason: 'changed_during_read' });
+        expect(fdsOpenUnder(root)).toEqual([]);
+    });
+
+    test('a read that returns less than asked keeps accumulating until the file ends', async () => {
+        const root = freshRoot();
+        fs.writeFileSync(path.join(root, 'g.pdf'), '0123456789');
+        const requests: [number, number][] = [];
+        const io = tracked(real => ({
+            read: async (fd, buffer, offset, length, position) => {
+                requests.push([offset, length]);
+                if(requests.length > 20) {
+                    throw new Error('the read loop is not advancing');
+                }
+                return real.read(fd, buffer, offset, Math.min(length, 4), position);
+            },
+        }));
+
+        const result = await openContainedForRead(root, 'g.pdf', 1000, { io });
+
+        expect(new TextDecoder().decode(result.bytes)).toBe('0123456789');
+        expect(result.size).toBe(10);
+        expect(requests).toEqual([[0, 11], [4, 7], [8, 3], [10, 1]]);
+    });
+
+    test('the temp file is opened exclusively, so a file already at that name is never reused or truncated', async () => {
+        const root = freshRoot();
+        fs.mkdirSync(path.join(root, 'd'));
+        fs.writeFileSync(path.join(root, 'd', 'victim'), 'KEEP');
+        const io: IoWrap = real => ({
+            ...real,
+            openat: (dirFd, name, flags, mode) => real.openat(dirFd, openedName(name) === 'temp' ? Buffer.from('victim\0') : name, flags, mode),
+        });
+
+        const error = await caught(writeContainedAtomic(root, ['d'], 'p.pdf', PDF, { io }));
+
+        expect((error as PathSecurityError).context).toEqual({ path: 'd/p.pdf', reason: 'not_directory' });
+        expect(fs.readFileSync(path.join(root, 'd', 'victim'), 'utf8')).toBe('KEEP');
+        expect(fs.readdirSync(path.join(root, 'd'))).toEqual(['victim']);
+        expect(fdsOpenUnder(root)).toEqual([]);
+    });
+
+    test('the root is opened relative to the platform AT_FDCWD handle', async () => {
+        const root = freshRoot();
+        fs.writeFileSync(path.join(root, 'x.pdf'), PDF);
+        const rootOpens: number[] = [];
+        const io: IoWrap = real => ({
+            ...real,
+            openat: (dirFd, name, flags, mode) => {
+                if(openedName(name) === 'root') {
+                    rootOpens.push(dirFd);
+                }
+                return real.openat(dirFd, name, flags, mode);
+            },
+        });
+
+        await openContainedForRead(root, 'x.pdf', 100, { io });
+        await writeContainedAtomic(root, ['d'], 'p.pdf', PDF, { io });
+
+        const { AT_FDCWD } = platformSyscalls(process.platform)!;
+        expect(rootOpens).toEqual([AT_FDCWD, AT_FDCWD]);
+    });
+
     test('a short write continues from where it stopped with the remaining length', async () => {
         const root = freshRoot();
         const requests: [number, number][] = [];

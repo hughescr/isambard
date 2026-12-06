@@ -78,6 +78,7 @@ export class WildDuckListener {
             await this.startPromise;
             return;
         }
+        // Stryker disable next-line LlmArithmetic: start() runs only while _running is false, which only stop() sets and stop() increments the counter when it does (a failed startup calls stop() too), so every start follows a stop and the counter at each start is greater than at any earlier one; leaving out the pre-increment still gives each run a number no earlier run holds, and generations are only compared for equality with the current counter. Other LlmArithmetic mutants of this line are observable and are pinned by wildduck-listener.test.ts "drains backlog via fetchAndProcess() on startup".
         const generation = ++this.generation;
         this._running = true;
         const startPromise = this.startGeneration(generation);

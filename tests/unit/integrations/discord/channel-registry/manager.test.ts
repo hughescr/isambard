@@ -565,6 +565,20 @@ describe('ChannelRegistryManager', () => {
             });
         });
 
+        it('warns with the stringified value when a stored channel fetch rejects with a non-Error', async () => {
+            const channelId = createChannelId('unavailable-non-error');
+            backend.getChannel = mock(() => Promise.resolve(createMockStorageRecord({ channelId })));
+            // eslint-disable-next-line typescript/prefer-promise-reject-errors -- a non-Error rejection reason is the case under test
+            client.channels.fetch = mock(() => Promise.reject('rate limited'));
+
+            await expect(manager.getChannel(channelId)).resolves.toBeNull();
+            expect(mockLogger.warn).toHaveBeenCalledWith({
+                channelId,
+                error: 'rate limited',
+                msg:   'Failed to fetch channel from Discord API',
+            });
+        });
+
         it('should use @Unknown name for DM channel with non-object Discord channel (type guard — non-object)', async () => {
             // Mock Discord fetch to return a primitive string — exercises isDMChannelWithRecipient
             // and hasChannelName type guards with a non-object value

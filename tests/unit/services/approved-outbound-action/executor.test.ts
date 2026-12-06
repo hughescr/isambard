@@ -377,6 +377,57 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: 'string error' }]]);
         });
 
+        test('records String(err) of a non-Error rejection untrimmed', async () => {
+            listed = [BSKY];
+            executors.bsky_reply.mockImplementation(async (): Promise<void> => {
+                throw '  padded error  ';
+            });
+
+            await build().executeOnce();
+
+            expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: '  padded error  ' }]]);
+        });
+
+        test('records an Error message untrimmed', async () => {
+            listed = [BSKY];
+            executors.bsky_reply.mockImplementation(async (): Promise<void> => {
+                throw new Error('  padded message  ');
+            });
+
+            await build().executeOnce();
+
+            expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: '  padded message  ' }]]);
+        });
+
+        test('records a rejection with undefined as the text "undefined"', async () => {
+            listed = [BSKY];
+            executors.bsky_reply.mockImplementation(async (): Promise<void> => {
+                throw undefined;
+            });
+
+            await build().executeOnce();
+
+            expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: 'undefined' }]]);
+        });
+
+        test('logs a late failure\'s non-Error rejection untrimmed', async () => {
+            listed = [BSKY];
+            const send = Promise.withResolvers<undefined>();
+            executors.bsky_reply.mockImplementation(async () => send.promise);
+            const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
+            await flush();
+            jest.advanceTimersByTime(1000);
+            await pass;
+
+            send.reject('  late padded  ');
+            await flush();
+
+            expect(logger.warn).toHaveBeenCalledWith(
+                { actionId: BSKY_ID, type: 'bsky_reply', lateOutcome: 'failed', error: '  late padded  ' },
+                'Approved outbound action send finished after its timeout; its row already records the outcome as unknown'
+            );
+        });
+
         test('records an executor that throws synchronously as a settled outcome', async () => {
             listed = [BSKY];
             executors.bsky_reply.mockImplementation((): Promise<void> => {
@@ -820,6 +871,58 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(claim).toHaveBeenCalledTimes(1);
         });
 
+        test('a late success is logged and reported for the row the backend resolved', async () => {
+            listed = [BSKY];
+            const send = Promise.withResolvers<undefined>();
+            const unverified = unverifiedOf(BSKY, { lastError: sendTimedOutError(1000), updatedAt: '2026-03-30T10:05:01.000Z' });
+            settleClaim.mockImplementation(async () => unverified);
+            resolveUnverified.mockImplementation(async (action, to) => ({ ...action, id: BSKY_ID_2, state: to }));
+            executors.bsky_reply.mockImplementation(async () => send.promise);
+            const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
+            await flush();
+            jest.advanceTimersByTime(1000);
+            await pass;
+
+            send.resolve(undefined);
+            await flush();
+
+            expect(logger.info).toHaveBeenCalledWith({ actionId: BSKY_ID_2, type: 'bsky_reply' }, 'Approved outbound action executed successfully');
+            expect(logger.info).not.toHaveBeenCalledWith({ actionId: BSKY_ID, type: 'bsky_reply' }, 'Approved outbound action executed successfully');
+        });
+
+        test('stop() waits for every late success resolution, not just the latest one', async () => {
+            listed = [BSKY, BSKY_2];
+            const sends = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+            let sendCount = 0;
+            executors.bsky_reply.mockImplementation(async () => sends[sendCount++].promise);
+            settleClaim.mockImplementation(async claimed => unverifiedOf(claimed.id === BSKY_ID ? BSKY : BSKY_2, { lastError: sendTimedOutError(1000) }));
+            const firstResolution = Promise.withResolvers<ApprovedOutboundAction | undefined>();
+            resolveUnverified.mockImplementation(async (action, to) => (action.id === BSKY_ID ? firstResolution.promise : { ...action, state: to }));
+            const executor = build({ sendTimeoutMs: 1000 });
+            const pass = executor.executeOnce();
+            await flush();
+            jest.advanceTimersByTime(1000);
+            await flush();
+            jest.advanceTimersByTime(1000);
+            await pass;
+            sends[0].resolve(undefined);
+            sends[1].resolve(undefined);
+            await flush();
+            expect(resolveUnverified).toHaveBeenCalledTimes(2);
+
+            let stopped = false;
+            const stopping = (async (): Promise<void> => {
+                await executor.stop();
+                stopped = true;
+            })();
+            await flush();
+            expect(stopped).toBe(false);
+
+            firstResolution.resolve({ ...unverifiedOf(BSKY), state: 'executed' });
+            await stopping;
+            expect(stopped).toBe(true);
+        });
+
         test('a send that fails after its timeout is only logged', async () => {
             listed = [BSKY];
             const send = Promise.withResolvers<undefined>();
@@ -1091,6 +1194,19 @@ describe('createApprovedOutboundActionExecutor', () => {
             await flush();
 
             expect(listOpen).toHaveBeenCalledTimes(2);
+            void executor.stop();
+        });
+
+        test('wake() runs the lanes in service order, Bluesky before email', async () => {
+            listed = [EMAIL, BSKY];
+            const executor = build({ pollIntervalMs: 30_000 });
+            executor.start();
+
+            executor.wake();
+            jest.advanceTimersByTime(0);
+            await flush();
+
+            expect(claim.mock.calls.map(([action]) => action.id)).toEqual([BSKY_ID, EMAIL_ID]);
             void executor.stop();
         });
 
@@ -1587,6 +1703,7 @@ describe('classifyFailure', () => {
         ['a BskyError with status 1 (network failure or abort, no response)', new BskyError('network', undefined, { status: 1 }), 'ambiguous'],
         ['a BskyError with status 2 (a response that failed validation)', new BskyError('invalid', undefined, { status: 2 }), 'ambiguous'],
         ['a BskyError with a non-numeric status', new BskyError('odd', undefined, { status: '404' }), 'ambiguous'],
+        ['a BskyError with a NaN status', new BskyError('odd', undefined, { status: Number.NaN }), 'ambiguous'],
         ['a status-less BskyError (a network error the client wrapped)', new BskyError('Failed to reply to post', undefined, { originalMessage: 'socket hang up' }), 'ambiguous'],
         ['a BskyError with no context', new BskyError('no context'), 'ambiguous'],
         ['a BskyAuthError even if it carries status 401', new BskyAuthError('auth', { status: 401 }), 'transient'],
@@ -1601,6 +1718,7 @@ describe('classifyFailure', () => {
         ['a WildDuckError with status 500', new WildDuckError('down', undefined, { status: 500 }), 'ambiguous'],
         ['a WildDuckError with status 503', new WildDuckError('down', undefined, { status: 503 }), 'ambiguous'],
         ['a WildDuckError with a non-numeric status', new WildDuckError('odd', undefined, UNTYPED_STATUS_CONTEXT), 'transient'],
+        ['a WildDuckError with a NaN status (a number that is no HTTP status, so nothing proves it was refused)', new WildDuckError('odd', undefined, { status: Number.NaN }), 'ambiguous'],
         ['a WildDuck request timeout', new DOMException('The operation timed out.', 'TimeoutError'), 'ambiguous'],
         ['an aborted request', new DOMException('The operation was aborted.', 'AbortError'), 'ambiguous'],
         ['a fetch TypeError', new TypeError('fetch failed'), 'ambiguous'],

@@ -290,6 +290,24 @@ describe('IdentityCache', () => {
             expect(second).toHaveBeenCalledTimes(1);
         });
 
+        test('listeners fire in registration order', () => {
+            const cache = new IdentityCache(loaderMock);
+            const calls: string[] = [];
+            cache.onChange(() => {
+                calls.push('first');
+            });
+            cache.onChange(() => {
+                calls.push('second');
+            });
+            cache.onChange(() => {
+                calls.push('third');
+            });
+
+            cache.invalidate();
+
+            expect(calls).toEqual(['first', 'second', 'third']);
+        });
+
         test('the returned unsubscribe stops further notifications for that listener alone', () => {
             const cache = new IdentityCache(loaderMock);
             const kept = mock(() => undefined);

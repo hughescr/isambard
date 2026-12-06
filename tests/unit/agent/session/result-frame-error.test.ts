@@ -20,6 +20,12 @@ describe('resultFrameToError', () => {
         expect(classifyClaudeError(error).category).toBe('transient');
     });
 
+    it('keeps a success result message verbatim, without trimming its whitespace', () => {
+        const frame = frames.resultSuccess({ is_error: true, result: '  padded failure \n', api_error_status: 400 });
+
+        expect(resultFrameToError(frame).message).toBe('  padded failure \n');
+    });
+
     it('success + is_error with api_error_status 503 classifies transient', () => {
         const frame = frames.resultSuccess({ is_error: true, result: 'unavailable', api_error_status: 503 });
 

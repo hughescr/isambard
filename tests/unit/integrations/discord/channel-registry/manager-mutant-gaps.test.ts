@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
 import type { Channel, Client } from 'discord.js';
 import type { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
 import { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
@@ -143,6 +143,7 @@ describe('ChannelRegistryManager mutation contracts', () => {
         ['prefix DM - alice', '@prefix DM - alice'],
         ['DMalice', '@DMalice'],
         ['DM - alice', '@alice'],
+        ['DM -alice', '@DM -alice'],
         ['DMbob', '@DMbob'],
         ['prefix @alice', '@prefix @alice'],
     ])('normalizes a DM name %p as %p', async (name, expected) => {
@@ -222,6 +223,66 @@ describe('ChannelRegistryManager mutation contracts', () => {
         // or accumulates matches with unshift instead of push.
         expect(results.map(channel => channel.channelId))
             .toEqual([first.channelId, second.channelId, third.channelId]);
+    });
+
+    test('invalidating one well-known channel leaves the other roles cached', async () => {
+        const generalId = createChannelId('general-channel');
+        const catchUpId = createChannelId('catch-up-channel');
+        backend.getChannelsByScope = mock((scope: ChannelScope) => Promise.resolve(
+            scope === homeGuildId ? [record({ channelId: generalId }), record({ channelId: catchUpId })] : []
+        ));
+        backend.getAllWellKnownChannels = mock(() => Promise.resolve([
+            record({ channelId: generalId, isWellKnown: 'general' }),
+            record({ channelId: catchUpId, isWellKnown: 'catch-up' }),
+        ]));
+        client.channels.fetch = mock(async (id: string) => ({ id, name: id } as unknown as Channel));
+        await manager.warmCache();
+
+        manager.invalidateCache(generalId);
+
+        const catchUp = await manager.getWellKnownChannel('catch-up');
+        expect(catchUp?.channelId).toBe(catchUpId);
+        expect(backend.getWellKnownChannel).not.toHaveBeenCalled();
+    });
+
+    describe('cached mute and role updates', () => {
+        const NOW = '2031-03-04T05:06:07.089Z';
+
+        beforeEach(() => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date(NOW));
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test('muting an already-muted cached channel keeps it muted', async () => {
+            backend.getChannelsByScope = mock((scope: ChannelScope) => Promise.resolve(
+                scope === homeGuildId ? [record({ isMuted: true })] : []
+            ));
+            await manager.warmCache();
+
+            await manager.muteChannel(channelId);
+
+            expect(manager.getAllChannels()[0]?.isMuted).toBe(true);
+        });
+
+        test.each([
+            ['muteChannel', (): Promise<void> => manager.muteChannel(channelId)],
+            ['unmuteChannel', (): Promise<void> => manager.unmuteChannel(channelId)],
+            ['unmarkAsWellKnown', (): Promise<void> => manager.unmarkAsWellKnown(channelId)],
+        ])('%s stamps the cached channel with the current ISO time', async (_name, act) => {
+            backend.getChannelsByScope = mock((scope: ChannelScope) => Promise.resolve(
+                scope === homeGuildId ? [record()] : []
+            ));
+            await manager.warmCache();
+            expect(manager.getAllChannels()[0]?.updatedAt).toBe('2025-02-03T04:05:06.000Z');
+
+            await act();
+
+            expect(manager.getAllChannels()[0]?.updatedAt).toBe(NOW);
+        });
     });
 
     test('warms home-guild channels before direct-message channels', async () => {

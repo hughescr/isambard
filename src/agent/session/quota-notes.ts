@@ -89,6 +89,7 @@ interface WindowState {
 
 /** The `resetsAt` segment of a dedupe key: the instance's epoch ms, or `none` for a source that reports none. */
 function resetsAtKey(resetsAtMs: number | undefined): string {
+    // Stryker disable next-line LlmComparison: the parameter is typed number | undefined, never null, so == null and === undefined coincide
     return resetsAtMs === undefined ? 'none' : String(resetsAtMs);
 }
 

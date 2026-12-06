@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'bun:test';
+import { afterEach, describe, test, expect, jest } from 'bun:test';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { BskyCheckpointManager } from '@/integrations/bsky/checkpoint/checkpoint-manager';
 import {
@@ -655,6 +655,10 @@ describe('BskyCheckpointManager', () => {
     // -----------------------------------------------------------------------
 
     describe('unprocessDirectMessages()', () => {
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
         test('removes the given ids from processedMessageIds and puts under the dm key', async () => {
             const { store, manager } = setup();
             store.seed(DM_KEY, { ...DM_CHECKPOINT, processedMessageIds: ['a', 'b', 'c'] });
@@ -666,14 +670,15 @@ describe('BskyCheckpointManager', () => {
         });
 
         test('stamps a fresh updatedAt when unprocessing over the stored checkpoint updatedAt', async () => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2026-03-09T08:30:00.000Z'));
             const { store, manager } = setup();
             store.seed(DM_KEY, { ...DM_CHECKPOINT, processedMessageIds: ['a', 'b', 'c'] });
 
             await manager.unprocessDirectMessages(['b']);
 
             const saved = onlyPut<BskyDmCheckpoint>(store);
-            expect(saved.updatedAt).not.toBe(DM_CHECKPOINT.updatedAt);
-            expect(saved.updatedAt).toMatch(ISO_TIMESTAMP);
+            expect(saved.updatedAt).toBe('2026-03-09T08:30:00.000Z');
         });
 
         test('is a no-op when no checkpoint exists', async () => {

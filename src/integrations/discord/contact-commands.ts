@@ -779,6 +779,7 @@ export class ContactApprovalHandler {
 
     private async handleDeleteCancel(interaction: ButtonInteraction, uuid: string): Promise<void> {
         const personId = this.pendingDeletions.get(uuid);
+        // Stryker disable next-line llm: pendingDeletions only ever stores non-empty PersonId strings (the personIdSchema regex rejects ''), so its get() yields a non-empty string or undefined and !personId coincides with personId === undefined.
         if(!personId) {
             logger.warn({ uuid, msg: 'Contact delete cancel: no pending deletion found for uuid' });
             await interaction.editReply({ embeds: [buildNotFoundEmbed()], components: [] });

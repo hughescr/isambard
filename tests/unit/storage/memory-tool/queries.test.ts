@@ -316,6 +316,15 @@ describe('SQLite memory list and search', () => {
         expect(await backend.getStateItemsScored({ maxItems: 0 })).toEqual([]);
     });
 
+    test('judges expiry at the backend clock, not at the scoring clock given in the options', async () => {
+        seed({ path: '/state/expires-soon', updated: LATE, expires: NOW_SECONDS + 600 });
+        const later = new Date(Date.parse(NOW) + 3_600_000);
+
+        const scored = await backend.getStateItemsScored({ now: later });
+
+        expect(scored.map(({ item }) => item.path)).toEqual([createMemoryPath('/state/expires-soon')]);
+    });
+
     test('measures recency from the edit when the memory was edited after its last read', async () => {
         seed({ path: '/state/edited-after-read', updated: AFTER, count: 3, accessed: BEFORE });
 

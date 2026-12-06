@@ -59,6 +59,31 @@ test('child filtering keeps an unset value as it is', () => {
     expect(buildChildEnvironment({ KEEP_UNDEFINED: undefined })).toStrictEqual({ KEEP_UNDEFINED: undefined });
 });
 
+test('the text builder passes each listed variable through exactly as set, an empty or unset value included, and drops the rest', () => {
+    const source = {
+        PATH:                                     '',
+        HOME:                                     undefined,
+        CLAUDE_CODE_OAUTH_TOKEN:                  'sdk-marker',
+        ANTHROPIC_BASE_URL:                       'http://127.0.0.1:8317',
+        ANTHROPIC_CUSTOM_HEADERS:                 'X-Utraque-Token: marker',
+        _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: '1',
+        ARBITRARY_NAME:                           'dropped',
+    };
+
+    expect(buildSdkEnvironment('text', source)).toStrictEqual({
+        PATH:                                     '',
+        HOME:                                     undefined,
+        CLAUDE_CODE_OAUTH_TOKEN:                  'sdk-marker',
+        ANTHROPIC_BASE_URL:                       'http://127.0.0.1:8317',
+        ANTHROPIC_CUSTOM_HEADERS:                 'X-Utraque-Token: marker',
+        _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: '1',
+    });
+});
+
+test('the text builder leaves out a listed variable the source does not have', () => {
+    expect(buildSdkEnvironment('text', { PATH: '/test/bin' })).toStrictEqual({ PATH: '/test/bin' });
+});
+
 test('session filtering keeps the SDK headers that child filtering removes, and the OAuth token', () => {
     const source = { ANTHROPIC_CUSTOM_HEADERS: 'X-Utraque-Token: marker', CLAUDE_CODE_OAUTH_TOKEN: 'sdk-marker', DISCORD_BOT_TOKEN: 'removed' };
 

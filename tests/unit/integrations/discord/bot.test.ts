@@ -1793,6 +1793,31 @@ describe('createDiscordBot', () => {
             expect(typeof capturedParams?.envelopeProvider?.channelList).toBe('function');
         });
 
+        test('builds the envelope channel list over the client the ready event delivered, and forwards the timeHeader provider unchanged', async () => {
+            const client = makeMockClientForConductor();
+            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+            let capturedParams: { timeHeader?: unknown, envelopeProvider?: { channelList?: () => Promise<string[]> } } | undefined;
+            spies.push(spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockImplementation((params: typeof capturedParams) => {
+                capturedParams = params;
+                return { setProcessor: mock(() => undefined), stop: mock(() => undefined) } as unknown as MessageCoordinator;
+            }));
+            const channelRegistry = {
+                ...mockChannelRegistry,
+                isReady:            mock(() => true),
+                getUnmutedChannels: mock(async () => [{ channelId: 'c1', channelName: 'general', guildId: 'g1' }]),
+            } as unknown as ChannelRegistryManager;
+            const timeHeader = mock(() => 'header');
+            createDiscordBot({ config: mockConfig, channelRegistry, timeHeader, ...conductorDeps() });
+            const clientReady = (client.on as unknown as { mock: { calls: unknown[][] } }).mock.calls.find(([event]) => event === 'clientReady')?.[1] as (readyClient: Client) => void;
+            const readyClient = { ...client, guilds: { cache: { get: mock(() => ({ name: 'Ready Guild' })), size: 0, entries: mock(() => [].entries()) } } } as unknown as Client;
+
+            clientReady(readyClient);
+            await startHarnessedSessions(client);
+
+            expect(await capturedParams?.envelopeProvider?.channelList?.()).toEqual(['general (Ready Guild)']);
+            expect(capturedParams?.timeHeader).toBe(timeHeader);
+        });
+
         test('a repeated clientReady (reconnect) does not re-run the readiness setup', async () => {
             const client = makeMockClientForConductor();
             spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
@@ -1889,6 +1914,50 @@ describe('createDiscordBot', () => {
             expect(callOrder).toEqual(['coordinator.stop', 'conductor.shutdown', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe']);
             expect(info).toHaveBeenCalledWith({ msg: 'Coordinator stopped' });
             expect(ledgerUnsubscribe).toHaveBeenCalledTimes(3);
+        });
+
+        test('stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order', async () => {
+            const client = makeMockClientForConductor();
+            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+            stubCoordinator();
+            spies.push(
+                spyOn(taskBoardSetupModule, 'setupTaskBoard').mockReturnValue({ stop: mock(() => undefined) }),
+                spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
+                    driver:    { runSlot: mock(() => 'started' as const), stop: mock(() => undefined) },
+                    scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
+                })
+            );
+            const callOrder: string[] = [];
+            const ledgerStore = makeFakeLedgerStore('conversation', mock(() => {
+                callOrder.push('conversation');
+            }));
+            const perchLedgerStore = makeFakeLedgerStore('perch', mock(() => {
+                callOrder.push('perch');
+            }));
+            const deps = conductorDeps({ ledgerStore, perchConductor: makeFakeConductor(), perchLedgerStore, perchJournal: { append: mock(() => undefined), flush: mock(async () => undefined), readSince: mock(async () => []) } });
+            const bot = createDiscordBot({ config: mockConfig, channelRegistry: mockChannelRegistry, ...deps });
+            await triggerReady(client);
+
+            await bot.stop();
+
+            expect(callOrder).toEqual(['conversation', 'perch', 'conversation', 'perch']);
+        });
+
+        test('stop() reports a shutdown failure that is not an Error by its own text, as the error it throws and logs', async () => {
+            const client = makeMockClientForConductor();
+            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+            const warn = spyOn(loggerModule.logger, 'warn');
+            spies.push(
+                warn,
+                spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockReturnValue({ stop: mock(async () => undefined).mockRejectedValue('plain string failure') } as unknown as MessageCoordinator)
+            );
+            const bot = createDiscordBot({ config: mockConfig, channelRegistry: mockChannelRegistry, ...conductorDeps() });
+            await triggerReady(client);
+
+            const rejection = bot.stop();
+
+            await expect(rejection).rejects.toThrow('plain string failure');
+            expect(warn).toHaveBeenCalledWith({ error: 'plain string failure', msg: 'Coordinator stop failed during bot shutdown' });
         });
 
         test.each(['coordinator', 'ingress', 'ledgerPresence', 'taskBoard', 'presence', 'rateLimiter', 'channelRegistry'] as const)('stop() waits for asynchronous %s teardown', async (phase) => {
@@ -2283,7 +2352,10 @@ describe('createDiscordBot', () => {
                 let resolveChannelName: ((id: string) => string | undefined) | undefined;
                 client.channels = { cache: { get: mock((id: string) => {
                     if(id === 'named') {
-                        return { name: 'general' };
+                        return { name: 'General Chat' };
+                    }
+                    if(id === 'nullnamed') {
+                        return { name: null };
                     }
                     if(id === 'unnamed') {
                         return {};
@@ -2304,7 +2376,9 @@ describe('createDiscordBot', () => {
                 expect(loadRecentActivityLog).toBeDefined();
                 await loadRecentActivityLog!(7);
                 expect(loadRecentEventsSince).toHaveBeenCalledWith(7_200_000, 7);
-                expect(resolveChannelName?.('named')).toBe('general');
+                expect(resolveChannelName?.('named')).toBe('General Chat');
+                // A group DM's name is null at runtime: passed through as is, never stringified to 'null'.
+                expect(resolveChannelName?.('nullnamed')).toBeNull();
                 expect(resolveChannelName?.('unnamed')).toBeUndefined();
                 expect(resolveChannelName?.('missing')).toBeUndefined();
             });
@@ -2993,6 +3067,85 @@ describe('createDiscordBot', () => {
 
                 const driverArgs = setupPerchDriverAndSchedulerSpy.mock.calls[0]?.[0] as { isPerchPaused?: unknown } | undefined;
                 expect(driverArgs?.isPerchPaused).toBe(isPerchPaused);
+            });
+
+            test('forwards the injected clock, not the system clock, to setupPerchDriverAndScheduler', async () => {
+                const client = makeMockClientForConductor();
+                spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+                stubCoordinator();
+                const { setupPerchDriverAndSchedulerSpy } = stubPerchSetup();
+                const clock = { now: mock(() => 1), setTimer: mock(() => ({}) as never), clearTimer: mock(() => undefined) };
+
+                const perchConductor = makeFakeConductor();
+                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), flush: mock(() => Promise.resolve()), readSince: mock(() => Promise.resolve([])) } });
+
+                createDiscordBot({ config: mockConfig, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, clock, ...deps });
+
+                await triggerReady(client);
+
+                const driverArgs = setupPerchDriverAndSchedulerSpy.mock.calls[0]?.[0] as { clock?: unknown } | undefined;
+                expect(driverArgs?.clock).toBe(clock);
+            });
+
+            test('does not set up the perch driver when perch is configured but disabled, even with the perch conductor open', async () => {
+                const client = makeMockClientForConductor();
+                spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+                stubCoordinator();
+                const { setupPerchDriverAndSchedulerSpy } = stubPerchSetup();
+
+                const perchConductor = makeFakeConductor();
+                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), flush: mock(() => Promise.resolve()), readSince: mock(() => Promise.resolve([])) } });
+
+                createDiscordBot({ config: mockConfig, channelRegistry: mockChannelRegistry, perchConfig: { ...minimalPerchConfig, enabled: false }, ...deps });
+
+                await triggerReady(client);
+
+                expect(perchConductor.open).toHaveBeenCalledTimes(1);
+                expect(setupPerchDriverAndSchedulerSpy).not.toHaveBeenCalled();
+            });
+
+            test('hands live perch-channel routing to message processing only when both conductors opened', async () => {
+                const client = makeMockClientForConductor();
+                spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+                stubCoordinator();
+                stubPerchSetup();
+                const setupMessageProcessingSpy = spyOn(eventHandlerSetupModule, 'setupMessageProcessing').mockImplementation(() => undefined);
+                spies.push(setupMessageProcessingSpy);
+                const discordCapability = { sendText: mock(), sendToChannel: mock() } as unknown as DiscordBotOptions['discordCapability'];
+                const contextBuilder = { loadRecentEventsSince: mock(async () => []) } as unknown as DiscordBotOptions['contextBuilder'];
+                const perchTimeHeader = mock(() => 'header');
+
+                const perchConductor = makeFakeConductor();
+                const deps = conductorDeps({ perchConductor, perchLedgerStore: makeFakeLedgerStore('perch-sess-1'), perchJournal: { append: mock(() => undefined), flush: mock(() => Promise.resolve()), readSince: mock(() => Promise.resolve([])) } });
+
+                createDiscordBot({ config: mockConfig, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, discordCapability, contextBuilder, perchTimeHeader, ...deps });
+
+                await triggerReady(client);
+
+                const perch = (setupMessageProcessingSpy.mock.calls[0][0] as { perch?: Record<string, unknown> }).perch;
+                expect(perch).toBeDefined();
+                expect(perch?.conductor).toBe(perchConductor);
+                expect(perch?.client).toBe(client);
+                expect(perch?.discordCapability).toBe(discordCapability);
+                expect(perch?.contextBuilder).toBe(contextBuilder);
+                expect(perch?.timeHeader).toBe(perchTimeHeader);
+                expect(perch?.responseRouter).toBeDefined();
+                expect(perch?.rateLimiter).toBeDefined();
+            });
+
+            test('hands no perch-channel routing to message processing when the perch conductor is absent', async () => {
+                const client = makeMockClientForConductor();
+                spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+                stubCoordinator();
+                const setupMessageProcessingSpy = spyOn(eventHandlerSetupModule, 'setupMessageProcessing').mockImplementation(() => undefined);
+                spies.push(setupMessageProcessingSpy);
+
+                createDiscordBot({ config: mockConfig, channelRegistry: mockChannelRegistry, ...conductorDeps() });
+
+                await triggerReady(client);
+
+                expect(setupMessageProcessingSpy).toHaveBeenCalledTimes(1);
+                expect((setupMessageProcessingSpy.mock.calls[0][0] as { perch?: unknown }).perch).toBeUndefined();
             });
 
             test('leaves isPerchPaused undefined for setupPerchDriverAndScheduler when options.isPerchPaused is omitted', async () => {
@@ -4782,6 +4935,25 @@ describe('createDiscordBot', () => {
             });
         });
 
+        test('logs a muteChannel failure that is not an Error by its text', async () => {
+            const warnSpy = spyOn(loggerModule.logger, 'warn');
+            spies.push(warnSpy);
+            const client = makeMockClientForConductor();
+            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+            const channelRegistryWithMute = {
+                ...mockChannelRegistry,
+                muteChannel: mock(async () => undefined).mockRejectedValue('database unreachable as text'),
+            } as unknown as ChannelRegistryManager;
+            createDiscordBot({ config: mockConfig, channelRegistry: channelRegistryWithMute, adminReviewChannelId: createChannelId('admin-channel-456') });
+
+            await triggerReady(client);
+
+            expect(warnSpy).toHaveBeenCalledWith({
+                error: 'database unreachable as text',
+                msg:   'Failed to mute admin review channel — messages there may reach Izzy',
+            });
+        });
+
         test('muteChannel is NOT called when adminReviewChannelId is omitted', async () => {
             const mockClient = {
                 on:                 mock(() => mockClient),
@@ -4913,6 +5085,30 @@ describe('createDiscordBot', () => {
             const onUnconfigured = (unconfigured.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
             await onUnconfigured(resend);
             expect(handleButtonInteraction.mock.calls).toEqual([[resend]]);
+        });
+
+        test('matches the interaction prefix exactly as sent: an owned prefix in another case is not routed to its feature', async () => {
+            const client = makeMockClientForConductor();
+            const bskyButton = mock(async () => undefined);
+            const bskyModal = mock(async () => undefined);
+            const handleButtonInteraction = mock(async (_interaction: unknown) => undefined);
+            spies.push(spyOn(interactionsModule, 'createInteractionHandler').mockReturnValue({ handleButtonInteraction }));
+            createDiscordBot({
+                config:          mockConfig,
+                client,
+                channelRegistry: mockChannelRegistry,
+                bskySetup:       { outboundApprovalHandler: { handleButton: bskyButton, handleModalSubmit: bskyModal } } as unknown as DiscordBotOptions['bskySetup'],
+            });
+            const onInteraction = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
+            const button = { customId: 'BSKY-SEND-APPROVE:1', isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false };
+            const modal = { customId: 'BSKY-SEND-REJECT-REASON:1', isButton: () => false, isModalSubmit: () => true, isStringSelectMenu: () => false, isChatInputCommand: () => false };
+
+            await onInteraction(button);
+            await onInteraction(modal);
+
+            expect(bskyButton).not.toHaveBeenCalled();
+            expect(bskyModal).not.toHaveBeenCalled();
+            expect(handleButtonInteraction.mock.calls).toEqual([[button]]);
         });
 
         test('does not claim interaction IDs that only contain an owned prefix', async () => {

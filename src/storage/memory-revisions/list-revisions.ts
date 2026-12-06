@@ -75,6 +75,7 @@ export function listRevisions(db: Database, options: ListRevisionsOptions): Revi
     // planner can seek `memory_revisions(path, id)`); the path itself is only ever a bound parameter.
     const bindings: Record<string, string | number> = { nowSeconds, limit, ...path === undefined ? {} : { path } };
     if(expression === undefined) {
+        // Stryker disable next-line llm: the proposed `path !== undefined ? WHERE : ''` flips the comparison and swaps the arms, so it selects the same string for every path; it is the same expression written the other way round.
         const where = path === undefined ? '' : `WHERE ${PATH_CONDITION}`;
         return db.query<SummaryRow & { content: string }, typeof bindings>(`
             SELECT ${SUMMARY_COLUMNS}, r.content

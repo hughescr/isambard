@@ -225,6 +225,17 @@ describe('CalDAVClient.discoverCalendars', () => {
         expect(result[0]?.displayName).toBe('/calendars/testuser/default/');
     });
 
+    test('keeps an empty displayName instead of replacing it with the url', async () => {
+        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
+            { url: '/calendars/testuser/default/', displayName: '' },
+        ]);
+
+        const result = await createClient().discoverCalendars('https://caldav.example.com', 'user', 'pass');
+
+        expect(result[0]?.displayName).toBe('');
+    });
+
     test('calls createDAVClient with correct params', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => []);
@@ -391,6 +402,21 @@ describe('CalDAVClient.getEvents', () => {
 
         expect(await pending).toEqual({ events: [], failed: [] });
         expect(mockFetchCalendarObjects).toHaveBeenCalledTimes(3);
+    });
+
+    test('labels each calendar\'s events with that calendar\'s own label', async () => {
+        const pathOne = '/calendars/testuser/one/';
+        const pathTwo = '/calendars/testuser/two/';
+        mockCreateDAVClient.mockImplementation(async () => mockDAVClient);
+        mockFetchCalendars.mockImplementation(async () => [pathOne, pathTwo].map(url => makeDAVCalendar({ url })));
+        mockFetchCalendarObjects.mockImplementation(async params => [makeCalendarObject(params?.calendar.url ?? '')]);
+        mockParseICS.mockImplementation((body: string) => ({ [body]: makeVEvent({ uid: body }) }));
+        const server = makeServer({ calendars: [{ calendarPath: pathOne, label: 'One' }, { calendarPath: pathTwo, label: 'Two' }] });
+
+        const { events } = await createClient().getEvents([server], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+
+        // Both events share one start time, so the stable sort keeps calendar order.
+        expect(events.map(event => [event.uid, event.calendarLabel])).toEqual([[pathOne, 'One'], [pathTwo, 'Two']]);
     });
 
     test('stops queued calendar fetches and returns after the first failure while another fetch is pending', async () => {
@@ -1804,6 +1830,33 @@ describe('CalDAVClient timeout', () => {
             jest.advanceTimersByTime(1);
         }
         await expect(pending).rejects.toBeInstanceOf(CaldavTimeoutError);
+    });
+
+    test('an explicit options timeout of 0 is honoured rather than replaced by the 15000ms default', async () => {
+        mockCreateDAVClient.mockImplementation((): Promise<never> => new Promise(() => {}));
+        const pending = createClient({ timeoutMs: 0 }).discoverCalendars('https://caldav.example.com', 'user', 'pass');
+        let settled = false;
+        void pending.catch(() => {
+            settled = true;
+        });
+
+        jest.advanceTimersByTime(0);
+        await drainMicrotasks();
+        try {
+            expect(settled).toBe(true);
+        } finally {
+            jest.advanceTimersByTime(15_000);
+        }
+        await expect(pending).rejects.toBeInstanceOf(CaldavTimeoutError);
+    });
+
+    test('the options overload ignores the positional dependencies argument and uses the real client factory', async () => {
+        mockCreateDAVClient.mockClear();
+        const client = new CalDAVClient({}, 15_000, TEST_DEPENDENCIES);
+
+        // 'not a url' cannot be fetched, so the real tsdav fails locally with no network traffic.
+        await expect(client.discoverCalendars('not a url', 'user', 'pass')).rejects.toBeInstanceOf(CaldavAuthError);
+        expect(mockCreateDAVClient).not.toHaveBeenCalled();
     });
 
     test('throws CaldavTimeoutError when createDAVClient hangs', async () => {

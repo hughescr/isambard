@@ -226,6 +226,7 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
                     key:       z.string().describe('Key name (e.g. "Enter", "Tab", "ArrowDown")'),
                     modifiers: z.array(z.string()).optional().describe('Modifier keys (e.g. ["Shift", "Control"])'),
                 },
+                // Stryker disable next-line LlmComparison: modifiers is validated by z.array(z.string()).optional(), which rejects null before the handler runs, so `== undefined` and `=== undefined` select the same branch for every reachable value.
                 stateSnapshotHandler(async ({ key, modifiers }) => adapter.press(key, modifiers === undefined ? undefined : { modifiers })),
                 { annotations: { title: 'Press Key', readOnlyHint: false, idempotentHint: false } }
             ),

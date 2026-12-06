@@ -164,6 +164,7 @@ export function createCompactionThresholdTuner(params: CreateCompactionThreshold
         resolvedMax = config.compactThresholdPercent;
     }
     const band: CompactionThresholdBand = {
+        // Stryker disable next-line llm: targetIntervalMs reaches only computeTunedThreshold, which tests it solely with Number.isFinite, so +Infinity and -Infinity both take the same no-op step
         targetIntervalMs: config.compactTargetIntervalMs ?? Number.POSITIVE_INFINITY,
         min:              resolvedMin,
         max:              resolvedMax,

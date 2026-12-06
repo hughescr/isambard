@@ -50,6 +50,21 @@ describe('TokenBucketRateLimiter', () => {
         });
     });
 
+    describe('refill clock origin', () => {
+        test('should measure refill from the construction time, not from the clock epoch', () => {
+            let now = 30 * 60 * 1000; // half an hour past an hour boundary
+            const limiter = new TokenBucketRateLimiter({ capacity: 1, refillRatePerHour: 1, now: () => now });
+            limiter.increment();
+            expect(limiter.tokensRemaining()).toBe(0);
+
+            now = 60 * 60 * 1000; // only 30 minutes after construction
+            expect(limiter.tokensRemaining()).toBe(0);
+
+            now = 90 * 60 * 1000; // a full hour after construction
+            expect(limiter.tokensRemaining()).toBe(1);
+        });
+    });
+
     describe('isAtLimit()', () => {
         test('should return false when tokens remain', () => {
             const limiter = new TokenBucketRateLimiter({ capacity: 5 });

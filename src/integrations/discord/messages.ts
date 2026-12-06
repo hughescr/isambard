@@ -46,8 +46,12 @@ function splitWordByCharacters(word: string, maxLength: number): string[] {
  * @returns Array of chunks split at word boundaries (always non-empty)
  */
 function pushNonEmpty(chunks: string[], chunk: string): void {
+    // Stryker disable next-line LlmMethod: every unit splitUnits joins is already trimmed (paragraphs are trimmed and compacted, sentences trimmed, words come from splitting a trimmed text on \s+), so a chunk is never whitespace-only and chunk.trim() !== '' coincides with chunk !== ''.
     if(chunk !== '') {
-        chunks.push(chunk);
+        chunks.push(
+            // Stryker disable next-line LlmMethod: a chunk is one trimmed non-empty unit or such units joined by single separators (no unit is empty: every sentence contains its boundary character and the text is trimmed), so it has no edge whitespace and chunk.trim() equals chunk.
+            chunk
+        );
     }
 }
 
@@ -152,5 +156,6 @@ export function splitMessage(text: string, maxLength: number = DISCORD_SAFE_LENG
     }
 
     // Split by paragraphs first (this cascades to sentences, words, then characters as needed).
+    // Stryker disable next-line llm: splitByParagraphs trims every paragraph and compacts the empties away, so the edge whitespace that normalization removes can never reach a chunk and text and normalized yield the same paragraphs.
     return splitByParagraphs(normalized, maxLength);
 }

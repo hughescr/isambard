@@ -51,6 +51,15 @@ describe('ResponseRouter', () => {
             expect(result.isFallback).toBe(true);
         });
 
+        it('should pass sentinel-free content through without trimming it', async () => {
+            mockManager.getWellKnownChannel = mock(() => Promise.resolve(FALLBACK_META));
+
+            const result = await router.routeToFallback('  padded notice \n');
+
+            expect(result.shouldSend).toBe(true);
+            expect(result.content).toBe('  padded notice \n');
+        });
+
         it('should process sentinel in content', async () => {
             mockManager.getWellKnownChannel = mock(() => Promise.resolve(FALLBACK_META));
 

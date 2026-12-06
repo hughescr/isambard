@@ -94,6 +94,10 @@ describe('getToolDescription', () => {
         expect(getToolDescription('unknown_tool')).toBeUndefined();
     });
 
+    it('returns undefined for a known tool name with surrounding whitespace', () => {
+        expect(getToolDescription(' Read ')).toBeUndefined();
+    });
+
     it('returns undefined for a typo of a known tool', () => {
         expect(getToolDescription('mcp__memory__views')).toBeUndefined();
     });
@@ -245,6 +249,12 @@ describe('rejectSynopsis', () => {
 
         it('should reject a response of 81 characters', () => {
             const text = `Wondering whether the cite holds up 9x7z${'.'.repeat(41)}`;
+            expect(text).toHaveLength(81);
+            expect(rejectSynopsis(text)).toBe('too_long');
+        });
+
+        it('should count trailing whitespace toward the length', () => {
+            const text = `Wondering whether the cite holds up 9x7z${'.'.repeat(40)} `;
             expect(text).toHaveLength(81);
             expect(rejectSynopsis(text)).toBe('too_long');
         });

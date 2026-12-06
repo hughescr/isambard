@@ -229,6 +229,7 @@ export async function checkDmDelivered(
 /** What makes two `bsky_reply` actions indistinguishable on Bluesky: parent and exact text. Undefined for unparseable params. */
 export function bskyReplyContentKey(params: Record<string, unknown>): string | undefined {
     const parsed = bskyReplyParamsSchema.safeParse(params);
+    // Stryker disable next-line LlmProperty: bskyReplyParamsSchema keeps text and parentUri as the very strings in params (z.string() plus a type-only brand, no transform), so params.text and params.parentUri equal parsed.data.text and parsed.data.parentUri whenever parsing succeeds.
     return parsed.success ? JSON.stringify([parsed.data.parentUri, parsed.data.text]) : undefined;
 }
 

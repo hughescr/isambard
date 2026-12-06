@@ -28,7 +28,9 @@ export function buildSdkEnvironment(kind: 'session' | 'text', source: EnvSource 
     if(kind === 'session') {
         return withoutSecrets(source, sessionSecrets);
     }
-    return Object.fromEntries(textVariables.filter(name => Object.hasOwn(source, name)).map(name => [name, source[name]]));
+    const owned = textVariables.filter(name => Object.hasOwn(source, name));
+    // Stryker disable next-line LlmMethod,LlmTernary: name is already a string from textVariables, so String(name) is name, and owned holds only names the source owns, so a hasOwn ternary inside the map can only take its true branch
+    return Object.fromEntries(owned.map(name => [name, source[name]]));
 }
 
 /**

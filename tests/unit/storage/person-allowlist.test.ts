@@ -583,6 +583,21 @@ describe('PersonAllowlist', () => {
             expect(internals(allowlist).reverseMap.size).toBe(0);
         });
 
+        test('evicts only the refreshed person from the id set, leaving every other member allowed', async () => {
+            await contacts.putContact(ALICE);
+            await contacts.putContact(BOB);
+            await allowlist.addPerson(ALICE_ID, { addedBy: 'x' });
+            await allowlist.addPerson(BOB_ID, { addedBy: 'x' });
+            db.run("DELETE FROM allowlist WHERE person_id = 'alice-smith'");
+
+            await allowlist.refreshPerson(ALICE_ID);
+
+            expect(allowlist.isPersonAllowed(ALICE_ID)).toBe(false);
+            expect(allowlist.isPersonAllowed(BOB_ID)).toBe(true);
+            expect(allowlist.isAllowed('email', 'bob@example.com')).toBe(true);
+            expect([...internals(allowlist).personIds]).toEqual([BOB_ID]);
+        });
+
         test('evicts a member whose contact no longer exists', async () => {
             await contacts.putContact(ALICE);
             await allowlist.addPerson(ALICE_ID, { addedBy: 'x' });

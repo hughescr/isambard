@@ -121,6 +121,12 @@ describe('classifyNetworkError', () => {
             expect(result?.message).toBe('Unknown error');
         });
 
+        it('should use the fallback when the error message is an empty string', () => {
+            const result = classifyNetworkError({ code: 'ECONNRESET', message: '' }, 'custom fallback');
+
+            expect(result).toEqual({ category: 'transient', message: 'custom fallback' });
+        });
+
         it('should classify NetworkingError with custom fallback message when no message property', () => {
             const result = classifyNetworkError({ code: 'NetworkingError' }, 'custom fallback');
 
@@ -528,6 +534,16 @@ describe('createHttpStatusClassifier', () => {
             const error = { status: 429, retryAfter: -100 };
             const classifier = createHttpStatusClassifier();
             const result = classifier(error);
+
+            expect(result.category).toBe('rate_limited');
+            expect(result.retryAfterMs).toBeUndefined();
+        });
+
+        it.each([
+            ['an undefined', undefined],
+            ['a negative', -100],
+        ])('lets %s retryAfter property override a retry-after header', (_label, retryAfter) => {
+            const result = createHttpStatusClassifier()({ status: 429, retryAfter, headers: { 'retry-after': '7' } });
 
             expect(result.category).toBe('rate_limited');
             expect(result.retryAfterMs).toBeUndefined();

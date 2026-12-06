@@ -127,6 +127,7 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                             return mcpJsonResult({ events: [], message: 'No calendars configured for this user' });
                         }
 
+                        // Stryker disable next-line llm: the input schema is z.number().int().positive().optional(), so args.days is undefined or at least 1 and `|| 7` selects the same value as `?? 7` (0 is the only falsy number it could differ on, and the schema rejects it).
                         const days             = args.days ?? 7;
                         const now              = new Date();
                         const end              = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);

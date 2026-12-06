@@ -4,12 +4,12 @@ import type { NotifyFn } from '../../../../src/agent';
 import { createChannelId } from '../../../../src/agent/types';
 import { DiscordCapabilityImpl, type DiscordCapabilityLogger } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
-import { boundNoticeText, createOutboxReplayDeliverFn, deliveryTokenFor, describeDroppedReply, DISCARD_NOTICE_TEXT_LIMIT, messageChunksFor, textPartPayload } from '../../../../src/integrations/discord/outbox-replay';
+import { boundNoticeText, createOutboxReplayDeliverFn, deliveryTokenFor, describeDroppedReply, DISCARD_NOTICE_TEXT_LIMIT, isIndeterminateDiscordError, messageChunksFor, textPartPayload } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
 import { OutboxDeliveryDeferredError, OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxBackend, type OutboxItem } from '../../../../src/services/outbox';
 import { outboxItemSchema } from '../../../../src/services/outbox/types';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, maxContentLengthForDeliveryCode } from '../../../../src/utils/delivery-code';
-import { mockLogger } from '../../../setup';
+import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 
 afterEach(() => {
     mock.restore();
@@ -67,6 +67,20 @@ function replay(channel: TextChannel, notify: NotifyFn = mock(() => true)): (ite
 
 const ok = async (): Promise<Message> => ({ id: 'sent' } as Message);
 
+describe('deliveryTokenFor', () => {
+    test('uses an empty stored delivery token as the base rather than falling back to the item id', () => {
+        const item = makeItem({ progress: { attemptCount: 0, deliveryToken: '' } });
+
+        expect(deliveryTokenFor(item, 0)).toBe('iz000000');
+    });
+
+    test('falls back to the first sixteen hyphen-free characters of the item id when no token is stored', () => {
+        const item = makeItem({ progress: { attemptCount: 0 } });
+
+        expect(deliveryTokenFor(item, 1)).toBe('izaaaaaaaa11114222000001');
+    });
+});
+
 describe('textPartPayload', () => {
     test('gives part 0 of a reply item the reply reference and later parts none', () => {
         const item = makeItem({ payload: { text: 'Hello', replyToMessageId: REPLY_ID } });
@@ -117,6 +131,53 @@ describe('boundNoticeText', () => {
         expect(DISCARD_NOTICE_TEXT_LIMIT).toBe(4000);
         expect(boundNoticeText('x'.repeat(DISCARD_NOTICE_TEXT_LIMIT))).toBe('x'.repeat(DISCARD_NOTICE_TEXT_LIMIT));
         expect(boundNoticeText(`${'x'.repeat(DISCARD_NOTICE_TEXT_LIMIT)}yz`)).toBe(`${'x'.repeat(DISCARD_NOTICE_TEXT_LIMIT)}… [2 more characters not shown]`);
+    });
+});
+
+describe('isIndeterminateDiscordError', () => {
+    const named = (name: string): Error => Object.assign(new Error('boom'), { name });
+    // An Error need not be an object: a function whose prototype chain reaches Error.prototype is one too.
+    const callableAbortError = Object.setPrototypeOf(Object.defineProperty(() => undefined, 'name', { value: 'AbortError' }), Error.prototype) as unknown;
+
+    test.each([
+        ['an AbortError timeout', named('AbortError')],
+        ['a callable AbortError', callableAbortError],
+        ['a network error code', Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
+        ['a server error status', { status: 500 }],
+    ])('treats %s as possibly applied', (_label, error) => {
+        expect(isIndeterminateDiscordError(error)).toBe(true);
+    });
+
+    test.each([
+        ['a client error status', { status: 499 }],
+        ['a non-numeric status', { status: '500' }],
+        ['a plain error', new Error('nope')],
+        ['a string', 'AbortError'],
+        ['null', null],
+    ])('treats %s as a definitive rejection', (_label, error) => {
+        expect(isIndeterminateDiscordError(error)).toBe(false);
+    });
+});
+
+describe('messageChunksFor', () => {
+    // The budget is sized by the token of part `attemptCount`; the part suffix is six base-36 digits
+    // wide up to 36^6 - 1 and seven digits from 36^6, where the token (and so the budget) is one
+    // character longer. The outbox schema accepts any non-negative integer attempt count.
+    const LAST_SIX_DIGIT_PART = 36 ** 6 - 1;
+    const sixDigitBudget = maxContentLengthForDeliveryCode(deliveryTokenFor(makeItem({}), 0), DISCORD_MAX_LENGTH);
+
+    test('keeps text of exactly the six-digit budget in one part for the last attempt count whose token has six suffix digits', () => {
+        const text = 'a'.repeat(sixDigitBudget);
+        const item = makeItem({ payload: { text }, progress: { attemptCount: LAST_SIX_DIGIT_PART, deliveryToken: BUDGET_TOKEN } });
+
+        expect(messageChunksFor(item)).toEqual([text]);
+    });
+
+    test('splits the same text once the attempt count needs a seventh suffix digit', () => {
+        const text = 'a'.repeat(sixDigitBudget);
+        const item = makeItem({ payload: { text }, progress: { attemptCount: LAST_SIX_DIGIT_PART + 1, deliveryToken: BUDGET_TOKEN } });
+
+        expect(messageChunksFor(item)).toHaveLength(2);
     });
 });
 
@@ -369,6 +430,20 @@ describe('outbox replay of a queued reply', () => {
         expect(channel.messages.fetch).not.toHaveBeenCalled();
     });
 
+    test('retries a transient send failure instead of leaving the outcome unverified', async () => {
+        mockWithDiscordRetry.mockImplementationOnce(async <T>(operation: () => Promise<T>, options?: unknown): Promise<T> => originalWithDiscordRetry(operation, { ...(options as object), deps: { sleep: async () => undefined } }));
+        const item = makeItem({ payload: { text: 'Queued words' } });
+        const send = mock(ok).mockImplementationOnce(async () => {
+            throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+        });
+        const channel = makeReplayChannel(send);
+
+        await replay(channel)(item);
+
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(item.progress.deliveredParts).toBe(1);
+    });
+
     test('does not check the target after a later part fails', async () => {
         const item = makeItem({ payload: { text: textOfParts(2), replyToMessageId: REPLY_ID } });
         const failure = new Error('Missing Permissions');
@@ -543,6 +618,30 @@ describe('outbox replay of an email approval card', () => {
         await replayWith(channel, cards)(item);
 
         expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'token' });
+    });
+
+    test('with several messages carrying the final token, reconciles with the first one listed', async () => {
+        const item = makeCardItem({ progress: unknownProgress });
+        const cards = makeCards();
+        const code = appendDeliveryCode('', deliveryTokenFor(item, 0));
+        const channel = makeReplayChannel(ok, async () => new Map([historyEntry('listed-first', code), historyEntry('listed-second', code)]));
+
+        await replayWith(channel, cards)(item);
+
+        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'listed-first' });
+    });
+
+    test('with several untagged messages whose controls act on the draft, reconciles with the first one listed', async () => {
+        const item = makeCardItem({ progress: unknownProgress });
+        const cards = makeCards();
+        const channel = makeReplayChannel(ok, async () => new Map([
+            historyEntry('listed-first', '', { components: controls(7) }),
+            historyEntry('listed-second', '', { components: controls(7) }),
+        ]));
+
+        await replayWith(channel, cards)(item);
+
+        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'listed-first' });
     });
 
     test('controls for another draft, or from another author, prove nothing', async () => {

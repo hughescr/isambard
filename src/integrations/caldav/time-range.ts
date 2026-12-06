@@ -67,6 +67,7 @@ export function displayDay(range: CalendarTimeRange, displayZone: string): strin
 export function dayOrderMs(range: CalendarTimeRange, displayZone: string): number {
     switch(range.kind) {
         case 'all_day': {
+            // Stryker disable next-line LlmProperty: Number.MIN_SAFE_INTEGER is exactly -Number.MAX_SAFE_INTEGER (-(2^53 - 1)), so the negated constant is the same number. Other LlmProperty mutants of this line are observable and are pinned by time-range.test.ts "dayOrderMs places an all-day range ahead of every instant" and formatter.test.ts "sorts all-day events before timed events on same day".
             return Number.MIN_SAFE_INTEGER;
         }
         case 'floating':

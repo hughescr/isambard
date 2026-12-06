@@ -27,4 +27,12 @@ describe('draft review state', () => {
             { addFlags: [DRAFT_STATE_FLAG.rejected_by_admin] }
         );
     });
+
+    test('waits for the keyword write, so a failed write rejects the mark', async () => {
+        const updateMessageFlags = mock(async () => {
+            throw new Error('flag write failed');
+        });
+
+        await expect(markDraftReviewState({ updateMessageFlags }, 42, 'rejected_by_admin')).rejects.toThrow('flag write failed');
+    });
 });

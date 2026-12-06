@@ -441,6 +441,19 @@ describe('eventsInWindow', () => {
         expect(eventsInWindow([tomorrow, spanning], march1, 'America/Los_Angeles')).toEqual([spanning]);
     });
 
+    test('all-day events are compared against the first and last dates of a multi-day window', () => {
+        const zone = 'America/Los_Angeles';
+        const multiDay = { startMs: new Date('2026-03-01T18:00:00Z').getTime(), endMs: new Date('2026-03-03T18:00:00Z').getTime() };
+        const allDay = (uid: string, start: string, endExclusive: string): CalendarEvent => makeEvent({ uid, time: { kind: 'all_day', start: createLocalDate(start), endExclusive: createLocalDate(endExclusive) } });
+        const endsBefore = allDay('ends-before', '2026-02-28', '2026-03-01');
+        const firstDay = allDay('first-day', '2026-03-01', '2026-03-02');
+        const middle = allDay('middle', '2026-03-02', '2026-03-03');
+        const lastDay = allDay('last-day', '2026-03-03', '2026-03-04');
+        const startsAfter = allDay('starts-after', '2026-03-04', '2026-03-05');
+
+        expect(eventsInWindow([endsBefore, firstDay, middle, lastDay, startsAfter], multiDay, zone)).toEqual([firstDay, middle, lastDay]);
+    });
+
     test('all-day window dates come from the display zone, not UTC', () => {
         // 2026-03-01T20:00Z is already March 2 in Tokyo.
         const tokyoDay = dayWindow(new Date('2026-03-01T20:00:00Z').getTime(), 'Asia/Tokyo');

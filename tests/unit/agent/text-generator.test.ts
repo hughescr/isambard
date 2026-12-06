@@ -960,4 +960,24 @@ describe('empty-result diagnostics', () => {
         expect(result).toBe('');
         expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ reason: 'timeout' }));
     });
+
+    test('warns with reason "timeout", not "aborted", when the deadline fires while the caller\'s controller is still live', async () => {
+        jest.useFakeTimers();
+        const callerController = new AbortController();
+        const started = Promise.withResolvers<void>();
+        mockQuery.mockImplementation((params: unknown) => {
+            started.resolve();
+            return makeAbortAwareMockQuery()(params);
+        });
+        const pending = generateText('Test prompt', { abortController: callerController, timeoutMs: 1 });
+        await started.promise;
+
+        jest.advanceTimersByTime(1);
+        const result = await pending;
+
+        expect(result).toBe('');
+        expect(callerController.signal.aborted).toBe(false);
+        expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ reason: 'timeout' }));
+        expect(mockLogger.debug).not.toHaveBeenCalledWith(expect.objectContaining({ reason: 'aborted' }));
+    });
 });

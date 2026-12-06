@@ -152,6 +152,22 @@ describe('Discord Event Handlers', () => {
             expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
         });
 
+        it('should not ignore a user whose id merely begins with the bot\'s id', async () => {
+            const mockCoordinator = createMockCoordinator();
+            const handler = createMessageHandler({
+                ingressGate:     createPassingIngressGate(),
+                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                botUserId:       '99999999999999999' as UserId,
+                coordinator:     mockCoordinator,
+            });
+
+            mockMessage.author.id = '999999999999999999';
+            mockMessage.author.bot = false;
+            await handler(mockMessage);
+
+            expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
+        });
+
         it('should process DM messages', async () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
@@ -1237,6 +1253,58 @@ describe('Discord Event Handlers', () => {
             });
         });
 
+        describe('thread parent check arguments', () => {
+            const parentChannelId = createChannelId('parent-channel-123');
+            const threadChannelId = createChannelId('thread-456');
+            const botId = '999999999999999999';
+
+            function makeThreadMessage(overrides: Record<string, unknown>): Message {
+                const mockThreadChannel = {
+                    id:         threadChannelId,
+                    type:       11, // PublicThread
+                    isThread:   mock(() => true),
+                    parentId:   parentChannelId,
+                    sendTyping: mock(async () => undefined),
+                    isDMBased:  mock(() => false),
+                } as unknown as TextChannel;
+                return { ...mockMessage, channel: mockThreadChannel, channelId: threadChannelId, ...overrides } as unknown as Message;
+            }
+
+            function handlerWith(shouldProcess: ReturnType<typeof mock>): (message: Message) => Promise<void> {
+                return createMessageHandler({
+                    ingressGate:     createPassingIngressGate(),
+                    channelRegistry: { shouldProcess, getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    botUserId:       botId as UserId,
+                    coordinator:     createMockCoordinator(),
+                });
+            }
+
+            it.each([
+                ['a mention', { content: `<@${botId}> hi` }, true, false],
+                ['a reply to the bot', { content: 'hi', reference: { messageId: 'ref-1' }, fetchReference: async () => ({ author: { id: botId } }) }, false, true],
+            ])('checks the parent channel as a non-DM, passing %s as the mention and reply flags in that order', async (_label, overrides, isMention, isReplyToBot) => {
+                const shouldProcess = mock((_channelId: ChannelId, _isDM: boolean, _isMention: boolean, _isReplyToBot: boolean) => true);
+
+                await handlerWith(shouldProcess)(makeThreadMessage(overrides));
+
+                expect(shouldProcess.mock.calls).toEqual([
+                    [threadChannelId, false, isMention, isReplyToBot],
+                    [parentChannelId, false, isMention, isReplyToBot],
+                ]);
+            });
+
+            it('checks the parent channel as a non-DM even when the message itself is direct-message scoped', async () => {
+                const shouldProcess = mock((_channelId: ChannelId, _isDM: boolean, _isMention: boolean, _isReplyToBot: boolean) => true);
+
+                await handlerWith(shouldProcess)(makeThreadMessage({ guild: null }));
+
+                expect(shouldProcess.mock.calls).toEqual([
+                    [threadChannelId, true, false, false],
+                    [parentChannelId, false, false, false],
+                ]);
+            });
+        });
+
         describe('thread mute inheritance', () => {
             it('should not process messages in threads when parent channel is muted', async () => {
                 const parentChannelId = createChannelId('parent-channel-123');
@@ -1525,6 +1593,27 @@ describe('Discord Event Handlers', () => {
                 );
             });
 
+            it('passes a string channel name through as given, even when it is empty, instead of falling back to the channel ID', async () => {
+                const mockUpdateChannelMetadata = mock(() => undefined);
+                const mockInboxManager = {
+                    updateChannelMetadata: mockUpdateChannelMetadata,
+                    recordActivity:        mock(async () => undefined),
+                } as unknown as InboxManager;
+                (mockTextChannel as unknown as { name: string }).name = '';
+
+                const handler = createMessageHandler({
+                    ingressGate:     createPassingIngressGate(),
+                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     createMockCoordinator(),
+                    inboxManager:    mockInboxManager,
+                });
+
+                await handler(mockMessage);
+
+                expect(mockUpdateChannelMetadata).toHaveBeenCalledWith(createChannelId('333333333333333333'), '', '222222222222222222');
+            });
+
             it('should propagate a recordActivity rejection out of the handler (the receipt-time checkpoint is awaited)', async () => {
                 const mockInboxManager = {
                     updateChannelMetadata: mock(() => undefined),
@@ -1631,6 +1720,42 @@ describe('Discord Event Handlers', () => {
                     expect.anything(),
                     expect.anything()
                 );
+            });
+
+            it('records the message id and the ISO creation time of the message as the activity checkpoint', async () => {
+                const mockInboxManager = createMockInboxManager();
+                const handler = createMessageHandler({
+                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     createMockCoordinator(),
+                    inboxManager:    mockInboxManager,
+                    ingressGate:     createMockIngressGate(() => 'buffered'),
+                });
+
+                await handler(mockMessage);
+
+                expect(mockInboxManager.recordActivity).toHaveBeenCalledWith(
+                    '333333333333333333',
+                    '222222222222222222',
+                    '555555555555555555',
+                    '2025-01-15T12:00:00.000Z'
+                );
+            });
+
+            it('checkpoints and refreshes nothing for a message that does not warrant a response', async () => {
+                const mockInboxManager = createMockInboxManager();
+                const handler = createMessageHandler({
+                    channelRegistry: { shouldProcess: mock(() => false), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     createMockCoordinator(),
+                    inboxManager:    mockInboxManager,
+                    ingressGate:     createMockIngressGate(() => 'pass'),
+                });
+
+                await handler(mockMessage);
+
+                expect(mockInboxManager.recordActivity).not.toHaveBeenCalled();
+                expect(mockInboxManager.updateChannelMetadata).not.toHaveBeenCalled();
             });
 
             it('checkpoints but does not enqueue when the gate is buffering', async () => {
@@ -1818,6 +1943,35 @@ describe('Discord Event Handlers', () => {
                 expect(perchConductor.deliveredPayloads).toEqual([{ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] }]);
                 expect(perchConductor.deliveryErrors).toEqual([]);
                 expect(mockInboxManager.recordHandled).toHaveBeenCalledWith(PERCH_CHANNEL_ID, mockMessage.id, mockMessage.createdAt.toISOString());
+            });
+
+            it('delivers the perch response under the submitted envelope\'s id, through the injected router, client, rate limiter and Discord capability', async () => {
+                const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
+                const sendEnvelopeResponseSpy = spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] });
+                const responseRouter = {} as unknown as ResponseRouter;
+                const client = {} as unknown as Client;
+                const rateLimiter = {} as unknown as DiscordRateLimiter;
+                const discordCapability = { sendToChannel: mock() } as unknown as NonNullable<Parameters<typeof responseSenderModule.sendEnvelopeResponse>[0]['discordCapability']>;
+
+                const handler = createMessageHandler({
+                    channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     createMockCoordinator(),
+                    ingressGate:     createMockIngressGate(() => 'pass'),
+                    perch:           { conductor: perchConductor, responseRouter, client, rateLimiter, discordCapability },
+                });
+
+                await handler(mockMessage);
+
+                const [rawEnvelope] = perchConductor.submit.mock.calls[0] as unknown as [{ id: string }];
+                expect(perchConductor.deliver.mock.calls[0]?.[0]).toBe(rawEnvelope.id);
+                expect(sendEnvelopeResponseSpy).toHaveBeenCalledTimes(1);
+                const args = sendEnvelopeResponseSpy.mock.calls[0][0];
+                expect(args.envelopeId).toBe(rawEnvelope.id);
+                expect(args.discordCapability).toBe(discordCapability);
+                expect(args.responseRouter).toBe(responseRouter);
+                expect(args.client).toBe(client);
+                expect(args.rateLimiter).toBe(rateLimiter);
             });
 
             it('renders the perch-channel envelope\'s time header through an injected provider, called with the resolved zone (session-peers block 4)', async () => {

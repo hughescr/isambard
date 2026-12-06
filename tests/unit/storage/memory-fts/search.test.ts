@@ -278,6 +278,11 @@ describe('boundExcerpt', () => {
         expect(boundExcerpt(middle(1000, long, 1000))).toBe(`…${'m'.repeat(ROOM)}…`);
     });
 
+    it('starts the window at the first character of a match longer than the window, not part way into it', () => {
+        const long = `${'x'.repeat(10)}${'y'.repeat(490)}`;
+        expect(boundExcerpt(middle(1000, long, 1000))).toBe(`…${'x'.repeat(10)}${'y'.repeat(ROOM - 10)}…`);
+    });
+
     it('treats a match exactly as long as the window as filling it, and a shorter one as centred', () => {
         expect(boundExcerpt(middle(1000, 'm'.repeat(ROOM), 1000))).toBe(`…${'m'.repeat(ROOM)}…`);
         expect(boundExcerpt(middle(1000, 'm'.repeat(ROOM - 2), 1000))).toBe(`…a${'m'.repeat(ROOM - 2)}b…`);

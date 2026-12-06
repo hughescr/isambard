@@ -186,6 +186,7 @@ export class ContactBackend {
     async deleteContact(personId: PersonId): Promise<void> {
         immediateTransaction(this.db, () => {
             const { changes } = this.db.query('DELETE FROM contacts WHERE person_id = $personId').run({ personId });
+            // Stryker disable next-line llm: person_id is the table's PRIMARY KEY, so this DELETE changes exactly 0 or 1 rows (SQLite's changes count excludes cascaded deletes), and `changes < 1` and `changes !== 1` agree.
             if(changes < 1) {
                 throw new ContactNotFoundError(personId);
             }

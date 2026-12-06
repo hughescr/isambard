@@ -305,6 +305,24 @@ describe('createDiscordRecoveryHandler', () => {
         expect(submitCatchUp).not.toHaveBeenCalled();
     });
 
+    test('logs the string form of a non-Error failure', async () => {
+        const warmCache = mock(async () => {
+            throw 503;
+        });
+        const submitCatchUp = mock(async () => undefined);
+        const logger = makeFakeLogger();
+        const handler = createDiscordRecoveryHandler({ warmCache, submitCatchUp, logger });
+
+        handler({ service: 'discord', newState: 'online' } as never);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(logger.warn).toHaveBeenCalledWith({
+            error: '503',
+            msg:   'Discord recovery phase failed',
+        });
+    });
+
     test('catches and logs a catch-up submission failure', async () => {
         const warmCache = mock(async () => undefined);
         const submitCatchUp = mock(async () => {

@@ -135,6 +135,7 @@ export function attachTurnSynopsis(deps: AttachTurnSynopsisDeps): () => void {
             budget,
             generator,
             clock,
+            // Stryker disable next-line llm: seed is string | undefined and the empty string maps to the empty string either way, so ?? and || coincide
             userMessage:      seed ?? '',
             // A seedless turn (a bare notification: no envelope, so no seed) gets no
             // pre-generation at all — `buildUserPrompt` would just omit its "Question being

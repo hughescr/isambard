@@ -109,6 +109,7 @@ export async function extractMetadata(videoPath: string, run: SpawnRunner): Prom
         .filter(s => s.codec_type === 'subtitle')
         .map((s, i): SubtitleTrack => ({
             subtitleOrdinal: i,
+            // Stryker disable next-line LlmComparison: ffprobeStreamSchema types index as an optional number, so null cannot reach this guard and `== null` equals `=== undefined`.
             ...(s.index === undefined ? {} : { streamIndex: s.index }),
             language:        s.tags?.language,
             title:           s.tags?.title,

@@ -337,6 +337,24 @@ describe('createDeliveryVerification', () => {
             );
         });
 
+        test.each([
+            ['an Error with a padded message', new Error('  padded message  '), '  padded message  '],
+            ['a padded string', '  padded string  ', '  padded string  '],
+            ['null', null, 'null'],
+            ['undefined', undefined, 'undefined'],
+        ])('a check that throws %s keeps the exact text as the reason', async (_label, thrown, reason) => {
+            checks.bsky_dm.mockImplementation(async () => {
+                throw thrown;
+            });
+
+            await build().verify([unverified()]);
+
+            expect(logger.warn).toHaveBeenCalledWith(
+                { actionId: ROW_ID, type: 'bsky_dm', reason, undecidedChecks: 1 },
+                'Approved outbound action delivery still unknown; will check its destination again'
+            );
+        });
+
         test('a check that throws synchronously or a non-Error counts as undetermined', async () => {
             checks.bsky_dm.mockImplementation((): Promise<DeliveryCheck> => {
                 throw 'no client';

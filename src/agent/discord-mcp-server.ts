@@ -176,7 +176,7 @@ async function sendAllChunks(
         throw new InvariantViolationError('sendAllChunks', 'splitMessage returned empty chunks array');
     }
     const firstMessage = await sendMessage(channel, firstChunk, deliveryTokenForBase(deliveryBase, 0), retryHelper, replyToMessageId, files);
-    // Stryker disable next-line ArrayMethodSwap: the caller passes an empty sentMessages, so this first insertion has the same order.
+    // Stryker disable next-line ArrayMethodSwap,llm: the only caller passes a freshly created empty sentMessages, so unshift and push of this first element give the same array.
     sentMessages.push(firstMessage);
     for(let i = 1; i < chunks.length; i++) {
         const chunk = chunks[i];
@@ -265,7 +265,11 @@ async function createThreadIfRequested(
     createThread?: boolean,
     threadName?: string
 ): Promise<string | undefined> {
-    if(!createThread || !threadName) {
+    if(!createThread) {
+        return undefined;
+    }
+    // Stryker disable next-line llm: validateThreadCreation has already rejected createThread without a threadName, so when createThread is true here threadName is a non-empty string and `threadName === undefined` and `!threadName` are both false. The createThread guard above is pinned by the files-without-createThread test.
+    if(!threadName) {
         return undefined;
     }
 
@@ -892,7 +896,9 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                         }
                     }
 
-                    if((validatedFiles !== undefined && validatedFiles.length > 0) || args.createThread === true) {
+                    // Stryker disable next-line llm: createThread is z.boolean().optional(), so it is true, false or undefined and `args.createThread` is truthy exactly when `args.createThread === true`.
+                    const threadRequested = args.createThread === true;
+                    if((validatedFiles !== undefined && validatedFiles.length > 0) || threadRequested) {
                         return sendDirect(args, validatedFiles, options);
                     }
                     return sendViaOutbox(args, options);

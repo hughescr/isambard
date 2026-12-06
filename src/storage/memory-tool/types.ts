@@ -181,8 +181,10 @@ export function classifyMemoryPath(path: MemoryPath): MemoryPathClass {
     if(cognitive.success) {
         classified.cognitiveLayer = cognitive.data;
     }
-    if(first === 'users' && second !== undefined) {
-        classified.userId = second;
+    const userId = first === 'users' ? second : undefined;
+    // Stryker disable next-line LlmLogical: a MemoryPath never holds an empty segment (createMemoryPath rejects `//` and a trailing `/`), so `userId !== ''` always holds after `userId !== undefined`.
+    if(userId !== undefined) {
+        classified.userId = userId;
     }
     return classified;
 }

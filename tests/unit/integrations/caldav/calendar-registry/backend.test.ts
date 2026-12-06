@@ -204,6 +204,14 @@ describe('CalendarRegistryBackend', () => {
         expect(await backend.getSharedRecord()).toBeNull();
     });
 
+    test.each(['SHARED2', 'SHAREDx', 'shared'])('accepts the personal ID %s, which only resembles the shared key', async (userId) => {
+        await backend.addServer(userId, server);
+        expect(await backend.getUserRecord(userId)).toStrictEqual({
+            scope: { kind: 'personal', userId }, servers: [server], createdAt: CREATED, updatedAt: CREATED,
+        });
+        expect(await backend.getSharedRecord()).toBeNull();
+    });
+
     test('rejects a malformed stored record with a warning', async () => {
         const warn = spyOn(logger, 'warn');
         await backend.addServer('alice', server);

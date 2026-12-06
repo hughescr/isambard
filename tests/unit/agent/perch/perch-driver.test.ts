@@ -212,6 +212,27 @@ describe('createPerchDriver', () => {
         expect(wrapUpOptions.priority).toBe('urgent');
     });
 
+    test('stamps the slot envelope with the exact instant the slot started', () => {
+        const startMs = clock.now();
+        const driver = createPerchDriver(deps);
+
+        driver.runSlot('afternoon');
+
+        expect(conductor.submissions[0].envelope.createdAt).toEqual(new Date(startMs));
+    });
+
+    test('stamps the wrap-up envelope with the instant its timer fired, not the slot start or end', () => {
+        const driver = createPerchDriver(deps);
+        driver.runSlot('afternoon');
+
+        const wrapUpAt = (MAX_SESSION_MINUTES - WRAP_UP_TIMEOUT_MINUTES) * MINUTE_MS;
+        const firedAtMs = clock.now() + wrapUpAt;
+        clock.advance(wrapUpAt);
+
+        expect(conductor.submissions[1].envelope.kind).toBe('wrapup');
+        expect(conductor.submissions[1].envelope.createdAt).toEqual(new Date(firedAtMs));
+    });
+
     test('submits the wrap-up immediately when its lead time exceeds the configured session duration', () => {
         deps = { ...deps, config: makeConfig({ slotWindowMinutes: 1, wrapUpLeadMinutes: 2 }) };
         const driver = createPerchDriver(deps);
@@ -578,6 +599,17 @@ describe('createPerchDriver', () => {
             driver.runSlot('afternoon');
 
             expect(buildPerchContext).toHaveBeenCalledTimes(1);
+        });
+
+        test('builds the perch context for the instant the slot started, not for its end', () => {
+            const startMs = clock.now();
+            const buildPerchContext = mock((_now?: Date) => Promise.resolve(''));
+            deps = { ...deps, contextBuilder: { buildPerchContext } };
+            const driver = createPerchDriver(deps);
+
+            driver.runSlot('afternoon');
+
+            expect(buildPerchContext).toHaveBeenCalledWith(new Date(startMs));
         });
 
         test('a real (awaited) perch context still lands in the envelope text once the build resolves', async () => {

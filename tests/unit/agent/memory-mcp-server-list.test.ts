@@ -76,6 +76,25 @@ describe('memory list tool', () => {
             expect(await text({ path: '/nowhere' })).toBe('Directory is empty');
         });
 
+        test('treats an empty-string cursor as a later page, not as the first page', async () => {
+            expect(await text({ path: '/events', cursor: '' })).toBe('No more memories');
+            expect(await text({ path: '/events', cursor: '', recursive: true })).toBe('No more memories');
+        });
+
+        test.each([
+            ['startDate', ''],
+            ['startDate', 'not-a-date'],
+            ['endDate', ''],
+            ['endDate', 'not-a-date'],
+        ])('reports an unparseable %s %j as an error without querying the store', async (field, bound) => {
+            const result = await handler({ path: '/events', [field]: bound });
+
+            expect(result.isError).toBe(true);
+            expect(textContent(result.content[0])).toStartWith('Error listing directory: ');
+            expect(listMemoriesIn).not.toHaveBeenCalled();
+            expect(listSubdirectories).not.toHaveBeenCalled();
+        });
+
         test('says there are no more memories, not that the directory is empty, when a page after the first has no rows', async () => {
             expect(await text({ path: '/events', cursor: 'next-page' })).toBe('No more memories');
             expect(await text({ path: '/events', cursor: 'next-page', recursive: true })).toBe('No more memories');

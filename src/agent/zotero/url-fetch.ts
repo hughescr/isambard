@@ -88,6 +88,7 @@ function refused(url: string, reason: string, detail?: string): ZoteroUrlFetchEr
 }
 
 function failed(url: string, reason: string, status?: number): ZoteroUrlFetchError {
+    // Stryker disable next-line LlmComparison: every caller passes a number (an HTTP status) or omits the argument; none passes null, so `== null` and `=== undefined` agree.
     return new ZoteroUrlFetchError(`Fetching ${url} failed: ${reason}`, { url, reason, ...status === undefined ? {} : { status } });
 }
 
@@ -236,6 +237,7 @@ async function readBody(response: http.IncomingMessage, url: string, options: Ur
     }
 
     const { bytes } = streamed;
+    // Stryker disable next-line LlmNullish: decideKind reads only the first PDF_MAGIC.length bytes, contentType and accept. The bytes and contentType are locals; `options.accept` is the fetch's own options object, which production callers build as a literal and never touch again, so calling decideKind first returns (or throws) exactly what streamed.kind already holds. Only a caller that mutates its options object from inside an injected transport (for example in the response's destroy) could tell the two apart.
     const kind = streamed.kind ?? decideKind(bytes, contentType, url, options.accept);
     if(kind === 'html' && bytes.length > options.maxHtmlBytes) {
         return { finalUrl: url, kind, bytes: bytes.subarray(0, options.maxHtmlBytes), truncated: true };

@@ -57,6 +57,21 @@ describe('planLocalAttachments', () => {
     });
 
     test.each([
+        ['an equals sign that does not start an encoded word', 'a=b.txt'],
+        ['an encoded-word start in a folder name, not the file name', 'draft=?x/a.txt'],
+        ['a folder name with leading and trailing whitespace', ' notes /a.txt'],
+        ['a folder name with a backslash', String.raw`odd\dir/a.txt`],
+    ])('accepts %s: only the last segment is checked as a file name', (_label, given) => {
+        expect(planLocalAttachments(ROOT, [given])).toEqual([plan(given, given, given.split('/').at(-1)!)]);
+    });
+
+    test('measures the 255-byte file name limit on the last segment alone, not on the whole relative path', () => {
+        const given = `${'d'.repeat(200)}/${'f'.repeat(100)}.txt`;
+        expect(given.length).toBeGreaterThan(255);
+        expect(planLocalAttachments(ROOT, [given])).toEqual([plan(given, given, `${'f'.repeat(100)}.txt`)]);
+    });
+
+    test.each([
         ['a parent-directory escape', '../secret.txt'],
         ['a deeper escape', 'docs/../../secret.txt'],
         ['an absolute path elsewhere', '/Users/craig/.ssh/id_ed25519'],

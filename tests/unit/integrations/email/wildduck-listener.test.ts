@@ -305,6 +305,36 @@ describe('WildDuckListener', () => {
             expect(listener.running).toBe(false);
         });
 
+        test('a start() re-entered while a restart is listing waits for that restart, not for the failed first start', async () => {
+            const firstFailure = new Error('List failed on the first start');
+            let reenter = async (): Promise<void> => undefined;
+            let reentered: Promise<void> | undefined;
+            let listCount = 0;
+            const listMessages = mock((): Promise<WildDuckMessageSummary[]> => {
+                listCount++;
+                if(listCount === 1) {
+                    return Promise.reject(firstFailure);
+                }
+                if(listCount === 2) {
+                    // The restart is running but has not yet recorded its own startup promise.
+                    reentered = reenter();
+                }
+                return Promise.resolve([]);
+            });
+            const { client }    = makeWildDuckClient({ listMessages });
+            const { processor } = makeProcessor();
+            const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
+            reenter = async () => listener.start();
+
+            await expect(listener.start()).rejects.toThrow('List failed on the first start');
+            await listener.start();
+
+            expect(reentered).toBeInstanceOf(Promise);
+            await expect(reentered).resolves.toBeUndefined();
+
+            await listener.stop();
+        });
+
         test('when stop() is called while start() is draining a backlog, the loop exits after current batch', async () => {
             let listCount = 0;
             let resolveSecondList = (_value: WildDuckMessageSummary[]): void => {
@@ -726,6 +756,29 @@ describe('WildDuckListener', () => {
             await listener.stop();
 
             expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('the poll timer handle is dropped the moment the timer fires, so stop() mid-poll has none to clear', async () => {
+            const slowPoll = Promise.withResolvers<WildDuckMessageSummary[]>();
+            let listCount = 0;
+            const listMessages = mock(() => {
+                listCount++;
+                return listCount === 1 ? Promise.resolve([]) : slowPoll.promise;
+            });
+            const { client }    = makeWildDuckClient({ listMessages });
+            const { processor } = makeProcessor();
+            const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
+            const internals = listener as unknown as { timer: unknown };
+            await listener.start();
+            expect(internals.timer).not.toBeNull();
+
+            jest.advanceTimersByTime(DEFAULT_CONFIG.pollFallbackMs);
+
+            expect(listCount).toBe(2);
+            expect(internals.timer).toBeNull();
+
+            slowPoll.resolve([]);
+            await listener.stop();
         });
 
         test('stop() called twice: first call clears timer, second call skips cleanup (timer count unchanged)', async () => {
@@ -1638,6 +1691,36 @@ describe('WildDuckListener', () => {
             await nextPoll(); // listCount=3 (fails)
 
             expect(sendEvent).not.toHaveBeenCalledWith('email', expect.objectContaining({ type: 'CONNECTION_LOST' }));
+
+            await listener.stop();
+        });
+
+        test('no CONNECT_SUCCESS after a success that follows fewer than 3 failures, since no CONNECTION_LOST was sent', async () => {
+            let listCount = 0;
+            const listMessages = mock(async () => {
+                listCount++;
+                if(listCount === 2 || listCount === 3) {
+                    throw new Error('Network error'); // 2 failures, one short of the threshold
+                }
+                return [];
+            });
+            const { client } = makeWildDuckClient({ listMessages });
+            const { processor } = makeProcessor();
+            const { registry, sendEvent } = makeHealthRegistry();
+            const config = { ...DEFAULT_CONFIG, healthRegistry: registry };
+
+            const listener = new WildDuckListener(client, processor, config);
+            await listener.start(); // listCount=1
+            const { nextPoll } = trackPoll(listener);
+
+            for(const _poll of [1, 2, 3]) {
+                jest.advanceTimersByTime(DEFAULT_CONFIG.pollFallbackMs);
+                // eslint-disable-next-line no-await-in-loop -- each poll must finish before the next timer fires
+                await nextPoll();
+            }
+
+            expect(listCount).toBe(4);
+            expect(sendEvent).not.toHaveBeenCalled();
 
             await listener.stop();
         });

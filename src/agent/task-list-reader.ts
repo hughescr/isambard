@@ -156,6 +156,7 @@ export function createTaskListReader(options: TaskListReaderOptions): TaskListRe
                         return undefined;
                     }
                 })));
+                // Stryker disable next-line llm: validateTaskFile returns an object or undefined, never null, so `!= undefined` and `!== undefined` agree; and a validated task is a JSON object with a string id, never an array, so flatMap keeps `result.value` as one element exactly as it keeps `[result.value]`.
                 const tasks: SdkTodoItem[] = parsedTasks.flatMap(result => (result.status === 'fulfilled' && result.value !== undefined ? [result.value] : []));
 
                 // Filter tasks: all non-completed + recently completed (last 2 hours)

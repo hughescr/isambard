@@ -2009,6 +2009,24 @@ describe('EmailApprovalInteractionAdapter over mocked operations', () => {
         expect(events).toEqual([]);
     });
 
+    test('a fractional uid in the custom id is read as its integer part and acts on that draft', async () => {
+        const { adapter, events } = makeOpsAdapter(['a@example.com']);
+        const { interaction } = trackInteraction(makeButtonInteraction('email-send-approve:42.5'), events);
+
+        await adapter.handleButton(interaction);
+
+        expect(events).toEqual(['deferUpdate', 'cardFetch', 'approveSend:42:direct', 'editReply', 'announceApproved:42']);
+    });
+
+    test('a negative uid is not discarded as unparseable: it is acknowledged and refused as a card that does not match', async () => {
+        const { adapter, events } = makeOpsAdapter(['a@example.com']);
+        const { interaction } = trackInteraction(makeButtonInteraction('email-send-approve:-5'), events);
+
+        await adapter.handleButton(interaction);
+
+        expect(events).toEqual(['deferUpdate', 'cardFetch', 'followUp']);
+    });
+
     interface Refusal { status: 'refused', reason: string, detail: string }
     const refusal = (reason: string): Refusal => ({ status: 'refused', reason, detail: `detail for ${reason}` });
     interface ReplyCase {

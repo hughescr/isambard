@@ -1,4 +1,4 @@
-import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
+import { describe, test, expect, mock, spyOn, beforeEach, afterEach, jest } from 'bun:test';
 import {
     ServiceHealthRegistryImpl,
     type ServiceHealthRegistryLogger
@@ -26,6 +26,7 @@ describe('ServiceHealthRegistryImpl', () => {
 
     afterEach(() => {
         registry.stop();
+        jest.restoreAllMocks();
         jest.useRealTimers();
     });
 
@@ -77,6 +78,27 @@ describe('ServiceHealthRegistryImpl', () => {
             registry.sendEvent('discord', { type: 'CONFIGURE' });
 
             expect(registry.getState('discord')).toBe('disabled');
+        });
+
+        test.each(serviceNameSchema.options)('stops the %s actor too, so it ignores later events', (service) => {
+            registry.stop();
+            registry.sendEvent(service, { type: 'CONFIGURE' });
+
+            expect(registry.getState(service)).toBe('disabled');
+        });
+
+        test('stops every actor exactly once, in the canonical service order', () => {
+            const stopped: ServiceName[] = [];
+            const actors = (registry as unknown as { actors: Record<ServiceName, { stop: () => void }> }).actors;
+            for(const name of serviceNameSchema.options) {
+                actors[name].stop = (): void => {
+                    stopped.push(name);
+                };
+            }
+
+            registry.stop();
+
+            expect(stopped).toEqual([...serviceNameSchema.options]);
         });
     });
 
@@ -645,6 +667,13 @@ describe('ServiceHealthRegistryImpl', () => {
 
                 goOfflineWithRetryIn(59_001);
                 expect(registry.buildStatusSummary()).toContain('retry in ~1m');
+            });
+
+            test('should measure the deadline against the summary\'s own timestamp, not a second clock read', () => {
+                goOfflineWithRetryIn(5000);
+                spyOn(Date, 'now').mockReturnValue(NOW.getTime() + 4000);
+
+                expect(registry.buildStatusSummary()).toContain('retry in ~5s');
             });
 
             test('should round partial minutes up to whole minutes', () => {

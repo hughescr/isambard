@@ -298,6 +298,21 @@ describe('PerchScheduler', () => {
             expect(mockOnPerchTrigger).not.toHaveBeenCalled();
         });
 
+        test('records the current time as the pending trigger time', () => {
+            jest.setSystemTime(new Date('2026-09-12T02:00:00.000Z'));
+            const scheduler = createPerchScheduler({
+                logger:              mockLogger,
+                config,
+                getCurrentLocalHour: () => 10,
+                onPerchTrigger:      mockOnPerchTrigger,
+                isPerchTurnRunning:  () => true,
+            });
+
+            scheduler.triggerNow();
+
+            expect(scheduler.getState().pendingTriggerTime).toEqual(new Date('2026-09-12T02:00:00.000Z'));
+        });
+
         test('triggers immediately with no isPerchTurnRunning to consult', () => {
             const deps: PerchSchedulerDeps = {
                 logger:              mockLogger,
@@ -403,6 +418,48 @@ describe('PerchScheduler', () => {
                 nextTrigger:  expected.toISOString().replace('.000Z', 'Z'),
             });
             scheduler.stop();
+        });
+
+        test('logs the delay in whole seconds rounded to the nearest second, not down', () => {
+            // 0.4 s past the minute: the delay to the next minute-aligned trigger ends in .6 s
+            const now = new Date('2026-09-12T02:00:00.400Z');
+            jest.setSystemTime(now);
+            const scheduler = createPerchScheduler({
+                logger: mockLogger, config: { ...config, timezone: 'UTC' }, onPerchTrigger: mockOnPerchTrigger,
+            });
+            scheduler.start();
+            const expected = CronExpressionParser.parse('H * * * *', {
+                tz:          'UTC',
+                currentDate: now,
+                hashSeed:    Math.floor(now.getTime() / 3_600_000).toString(),
+            }).next().toDate();
+            const delayMs = expected.getTime() - now.getTime();
+            expect(delayMs % 1000).toBe(600);
+            const scheduleCall = (mockLogger.debug as Mock<Logger['debug']>).mock.calls.find(call =>
+                call[1] === 'Next perch trigger scheduled');
+            expect(scheduleCall?.[0]).toMatchObject({ delaySeconds: Math.round(delayMs / 1000) });
+            expect(Math.round(delayMs / 1000)).not.toBe(Math.floor(delayMs / 1000));
+            scheduler.stop();
+        });
+
+        test('forgets the last scheduled trigger on stop, so a restart schedules as a first start would', () => {
+            // 03:00 UTC hashes to minute 16, so the first trigger lands inside the current hour
+            // and a remembered trigger would push the restart into the next hour.
+            jest.setSystemTime(new Date('2026-09-12T03:00:00.000Z'));
+            const scheduler = createPerchScheduler({
+                logger: mockLogger, config: { ...config, timezone: 'UTC' }, onPerchTrigger: mockOnPerchTrigger,
+            });
+            const scheduledPayloads = (): unknown[] => (mockLogger.debug as Mock<Logger['debug']>).mock.calls
+                .filter(call => call[1] === 'Next perch trigger scheduled')
+                .map(call => call[0]);
+
+            scheduler.start();
+            scheduler.stop();
+            scheduler.start();
+            scheduler.stop();
+
+            const [first, second] = scheduledPayloads();
+            expect(second).toEqual(first);
         });
 
         test('should schedule next trigger using cron-parser H option', () => {

@@ -245,6 +245,18 @@ describe('AllowlistSagaExecutor', () => {
             });
         });
 
+        test.each(allSteps)('%s reports an already_completed saga whose contact has an empty display name with that empty name', async (step) => {
+            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makeCompleted('bob-jones')));
+            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bob-jones' as PersonId, ''));
+
+            expect(await steps[step](executor)).toEqual({
+                action:      'unavailable',
+                reason:      'already_completed',
+                personId:    'bob-jones' as PersonId,
+                displayName: '',
+            });
+        });
+
         test.each([
             ['submitName', makeReview({ fuzzyMatches: ['bob-jones'] })],
             ['confirmMatch', makePendingName()],
@@ -289,6 +301,34 @@ describe('AllowlistSagaExecutor', () => {
             expect(allowlistSagaBackend.enterReview).toHaveBeenCalledWith(saga, {
                 adminDisplayName: 'Bob',
                 fuzzyMatches:     ['bob-jones', 'bobby-jones'],
+            });
+        });
+
+        test('looks up and records the name exactly as given, without trimming it', async () => {
+            const saga = makePendingName();
+            const bob = makeContact('bob-jones' as PersonId, 'Bob Jones');
+            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
+            jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue([bob]);
+
+            await executor.submitName(SAGA_UUID, '  Bob  ');
+
+            expect(contactBackend.fuzzyLookup).toHaveBeenCalledWith('  Bob  ');
+            expect(allowlistSagaBackend.enterReview).toHaveBeenCalledWith(saga, {
+                adminDisplayName: '  Bob  ',
+                fuzzyMatches:     ['bob-jones'],
+            });
+        });
+
+        test('offers the first of several fuzzy matches for review, not the last', async () => {
+            const bob = makeContact('bob-jones' as PersonId, 'Bob Jones');
+            const bobby = makeContact('bobby-jones' as PersonId, 'Bobby Jones');
+            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makePendingName()));
+            jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue([bob, bobby]);
+
+            expect(await executor.submitName(SAGA_UUID, 'Bob')).toEqual({
+                action:        'review_match',
+                sagaId:        SAGA_UUID,
+                matchPersonId: 'bob-jones' as PersonId,
             });
         });
 

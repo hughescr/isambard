@@ -55,6 +55,14 @@ describe('formatOptionalSection', () => {
         expect(formatOptionalSection('[Your thinking:]', '')).toBeNull();
     });
 
+    test.each([
+        ['a'],
+        [' a '],
+        ['\n7\n'],
+    ])('should keep a section whose content is a single character (%j)', (content) => {
+        expect(formatOptionalSection('[L]', content)).toBe(`[L]\n${content}`);
+    });
+
     test('should return null when content is whitespace only', () => {
         expect(formatOptionalSection('[Your thinking:]', '   ')).toBeNull();
     });

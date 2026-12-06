@@ -1685,6 +1685,45 @@ describe('BskyApprovalInteractionAdapter', () => {
             expect(recorded.recipientHandles).toEqual([DM_HANDLE_ALICE, DM_HANDLE_BOB]);
         });
 
+        test('reads recipients from the field named exactly Recipients, not one that merely starts with it', async () => {
+            const deps = makeDeps();
+            const handler = makeAdapter(deps);
+            const { interaction } = makeModalInteraction(
+                `bsky-dm-reject-reason:${TEST_UUID}`,
+                'Not appropriate',
+                {
+                    description: DM_TEXT,
+                    fields:      [
+                        { name: 'Recipients (legacy)', value: JSON.stringify([DM_HANDLE_BOB]) },
+                        { name: 'Recipients', value: JSON.stringify([DM_HANDLE_ALICE]) },
+                    ],
+                }
+            );
+
+            await handler.handleModalSubmit(interaction);
+
+            const recorded = (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mock.calls[0][0];
+            expect(recorded.recipientHandles).toEqual([DM_HANDLE_ALICE]);
+        });
+
+        test('treats an empty Recipients value as no recipients without trying to parse it', async () => {
+            const deps = makeDeps();
+            const handler = makeAdapter(deps);
+            const { interaction } = makeModalInteraction(
+                `bsky-dm-reject-reason:${TEST_UUID}`,
+                'Not appropriate',
+                { description: DM_TEXT, fields: [{ name: 'Recipients', value: '' }] }
+            );
+
+            await handler.handleModalSubmit(interaction);
+
+            const recorded = (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mock.calls[0][0];
+            expect(recorded.recipientHandles).toEqual([]);
+            expect(mockLogger.warn).not.toHaveBeenCalledWith(expect.objectContaining({
+                msg: 'Failed to parse recipient handles from embed field',
+            }));
+        });
+
         test('should log error and NOT call recordRejection when handleMissingEmbed editReply throws', async () => {
             const deps    = makeDeps();
             const handler = makeAdapter(deps);
@@ -2088,8 +2127,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(showModal).toHaveBeenCalledTimes(1);
                 const modalArg = showModal.mock.calls[0]?.[0] as { data: { custom_id: string } };
-                expect(modalArg.data.custom_id).toContain('bsky-dm-reject-reason');
-                expect(modalArg.data.custom_id).toContain(TEST_UUID);
+                expect(modalArg.data.custom_id).toBe(`bsky-dm-reject-reason:${TEST_UUID}`);
             });
 
             test('should NOT call editReply when DM reject path (showModal) throws', async () => {
@@ -2114,6 +2152,12 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(showModal).toHaveBeenCalledTimes(1);
                 const modalArg = showModal.mock.calls[0]?.[0] as { data: { title: string } };
                 expect(modalArg.data.title).toBe('Reject Bluesky DM');
+            });
+
+            test('picks the modal title by exact prefix, so a longer prefix that merely begins with the DM one reads as a reply', () => {
+                const adapter = makeAdapter(makeDeps()) as unknown as { rejectModalTitle: (buttonPrefix: string) => string };
+
+                expect(adapter.rejectModalTitle('bsky-dm-reject-reason')).toBe('Reject Bluesky Reply');
             });
         });
 

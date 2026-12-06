@@ -186,6 +186,19 @@ describe('toEnvelopeInput', () => {
         });
     });
 
+    it('attributes the batch to its first context\'s author and keeps each content verbatim', () => {
+        const contexts = [
+            makeContext({ userId: createUserId('user-first'), content: '  padded first \n' }),
+            makeContext({ userId: createUserId('user-second'), content: ' second  ' }),
+        ];
+        const names = { channelName: 'general', authorName: 'Craig', isDM: false };
+
+        const input = toEnvelopeInput(contexts, names, [], []);
+
+        expect(input.authorId).toBe(createUserId('user-first'));
+        expect(input.content).toBe('  padded first \n\n\n second  ');
+    });
+
     it('omits images when none were fetched', () => {
         const names = {
             channelName: 'general', authorName: 'Craig', isDM: false,

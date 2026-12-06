@@ -78,6 +78,7 @@ function listRevisionsTool(ports: MemoryRevisionPorts): McpToolDefinition {
         },
         async (args: ListArgs): Promise<CallToolResult> => {
             try {
+                // Stryker disable next-line LlmNullish: the limit schema is z.number().int().positive(), which rejects 0 before the handler runs, so `args.limit || DEFAULT_LIMIT` and `args.limit ?? DEFAULT_LIMIT` pick the same value for every reachable input.
                 const revisions = ports.listRevisions({ path: args.path, query: args.query, limit: args.limit ?? DEFAULT_LIMIT, nowSeconds: Math.floor(Date.now() / 1000) });
                 return mcpTextResult(revisions.length === 0 ? 'No revisions found' : revisions.map(revision => formatSummary(revision)).join('\n\n'));
             } catch (error) {

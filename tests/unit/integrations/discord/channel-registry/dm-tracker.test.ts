@@ -274,6 +274,9 @@ describe('DMTracker', () => {
             expect(mockGuild.members.fetch).toHaveBeenCalledWith({ query: username, limit: 10 });
             expect(mockUser.createDM).toHaveBeenCalled();
             expect(mockManager.upsertChannel).toHaveBeenCalled();
+            // The DM is opened for the member's user id, not their username.
+            expect(mockClient.users.fetch).toHaveBeenCalledTimes(1);
+            expect(mockClient.users.fetch).toHaveBeenCalledWith(userId);
         });
 
         test('should find user by tag (username#discriminator)', async () => {
@@ -557,8 +560,8 @@ describe('DMTracker', () => {
             expect(resolved.user.username).toBe('craig');
             expect(resolved.user.displayName).toBe('Craig');
             expect(resolved.user.nickname).toBeNull();
-            // userId should be present but it's a UserId branded type
-            expect(typeof resolved.user.userId).toBe('string');
+            // userId is the member's Discord id, not their username
+            expect(resolved.user.userId).toBe(createUserId(userId));
             // Verify fetch called with correct search parameters
             expect(guild.members.fetch).toHaveBeenCalledWith({ query: 'craig', limit: 10 });
         });
@@ -599,6 +602,21 @@ describe('DMTracker', () => {
             const resolved = result as Extract<UserResolveResult, { status: 'resolved' }>;
             expect(resolved.user.username).toBe('bob_smith');
             expect(resolved.user.nickname).toBe('Bobby');
+        });
+
+        test('should not match a member whose non-null nickname differs from the name', async () => {
+            const members: MockMember[] = [{
+                user:        { id: '343434343', username: 'bob_smith', tag: 'bob_smith#0000' },
+                displayName: 'Bob',
+                nickname:    'Bobby',
+            }];
+            mockClient.guilds = {
+                cache: { values: mock((): unknown[] => [makeMockGuild(members)]) },
+            } as unknown as typeof mockClient.guilds;
+
+            const result = await tracker.resolveUserByName('someone-else');
+
+            expect(result).toEqual({ status: 'not_found' });
         });
 
         test('should resolve tag match', async () => {

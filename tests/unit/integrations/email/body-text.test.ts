@@ -36,6 +36,10 @@ describe('messageBody', () => {
             expect(messageBodyText(undefined, ['<img src="https://t.example/p.gif">'], ROOMY)).toBe('');
         });
 
+        test('is empty, not the whitespace the HTML converts to, when there is no text part either', () => {
+            expect(messageBodyText(undefined, ['<pre>   </pre>'], ROOMY)).toBe('');
+        });
+
         test('joins the HTML parts with a line break, which HTML reads as a space', () => {
             expect(fromHtml('one', 'two')).toBe('one two');
         });

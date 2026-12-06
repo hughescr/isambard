@@ -503,14 +503,18 @@ function usageFields(usage: OptionalTaskUsage | undefined): Pick<LedgerTaskProgr
 /** Reads `key` off `source` when `source` is a non-null object, assuming nothing else about its shape. */
 function readField(source: unknown, key: string): unknown {
     if(source === null || typeof source !== 'object') {
+        // Stryker disable next-line llm: every caller reads the result through a typeof check, an === comparison or a `!== null && typeof === 'object'` guard, none of which tells null from undefined
         return undefined;
     }
+    // Stryker disable next-line LlmNullish: the `?? null` proposal is equivalent because every caller treats a missing key, null and undefined alike (see above); the other nullish fallbacks (`?? 0`) are pinned by the index-less workflow_progress entries
     return (source as Record<string, unknown>)[key];
 }
 
 /** `source[key]` when it is a string, otherwise undefined. */
 function readString(source: unknown, key: string): string | undefined {
+    // Stryker disable next-line llm: both callers (parseWorkflowProgress's title and label) apply `?? ''`, so a missing field reads as the empty string whether this yields undefined or ''
     const value = readField(source, key);
+    // Stryker disable next-line llm: both callers apply `?? ''`, so an empty string and undefined are interchangeable results
     return typeof value === 'string' ? value : undefined;
 }
 
@@ -622,6 +626,7 @@ function finishedStatusOf(status: string | undefined): Exclude<LedgerTask['statu
  */
 export function finishedTaskStatus(ledger: Ledger, taskId: string): Exclude<LedgerTask['status'], 'running'> | undefined {
     const finished = ledger.finishedTasks.findLast(task => task.id === taskId);
+    // Stryker disable next-line llm: LedgerTask.status is always defined, and finishedStatusOf maps both undefined and 'running' to 'completed', so the `?? 'running'` fallback cannot change the result
     return finished === undefined ? undefined : finishedStatusOf(finished.status);
 }
 
@@ -733,9 +738,14 @@ function applyToolResults(ledger: Ledger, frame: UserFrame, at: Date): Ledger {
     return next;
 }
 
+function isForegroundTask(task: LedgerTask): boolean {
+    // Stryker disable next-line LlmNegate: LedgerTask.background is a boolean on every construction path (=== true, or the literal true), never undefined, so `!background` and `background === false` coincide
+    return !task.background;
+}
+
 /** Finishes the running foreground task launched by `toolUseId`, if any is tracked. */
 function finishForegroundTask(ledger: Ledger, toolUseId: string, failed: boolean, at: Date): Ledger {
-    const current = ledger.tasks.find(task => !task.background && task.toolUseId === toolUseId);
+    const current = ledger.tasks.find(task => isForegroundTask(task) && task.toolUseId === toolUseId);
     if(current === undefined) {
         return ledger;
     }
@@ -1072,6 +1082,7 @@ function reduceCompactionStarted(ledger: Ledger): Ledger {
 
 /** A compaction completed: back to `'none'`, stamping `lastCompactionAt`. A no-op (same reference) when none is in progress. */
 function reduceCompactionCompleted(ledger: Ledger, at: Date): Ledger {
+    // Stryker disable next-line llm: Ledger.context is a required object on every ledger (initialLedger sets it and no reducer clears it), so the added `context === undefined` disjunct is never true
     if(ledger.compaction === 'none') {
         return ledger;
     }

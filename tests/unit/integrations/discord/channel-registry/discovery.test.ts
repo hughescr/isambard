@@ -622,6 +622,36 @@ describe('discovery', () => {
                 expect(metadata.updatedAt).not.toBe(existingMetadata.updatedAt);
             });
 
+            it('looks the channel up by its own id and stamps the update with the current full ISO timestamp', async () => {
+                jest.useFakeTimers();
+                jest.setSystemTime(new Date('2025-06-07T08:09:10.123Z'));
+                setupChannelEventHandlers(mockClient, mockManager);
+
+                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
+                const newChannel = {
+                    id:    'channel-1',
+                    name:  'new-name',
+                    guild: mockGuild,
+                    send:  mock(noop),
+                } as unknown as GuildChannel;
+                (mockManager.getChannel as ReturnType<typeof mock>).mockResolvedValue({
+                    channelId:    createChannelId('channel-1'),
+                    guildId:      createGuildId('111222333444555666'),
+                    channelName:  'old-name',
+                    isMuted:      false,
+                    discoveredAt: '2025-01-01T00:00:00.000Z',
+                    lastSeenAt:   '2025-01-01T00:00:00.000Z',
+                    updatedAt:    '2025-01-01T00:00:00.000Z',
+                });
+
+                await handler({}, newChannel);
+
+                expect(mockManager.getChannel).toHaveBeenCalledWith(createChannelId('channel-1'));
+                expect(mockManager.getChannel).not.toHaveBeenCalledWith(createChannelId('111222333444555666'));
+                const metadata = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0]?.[0] as ChannelMetadata;
+                expect(metadata.updatedAt).toBe('2025-06-07T08:09:10.123Z');
+            });
+
             it('should ignore updates to non-existing channels', async () => {
                 setupChannelEventHandlers(mockClient, mockManager);
 

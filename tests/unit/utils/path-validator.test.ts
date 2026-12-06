@@ -127,6 +127,7 @@ describe('path-validator', () => {
             await expect(validateFilePath(symlinkPath)).rejects.toThrow(PathSecurityError);
             await expect(validateFilePath(symlinkPath)).rejects.toThrow('SECURITY');
             await expect(validateFilePath(symlinkPath)).rejects.toThrow('Symlinks not allowed');
+            await expect(validateFilePath(symlinkPath)).rejects.toMatchObject({ context: { path: symlinkPath, reason: 'is_symlink' } });
         });
     });
 

@@ -34,7 +34,9 @@ const SEMVER_RELEASE = /^v(\d+)\.(\d+)\.\d+$/;
 
 /** True for vX.Y.Z at or above v0.1.0; the patch number never decides it. */
 function isCompatibleSemver(major: number, minor: number): boolean {
-    return major > 0 || minor >= 1;
+    // Stryker disable next-line LlmComparison: major comes from the \d+ group of SEMVER_RELEASE, so it is never negative and `major > 0` equals `major !== 0`.
+    const isPastZeroMajor = major > 0;
+    return isPastZeroMajor || minor >= 1;
 }
 
 function isCompatibleRelease(release: string): boolean {

@@ -81,6 +81,7 @@ export type CardTarget = { status: 'active' | 'obsolete', card?: DraftApprovalCa
 type FreshRead = { status: 'ok', draft: WildDuckMessage, meta: DraftApprovalMeta } | { status: 'obsolete', card?: DraftApprovalCardLink } | { status: 'unreadable' };
 
 function cardTarget<T extends 'active' | 'obsolete'>(status: T, card: DraftApprovalCardLink | undefined): { status: T, card?: DraftApprovalCardLink } {
+    // Stryker disable next-line LlmLogical: card is a link object from a fresh readDraftApprovalMeta parse or undefined (never null), so an added `|| card === null` test is never true. The other proposals on this line (inversion, dropping the card, a copied or loosely compared card) are not covered.
     return card === undefined ? { status } : { status, card };
 }
 
@@ -97,6 +98,7 @@ function refusal<R extends EmailDecisionRefusalReason>(reason: R, detail: string
 }
 
 function errorText(err: unknown): string {
+    // Stryker disable next-line LlmLogical: an added `&& err.message !== undefined` differs only for an Error whose own message was forced to undefined (Object.defineProperty), never for one built by the engine or this code, whose message is always a string (Error.prototype.message is '').
     return err instanceof Error ? err.message : String(err);
 }
 

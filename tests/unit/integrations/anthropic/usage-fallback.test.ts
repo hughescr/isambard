@@ -35,6 +35,14 @@ describe('Anthropic direct usage adapter', () => {
         expect(await fetchUsageFallback(fetch, 'https://example.test/usage', signal, { Authorization: 'Bearer secret' })).toEqual({ kind: 'http-error', status: 405 });
         expect(fetch).toHaveBeenCalledWith('https://example.test/usage', { signal, headers: { Authorization: 'Bearer secret' } });
     });
+    it('judges success by the ok flag, not by the literal status 200', async () => {
+        const signal = new AbortController().signal;
+        const body = { five_hour: { utilization: 12 } };
+        expect(await fetchUsageFallback(async () => ({ ok: true, status: 203, json: async () => body }), 'x', signal, {}))
+            .toEqual({ kind: 'valid', usage: { windows: { fiveHour: { utilization: 12 } }, rejected: false } });
+        expect(await fetchUsageFallback(async () => ({ ok: false, status: 200, json: async () => body }), 'x', signal, {}))
+            .toEqual({ kind: 'http-error', status: 200 });
+    });
     it('propagates fetch and JSON failures unchanged', async () => {
         const error = new Error('network');
         const signal = new AbortController().signal;

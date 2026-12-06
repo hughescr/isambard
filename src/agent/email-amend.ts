@@ -63,6 +63,7 @@ type HtmlIntent = 'kept' | 'replaced' | 'removed' | 'none' | 'dropped';
 function amendedBody(body: ComposedEmailBody | undefined, original: WildDuckMessage): { intent: HtmlIntent, fields: Pick<WildDuckUploadPayload, 'text' | 'html'> } {
     const { intent, html } = htmlPlan(body, readDraftHtmlPart(original.metaData, original.html));
     const text = body?.text ?? original.text ?? '';
+    // Stryker disable next-line LlmComparison: html is the string | undefined of ComposedEmailBody.html or a verified DraftHtmlPart's html, never null, so == null and === undefined select the same arm.
     return { intent, fields: html === undefined ? { text } : { text, html } };
 }
 
@@ -246,9 +247,11 @@ function threadingHeaders(inReplyTo: unknown, references: unknown): WildDuckThre
 
 /** The upload fields that thread the new version as `plan` says: its reference, or its headers, or neither — never both. */
 function threadingFields(plan: ThreadingPlan): Pick<WildDuckUploadPayload, 'reference' | 'headers'> {
+    // Stryker disable next-line llm: reference is a parsed reply-reference object or undefined (truthy exactly when defined), and ThreadingPlan's never-typed union plus resolveThreading never set reference and headers together, so the truthy and the && forms agree.
     if(plan.reference !== undefined) {
         return { reference: plan.reference };
     }
+    // Stryker disable next-line LlmComparison: headers is a validated array or undefined, never null, so == null and === undefined agree.
     return plan.headers === undefined ? {} : { headers: plan.headers };
 }
 

@@ -342,6 +342,30 @@ describe('sendEnvelopeResponse', () => {
         });
     });
 
+    test('an Error send rejection is logged as that same Error with its own message', async () => {
+        mockResolveEnvelopeTarget.mockResolvedValue({
+            targetChannelId: 'target-channel-456' as ChannelId,
+            shouldSend:      true,
+            content:         'Digest text',
+        });
+        const failure = new Error('plain failure');
+        mockSendToChannel.mockRejectedValue(failure);
+
+        const result = await sendEnvelopeResponse({
+            envelopeId:     'env-error-instance',
+            kind:           'catchup',
+            text:           'Digest text',
+            responseRouter: mockResponseRouter,
+            client:         mockClient,
+            rateLimiter:    mockRateLimiter,
+        });
+
+        expect(result).toEqual({ status: 'unavailable' });
+        const logged = mockLogger.warn.mock.calls.map(call => call[0] as { envelopeId?: string, error?: unknown, msg?: string }).find(entry => entry.envelopeId === 'env-error-instance');
+        expect(logged?.error).toBe(failure);
+        expect(logged?.msg).toBe('Envelope response send failed, no outbox to queue to: plain failure');
+    });
+
     test('with a discordCapability, a chunk queued to the outbox resolves to sent:false queued:true and never touches the raw client', async () => {
         mockResolveEnvelopeTarget.mockResolvedValue({
             targetChannelId: 'target-channel-456' as ChannelId,

@@ -88,6 +88,7 @@ export class ChannelRegistryManager {
                 if(entry.cancelled) {
                     return;
                 }
+                // Stryker disable next-line LlmIdentifier: Promise.resolve(entry.fn()) differs only in microtask timing, and only when a callback returns a Promise subclass (native promises are returned as-is by Promise.resolve); no caller passes one, and the order of two rejection logs is not a contract.
                 return entry.fn();
             }).catch((err: unknown) => {
                 logger.error({ err, msg: 'onReady callback rejected' });
@@ -117,6 +118,7 @@ export class ChannelRegistryManager {
             if(entry.cancelled) {
                 return;
             }
+            // Stryker disable next-line LlmIdentifier: Promise.resolve(entry.fn()) differs only in microtask timing, and only when a callback returns a Promise subclass (native promises are returned as-is by Promise.resolve); no caller passes one, and the order of two rejection logs is not a contract.
             return entry.fn();
         }).catch((err: unknown) => {
             logger.error({ err, msg: 'onReady callback rejected' });

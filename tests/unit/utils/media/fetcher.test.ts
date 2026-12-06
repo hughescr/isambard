@@ -274,6 +274,55 @@ describe('Media Fetcher', () => {
             });
         });
 
+        test('stringifies a non-Error rejection into the failure message', async () => {
+            const metadata: MediaFetchMetadata = {
+                url:         'https://example.com/image.jpg',
+                filename:    'image.jpg',
+                contentType: 'image/jpeg',
+                size:        1024,
+            };
+
+            mockFetch.mockRejectedValueOnce('connection reset');
+
+            const result = await fetchImage(metadata);
+
+            expect(result).toEqual({
+                success: false,
+                failure: { filename: 'image.jpg', contentType: 'image/jpeg', size: 1024, error: 'connection reset' },
+            });
+            expect(mockLogger.error).toHaveBeenCalledWith({
+                filename:    'image.jpg',
+                contentType: 'image/jpeg',
+                size:        1024,
+                error:       'connection reset',
+                msg:         'Failed to fetch/convert image: image.jpg',
+            });
+        });
+
+        test('treats every non-ok response as a failure, including a status below 400', async () => {
+            const metadata: MediaFetchMetadata = {
+                url:         'https://example.com/image.jpg',
+                filename:    'image.jpg',
+                contentType: 'image/jpeg',
+                size:        1024,
+            };
+            const arrayBufferMock = mock(async () => new ArrayBuffer(0));
+            mockFetch.mockResolvedValueOnce({
+                ok:          false,
+                status:      304,
+                statusText:  'Not Modified',
+                arrayBuffer: arrayBufferMock,
+            } as unknown as Response);
+
+            const result = await fetchImage(metadata);
+
+            expect(result).toEqual({
+                success: false,
+                failure: { filename: 'image.jpg', contentType: 'image/jpeg', size: 1024, error: 'HTTP 304 Not Modified' },
+            });
+            expect(arrayBufferMock).not.toHaveBeenCalled();
+        });
+
         test('returns failure info on non-ok response', async () => {
             const metadata: MediaFetchMetadata = {
                 url:         'https://example.com/image.jpg',

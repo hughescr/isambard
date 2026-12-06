@@ -386,7 +386,11 @@ Keep it factual and actionable. The assistant will decide whether to read full m
             expect(mockLogger.info).toHaveBeenCalledWith(expect.objectContaining({ authorCount: 1 }));
         });
 
-        test('should handle AI summary generation failure', async () => {
+        test.each([
+            ['null',         null],
+            ['undefined',    undefined],
+            ['empty string', ''],
+        ])('should handle AI summary generation failure (%s)', async (_label, generated) => {
             const messages: UnreadMessage[] = [
                 {
                     id:          '111',
@@ -402,8 +406,8 @@ Keep it factual and actionable. The assistant will decide whether to read full m
 
             mockInboxManager.getChannelMessages = mock(() => messages);
 
-            // Mock the text generator to return null
-            const spy = spyOn(textGenerator, 'generateTextWithSystemPrompt').mockResolvedValue(null as unknown as string);
+            // Mock the text generator to return a missing or empty summary
+            const spy = spyOn(textGenerator, 'generateTextWithSystemPrompt').mockResolvedValue(generated as unknown as string);
             spies.push(spy);
 
             const server = createDiscordInboxMCPServer(mockInboxManager, mockChannelRegistry);

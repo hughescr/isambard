@@ -157,6 +157,7 @@ export class BskyHistoryProvider implements PlatformHistoryProvider {
     ): Promise<BskyPage> {
         return this.fetchWindowedPages(
             async (cursor) => {
+                // Stryker disable next-line LlmComparison: cursor is the previous page's response.cursor, which BlueskyClient.getAuthorFeed copies from the lexicon's optional string (response.data.cursor), so it is a string or undefined and never null, which makes `=== undefined` and `== null` agree.
                 const response = cursor === undefined
                     ? await this.bskyClient.getAuthorFeed(actor, maxMessages)
                     : await this.bskyClient.getAuthorFeed(actor, maxMessages, cursor);

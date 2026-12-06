@@ -160,11 +160,13 @@ function buildOutboxItem(channelId: ChannelId, content: ChannelContent, options:
 
 /** The queued item's `origin`, present only for text sent during a notification turn. */
 function originOf(options: TextSendOptions | undefined): Pick<OutboxItem, 'origin'> {
+    // Stryker disable next-line LlmComparison: origin is typed 'notification' | undefined and the outbox schema's z.literal('notification').optional() rejects null, so no caller passes null and == null agrees with === undefined.
     return options?.origin === undefined ? {} : { origin: options.origin };
 }
 
 /** The queued item's `completion`, present only when the sender asked for one. */
 function completionOf(options: SendOptions | undefined): Pick<OutboxItem, 'completion'> {
+    // Stryker disable next-line LlmComparison, LlmNullish: completion is typed OutboxCompletion | undefined and the outbox schema's .optional() rejects null, so no caller passes null and == undefined agrees with === undefined.
     return options?.completion === undefined ? {} : { completion: options.completion };
 }
 
@@ -182,7 +184,11 @@ function sendPayloadWithDeliveryToken(content: ChannelContent, item: OutboxItem)
 function exceedsOutboxDeliveryBudget(content: ChannelContent, item: OutboxItem): boolean {
     const text = typeof content === 'string' ? content : content.content;
     // Any part index gives the same budget: the part suffix is fixed-width, so every delivery code has the same length.
-    return text !== undefined && text.length > maxContentLengthForDeliveryCode(deliveryTokenFor(item, item.progress.attemptCount), DISCORD_MAX_LENGTH);
+    return text !== undefined && text.length > maxContentLengthForDeliveryCode(
+        // Stryker disable next-line llm: the part index only feeds the fixed-width (six base-36 digits) part suffix of the token, so any index below 36^6 yields a code of the same length, and an attempt count is nowhere near that.
+        deliveryTokenFor(item, item.progress.attemptCount),
+        DISCORD_MAX_LENGTH
+    );
 }
 
 function canAttemptImmediateSend(content: ChannelContent, item: OutboxItem | undefined, ready: boolean): boolean {

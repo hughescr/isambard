@@ -621,6 +621,7 @@ describe('EmailOutboundApprovals', () => {
 
             expect(h.events).toEqual(['acquire:email-draft:42', 'acquired:email-draft:42', 'getMessage', 'metadata', 'release:email-draft:42']);
             expect(h.updateMetadata.mock.calls).toEqual([['Drafts', UID, { keep: 'me', approval: { actionId: 'act-1', at: 'x' }, approvalCard: NEW_LINK }]]);
+            expect(h.getMessage.mock.calls[0]?.slice(0, 2)).toEqual(['Drafts', UID]);
             expect(h.getMessage.mock.calls[0]?.[2]).toBeInstanceOf(AbortSignal);
         });
 
@@ -809,6 +810,7 @@ describe('EmailOutboundApprovals', () => {
             expect(await h.ops.readCardTarget(UID)).toEqual({ status: 'active', card: { ...LINK, edits: 3 } });
             expect(h.events).toEqual(['getMessage']);
             expect(h.acquire).not.toHaveBeenCalled();
+            expect(h.getMessage.mock.calls[0]?.slice(0, 2)).toEqual(['Drafts', UID]);
             expect(h.getMessage.mock.calls[0]?.[2]).toBeInstanceOf(AbortSignal);
             expect(h.updateMetadata).not.toHaveBeenCalled();
         });

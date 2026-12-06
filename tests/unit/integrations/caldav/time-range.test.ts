@@ -69,6 +69,10 @@ describe('resolveFloating', () => {
         expect(resolveFloating(createLocalDateTime('2026-03-08T01:30:00'), DST_ZONE).toUTC().toISO()).toBe('2026-03-08T09:30:00.000Z');
     });
 
+    test('resolveFloating rejects an empty display zone name', () => {
+        expect(() => resolveFloating(createLocalDateTime('2026-03-01T09:00:00'), '')).toThrow(new RangeError('Invalid calendar display zone: '));
+    });
+
     test('resolveFloating rejects an unknown display zone by name', () => {
         expect(() => resolveFloating(createLocalDateTime('2026-03-01T09:00:00'), 'Not/AZone')).toThrow(new RangeError('Invalid calendar display zone: Not/AZone'));
     });

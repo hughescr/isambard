@@ -1858,6 +1858,16 @@ describe('BlueskyClient', () => {
             expect(Object.hasOwn(result.conversations[0], 'status')).toBe(false);
         });
 
+        test('preserves true chatDisabled on a member', async () => {
+            mockListConvos.mockResolvedValueOnce({
+                data: { convos: [{ ...CONVO_VIEW, members: [{ did: 'did:plc:member1', handle: 'alice.bsky.social', chatDisabled: true }] }] },
+            });
+            const client = new BlueskyClient(CLIENT_OPTIONS);
+            await client.login();
+            const result = await client.listConversations();
+            expect(result.conversations[0]?.members[0]).toEqual({ did: 'did:plc:member1', handle: 'alice.bsky.social', chatDisabled: true });
+        });
+
         test('normalizes lastMessage when it is a MessageView', async () => {
             mockListConvos.mockResolvedValueOnce({
                 data: { convos: [CONVO_VIEW] },
@@ -2982,6 +2992,267 @@ describe('BlueskyClient', () => {
             const client = new BlueskyClient({ ...CLIENT_OPTIONS, healthRegistry });
             await expect(client.login()).rejects.toBeInstanceOf(BskyAuthError);
             expect(mockSendEvent).not.toHaveBeenCalled();
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    // Exact request payloads and normalization details
+    // -----------------------------------------------------------------------
+
+    describe('exact request payloads and normalization details', () => {
+        const MENTION_FACET = (did: string) => ({
+            index:    { byteStart: 0, byteEnd: 20 },
+            features: [{ $type: 'app.bsky.richtext.facet#mention', did }],
+        });
+        const postMentioning = (id: string, did: string) => ({
+            ...POST_VIEW,
+            uri:    `at://did:plc:author123/app.bsky.feed.post/${id}`,
+            cid:    `bafy-${id}`,
+            record: { ...POST_RECORD, facets: [MENTION_FACET(did)] },
+        });
+
+        describe('shared mention DID cache', () => {
+            test('getAuthorFeed resolves a DID mentioned by several posts once', async () => {
+                mockGetAuthorFeed.mockResolvedValueOnce({ data: { feed: [{ post: postMentioning('a', 'did:plc:shared1') }, { post: postMentioning('b', 'did:plc:shared1') }] } });
+                mockGetProfile.mockResolvedValue({ data: { did: 'did:plc:shared1', handle: 'shared1.bsky.social' } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const result = await client.getAuthorFeed('author.bsky.social');
+
+                expect(mockGetProfile).toHaveBeenCalledTimes(1);
+                expect(result.items.map(item => item.post.facets?.[0]?.features[0])).toEqual([
+                    { type: 'mention', handle: 'shared1.bsky.social' },
+                    { type: 'mention', handle: 'shared1.bsky.social' },
+                ]);
+            });
+
+            test('searchPosts resolves a DID mentioned by several posts once', async () => {
+                mockSearchPosts.mockResolvedValueOnce({ data: { posts: [postMentioning('a', 'did:plc:shared2'), postMentioning('b', 'did:plc:shared2')] } });
+                mockGetProfile.mockResolvedValue({ data: { did: 'did:plc:shared2', handle: 'shared2.bsky.social' } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const result = await client.searchPosts('hello');
+
+                expect(mockGetProfile).toHaveBeenCalledTimes(1);
+                expect(result.posts.map(post => post.facets?.[0]?.features[0])).toEqual([
+                    { type: 'mention', handle: 'shared2.bsky.social' },
+                    { type: 'mention', handle: 'shared2.bsky.social' },
+                ]);
+            });
+
+            test('looks a mentioned DID up in the cache under its exact spelling', async () => {
+                mockGetTimeline.mockResolvedValueOnce({ data: { feed: [{ post: postMentioning('a', 'did:plc:MixedCase') }, { post: postMentioning('b', 'did:plc:MixedCase') }] } });
+                mockGetProfile.mockResolvedValue({ data: { did: 'did:plc:MixedCase', handle: 'mixed.bsky.social' } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.getFeed();
+
+                expect(mockGetProfile).toHaveBeenCalledTimes(1);
+                expect(mockGetProfile).toHaveBeenCalledWith({ actor: 'did:plc:MixedCase' });
+            });
+        });
+
+        describe('with a frozen clock', () => {
+            beforeEach(() => {
+                jest.useFakeTimers();
+                jest.setSystemTime(new Date('2026-04-05T06:07:08.009Z'));
+            });
+
+            afterEach(() => {
+                jest.useRealTimers();
+            });
+
+            test('updateNotificationsSeen defaults to the current time', async () => {
+                mockUpdateSeen.mockResolvedValueOnce(undefined);
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.updateNotificationsSeen();
+
+                expect(mockUpdateSeen).toHaveBeenCalledWith('2026-04-05T06:07:08.009Z');
+            });
+
+            test('updateNotificationsSeen passes an empty timestamp through instead of defaulting it', async () => {
+                mockUpdateSeen.mockResolvedValueOnce(undefined);
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.updateNotificationsSeen('');
+
+                expect(mockUpdateSeen).toHaveBeenCalledWith('');
+            });
+
+            test('replyToPost stamps the record with the normalized text, its facets and the current time', async () => {
+                mockRichTextState.text   = 'NORMALIZED reply';
+                mockRichTextState.facets = [{ index: { byteStart: 0, byteEnd: 4 }, features: [] }];
+                mockCreateRecord.mockResolvedValueOnce({ data: { uri: 'at://reply/uri', cid: 'reply-cid' } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.replyToPost('raw reply', { parent: { uri: createAtUri('at://did:plc:a/app.bsky.feed.post/p'), cid: createCid('bafyp') } });
+
+                expect(lastRichTextConstructorText).toBe('raw reply');
+                expect(mockCreateRecord.mock.calls[0]?.[0]).toMatchObject({
+                    record: {
+                        text:      'NORMALIZED reply',
+                        facets:    [{ index: { byteStart: 0, byteEnd: 4 }, features: [] }],
+                        createdAt: '2026-04-05T06:07:08.009Z',
+                    },
+                });
+            });
+        });
+
+        describe('rich text construction', () => {
+            test.each(['plain post', '  padded post \n', ''])('validatePostText hands %j to RichText unchanged', async (text) => {
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.validatePostText(text);
+
+                expect(lastRichTextConstructorText).toBe(text);
+            });
+
+            test.each(['plain dm', '  padded dm \n'])('validateDMText hands %j to RichText unchanged', async (text) => {
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.validateDMText(text);
+
+                expect(lastRichTextConstructorText).toBe(text);
+            });
+
+            test('sendPost posts the normalized text with its facets, not the raw input', async () => {
+                mockRichTextState.text   = 'NORMALIZED post';
+                mockRichTextState.facets = [{ index: { byteStart: 1, byteEnd: 3 }, features: [] }];
+                mockAgentPost.mockResolvedValueOnce({ uri: 'at://new/post/uri', cid: 'new-post-cid' });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.sendPost('raw post');
+
+                expect(lastRichTextConstructorText).toBe('raw post');
+                expect(mockAgentPost).toHaveBeenCalledWith({ text: 'NORMALIZED post', facets: [{ index: { byteStart: 1, byteEnd: 3 }, features: [] }] });
+            });
+
+            test('sendDirectMessage builds the rich text from the message, not the conversation id, and sends its normalized text and facets', async () => {
+                mockRichTextState.text   = 'NORMALIZED dm';
+                mockRichTextState.facets = [{ index: { byteStart: 2, byteEnd: 4 }, features: [] }];
+                mockSendMessage.mockResolvedValueOnce({ data: MESSAGE_VIEW });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+                await client.login();
+
+                await client.sendDirectMessage('convo-xyz', 'raw dm  ');
+
+                expect(lastRichTextConstructorText).toBe('raw dm  ');
+                expect(mockSendMessage).toHaveBeenCalledWith({
+                    convoId: 'convo-xyz',
+                    message: { text: 'NORMALIZED dm', facets: [{ index: { byteStart: 2, byteEnd: 4 }, features: [] }] },
+                }, { signal: undefined });
+            });
+
+            test('replyToPost hands the raw text to RichText unchanged', async () => {
+                mockCreateRecord.mockResolvedValueOnce({ data: { uri: 'at://reply/uri', cid: 'reply-cid' } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.replyToPost('  padded reply \n', { parent: { uri: createAtUri('at://did:plc:a/app.bsky.feed.post/p'), cid: createCid('bafyp') } });
+
+                expect(lastRichTextConstructorText).toBe('  padded reply \n');
+            });
+        });
+
+        describe('follow and unfollow', () => {
+            test('follow looks the actor up exactly as given', async () => {
+                mockGetProfile.mockResolvedValueOnce({ data: { did: 'did:plc:target456', handle: 'target.bsky.social' } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.follow('Target.Bsky.Social');
+
+                expect(mockGetProfile).toHaveBeenCalledWith({ actor: 'Target.Bsky.Social' });
+            });
+
+            test('unfollow looks the actor up exactly as given', async () => {
+                mockGetProfile.mockResolvedValueOnce({ data: { did: 'did:plc:target456', handle: 'target.bsky.social' } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                await client.unfollow('Target.Bsky.Social');
+
+                expect(mockGetProfile).toHaveBeenCalledWith({ actor: 'Target.Bsky.Social' });
+            });
+
+            test('unfollow treats an empty follow record URI as not following', async () => {
+                mockGetProfile.mockResolvedValueOnce({ data: { did: 'did:plc:target456', handle: 'target.bsky.social', viewer: { following: '' } } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const result = await client.unfollow('target.bsky.social');
+
+                expect(result).toEqual({ wasFollowing: false });
+                expect(mockDeleteFollow).not.toHaveBeenCalled();
+            });
+
+            test('follow treats an empty follow record URI as not following', async () => {
+                mockGetProfile.mockResolvedValueOnce({ data: { did: 'did:plc:target456', handle: 'target.bsky.social', viewer: { following: '' } } });
+                mockFollow.mockResolvedValueOnce({ uri: 'at://follow/uri', cid: 'follow-cid' });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const result = await client.follow('target.bsky.social');
+
+                expect(result).toEqual({ alreadyFollowing: false });
+                expect(mockFollow).toHaveBeenCalledWith('did:plc:target456');
+            });
+        });
+
+        describe('error mapping of thrown values', () => {
+            test('a thrown plain object that merely looks like an XRPC error is not mapped as one', async () => {
+                mockLogin.mockRejectedValueOnce({ status: 401, error: 'AuthenticationRequired', message: 'plain object' });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const error = await capturedError(async () => client.login());
+
+                expect(error).toBeInstanceOf(BskyError);
+                expect(error).not.toBeInstanceOf(BskyAuthError);
+                expect(error.message).toBe('Login failed');
+                expect((error as BskyError).context).toBeUndefined();
+            });
+        });
+
+        describe('normalization of optional fields', () => {
+            test('a post author with an empty displayName or avatar carries neither', async () => {
+                mockGetPosts.mockResolvedValueOnce({ data: { posts: [{ ...POST_VIEW, author: { did: 'did:plc:author123', handle: 'author.bsky.social', displayName: '', avatar: '' } }] } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const post = await client.getPost(POST_VIEW.uri);
+
+                expect(post.author).toStrictEqual({ did: 'did:plc:author123', handle: 'author.bsky.social' });
+            });
+
+            test('a notification author without a description carries none', async () => {
+                mockListNotifications.mockResolvedValueOnce({ data: { notifications: [{ ...NOTIFICATION, author: { ...AUTHOR_BASIC } }] } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const result = await client.getNotifications();
+
+                expect(result.notifications[0]?.author).toStrictEqual({ did: 'did:plc:author123', handle: 'author.bsky.social', displayName: 'Test Author', avatar: 'https://cdn.bsky.app/avatar.jpg' });
+            });
+
+            test('a conversation member with an empty displayName or avatar carries neither', async () => {
+                mockListConvos.mockResolvedValueOnce({ data: { convos: [{ ...CONVO_VIEW, members: [{ did: 'did:plc:member1', handle: 'alice.bsky.social', displayName: '', avatar: '' }] }] } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+                await client.login();
+
+                const result = await client.listConversations();
+
+                expect(result.conversations[0]?.members[0]).toStrictEqual({ did: 'did:plc:member1', handle: 'alice.bsky.social' });
+            });
+
+            test('a record embed whose record is not a full view record yields no embed', async () => {
+                const POST_WITH_NOT_FOUND = {
+                    ...POST_VIEW,
+                    embed: {
+                        $type:  'app.bsky.embed.record#view',
+                        record: { $type: 'app.bsky.embed.record#viewNotFound', uri: 'at://did:plc:gone/app.bsky.feed.post/1', notFound: true },
+                    },
+                };
+                mockGetPosts.mockResolvedValueOnce({ data: { posts: [POST_WITH_NOT_FOUND] } });
+                const client = new BlueskyClient(CLIENT_OPTIONS);
+
+                const post = await client.getPost(POST_VIEW.uri);
+
+                expect(Object.hasOwn(post, 'embed')).toBe(false);
+            });
         });
     });
 });

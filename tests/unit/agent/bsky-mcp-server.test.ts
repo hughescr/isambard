@@ -2642,4 +2642,113 @@ describe('createBskyMCPServer', () => {
             expect(textContent(result.content[0])).toBe('Error: database unavailable');
         });
     });
+
+    describe('exact request and response shapes', () => {
+        test('listConversations keeps each member displayName and chatDisabled flag distinct from handle', async () => {
+            (mockClient.listConversations as ReturnType<typeof mock>).mockResolvedValueOnce({
+                conversations: [mockConversation({
+                    members: [
+                        { did: 'did:plc:a', handle: 'a.bsky.social', displayName: 'Display A', chatDisabled: true },
+                        { did: 'did:plc:b', handle: 'b.bsky.social', displayName: 'Display B', chatDisabled: false },
+                        { did: 'did:plc:c', handle: 'c.bsky.social' },
+                    ],
+                })],
+                cursor: undefined,
+            });
+            const server  = createBskyMCPServer({ client: mockClient });
+
+            const result = await getToolHandler(server, 'listConversations')({});
+
+            const parsed = JSON.parse(textContent(result.content[0])) as { conversations: { members: unknown[] }[] };
+            expect(parsed.conversations[0]?.members).toEqual([
+                { handle: 'a.bsky.social', displayName: 'Display A', chatDisabled: true },
+                { handle: 'b.bsky.social', displayName: 'Display B', chatDisabled: false },
+                { handle: 'c.bsky.social' },
+            ]);
+        });
+
+        test('listConversations falls back to the sender DID when the sender is not a member', async () => {
+            (mockClient.listConversations as ReturnType<typeof mock>).mockResolvedValueOnce({
+                conversations: [mockConversation({
+                    members:     [{ did: 'did:plc:abc123', handle: 'alice.bsky.social' }],
+                    lastMessage: mockDirectMessage({ senderDid: 'did:plc:stranger' }),
+                })],
+                cursor: undefined,
+            });
+            const server  = createBskyMCPServer({ client: mockClient });
+
+            const result = await getToolHandler(server, 'listConversations')({});
+
+            const parsed = JSON.parse(textContent(result.content[0])) as { conversations: { lastMessage: Record<string, unknown> }[] };
+            expect(parsed.conversations[0]?.lastMessage.senderHandle).toBe('did:plc:stranger');
+        });
+
+        test('getFeed passes an empty feedName through instead of defaulting it', async () => {
+            const server = createBskyMCPServer({ client: mockClient });
+
+            await getToolHandler(server, 'getFeed')({ feedName: '' });
+
+            expect(mockClient.getFeed).toHaveBeenCalledWith('', undefined, undefined);
+        });
+
+        test('likePost looks the post up by uri, not by cid', async () => {
+            const server = createBskyMCPServer({ client: mockClient });
+
+            await getToolHandler(server, 'likePost')({ uri: 'at://did:plc:xyz/app.bsky.feed.post/abc', cid: 'bafyreid123' });
+
+            expect(mockClient.getPost).toHaveBeenCalledWith('at://did:plc:xyz/app.bsky.feed.post/abc');
+        });
+
+        test('likePost likes a post whose viewer state carries no like', async () => {
+            (mockClient.getPost as ReturnType<typeof mock>).mockResolvedValueOnce(mockPost({ viewer: { bookmarked: true } }));
+            const server = createBskyMCPServer({ client: mockClient });
+
+            const result = await getToolHandler(server, 'likePost')({ uri: 'at://did:plc:abc123/app.bsky.feed.post/xyz', cid: 'bafyreiabc' });
+
+            expect(textContent(result.content[0])).toBe('Post liked successfully');
+            expect(mockClient.likePost).toHaveBeenCalledTimes(1);
+        });
+
+        test('unfollow passes the actor to the client without changing its case', async () => {
+            const server = createBskyMCPServer({ client: mockClient });
+
+            await getToolHandler(server, 'unfollow')({ actor: 'Carol.Bsky.Social' });
+
+            expect(mockClient.unfollow).toHaveBeenCalledWith('Carol.Bsky.Social');
+        });
+
+        test('sendPost adds no rate limit warning while the limiter has tokens left', async () => {
+            const mockRateLimiter = {
+                isAtLimit:       mock(() => false),
+                increment:       mock(() => { /* intentionally empty */ }),
+                tokensRemaining: mock(() => 23),
+            };
+            const server = createBskyMCPServer({ client: mockClient, rateLimiter: mockRateLimiter as unknown as TokenBucketRateLimiter });
+
+            const result = await getToolHandler(server, 'sendPost')({ text: 'Hello!' });
+
+            expect(textContent(result.content[0])).toBe('Post sent successfully: at://did:plc:abc123/app.bsky.feed.post/newpost');
+        });
+
+        test('listRejectedPosts returns rejections in the backend order', async () => {
+            const item = (uuid: string): BskyRejectionItem => ({
+                type:         'reply',
+                uuid,
+                text:         `text ${uuid}`,
+                targetHandle: 'alice.bsky.social',
+                reply:        { parent: { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz'), cid: createCid('bafyreiabc') } },
+                reason:       'Too aggressive',
+                rejectedAt:   '2026-01-01T00:00:00.000Z',
+            });
+            const rejectionBackend = {
+                listRejections: mock(async (): Promise<BskyRejectionItem[]> => [item('aaaaaaaa-0000-0000-0000-000000000001'), item('bbbbbbbb-0000-0000-0000-000000000002')]),
+            } as unknown as BskyRejectionBackend;
+            const server = createBskyMCPServer({ client: mockClient, rejectionBackend });
+
+            const result = await getToolHandler(server, 'listRejectedPosts')({});
+
+            const parsed = JSON.parse(textContent(result.content[0])) as BskyRejectionItem[];
+            expect(parsed.map(p => p.uuid)).toEqual(['aaaaaaaa-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000002']);
+        });
+    });
 });

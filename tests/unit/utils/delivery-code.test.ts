@@ -7,6 +7,12 @@ import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, deliveryTokenF
 const zeroWidth = (...codePoints: string[]): string => String.fromCodePoint(...codePoints.map(codePoint => Number.parseInt(codePoint, 16)));
 
 describe('zero-width delivery code', () => {
+    test('decodes the final code when an earlier complete code is also present', () => {
+        const twice = appendDeliveryCode(appendDeliveryCode('Visible content', 'first'), 'second');
+
+        expect(decodeDeliveryCode(twice)).toBe('second');
+    });
+
     test('encodes a token with the exact invisible alphabet and sentinels', () => {
         expect(deliveryCodeFor('iz0')).toBe(zeroWidth('2063', '200C', '200B', '200D', '200D', '200B', '2060', '200B', '200B', '200B', '2064'));
     });

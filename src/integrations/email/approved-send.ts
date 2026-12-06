@@ -32,6 +32,7 @@ function wildDuckFailureDetail({ status, kind }: WildDuckErrorContext): string {
     if(status !== undefined) {
         return `HTTP ${status}`;
     }
+    // Stryker disable next-line LlmComparison: kind comes from a WildDuckErrorContext, typed WildDuckErrorKind | undefined and only ever set to one of its five kinds, never null, so == null and === undefined agree.
     return kind === undefined ? 'WildDuck error' : WILDDUCK_FAILURE_DETAIL[kind];
 }
 

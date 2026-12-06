@@ -61,6 +61,7 @@ export function classifyEmailToolError(error: unknown): EmailToolErrorCode {
     }
     if(error instanceof WildDuckError) {
         const status = error.context?.status;
+        // Stryker disable next-line LlmComparison: context.status is typed number | undefined and is only ever set from a numeric HTTP status, never null, so == null and === undefined agree.
         return status === undefined ? codeForKind(error.context?.kind) : codeForStatus(status);
     }
     return error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unavailable';
@@ -135,6 +136,7 @@ export function withEmailToolErrorHandling<T>(
         } catch (error) {
             if(error instanceof EmailProcessingError) {
                 logger.warn({ tool: toolName, error: error.message, msg: 'Email tool failed' });
+                // Stryker disable next-line LlmProperty: mcpErrorResult reads an Error's message, and String() of that string-typed message is itself, so passing error or error.message gives the same "Error: <message>" text.
                 return mcpErrorResult(error);
             }
             const failure = recordEmailToolFailure(toolName, error, newReference);

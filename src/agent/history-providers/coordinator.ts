@@ -119,8 +119,9 @@ function buildHistoryScope(platform: KnownPlatform, internalData: Contact['_inte
         }
         case 'email': { return undefined; }
         case 'bsky': {
-            return internalData?.bskyDid
-                ? { platform: 'bsky', kind: 'direct-conversation', participantDid: internalData.bskyDid }
+            const bskyDid = internalData?.bskyDid;
+            return bskyDid
+                ? { platform: 'bsky', kind: 'direct-conversation', participantDid: bskyDid }
                 : { platform: 'bsky', kind: 'author-feed' };
         }
         default: { return assertNever(platform, `Unexpected history platform: ${String(platform)}`); }
@@ -168,9 +169,11 @@ function formatHistoryEntries(displayName: string, entries: HistoryEntry[], maxC
 
 /** Coverage for a platform queried under one or more identifiers. */
 function combineCoverage(results: HistoryFetchResult[]): HistoryFetchResult['coverage'] {
+    // Stryker disable next-line LlmLogical: the only caller returns early unless the contact has at least one matching identifier, so results is never empty and a `results.length > 0 &&` guard is always true.
     if(results.every(result => result.coverage === 'complete')) {
         return 'complete';
     }
+    // Stryker disable next-line LlmLogical: results is never empty here, and an empty array would already have returned 'complete' above, so a `results.length > 0 &&` guard is always true.
     if(results.every(result => result.coverage === 'unavailable')) {
         return 'unavailable';
     }

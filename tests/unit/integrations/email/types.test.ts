@@ -101,6 +101,14 @@ describe('MailboxMessageRef', () => {
         expect(parseMailboxMessageRef('a:5')).toEqual({ folder: 'a', uid: 5 });
     });
 
+    test.each(['Dra\nfts:5', 'Drafts\r:5', '\nDrafts:5'])('rejects a line break in the folder part of %j', (raw) => {
+        expect(parseMailboxMessageRef(raw)).toBeUndefined();
+    });
+
+    test('reads the uid part with Number, so a line break around the digits is whitespace, not part of the folder', () => {
+        expect(parseMailboxMessageRef('Drafts:12\n')).toEqual({ folder: 'Drafts', uid: 12 });
+    });
+
     test('rejects malformed, non-positive, fractional, and unsafe references', () => {
         for(const raw of ['Drafts:', ':12', 'abc:', 'Drafts:0', 'Drafts:-1', 'Drafts:7.5', `Drafts:${Number.MAX_SAFE_INTEGER + 1}`]) {
             expect(parseMailboxMessageRef(raw)).toBeUndefined();

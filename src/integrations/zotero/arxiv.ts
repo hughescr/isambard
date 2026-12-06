@@ -149,6 +149,7 @@ function parseFeed(xml: string): ArxivEntry[] {
 /** "First Middle Last" → first/last split on the last space; a single token is a `name`. */
 function author(name: string): MappedCreator {
     const space = name.lastIndexOf(' ');
+    // Stryker disable next-line LlmComparison: author() is called only with collapse()d text, which is trimmed, so a name never starts with a space and lastIndexOf(' ') is -1 or at least 1; `space <= 0` then selects the same arm as `space === -1`. Other LlmComparison mutants of this line are observable and are pinned by metadata.llm.test.ts "an author is read from its name element, whatever else the author element holds".
     return space === -1
         ? { creatorType: 'author', name }
         : { creatorType: 'author', firstName: name.slice(0, space), lastName: name.slice(space + 1) };

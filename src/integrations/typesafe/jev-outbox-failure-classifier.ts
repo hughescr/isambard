@@ -17,7 +17,7 @@ function isClassification(value: unknown): value is JevResponse {
     const answer = value as { answers?: { disposition?: { choice?: unknown, confidence?: unknown } } };
     const disposition = answer.answers?.disposition?.choice;
     const confidence = answer.answers?.disposition?.confidence;
-    return (disposition === 'retry' || disposition === 'abandon') && typeof confidence === 'number' && Number.isFinite(confidence) && confidence > CONFIDENCE_THRESHOLD && confidence <= 1;
+    return (disposition === 'retry' || disposition === 'abandon') && typeof confidence === 'number' && confidence > CONFIDENCE_THRESHOLD && confidence <= 1;
 }
 
 export function createJevOutboxFailureClassifier(deps: JevOutboxFailureClassifierDeps): OutboxFailureClassifier {

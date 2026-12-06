@@ -143,6 +143,7 @@ export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): Single
             }
             stopped = false;
             currentIntervalMs = baseIntervalMs;
+            // Stryker disable next-line LlmIdentifier: currentIntervalMs was assigned baseIntervalMs on the line above, so arm(currentIntervalMs) passes the same value
             arm(baseIntervalMs);
         },
 

@@ -142,6 +142,7 @@ function historyModel(value: unknown, provider: string): VendorHistoryModel | un
     const raw = asRecord(value);
     const model = stringValue(raw?.model);
     const modelVendor = stringValue(raw?.provider);
+    // Stryker disable next-line llm: tokenMix re-applies asRecord to its argument and raw is asRecord(value), so asRecord is idempotent here and tokenMix(value) sees exactly the record (or undefined) that tokenMix(raw) sees.
     const tokens = tokenMix(raw);
     const cost = parsedCost(raw);
     return model === undefined || modelVendor !== provider || tokens === undefined || !cost.valid

@@ -445,6 +445,23 @@ describe('Embedder.close', () => {
         expect(mockLlamaInstance.dispose).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ['a string', 'boom', 'boom'],
+        ['a number', 42, '42'],
+        ['undefined', undefined, 'undefined'],
+    ])('wraps a disposal failure that is %s in a plain Error carrying its string form', async (_label, rejection, message) => {
+        const embedder = await loadEmbedder();
+        mockLlamaContext.dispose.mockRejectedValueOnce(rejection);
+
+        const thrown: unknown = await embedder.close().catch((error: unknown) => error);
+
+        expect(thrown).toBeInstanceOf(Error);
+        expect(Object.getPrototypeOf(thrown)).toBe(Error.prototype);
+        expect((thrown as Error).message).toBe(message);
+        expect(mockLlamaModel.dispose).toHaveBeenCalledTimes(1);
+        expect(mockLlamaInstance.dispose).toHaveBeenCalledTimes(1);
+    });
+
     it('reports multiple disposal failures after attempting all owners', async () => {
         const embedder = await loadEmbedder();
         const contextError = new Error('context disposal failed');

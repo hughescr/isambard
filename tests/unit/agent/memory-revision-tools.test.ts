@@ -202,6 +202,23 @@ describe('revision history MCP tools', () => {
             });
             expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions: plain failure'));
         });
+
+        test('reports a failure message exactly as thrown, whitespace and non-string values included', async () => {
+            ports.listRevisions.mockImplementation(() => {
+                throw new Error('  spaced out \n');
+            });
+            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions:   spaced out \n'));
+
+            ports.listRevisions.mockImplementation(() => {
+                throw '  padded failure ';
+            });
+            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions:   padded failure '));
+
+            ports.listRevisions.mockImplementation(() => {
+                throw Symbol('odd failure');
+            });
+            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions: Symbol(odd failure)'));
+        });
     });
 
     describe('viewRevision', () => {

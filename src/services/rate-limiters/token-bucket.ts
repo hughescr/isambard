@@ -14,6 +14,7 @@ export class TokenBucketRateLimiter {
     constructor(config: { capacity?: number, refillRatePerHour?: number, now?: () => number } = {}) {
         this.capacity          = config.capacity          ?? 24;
         this.refillRatePerHour = config.refillRatePerHour ?? 1;
+        // Stryker disable next-line LlmArithmetic: the clock is only ever read as now() - lastRefillTime, and lastRefillTime is seeded from this same clock, so a constant offset such as +1000 cancels out
         this.now               = config.now               ?? (() => Date.now());
         this.tokens            = this.capacity;
         this.lastRefillTime    = this.now();

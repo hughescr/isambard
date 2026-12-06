@@ -169,6 +169,18 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
             const replyArg = editReply.mock.calls[0]?.[0] as { embeds: { data: { color?: number } }[] };
             expect(replyArg.embeds[0]?.data.color).toBe(0xFF_AA_00);
         });
+
+        test('tells the admin, in the given title and exact description, that the approval embed could not be read', async () => {
+            const handler = makeHandler();
+            const { interaction, editReply } = makeButtonInteraction('known-btn:1');
+
+            await handler.exposedReplyWithApprovalError(interaction, 'Missing embed');
+
+            const replyArg = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string, description?: string } }[], components: unknown[] };
+            expect(replyArg.embeds[0]?.data.title).toBe('Missing embed');
+            expect(replyArg.embeds[0]?.data.description).toBe('Could not read approval embed data.');
+            expect(replyArg.components).toEqual([]);
+        });
     });
 
     describe('approvalCardRef', () => {
@@ -241,6 +253,20 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
             const replyArg = editReply.mock.calls[0]?.[0] as { content: string };
             // Exact match — a truncated/rewritten message must fail this test.
             expect(replyArg.content).toBe('An error occurred processing your request. Please try again.');
+        });
+
+        test('logs the editReply failure itself, not the dispatch error that led to it', async () => {
+            const handler = makeHandler();
+            handler.dispatchApprovedButtonImpl.mockImplementation(async () => {
+                throw new Error('dispatch failed');
+            });
+            const replyFailure = new Error('editReply failed');
+            const { interaction, editReply } = makeButtonInteraction('known-btn:1');
+            editReply.mockRejectedValue(replyFailure);
+
+            await handler.handleButton(interaction);
+
+            expect(mockLogger.error).toHaveBeenCalledWith({ err: replyFailure, msg: 'Failed to send error editReply' });
         });
     });
 

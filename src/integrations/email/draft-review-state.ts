@@ -26,5 +26,6 @@ export async function markDraftReviewState(
     uid: number,
     state: DraftReviewState
 ): Promise<void> {
+    // Stryker disable next-line LlmNullish: DRAFT_STATE_FLAG is a Record<DraftReviewState, string> and state is typed DraftReviewState, so the lookup is always a string and a ?? '' fallback can never be taken.
     await client.updateMessageFlags(EmailFolder.Drafts, uid, { addFlags: [DRAFT_STATE_FLAG[state]] });
 }

@@ -46,6 +46,21 @@ describe('Discord Message Splitting', () => {
             });
         });
 
+        describe('mutation coverage - single-character chunks', () => {
+            test.each([
+                ['a paragraph', `a\n\n${'b'.repeat(25)}`],
+                ['a word', `a ${'b'.repeat(25)}`],
+            ])('keeps a one-character chunk that precedes an oversize unit (%s)', (_name, message) => {
+                expect(splitMessage(message, 10)).toEqual(['a', 'b'.repeat(10), 'b'.repeat(10), 'b'.repeat(5)]);
+            });
+        });
+
+        describe('mutation coverage - chunk order', () => {
+            test('returns chunks in message order', () => {
+                expect(splitMessage('ab\n\ncd', 2)).toEqual(['ab', 'cd']);
+            });
+        });
+
         describe('mutation coverage - multiple consecutive long items', () => {
             test('should handle empty chunk after character split of long word', () => {
                 // Tests the currentChunk = '' reset after pushing a character-split word

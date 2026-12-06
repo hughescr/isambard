@@ -129,12 +129,51 @@ describe('getSubtitlesOrTranscription', () => {
         });
     });
 
+    it('treats a negative ffmpeg exit code as a subtitle failure', async () => {
+        await expect(getSubtitlesOrTranscription('/test/video.mp4', METADATA_WITH_SUBTITLES, '/tmp/out', makeFailRunner('killed by signal', -9))).resolves.toEqual({
+            kind:            'subtitles',
+            subtitleOrdinal: 0,
+            outcome:         { kind: 'unavailable', reason: 'killed by signal' },
+        });
+    });
+
+    it('keeps whitespace-only ffmpeg stderr as the failure detail rather than the exit-code fallback', async () => {
+        await expect(extractEmbeddedSubtitles('/test/video.mp4', 0, makeFailRunner('\n', 3))).rejects.toMatchObject({
+            message: 'Subtitle extraction failed with exit code 3: \n',
+            context: { operation: 'ffmpeg-subtitle', detail: '\n' },
+        });
+    });
+
+    it('transcribes the video path into the output directory, not the other way round', async () => {
+        const calls: string[][] = [];
+        const run: SpawnRunner = async (args) => {
+            calls.push(args);
+            return { stdout: SAMPLE_WHISPERKIT_OUTPUT, stderr: '', exitCode: 0 };
+        };
+
+        await getSubtitlesOrTranscription('/test/video.mp4', MINIMAL_METADATA, '/tmp/out', run);
+
+        expect(calls).toEqual([[
+            'whisperkit-cli', 'transcribe', '--audio-path', '/test/video.mp4', '--diarization', '--report', '--report-path', '/tmp/out',
+        ]]);
+    });
+
     it('only converts MediaProcessingError subtitle failures to an unavailable outcome', async () => {
         const unexpected = new Error('runner invariant failed');
         const run: SpawnRunner = async () => {
             throw unexpected;
         };
         await expect(getSubtitlesOrTranscription('/test/video.mp4', METADATA_WITH_SUBTITLES, '/tmp/out', run)).rejects.toBe(unexpected);
+    });
+
+    it('passes on the detail of a runner-thrown MediaProcessingError as it stands, even when it has none', async () => {
+        const run: SpawnRunner = async () => {
+            throw new MediaProcessingError('failed', 'ffmpeg-subtitle');
+        };
+
+        const source = await getSubtitlesOrTranscription('/test/video.mp4', METADATA_WITH_SUBTITLES, '/tmp/out', run);
+
+        expect(source as unknown).toEqual({ kind: 'subtitles', subtitleOrdinal: 0, outcome: { kind: 'unavailable', reason: undefined } });
     });
 
     it('returns transcription as the selected source when no subtitles exist', async () => {

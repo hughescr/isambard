@@ -450,6 +450,19 @@ describe('serviceLifecycleMachine', () => {
             actor.stop();
         });
 
+        test.each([
+            ['a string', '2026-01-01T00:00:00.000Z'],
+            ['a timestamp number', 1_767_225_600_000],
+            ['null', null],
+        ])('should discard a nextRetryAt that is %s rather than a Date', (_label, bogus) => {
+            const actor = createActor(serviceLifecycleMachine);
+            actor.start();
+            actor.send({ type: 'CONFIGURE' });
+            actor.send({ type: 'CONNECT_FAIL', nextRetryAt: bogus as unknown as Date });
+            expect(actor.getSnapshot().context.nextRetryAt).toBeUndefined();
+            actor.stop();
+        });
+
         test('should not set nextRetryAt when value is not a Date', () => {
             const actor = createActor(serviceLifecycleMachine);
             actor.start();

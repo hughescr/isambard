@@ -470,6 +470,25 @@ describe('QuestionRegistry', () => {
             });
         });
 
+        it('marks the question object that callers already hold as cancelled', async () => {
+            const now = Date.now();
+            const resultPromise = registry.register({
+                questionId:      'q1',
+                channelId:       'ch1' as ChannelId,
+                originMessageId: 'msg1',
+                triggerUserId:   'user1' as UserId,
+                questionText:    'What is your name?',
+                createdAt:       now,
+                expiresAt:       now + 5000,
+            });
+            const held = registry.getQuestion('q1');
+
+            registry.cancel('q1');
+
+            expect(held?.state).toBe('cancelled');
+            await resultPromise;
+        });
+
         it('should remove question from registry', async () => {
             const now = Date.now();
             const question: Omit<PendingQuestion, 'state'> = {
@@ -516,6 +535,24 @@ describe('QuestionRegistry', () => {
             registry.stop();
             await Promise.resolve();
             expect(resolved).toBe(false);
+        });
+
+        it('reports the thread of each question it shuts down, not its channel', async () => {
+            const now = Date.now();
+            const pending = registry.register({
+                questionId:      'threaded',
+                channelId:       'ch1' as ChannelId,
+                threadId:        'thread-9',
+                originMessageId: 'msg1',
+                triggerUserId:   'user1' as UserId,
+                questionText:    'In a thread?',
+                createdAt:       now,
+                expiresAt:       now + 5000,
+            });
+
+            registry.stop();
+
+            expect(await pending).toMatchObject({ reason: 'shutdown', channelId: 'ch1', threadId: 'thread-9' });
         });
 
         it('should clear all timers and cancel pending questions', async () => {
@@ -623,6 +660,29 @@ describe('QuestionRegistry', () => {
             const found = registry.findPendingQuestion('ch1' as ChannelId);
             expect(found).toBeNull();
             expect(registry.getQuestion('q1')).toBeNull();
+        });
+
+        it('should time out the record registered under the id when another location reuses that id', async () => {
+            const now = Date.now();
+            const base = {
+                questionId:      'shared-id',
+                originMessageId: 'msg1',
+                triggerUserId:   'user1' as UserId,
+                questionText:    'What is your name?',
+                createdAt:       now,
+            };
+
+            const firstPromise = registry.register({ ...base, channelId: 'ch1' as ChannelId, expiresAt: now + 100 });
+            // Never settles: the id lookup times this question out and clears its timer, then the registry's stop() drops it.
+            void registry.register({ ...base, channelId: 'ch2' as ChannelId, expiresAt: now + 200 });
+            const second = registry.getQuestion('shared-id');
+            expect(second?.channelId).toBe('ch2' as ChannelId);
+
+            jest.advanceTimersByTime(100);
+
+            // The first question's timer fires, but the id lookup finds the second question's record.
+            expect(second?.state).toBe('timed_out');
+            expect(await firstPromise).toMatchObject({ state: 'timed_out', channelId: 'ch1' });
         });
 
         it('should not timeout if answered before expiry', async () => {

@@ -145,6 +145,14 @@ describe('AllowlistInteractionHandler', () => {
             expect(deps.executor.submitName).toHaveBeenCalledWith(rawSagaId, 'Bob Smith');
         });
 
+        test('forwards the display-name field value to submitName verbatim, without trimming', async () => {
+            const { interaction } = makeModalInteraction(`allowlist-name:${SAGA_ID}`, '  Bob Smith  ');
+
+            await handler.handleModalSubmit(interaction);
+
+            expect(deps.executor.submitName).toHaveBeenCalledWith(SAGA_ID, '  Bob Smith  ');
+        });
+
         test('renders completed embed when submitName returns completed', async () => {
             const { interaction, editReply } = makeModalInteraction(`allowlist-name:${SAGA_ID}`);
             deps.executor.submitName = mock(async (): Promise<SagaInteractionResult> => ({ action: 'completed', personId: PERSON_ID, displayName: DISPLAY_NAME }));
@@ -211,8 +219,9 @@ describe('AllowlistInteractionHandler', () => {
 
             expect(mockLogger.error).toHaveBeenCalledTimes(1);
             expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process name submission' }));
-            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string } }[], components: unknown[] };
+            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string, description?: string } }[], components: unknown[] };
             expect(call.embeds[0].data.title).toBe('Error');
+            expect(call.embeds[0].data.description).toBe('An error occurred processing the allowlist flow.');
         });
     });
 

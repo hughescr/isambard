@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, mock, type Mock } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, mock, jest, type Mock } from 'bun:test';
 import { MessageFlags, type ActionRowBuilder, type ButtonBuilder, type ButtonInteraction, type ChatInputCommandInteraction, type EmbedBuilder } from 'discord.js';
 import { z } from 'zod';
 import {
@@ -2684,5 +2684,88 @@ describe('Contact command error response contracts', () => {
         await handler.handle(failure.asChatInput);
 
         expect(failure.editReply).toHaveBeenCalledWith({ content: 'Failed to delete contact: storage offline' });
+    });
+});
+
+describe('Contact command pending-state and timestamp contracts', () => {
+    const NOW = '2032-04-05T06:07:08.091Z';
+    let backend: ReturnType<typeof createMockBackend>;
+    let approvals: ContactApprovalHandler;
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date(NOW));
+        backend   = createMockBackend();
+        approvals = new ContactApprovalHandler(backend as unknown as ContactBackend);
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    test('edit renames only the name identifier, leaving it exactly {platform, value}', async () => {
+        const handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
+        backend.getContact.mockResolvedValue(SAMPLE_CONTACT);
+        const { asChatInput } = createMockInteraction(ADMIN_USER_ID, 'edit', { person: 'alice-wonderland', name: 'Alice Smith' });
+
+        await handler.handle(asChatInput);
+
+        const updated = (backend.putContact.mock.calls[0] as [Contact])[0];
+        expect(updated.identifiers).toStrictEqual([
+            { platform: 'name', value: 'Alice Smith' },
+            { platform: 'email', value: 'alice@example.com' },
+        ]);
+    });
+
+    test('approving a create stamps createdAt and updatedAt with the current time', async () => {
+        approvals.storePendingRequest('create-now', { action: 'create', personId: createPersonId('bob-smith'), displayName: 'Bob Smith', addIdentifiers: [] });
+
+        await approvals.handleButton(makeButtonInteraction('contact-approve:create-now').interaction);
+
+        const { fields } = createdContact(backend);
+        expect(fields.createdAt).toBe(NOW);
+        expect(fields.updatedAt).toBe(NOW);
+    });
+
+    test('approving a notes update stamps updatedAt with the current time', async () => {
+        backend.getContact.mockResolvedValue(SAMPLE_CONTACT);
+        approvals.storePendingRequest('update-now', { action: 'update', personId: createPersonId('alice-wonderland'), notes: 'Fresh notes' });
+
+        await approvals.handleButton(makeButtonInteraction('contact-approve:update-now').interaction);
+
+        const updated = (backend.putContact.mock.calls[0] as [Contact])[0];
+        expect(updated.updatedAt).toBe(NOW);
+    });
+
+    test('approving one pending request leaves the other pending request approvable', async () => {
+        approvals.storePendingRequest('first', { action: 'create', personId: createPersonId('first-person'), displayName: 'First', addIdentifiers: [] });
+        approvals.storePendingRequest('second', { action: 'create', personId: createPersonId('second-person'), displayName: 'Second', addIdentifiers: [] });
+
+        await approvals.handleButton(makeButtonInteraction('contact-approve:first').interaction);
+        await approvals.handleButton(makeButtonInteraction('contact-approve:second').interaction);
+
+        expect(backend.createWithFreeId.mock.calls.map(call => call[0])).toEqual(['first-person', 'second-person']);
+    });
+
+    test('the delete-confirmation embed is titled exactly "Deleted ✓"', async () => {
+        approvals.storePendingDeletion('delete-title', SAMPLE_CONTACT.personId);
+        const { interaction, editReply } = makeButtonInteraction('contact-delete-confirm:delete-title');
+
+        await approvals.handleButton(interaction);
+
+        const reply = (editReply.mock.calls[0] as [{ embeds: EmbedBuilder[] }])[0];
+        expect(reply.embeds[0].toJSON().title).toBe('Deleted ✓');
+    });
+
+    test('cancelling one pending deletion leaves the other pending deletion confirmable', async () => {
+        const otherPerson = createPersonId('other-person');
+        approvals.storePendingDeletion('cancelled', SAMPLE_CONTACT.personId);
+        approvals.storePendingDeletion('kept', otherPerson);
+
+        await approvals.handleButton(makeButtonInteraction('contact-delete-cancel:cancelled').interaction);
+        await approvals.handleButton(makeButtonInteraction('contact-delete-confirm:kept').interaction);
+
+        expect(backend.deleteContact).toHaveBeenCalledTimes(1);
+        expect(backend.deleteContact).toHaveBeenCalledWith(otherPerson);
     });
 });

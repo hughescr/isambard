@@ -27,6 +27,7 @@ class FakeWebView {
 
     // Test helpers to set state
     setLoading(v: boolean): void { this._loading = v; }
+    setTitle(v: string): void { this._title = v; }
 
     // Spy-able methods
     navigate   = mock(async (_url: string): Promise<void> => {
@@ -320,6 +321,14 @@ describe('createWebViewAdapter — state getters after init', () => {
         expect(adapter.url).toBe('https://example.com');
     });
 
+    test('title delegates to underlying view after init', async () => {
+        const factory = makeFactory();
+        const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
+        await adapter.navigate('https://example.com');
+        fakeView.setTitle('Example Domain');
+        expect(adapter.title).toBe('Example Domain');
+    });
+
     test('loading delegates to underlying view after init', async () => {
         const factory = makeFactory();
         const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
@@ -562,6 +571,15 @@ describe('createWebViewAdapter — scroll validation', () => {
         await adapter.navigate('https://example.com');
         await expect(adapter.scroll(-100, 200)).resolves.toBeUndefined();
     });
+
+    test('scroll forwards dx then dy to the view unchanged, sign included', async () => {
+        const factory = makeFactory();
+        const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
+        await adapter.navigate('https://example.com');
+        await adapter.scroll(-100, 200);
+        expect(fakeView.scroll).toHaveBeenCalledTimes(1);
+        expect(fakeView.scroll).toHaveBeenCalledWith(-100, 200);
+    });
 });
 
 // ---------------------------------------------------------------------------
@@ -779,6 +797,21 @@ describe('createWebViewAdapter — navigate timeout recovery', () => {
         // view = null was set despite close() throwing, so isClosed is true
         expect(adapter.isClosed).toBe(true);
         expect(mockLogger.warn).toHaveBeenCalledWith('v.close() threw during navigate timeout recovery: close failed');
+    });
+
+    test('navigate: close() throws a non-Error during timeout recovery — its string form is logged', async () => {
+        const factory = makeFactory();
+        const adapter = createWebViewAdapter(timeoutConfig, factory, immediateDelay);
+        await adapter.evaluate('init');
+
+        fakeView.navigate = mock(async (): Promise<void> => new Promise(() => {}));
+        fakeView.reload = mock(async (): Promise<void> => new Promise(() => {}));
+        fakeView.close = mock((): void => {
+            throw 'socket gone';
+        });
+
+        await expect(adapter.navigate('https://example.com')).rejects.toBeInstanceOf(BrowserNavigateTimeoutError);
+        expect(mockLogger.warn).toHaveBeenCalledWith('v.close() threw during navigate timeout recovery: socket gone');
     });
 
     test('navigate: reload() throws /pending/ error — falls back to close+reinit+navigate', async () => {

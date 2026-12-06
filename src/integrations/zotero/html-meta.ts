@@ -55,6 +55,7 @@ function readHead(html: string): { metas: Map<string, string[]>, title?: string 
             }
         },
         ontext(text) {
+            // Stryker disable next-line LlmComparison: titleText is declared `string | undefined` and only ever assigned a string or undefined, so `!= null` selects the same arm as `!== undefined`. Other LlmComparison mutants of this line are observable (or fail to compile) and are pinned by meta-format.kill.test.ts "keeps the first non-empty title, ignoring a later one".
             if(titleText !== undefined) {
                 titleText += text;
             }
@@ -87,11 +88,13 @@ function parseAuthor(value: string): MappedCreator {
         return { creatorType: 'author', firstName: value.slice(comma + 1).trim(), lastName: value.slice(0, comma).trim() };
     }
     const space = value.lastIndexOf(' ');
+    // Stryker disable LlmMethod: value is whitespace-collapsed and trimmed (collapse in readHead), so the text before its last space never ends in a space and trim() returns it unchanged
     return space === -1
         ? { creatorType: 'author', name: value }
         : { creatorType: 'author', firstName: value.slice(0, space), lastName: value.slice(space + 1) };
 }
 
+// Stryker restore LlmMethod
 function resolveUrl(value: string | undefined, base: string): string | undefined {
     if(value === undefined) {
         return undefined;
@@ -134,6 +137,7 @@ export function parseCitationMeta(html: string, pageUrl: string, accessDate: str
 
     const fields: Record<string, string> = {};
     const set = (field: string, value: string | undefined) => {
+        // Stryker disable next-line llm: value is string | undefined (every argument is a string, a map lookup or an optional), never null, so != null and !== undefined test the same values
         if(value !== undefined) {
             fields[field] = value;
         }

@@ -33,6 +33,7 @@ export function processResponse(response: string): {
     content:    string
 } {
     const containsSentinel = hasSentinel(response);
+    // Stryker disable next-line LlmMethod: stripSentinel already ends in .trim(), so a second .trim() on its result changes nothing.
     const content = containsSentinel ? stripSentinel(response) : response;
 
     return {

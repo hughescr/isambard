@@ -248,6 +248,30 @@ describe('createCaldavMCPServer', () => {
             });
         });
 
+        test('rebuilds each time range from its known fields so stray properties never reach the model', async () => {
+            const stray = { internal: 'secret' };
+            const dated: unknown[] = [
+                { kind: 'all_day', start: '2026-03-18', endExclusive: '2026-03-19', ...stray },
+                { kind: 'floating', start: '2026-03-18T09:00:00', end: '2026-03-18T10:00:00', ...stray },
+                { kind: 'timed', start: new Date('2026-03-18T09:00:00.000Z'), end: new Date('2026-03-18T09:30:00.000Z'), timezone: 'UTC', ...stray },
+            ];
+            (mockClient.getEvents as ReturnType<typeof mock>).mockResolvedValueOnce({
+                events: dated.map(time => mockEvent({ time: time as CalendarEvent['time'] })),
+                failed: [],
+            });
+            const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
+            const handler = getToolHandler(server, 'getCalendarEvents');
+
+            const result = await handler({ user: 'user-123', startDate: '2026-03-18', endDate: '2026-03-25' });
+            const parsed = JSON.parse(textContent(result.content[0])) as { events: { time: Record<string, unknown> }[] };
+
+            expect(parsed.events.map(event => event.time)).toEqual([
+                { kind: 'all_day', start: '2026-03-18', endExclusive: '2026-03-19' },
+                { kind: 'floating', start: '2026-03-18T09:00:00', end: '2026-03-18T10:00:00' },
+                { kind: 'timed', start: '2026-03-18T09:00:00.000Z', end: '2026-03-18T09:30:00.000Z', timezone: 'UTC' },
+            ]);
+        });
+
         test('reports an event with an invalid Date as a tool error instead of serializing null timestamps', async () => {
             // CalDAVClient builds `end` via `new Date(String(undefined))` when a VEVENT has no DTEND,
             // so an Invalid Date is a real production value. The explicit toISOString() mapping throws
@@ -432,9 +456,11 @@ describe('createCaldavMCPServer', () => {
             const handler = getToolHandler(server, 'getUpcomingEvents');
 
             const result = await handler({ user: 'user-123' });
-            const parsed = JSON.parse(textContent(result.content[0])) as { events: Record<string, unknown>[], failedCount: number, failedEvents: string[] };
+            const parsed = JSON.parse(textContent(result.content[0])) as { events: Record<string, unknown>[], count: number, failedCount: number, failedEvents: string[] };
 
             expect(parsed.events[0]).toMatchObject({ uid: 'upcoming-uid', summary: 'Upcoming identity', calendarLabel: 'Work' });
+            // count is the number of returned events only; failed expansions are reported separately
+            expect(parsed.count).toBe(1);
             expect(parsed.failedCount).toBe(1);
             expect(parsed.failedEvents).toEqual(['one-failed-event']);
         });

@@ -244,6 +244,14 @@ describe('OperationalStateBackend', () => {
             await expect(backend.listByPrefix({ owner: 'discord', name: 'a\u{D7FF}' }, schema)).resolves.toEqual([{ n: 1 }, { n: 2 }]);
         });
 
+        test('a prefix holding a lone surrogate is made well-formed first, so it matches names starting with U+FFFD', async () => {
+            await backend.put({ owner: 'discord', name: '\u{FFFD}a' }, { n: 1 });
+            await backend.put({ owner: 'discord', name: '\u{FFFE}' }, { n: 2 });
+            await backend.put({ owner: 'discord', name: '\u{FFFC}' }, { n: 3 });
+
+            await expect(backend.listByPrefix({ owner: 'discord', name: '\u{D800}' }, schema)).resolves.toEqual([{ n: 1 }]);
+        });
+
         test('a prefix that ends in an astral character is bounded by the next code point, byte-wise', async () => {
             await backend.put({ owner: 'discord', name: '\u{10000}' }, { n: 1 });
             await backend.put({ owner: 'discord', name: '\u{10000}x' }, { n: 2 });

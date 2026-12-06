@@ -516,6 +516,7 @@ export class WildDuckClient {
         });
         return results.flatMap((result) => {
             const reference = parseMailboxMessageRef(result.message);
+            // Stryker disable next-line LlmNullish: parseMailboxMessageRef only returns a uid that is a positive safe integer, so a reference's uid is never falsy and reference and reference?.uid select the same arm.
             return reference ? [reference.uid] : [];
         });
     }

@@ -658,6 +658,24 @@ describe('PersonHistoryCoordinator', () => {
             expect(captured[0]).not.toHaveProperty('scope');
         });
 
+        test('passes no discord scope when the discordUserId is an empty string', async () => {
+            const captured: HistoryFetchParams[] = [];
+            const contact = makeContact({ identifiers: [{ platform: 'discord', value: 'craig' }], _internal: { discordUserId: '' } });
+            const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('discord', captured)] }));
+            await coord.getPersonHistory('craig');
+
+            expect(captured[0]).not.toHaveProperty('scope');
+        });
+
+        test('falls back to a bsky author-feed scope when the bskyDid is an empty string', async () => {
+            const captured: HistoryFetchParams[] = [];
+            const contact = makeContact({ identifiers: [{ platform: 'bsky', value: 'craig.bsky.social' }], _internal: { bskyDid: '' } });
+            const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('bsky', captured)] }));
+            await coord.getPersonHistory('craig');
+
+            expect(captured[0]?.scope).toEqual({ platform: 'bsky', kind: 'author-feed' });
+        });
+
         test('passes a bsky direct-conversation scope when _internal has a bskyDid', async () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'bsky', value: 'craig.bsky.social' }] });

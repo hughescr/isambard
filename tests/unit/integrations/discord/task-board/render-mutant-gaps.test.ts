@@ -31,6 +31,22 @@ describe('task board renderer mutation boundaries', () => {
         expect(renderTokens(tokens)).toBe(`Starting up · ${formatted} tokens · 0:00`);
     });
 
+    test.each([
+        [0, '0 tool calls'],
+        [1, '1 tool call'],
+        [2, '2 tool calls'],
+    ])('pluralises %d tool uses of a finished task as "%s"', (toolUses, expected) => {
+        const task: TaskBoardTask = {
+            id:          'task', kind:        'subagent', description: 'work', status:      'completed', startedAt:   NOW,
+            elapsedMs:   0, totalTokens: 0, toolUses,
+        };
+        const view: TaskBoardView = {
+            key: 'channel:turn', channelId: 'channel', turnId: 'turn', tasks: [task], state: 'done', startedAt: NOW, finishedAt: NOW,
+        };
+
+        expect(renderTaskBoardEmbed(view, NOW).fields[0].value).toBe(`0 tokens · ${expected} · 0:00`);
+    });
+
     test('uses the complete 6000-character Discord budget before clipping', () => {
         const tasks = Array.from({ length: 7 }, (_unused, index): TaskBoardTask => ({
             id:          `task-${index}`, kind:        'subagent', description: 'work', status:      'running', startedAt:   NOW,

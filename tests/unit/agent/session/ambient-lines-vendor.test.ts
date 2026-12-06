@@ -409,6 +409,89 @@ describe('rough token estimates', () => {
     });
 
     it.each([
+        ['id', { id: 'gpt-5.6-sol' }],
+        ['display name', { id: 'router-sol', displayName: 'gpt-5.6-sol' }],
+    ] as const)('matches a model-scoped quota by its %s whatever the case of the history model name', (_case, label) => {
+        const data = providerJson(snapshot([vendor({
+            history: history('codex', {
+                recentModels: [{ model: 'GPT-5.6-Sol', tokens: tokens(), costUsd: 0.002 }],
+            }),
+            prices: prices('codex', [{ model: 'GPT-5.6-Sol', input: 2, output: 4, cacheRead: 0.2, eligible: true }]),
+            quota:  observation({ quotas: [quota({ id: 'sol-weekly', durationSeconds: 604_800, scope: { model: label } })] }),
+        })]));
+
+        expect(object(array(data.quotas)[0])).toMatchObject({ estimate_model: 'GPT-5.6-Sol', estimate_tokens_remaining: 2200 });
+    });
+
+    it('does not match a model-scoped quota whose id merely starts with the history model name', () => {
+        const data = providerJson(snapshot([vendor({
+            history: history('codex', {
+                recentModels: [{ model: 'gpt-5.6-sol', tokens: tokens(), costUsd: 0.002 }],
+            }),
+            prices: prices('codex', [{ model: 'gpt-5.6-sol', input: 2, output: 4, cacheRead: 0.2, eligible: true }]),
+            quota:  observation({ quotas: [quota({
+                id: 'sol-pro-weekly', durationSeconds: 604_800, scope: { model: { id: 'gpt-5.6-sol-pro' } },
+            })] }),
+        })]));
+
+        expect(object(array(data.quotas)[0]).estimate_tokens_remaining).toBeUndefined();
+    });
+
+    it('samples only the models the quota is scoped to', () => {
+        const data = providerJson(snapshot([vendor({
+            history: history('codex', {
+                recentModels: [
+                    { model: 'gpt-5.6-luna', tokens: tokens(), costUsd: 0.001 },
+                    { model: 'gpt-5.6-sol', tokens: tokens(), costUsd: 0.002 },
+                ],
+            }),
+            prices: prices('codex', [{ model: 'gpt-5.6-sol', input: 2, output: 4, cacheRead: 0.2, eligible: true }]),
+            quota:  observation({ quotas: [quota({
+                id: 'sol-weekly', durationSeconds: 604_800, scope: { model: { id: 'gpt-5.6-sol' } },
+            })] }),
+        })]));
+
+        expect(object(array(data.quotas)[0])).toMatchObject({
+            estimate_tokens_remaining: 2200,
+            estimate_sample_tokens:    { input: 100, output: 200, cache_creation: 300, cache_read: 400, total: 1000 },
+        });
+    });
+
+    it('renders the history and reference price stamps as ISO strings whatever toJSON they carry', () => {
+        const stamp = (): Date => Object.assign(new Date('2026-09-09T22:06:00Z'), { toJSON: () => 'not an ISO stamp' });
+        const data = providerJson(snapshot([vendor({
+            history: history('codex', { finishedAt: stamp() }),
+            prices:  { ...prices('codex'), observedAt: stamp() },
+        })]));
+
+        expect(object(object(data.estimates).history).finished_at).toBe('2026-09-09T22:06:00.000Z');
+        expect(object(object(data.estimates).reference_prices).observed_at).toBe('2026-09-09T22:06:00.000Z');
+    });
+
+    it('keeps the fractional digit of a two-significant-digit estimate', () => {
+        const unitInput = tokens({ inputTokens: 1, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, totalTokens: 1 });
+        const data = providerJson(snapshot([vendor({
+            history: history('codex', {
+                recentTokens: unitInput,
+                recentModels: [{ model: 'tiny', tokens: unitInput, costUsd: 0.0000025 }],
+            }),
+            prices: prices('codex', [{ model: 'tiny', input: 1, output: 1, eligible: true }]),
+            quota:  observation({ quotas: [quota({ id: 'weekly', durationSeconds: 604_800, usedPercent: 50 })] }),
+        })]));
+
+        expect(object(array(data.quotas)[0]).estimate_tokens_remaining).toBe(2.5);
+    });
+
+    it('marks a quota expired when its reset passed after the observation but before the render time', () => {
+        const data = providerJson(snapshot([vendor({ quota: observation({
+            collectedAt: new Date(NOW.getTime() - 3_600_000),
+            quotas:      [quota({ resetsAt: new Date(NOW.getTime() - 1_800_000) })],
+        }) })]));
+
+        expect(data.quotas).toEqual([{ id: 'limit', status: 'expired' }]);
+    });
+
+    it.each([
         ['surface', { group: undefined, scope: { surface: { id: 'cli' } } }],
         ['unknown group', { group: 'special' }],
     ] as const)('omits an estimate for an unmapped %s scope', (_case, scope) => {
@@ -477,6 +560,9 @@ describe('rough token estimates', () => {
         ['mixed provider', { mixedVendor: true }],
         ['different reset', {
             startTime: new Date(ESTIMATE_RESET.getTime() - 5 * 3_600_000 + 1), endTime: new Date(ESTIMATE_RESET.getTime() + 1),
+        }],
+        ['reset that ends earlier', {
+            startTime: new Date(ESTIMATE_RESET.getTime() - 5 * 3_600_000 - 1), endTime: new Date(ESTIMATE_RESET.getTime() - 1),
         }],
         ['four-hour duration', { startTime: new Date(ESTIMATE_RESET.getTime() - 4 * 3_600_000) }],
         ['missing provider', { modelVendors: [] }],
@@ -1260,6 +1346,8 @@ describe('balances and report state', () => {
         ['rate-limited', 'quota_api_rate_limited'],
         ['HTTP_429', 'quota_api_rate_limited'],
         ['Token Expired', 'quota_api_token_expired'],
+        ['error 429', 'quota_api_error_429'],
+        ['HTTP_4290', 'quota_api_http_4290'],
     ] as const)('normalizes the quota API error code %s', (code, expected) => {
         const data = providerJson(snapshot([vendor({ quota: undefined, errors: [{ section: 'quota', code }] })]));
         expect(data.quota_lookup).toEqual({

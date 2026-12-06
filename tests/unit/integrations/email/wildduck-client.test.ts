@@ -243,6 +243,25 @@ describe('WildDuckClient', () => {
             expect(results[0]?.message).toBe('mbx-legacy:1');
         });
 
+        test('throws WildDuckAuthError when the token returned is empty', async () => {
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, id: 'user-abc123', token: '' }));
+
+            const client = new WildDuckClient(CLIENT_OPTIONS);
+            await expect(client.init()).rejects.toThrow(WildDuckAuthError);
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+        });
+
+        test('treats a mailbox with an empty id as unknown rather than resolving it to an empty id', async () => {
+            mockFetch.mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE));
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...MAILBOX_RESPONSE, results: [...MAILBOX_RESPONSE.results, { id: '', path: 'Hollow' }] }));
+            const client = new WildDuckClient(CLIENT_OPTIONS);
+            await client.init();
+            mockFetch.mockClear();
+
+            await expect(client.getMailboxCounts('Hollow')).rejects.toThrow('WildDuck: unknown mailbox path: Hollow');
+            expect(mockFetch).not.toHaveBeenCalled();
+        });
+
         test('throws WildDuckAuthError when no token is returned', async () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, id: 'user-abc123' }));
 
@@ -769,6 +788,24 @@ describe('WildDuckClient', () => {
                 }],
                 nextCursor: 'cursor-2',
             });
+        });
+
+        test.each([
+            ['a decimal string', '42', 42],
+            ['zero', '0', 0],
+            ['digits with leading zeros', '007', 7],
+            ['an empty string', '', Number.NaN],
+            ['a non-numeric string', 'abc', Number.NaN],
+            ['a hexadecimal string', '0x10', Number.NaN],
+            ['a fractional number, which is kept as it is rather than cut to an integer uid', 7.5, 7.5],
+        ])('reads a row id that is %s as its numeric uid, or NaN when it is not a decimal number', async (_label, id, uid) => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [row(1, 'mbx-clean', { id })] }));
+
+            const page = await client.searchPage({ mailbox: 'CleanInbox', limit: 1 });
+
+            expect(page.results[0]?.uid).toBe(uid);
+            expect(page.results[0]?.message).toBe(`CleanInbox:${uid}`);
         });
 
         test('reads a row without an intro as an empty one', async () => {
@@ -1471,6 +1508,22 @@ describe('WildDuckClient', () => {
             expect(body.from).toEqual(BASE_PAYLOAD.from);
             expect(body.subject).toBe(BASE_PAYLOAD.subject);
             expect(body.text).toBe(BASE_PAYLOAD.text);
+        });
+
+        test('resolves the replacePrevious mailbox on its own, not as the mailbox being uploaded to', async () => {
+            const client = await makeInitializedClient();
+
+            mockFetch.mockResolvedValueOnce(makeJsonResponse(UPLOAD_RESPONSE));
+
+            await client.uploadMessage('Drafts', {
+                ...BASE_PAYLOAD,
+                replacePrevious: { mailbox: 'CleanInbox', id: 7 },
+            });
+
+            const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
+            expect(url).toBe('https://wildduck-api.example.com/users/me/mailboxes/mbx-drafts/messages');
+            const body = JSON.parse(options.body as string) as { replacePrevious: { mailbox: string, id: number } };
+            expect(body.replacePrevious).toEqual({ mailbox: 'mbx-clean', id: 7 });
         });
 
         test('omits replacePrevious from JSON body when not set', async () => {
@@ -2597,10 +2650,15 @@ describe('WildDuckClient', () => {
             await expect(client.updateMessageFlags('NonExistentFolder', 42, { addFlags: ['TestFlag'] })).rejects.toThrow('WildDuck: unknown mailbox path: NonExistentFolder');
         });
 
-        test('does not issue a request when neither flag operation has values', async () => {
+        test.each([
+            ['no flag lists', {}],
+            ['an empty addFlags list', { addFlags: [] }],
+            ['an empty removeFlags list', { removeFlags: [] }],
+            ['two empty lists', { addFlags: [], removeFlags: [] }],
+        ])('does not issue a request when neither flag operation has values (%s)', async (_label, flags) => {
             const client = await makeInitializedClient();
 
-            await client.updateMessageFlags('Drafts', 42, {});
+            await client.updateMessageFlags('Drafts', 42, flags);
 
             expect(mockFetch).not.toHaveBeenCalled();
         });
@@ -2968,6 +3026,26 @@ describe('WildDuckClient', () => {
             const result = await client.getFullMessage('CleanInbox', 42);
 
             expect(result?.bodyText).toBe('');
+        });
+    });
+
+    describe('getFullMessage() — addresses', () => {
+        test('keeps the case of the From, To and Cc addresses, and the names only when there is one', async () => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({
+                success: true,
+                id:      42,
+                date:    '2025-01-15T10:00:00.000Z',
+                from:    { name: 'Alice', address: 'Alice@Example.COM' },
+                to:      [{ address: 'Bob@Example.com' }, { name: '', address: 'Carol@Example.com' }],
+                cc:      [{ name: 'Dave', address: 'DAVE@example.com' }],
+            }));
+
+            const result = await client.getFullMessage('CleanInbox', 42);
+
+            expect(result?.from).toStrictEqual({ address: 'Alice@Example.COM', name: 'Alice' });
+            expect(result?.to).toStrictEqual([{ address: 'Bob@Example.com' }, { address: 'Carol@Example.com' }]);
+            expect(result?.cc).toStrictEqual([{ address: 'DAVE@example.com', name: 'Dave' }]);
         });
     });
 
@@ -4398,6 +4476,7 @@ describe('WildDuckClient', () => {
             ['absent', {}],
             ['not a plain integer', { 'content-length': '12abc' }],
             ['prefixed', { 'content-length': 'x12' }],
+            ['empty', { 'content-length': '' }],
             ['for an encoded body', { 'content-length': '10', 'content-encoding': 'gzip' }],
         ])('omits the length when it is %s', async (_label, headers) => {
             const client = await makeInitializedClient();

@@ -416,6 +416,7 @@ type ModalRouteHandler = (interaction: ModalSubmitInteraction) => Promise<void>;
 /** Register the same handler for every prefix in a feature's closed vocabulary. */
 function registerRoutes<T>(map: Map<string, T>, prefixes: readonly string[], handler: T): void {
     for(const prefix of prefixes) {
+        // Stryker disable next-line LlmLogical: every caller passes one of the closed tuples in src/config/interaction-routes.ts, which are pairwise disjoint within the button map and within the modal map, so no key is registered twice and first-wins equals last-wins.
         map.set(prefix, handler);
     }
 }
@@ -795,6 +796,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             }
         }));
         const unsubscribeAll = (): void => {
+            // Stryker disable next-line LlmMethod: unsubscribes holds the return values of ledgerStore.subscribe(), which always returns an unsubscribe function (truthy), so filter(Boolean) keeps every element. Other LlmMethod mutants of this line are observable and are pinned by bot.test.ts "stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order" and "stop order: coordinator.stop -> conductor.shutdown -> ring-buffer unsubscribe".
             for(const unsubscribe of unsubscribes) {
                 unsubscribe();
             }
@@ -1010,8 +1012,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // Live task board: one system-posted embed per (channel, turn) mirroring the
             // sub-agents, workflows and background shell commands that turn launched. Gated on the
             // same session-opened condition as presence (it composes from the same ledgers) and
-            // on the config flag, which only an explicit `enabled: false` turns off.
-            if(conductorOpened && ledgerStore && config.taskBoard?.enabled !== false) {
+            // on the config flag, which only an explicit `enabled: false` turns off. (The ledgers
+            // always exist here: attachSessions throws before setting conductorOpened without them.)
+            if(conductorOpened && config.taskBoard?.enabled !== false) {
                 const taskBoard = setupTaskBoard({
                     readyClient,
                     rateLimiter,

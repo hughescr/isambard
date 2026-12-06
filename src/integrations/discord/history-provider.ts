@@ -107,6 +107,7 @@ function channelCoverage(attempts: number, failures: number): HistoryFetchResult
     if(failures === 0) {
         return 'complete';
     }
+    // Stryker disable next-line LlmComparison: failures is the length of a list built from the attempted searches, so it never exceeds attempts and `failures >= attempts` selects the same arm as `===`. Other LlmComparison mutants of this line are observable and are pinned by history-provider.test.ts "keeps guild channel results and reports a dm failure when the DM channel lookup throws" and "reports unavailable coverage when every attempted channel search throws".
     return failures === attempts ? 'unavailable' : 'partial';
 }
 

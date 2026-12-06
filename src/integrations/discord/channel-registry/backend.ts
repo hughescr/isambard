@@ -25,6 +25,7 @@ function channelFields(row: ChannelRow) {
     return {
         channelId: row.channelId,
         guildId:   row.guildId,
+        // Stryker disable next-line LlmComparison: for the app's Database (opened in default numeric mode, never with safeIntegers, which would return 1n) the discord_channels schema declares is_muted INTEGER NOT NULL CHECK (is_muted IN (0,1)), so the stored value is only ever the number 0 or 1 and === 1 and >= 1 select the same rows.
         isMuted:   row.isMuted === 1,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -86,6 +87,7 @@ export class ChannelRegistryBackend {
             throw new ValidationError(result.error.issues);
         }
 
+        // Stryker disable next-line llm: the schema's fields are pass-through (branded strings, ISO strings, boolean) and its only default is isMuted false, which maps to 0 exactly as an absent isMuted does, so destructuring record binds the same five values as result.data.
         const { channelId, guildId, isMuted, createdAt, updatedAt } = result.data;
         return immediateTransaction(this.db, () => {
             const row = this.db.query<ChannelRow, Record<string, string | number>>(`
@@ -141,6 +143,7 @@ export class ChannelRegistryBackend {
         const byRole = new Map(rows.map(row => [row.wellKnown, row]));
         return WELL_KNOWN_CHANNELS.flatMap((role) => {
             const row = byRole.get(role);
+            // Stryker disable next-line llm: row comes from Map.get, which yields a ChannelRow or undefined and never null, so === undefined and == null are the same test.
             const record = row === undefined ? null : decodeChannel(row);
             return record === null ? [] : [record];
         });

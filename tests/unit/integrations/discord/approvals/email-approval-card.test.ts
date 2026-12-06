@@ -94,7 +94,7 @@ describe('buildEmailApprovalCard — pending', () => {
                 to:          [{ address: 'a_b@example.com' }],
                 subject:     '**urgent**',
                 snippet:     '`code` _x_',
-                attachments: [{ filename: '__init__.py', contentType: 'text/x-python', sizeBytes: 10 }],
+                attachments: [{ filename: '__init__.py', contentType: 'text/x-python', sizeBytes: 10 }, { filename: 'a', contentType: 'text/x_y*z', sizeBytes: 1 }],
             }),
         }));
 
@@ -103,7 +103,7 @@ describe('buildEmailApprovalCard — pending', () => {
         expect(fieldValue(embed, 'To (1)')).toBe(String.raw`a\_b@example.com`);
         expect(fieldValue(embed, 'Subject')).toBe(String.raw`\*\*urgent\*\*`);
         const escapedName = String.raw`\_\_init\_\_.py`;
-        expect(fieldValue(embed, 'Attachments (1)')).toBe(`${escapedName} — text/x-python, 10 B`);
+        expect(fieldValue(embed, 'Attachments (2)')).toBe(`${escapedName} — text/x-python, 10 B\na — text/x\\_y\\*z, 1 B`);
     });
 
     test('cuts a subject longer than a field allows', () => {
@@ -115,6 +115,10 @@ describe('buildEmailApprovalCard — pending', () => {
     test('marks an edited card in its title', () => {
         expect(embedOf(buildEmailApprovalCard({ uid: 1, edits: 2, state: 'pending', summary: summary() })).title).toBe('Outbound Email Approval Required · Edited (2)');
         expect(embedOf(buildEmailApprovalCard({ uid: 1, edits: 1, state: 'pending', summary: summary() })).title).toBe('Outbound Email Approval Required · Edited (1)');
+    });
+
+    test('does not mark a card with a negative edit count as edited', () => {
+        expect(embedOf(buildEmailApprovalCard({ uid: 1, edits: -1, state: 'pending', summary: summary() })).title).toBe('Outbound Email Approval Required');
     });
 
     test('lists every attachment with its name, type and size', () => {
@@ -261,6 +265,27 @@ describe('buildEmailApprovalCard — pending', () => {
         expect(fieldValue(embed, 'To (25) (cont.)')).toBeUndefined();
     });
 
+    test('splits a list one character over a field into a cont. field holding the last address', () => {
+        // The same 24 addresses of 39 characters, then a 41-character one: joined they are 1025.
+        const last = `${'y'.repeat(29)}@example.com`;
+        const to = [...addresses(24, 39), { address: last }];
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ to }) }));
+
+        expect(fieldValue(embed, 'To (25)')).toBe(addresses(24, 39).map(a => a.address).join(', '));
+        expect(fieldValue(embed, 'To (25) (cont.)')).toBe(last);
+    });
+
+    test('counts the lines left out exactly when a later line, not the first, is where the field fills up', () => {
+        // A 1011-character first line plus "\n… and 9 more" (13) is exactly 1024: it stays; "… and 10 more" would not.
+        const attachments = [
+            { filename: 'n'.repeat(1000), contentType: 'x/y', sizeBytes: 1 },
+            ...Array.from({ length: 9 }, () => ({ filename: 'b', contentType: 'x/y', sizeBytes: 1 })),
+        ];
+        const value = fieldValue(embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ attachments }) })), 'Attachments (10)');
+
+        expect(value).toBe(`${'n'.repeat(1000)} — x/y, 1 B\n… and 9 more`);
+    });
+
     test('keeps the Approve, Approve + Allowlist and Reject buttons keyed to the uid', () => {
         const buttons = buttonsOf(buildEmailApprovalCard({ uid: 42, edits: 1, state: 'pending', summary: summary() }));
 
@@ -361,6 +386,19 @@ describe('buildEmailApprovalCard — pending', () => {
             { name: 'Draft', value: 'Drafts:9' },
         ]);
         expect(buttonsOf(card).map(b => b.custom_id)).toEqual(['email-send-reject:9']);
+    });
+
+    test('lists an empty To and every non-empty Cc and Bcc by count, however many addresses each has, when the recipients cannot fit', () => {
+        const card = buildEmailApprovalCard({ uid: 9, edits: 0, state: 'pending', summary: summary({ to: [], cc: addresses(160), bcc: addresses(2) }) });
+
+        expect(embedOf(card).fields!.map(field => [field.name, field.value])).toEqual([
+            ['From', 'Izzy <izzy@example.com>'],
+            ['To (0)', '(too many to display)'],
+            ['Cc (160)', '(too many to display)'],
+            ['Bcc (2)', '(too many to display)'],
+            ['Subject', 'Hello'],
+            ['Draft', 'Drafts:9'],
+        ]);
     });
 
     test('points the omitted attachments at the preview when the card links one and the recipients cannot fit', () => {
@@ -519,6 +557,14 @@ describe('currentCardDraftUid', () => {
         expect(currentCardDraftUid(message('other-thing:42'))).toBeUndefined();
         expect(currentCardDraftUid(message('email-send-approve:abc'))).toBeUndefined();
         expect(currentCardDraftUid(message('email-send-approve'))).toBeUndefined();
+    });
+
+    test('reads a fractional uid as its integer part', () => {
+        expect(currentCardDraftUid(message('email-send-approve:42.5'))).toBe(42);
+    });
+
+    test('ignores a control whose uid is not a number rather than letting it veto the others', () => {
+        expect(currentCardDraftUid(message('email-send-approve:42', 'email-send-reject:abc'))).toBe(42);
     });
 
     test('reads the uid as decimal', () => {

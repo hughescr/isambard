@@ -1222,6 +1222,44 @@ describe('createEmailMCPServer', () => {
             expect(text).toContain('existing.pdf');
         });
 
+        test('should download the file when its attachment folder exists but the file itself does not', async () => {
+            const pdfData = Buffer.from('pdf-bytes');
+            mockWildDuck.getFullMessage = mock(async () => ({
+                uid:            42,
+                messageId:      '<msg42@example.com>',
+                from:           { address: 'sender@example.com' },
+                to:             [{ address: 'recipient@example.com' }],
+                cc:             [],
+                subject:        'Half saved',
+                date:           new Date('2025-01-01T00:00:00.000Z'),
+                bodyText:       'Body',
+                hasAttachments: true,
+                headers:        {},
+                attachments:    [],
+                attachmentMeta: [{ id: 'att-1', filename: 'half.pdf', contentType: 'application/pdf', sizeKb: 5 }],
+            }));
+            mockWildDuck.getAttachment = mock(async () => pdfData);
+            // Only the file path is checked: the folder (any path not ending in the file name) exists.
+            mockFsPromises.access.mockImplementationOnce(async (checked) => {
+                if(String(checked).endsWith('half.pdf')) {
+                    throw new Error('ENOENT');
+                }
+            });
+
+            const server = createEmailMCPServer({ wildDuckClient: mockWildDuck });
+            const handler = getToolHandler(server, 'getEmailContent');
+
+            const result: CallToolResult = await handler({ message: 'CleanInbox:42' });
+
+            expect(result.isError).toBeUndefined();
+            expect(mockFsPromises.access).toHaveBeenCalledTimes(1);
+            expect(mockFsPromises.access.mock.calls[0]?.[0]).toMatch(/attachment-[0-9a-f]{40}\/half\.pdf$/u);
+            expect(mockFsPromises.mkdir).toHaveBeenCalledTimes(1);
+            expect(mockWildDuck.getAttachment).toHaveBeenCalledWith('CleanInbox', 42, 'att-1');
+            expect(mockFsPromises.writeFile).toHaveBeenCalledTimes(1);
+            expect(firstMockCall(mockFsPromises.writeFile.mock.calls)?.[1] as unknown as Buffer).toEqual(pdfData);
+        });
+
         test('should save multiple attachments and list all in output', async () => {
             const pdfData  = Buffer.from('pdf-bytes');
             const jpegData = Buffer.from('jpeg-bytes');
@@ -2095,6 +2133,30 @@ describe('createEmailMCPServer', () => {
         });
 
         test.each([
+            ['a comma moved from one filter to the next', { correspondent: 'a,b', content: 'c' }, { correspondent: 'a', content: 'b,c' }],
+            ['an empty correspondent instead of none', {}, { correspondent: '' }],
+        ])('refuses a next from a search whose filters differ only by %s', async (_label, firstFilters, changed) => {
+            const searchPage = pagesByMailbox({ CleanInbox: [{ results: searchRows(1, 20), nextCursor: 'cursor-a' }] });
+            const handler = searchHandler(searchPage);
+            const next = offeredNext(await handler(firstFilters));
+            searchPage.mockClear();
+
+            const result = await handler({ ...changed, next });
+
+            expect(result).toEqual({ content: [{ type: 'text', text: 'searchEmail: this next value does not belong to this search. Repeat the search that gave it with exactly the same filters, or search again without next.' }], isError: true });
+            expect(searchPage).not.toHaveBeenCalled();
+        });
+
+        test('fingerprints a search by the first 16 hex digits of the SHA-256 of its filters as JSON', async () => {
+            const searchPage = pagesByMailbox({ CleanInbox: [{ results: searchRows(1, 20), nextCursor: 'cursor-a' }] });
+
+            const next = offeredNext(await searchHandler(searchPage)({}));
+
+            // sha256('[null,null,null,null,null]')
+            expect(next).toBe('9318536c7a8f9758.0.cursor-a');
+        });
+
+        test.each([
             ['is not a next value at all', () => 'garbage'],
             ['names a mailbox past the end of the search', (next: string) => next.replace(/\.0\./u, '.4.')],
             ['names a mailbox past the end of a one-mailbox search', (next: string) => next.replace(/\.0\./u, '.1.')],
@@ -2447,6 +2509,57 @@ describe('createEmailMCPServer', () => {
                 { name: 'Craig', address: 'craig@rungie.com' },
                 { address: 'other@example.com' },
             ]);
+        });
+
+        test('should upload recipient addresses exactly as given, upper case included', async () => {
+            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => true);
+            const server = createEmailMCPServer({ wildDuckClient: mockSendWildDuck, allowlist: mockAllowlist });
+            const handler = getToolHandler(server, 'sendEmail');
+
+            await handler({
+                to:            [{ name: 'Craig', email_address: 'Craig.Hughes@Rungie.COM' }, 'Other@Example.com'],
+                subject:       'Hi',
+                body:          'Hello',
+                senderProfile: 'formal',
+            });
+
+            const [_folder, payload] = mockUploadMessage.mock.calls[0] as [string, Record<string, unknown>];
+            expect(payload.to).toEqual([{ name: 'Craig', address: 'Craig.Hughes@Rungie.COM' }, { address: 'Other@Example.com' }]);
+        });
+
+        test('should send from the first address tagged for the profile when several are', async () => {
+            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => true);
+            mockGetUserAddresses.mockImplementation(async () => [
+                { id: '1', address: 'formal-one@example.com',   name: 'Formal One',   main: false, tags: ['formal']   },
+                { id: '2', address: 'informal-one@example.com', name: 'Informal One', main: false, tags: ['informal'] },
+                { id: '3', address: 'formal-two@example.com',   name: 'Formal Two',   main: false, tags: ['formal']   },
+                { id: '4', address: 'informal-two@example.com', name: 'Informal Two', main: false, tags: ['informal'] },
+            ]);
+            const server = createEmailMCPServer({ wildDuckClient: mockSendWildDuck, allowlist: mockAllowlist });
+            const handler = getToolHandler(server, 'sendEmail');
+
+            await handler({ to: 'alice@example.com', subject: 'Hi', body: 'Hello', senderProfile: 'formal' });
+            await handler({ to: 'alice@example.com', subject: 'Hi', body: 'Hello', senderProfile: 'informal' });
+
+            const froms = mockUploadMessage.mock.calls.map(call => (call as [string, { from: unknown }])[1].from);
+            expect(froms).toEqual([{ address: 'formal-one@example.com', name: 'Formal One' }, { address: 'informal-one@example.com', name: 'Informal One' }]);
+        });
+
+        test('should send from an address without a display name with no name at all', async () => {
+            mockAllowlist.isAllowed = mock((_platform: string, _value: string) => true);
+            mockGetUserAddresses.mockImplementation(async () => [
+                { id: '1', address: 'formal@example.com',   main: false, tags: ['formal']   },
+                { id: '2', address: 'informal@example.com', main: false, tags: ['informal'] },
+            ]);
+            const server = createEmailMCPServer({ wildDuckClient: mockSendWildDuck, allowlist: mockAllowlist });
+            const handler = getToolHandler(server, 'sendEmail');
+
+            await handler({ to: 'alice@example.com', subject: 'Hi', body: 'Hello', senderProfile: 'formal' });
+            await handler({ to: 'alice@example.com', subject: 'Hi', body: 'Hello', senderProfile: 'informal' });
+
+            const froms = mockUploadMessage.mock.calls.map(call => (call as [string, { from: object }])[1].from);
+            expect(froms.map(from => Object.keys(from))).toEqual([['address'], ['address']]);
+            expect(froms).toEqual([{ address: 'formal@example.com' }, { address: 'informal@example.com' }]);
         });
 
         test('should check allowlist using address field from structured to object', async () => {
@@ -5052,6 +5165,18 @@ describe('createEmailMCPServer', () => {
                         expect(uploaded().attachments).toHaveLength(1);
                     });
 
+                    test.each([
+                        ['a fractional size', { size: 1536.5 }],
+                        ['a fractional KB size with no size', { size: undefined, sizeKb: 1.5 }],
+                        ['a finite size too big for an exact integer', { size: 2 ** 60 }],
+                    ])('takes %s as usable: only a non-finite or negative size is not', async (_label, fields) => {
+                        original = { ...originalDraft, attachments: [{ ...REPORT, ...fields }] };
+
+                        const result = await amend();
+
+                        expect(getText(result)).not.toContain('did not report a usable size');
+                    });
+
                     describe('the bytes read, whatever sizes were reported', () => {
                         const chunk = (length: number): unknown => ({ length });
 
@@ -5258,6 +5383,17 @@ describe('createEmailMCPServer', () => {
                     expect(result).toEqual(refused(`Could not amend draft Drafts:42: the added attachment ${JSON.stringify(name)} has the same name as another attachment of the draft. Nothing was changed.`));
                     expect(mockOpenStream).not.toHaveBeenCalled();
                     expect(localFiles).not.toHaveBeenCalled();
+                    expectNothingChanged();
+                });
+
+                test('shows the name of a duplicated added file cut to 80 characters', async () => {
+                    original = { ...originalDraft, attachments: [REPORT] };
+                    localFiles = attachmentFiles(() => 'x');
+                    const longName = `${'n'.repeat(100)}.txt`;
+
+                    const result = await amend({ addAttachments: [`a/${longName}`, `b/${longName}`] });
+
+                    expect(result).toEqual(refused(`Could not amend draft Drafts:42: the added attachment "${'n'.repeat(80)}…" has the same name as another attachment of the draft. Nothing was changed.`));
                     expectNothingChanged();
                 });
 
@@ -6816,6 +6952,7 @@ describe('createEmailMCPServer', () => {
             ['the read fails', throwing(new TypeError('fetch failed')), [READ_FAILED]],
             ['the draft is not found', async () => null, []],
             ['the draft has no Date', async () => ({ ...DRAFT, date: null }), []],
+            ['the draft has no Message-ID', async () => ({ ...DRAFT, messageId: undefined }), []],
         ])('when %s before the submit, the send still goes ahead, and a refusal is reported unknown', async (_label, read, logged) => {
             client.getMessage.mockImplementation(read);
             client.submitMessage.mockImplementationOnce(async () => undefined).mockImplementationOnce(throwing(refusal(400)));

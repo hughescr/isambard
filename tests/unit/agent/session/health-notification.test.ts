@@ -187,6 +187,27 @@ describe('createHealthOutageCoalescer', () => {
         expect(notify).toHaveBeenCalledTimes(1);
     });
 
+    test('a notify() that reports the same outage again before it returns leaves the FIFO holding the key twice, so it is evicted at capacity and notifies again', () => {
+        const outage = change({ service: 'discord', epoch: 1 });
+        const coalescer = createHealthOutageCoalescer({ clock, notify, alreadyReportedCapacity: 1 });
+        // The first delivery re-reports its own outage before it is remembered, so a second
+        // batch for the same key is delivered and the key is pushed into the FIFO a second time.
+        notify.mockImplementationOnce(() => {
+            coalescer.report(outage);
+            return true;
+        });
+
+        coalescer.report(outage);
+        clock.advance(DEFAULT_HEALTH_OUTAGE_WINDOW_MS);
+        clock.advance(DEFAULT_HEALTH_OUTAGE_WINDOW_MS);
+        expect(notify).toHaveBeenCalledTimes(2);
+
+        // Two FIFO entries exceed the capacity of one, so the shared key was evicted and a new report delivers.
+        coalescer.report(outage);
+        clock.advance(DEFAULT_HEALTH_OUTAGE_WINDOW_MS);
+        expect(notify).toHaveBeenCalledTimes(3);
+    });
+
     test('a batch that fails to deliver (notify() returns false — e.g. the conductor is not open yet) is NOT remembered: the next report for the same (service, epoch) retries rather than being silently dropped for the epoch (review finding)', () => {
         notify.mockReturnValueOnce(false);
         const coalescer = createHealthOutageCoalescer({ clock, notify });

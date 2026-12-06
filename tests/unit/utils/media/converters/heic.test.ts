@@ -136,6 +136,19 @@ describe('HEIC Image Converter', () => {
             expect([...(passedBuffer as unknown as Uint8Array)]).toEqual([...inputBuffer]);
         });
 
+        test('passes only the bytes the Buffer views, and asks for PNG output', async () => {
+            // A Buffer can be a window onto a larger ArrayBuffer (pooled or sliced allocations).
+            const backing = new Uint8Array([9, 9, 1, 2, 3, 9]).buffer;
+            const inputBuffer = Buffer.from(backing, 2, 3);
+
+            await convert(inputBuffer, 'image/heic');
+
+            expect(mockHeicConvert).toHaveBeenCalledTimes(1);
+            const options = mockHeicConvert.mock.calls[0][0];
+            expect([...(options.buffer as unknown as Uint8Array)]).toEqual([1, 2, 3]);
+            expect(options.format).toBe('PNG');
+        });
+
         test('reports the stringified error when heicConvert rejects with a non-Error value', async () => {
             // Kills the llm mutant that replaces `String(error)` with `''` in the catch
             // branch's non-Error fallback: a rejection that isn't an Error instance must

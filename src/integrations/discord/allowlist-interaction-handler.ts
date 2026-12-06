@@ -48,6 +48,7 @@ export class AllowlistInteractionHandler {
      */
     async handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
         const sagaId = parseCustomId(interaction.customId)?.id;
+        // Stryker disable next-line llm: parseCustomId returns an id only when it is non-empty, so sagaId is a non-empty string or undefined and !sagaId coincides with sagaId === undefined.
         if(!sagaId) {
             return;
         }

@@ -31,6 +31,14 @@ describe('rejectIdleStatusText', () => {
         expect(rejectIdleStatusText('first line\nsecond line')).toBe('multiline');
     });
 
+    test('judges the text as given: a trailing newline still makes it multiline', () => {
+        expect(rejectIdleStatusText('Dozing peacefully\n')).toBe('multiline');
+    });
+
+    test('judges the text as given: trailing whitespace counts toward the 80-character limit', () => {
+        expect(rejectIdleStatusText(`${'A'.repeat(80)} `)).toBe('too_long');
+    });
+
     test('reports "multiline" before "too_long" when a string is both multiline and over 80 chars (proves check order)', () => {
         expect(rejectIdleStatusText(`${'A'.repeat(90)}\nmore`)).toBe('multiline');
     });

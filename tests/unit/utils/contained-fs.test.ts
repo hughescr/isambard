@@ -90,6 +90,10 @@ describe('platformSyscalls', () => {
         expect(platformSyscalls('toString')).toBeUndefined();
     });
 
+    test.each(['DARWIN', 'Linux', ' darwin', 'linux '])('matches the platform name exactly, so %j has no table', (platform) => {
+        expect(platformSyscalls(platform)).toBeUndefined();
+    });
+
     test('returns a copy the caller cannot use to change the table', () => {
         const table = platformSyscalls('darwin');
         if(table) {
@@ -397,6 +401,20 @@ describe('writeContainedAtomic', () => {
         expect(fs.readdirSync(`${keyDir}-old`)).toEqual(['p.pdf']);
     });
 
+    test('a segment list the caller empties after the directory was opened is compared against the root, not the opened directory', async () => {
+        const { root } = freshRoot();
+        const segments = ['child'];
+
+        const error = await securityError(writeContainedAtomic(root, segments, 'p.pdf', PDF, {
+            afterTempWritten: () => {
+                segments.length = 0;
+            },
+        }));
+
+        expect(error.context).toEqual({ path: 'child/p.pdf', reason: 'changed_during_write' });
+        expect(fs.readFileSync(path.join(root, 'child', 'p.pdf'), 'utf8')).toBe('%PDF-1.7 hello');
+    });
+
     test.each([
         ['zotero-files', ['zotero-files']],
         ['<key>', ['zotero-files', 'KEY']],
@@ -500,6 +518,37 @@ describe('writeContainedAtomic', () => {
         expect(caught).toBeInstanceOf(InvariantViolationError);
         expect((caught as InvariantViolationError).context.invariant).toBe(`invalid path segment ${JSON.stringify(segs[0] === 'd' ? name : segs[0])}`);
         expect(fs.readdirSync(root)).toEqual([]);
+    });
+
+    test.each([
+        ['a dot-dot segment after a valid one', ['made', '..']],
+        ['a slash segment after a valid one', ['made', 'a/b']],
+        ['an empty segment after a valid one', ['made', '']],
+    ])('validates every directory segment up front, so %s creates nothing', async (_label, segs) => {
+        const { root } = freshRoot();
+
+        const caught = await rejection(writeContainedAtomic(root, segs, 'p.pdf', PDF));
+
+        expect(caught).toBeInstanceOf(InvariantViolationError);
+        expect(fs.readdirSync(root)).toEqual([]);
+    });
+
+    test('reports an invalid directory segment ahead of a missing root', async () => {
+        const { root } = freshRoot();
+
+        const caught = await rejection(writeContainedAtomic(path.join(root, 'missing'), ['made', '..'], 'p.pdf', PDF));
+
+        expect(caught).toBeInstanceOf(InvariantViolationError);
+    });
+
+    test.each(['.. ', ' ', '. ', ' ..'])('accepts the name %j: whitespace does not make a segment special', async (name) => {
+        const { root } = freshRoot();
+
+        expect(await writeContainedAtomic(root, [' d '], name, PDF)).toEqual({ path: ` d /${name}` });
+
+        expect(fs.readdirSync(path.join(root, ' d '))).toEqual([name]);
+        const read = await openContainedForRead(root, ` d /${name}`, 1000);
+        expect(read.size).toBe(PDF.length);
     });
 
     test('fails closed as unsupported_platform without a syscall table', async () => {

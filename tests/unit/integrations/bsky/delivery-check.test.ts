@@ -429,6 +429,12 @@ describe('checkDmDelivered', () => {
         expect(await check()).toEqual({ verdict: 'undetermined', reason: 'the DMs were not listed newest first' });
     });
 
+    test('a message of ours with an unreadable sentAt is skipped and the scan goes on to an older match', async () => {
+        pages = [{ messages: [message(SINCE_MS + 900, { text: 'other', sentAt: 'not a date' }), message(SINCE_MS + 300)] }];
+
+        expect(await check()).toEqual({ verdict: 'delivered' });
+    });
+
     test('follows the cursor to a match on a later page', async () => {
         pages = [
             { messages: [message(SINCE_MS + 900, { text: 'other' })], cursor: 'older' },
@@ -506,5 +512,13 @@ describe('action params', () => {
 
     test('a DM with unreadable params has no content key', () => {
         expect(bskyDmContentKey({ convoId: CONVO })).toBeUndefined();
+    });
+
+    test('a reply\'s content key keeps the text exactly, whitespace included', () => {
+        expect(bskyReplyContentKey({ ...REPLY_PARAMS, text: '  Thanks!\n' })).toBe(JSON.stringify([PARENT, '  Thanks!\n']));
+    });
+
+    test('a DM\'s content key keeps the conversation and text exactly, whitespace included', () => {
+        expect(bskyDmContentKey({ convoId: ' convo-1 ', text: '  Thanks!\n' })).toBe(JSON.stringify([' convo-1 ', '  Thanks!\n']));
     });
 });

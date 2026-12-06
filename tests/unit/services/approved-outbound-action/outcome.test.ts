@@ -221,6 +221,14 @@ describe('describeApprovedActionOutcome', () => {
         expect(describeApprovedActionOutcome(row({ type: 'email_send', params: { uid: '42' } })).text).toBe('Outbound email was sent.');
     });
 
+    test.each([0, -1])('an email row with the numeric uid %p still names it', (uid) => {
+        expect(describeApprovedActionOutcome(row({ type: 'email_send', params: { uid } })).text).toBe(`Outbound email (uid ${uid}) was sent.`);
+    });
+
+    test('a Bluesky row with empty string text still quotes it', () => {
+        expect(describeApprovedActionOutcome(row({ type: 'bsky_reply', params: { text: '' } })).text).toBe('Bluesky reply "" was posted.');
+    });
+
     test('a Bluesky row without string text falls back to the generic label', () => {
         expect(describeApprovedActionOutcome(row({ type: 'bsky_reply', params: { text: 7 } })).text).toBe('Bluesky reply was posted.');
     });

@@ -87,6 +87,7 @@ export const ToolDescriptions: Record<string, string> = {
  * ```
  */
 export function getToolDescription(toolName: string | undefined): string | undefined {
+    // Stryker disable next-line llm: ToolDescriptions has no empty-string key, so an empty toolName reaches the same undefined through the lookup that `!toolName` short-circuits
     if(!toolName) {
         return undefined;
     }

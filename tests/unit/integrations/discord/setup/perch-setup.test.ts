@@ -11,6 +11,7 @@ import { mockLogger } from '../../../../setup';
 import * as agentModule from '@/agent';
 import { type SendOutcome, type PerchConfig, type TurnResult  } from '@/agent';
 import { createChannelId } from '@/agent/types';
+import { ResponseUnavailableError } from '@/errors';
 import { ResponseRouter } from '@/integrations/discord/channel-registry';
 import * as responseSenderModule from '@/integrations/discord/response-sender';
 import { setupPerchDriverAndScheduler } from '@/integrations/discord/setup/perch-setup';
@@ -274,6 +275,31 @@ describe('setupPerchDriverAndScheduler', () => {
             expect(sendEnvelopeResponseSpy).toHaveBeenCalledTimes(1);
             expect(sendEnvelopeResponseSpy).toHaveBeenCalledWith(expect.objectContaining({ envelopeId: 'env-perch-origin', kind: 'perch', channelId: undefined, text: 'Perch reply' }));
             expect(mockLogger.error).not.toHaveBeenCalled();
+        });
+
+        it('an unavailable send fails the conductor delivery with a ResponseUnavailableError, which is logged and not rethrown', async () => {
+            const { getConductor } = captureDriverConductor();
+            jest.spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'unavailable' });
+            // Like the real conductor.deliver, let a failure of the send callback propagate to the caller.
+            const innerDeliver = mock(async (_id: string, send: () => Promise<SendOutcome>) => {
+                await send();
+                return { outcome: 'committed' as const, disposition: 'sent' as const };
+            });
+            setupPerchDriverAndScheduler({
+                conductor:   { submit: mock(async () => makeTurnResult({ envelopeId: 'env-perch-unavailable', response: 'Perch reply' })), interruptCurrent: mock(), status: mock(() => ({ role: 'perch' as const, sessionId: undefined, lifecycle: 'open' as const, queueLength: 0, turn: null })), deliver: innerDeliver },
+                perchConfig: PERCH_CONFIG,
+                clock:       { now: () => 0, setTimer: mock(), clearTimer: mock() },
+                ...deliveryDeps(),
+            });
+
+            await expect(getConductor()?.submit({ id: 'env-perch-unavailable', kind: 'perch' }, { priority: 'normal' })).resolves.toBeDefined();
+
+            expect(mockLogger.error).toHaveBeenCalledWith({
+                err:        expect.any(ResponseUnavailableError),
+                envelopeId: 'env-perch-unavailable',
+                kind:       'perch',
+                msg:        'Perch turn response delivery failed',
+            });
         });
 
         it('delivers a settled wrapup via the router mapping without overriding its channel', async () => {

@@ -71,6 +71,7 @@ function outcomeRow(outcome: ModifyOutcome<unknown>): Record<string, unknown> {
             return { key: outcome.key, status: outcome.status, version: outcome.version };
         }
         case 'conflict': {
+            // Stryker disable next-line llm: lastModifiedBy is string | undefined (client.ts sets the key only from usernameOf, which returns a string or undefined), never null, so `== null` and `=== undefined` agree on every value.
             const by = outcome.lastModifiedBy === undefined ? '' : `, last edited by ${outcome.lastModifiedBy}`;
             return { ...outcome, message: `${outcome.key} changed since you read it (you had v${outcome.expectedVersion}, now v${outcome.currentVersion}${by}); nothing was written. Re-read it and redo the edit.` };
         }
@@ -224,6 +225,7 @@ interface CollectionUpdate {
 }
 
 function applyCollectionUpdate(update: CollectionUpdate, current: ZoteroCollectionData): ZoteroCollectionData | 'unchanged' {
+    // Stryker disable next-line llm: update.name is undefined or a non-empty string (manageCollections' schema is z.string().min(1).optional()), so `||` and `??` choose the same value; '' never reaches here.
     const name = update.name ?? current.name;
     const parentCollection = update.parentKey === undefined ? current.parentCollection : update.parentKey ?? false;
     return name === current.name && parentCollection === current.parentCollection ? 'unchanged' : { ...current, name, parentCollection };
@@ -231,12 +233,15 @@ function applyCollectionUpdate(update: CollectionUpdate, current: ZoteroCollecti
 
 /** A move that would put a collection inside itself or one of its descendants, given every proposed move at once. */
 function collectionCycle(parents: Map<string, string | false>, moves: { key: string, parentKey: string | null }[]): string | undefined {
+    // Stryker disable next-line llm: module-private; its only caller passes a Map it builds inline and never reads again, so aliasing it instead of copying is unobservable.
     const proposed = new Map(parents);
     for(const move of moves) {
+        // Stryker disable next-line llm: parentKey is null or a key matching ZOTERO_KEY_PATTERN (never ''), so `||` and `??` choose the same value.
         proposed.set(move.key, move.parentKey ?? false);
     }
     for(const move of moves) {
         const seen = new Set<string>();
+        // Stryker disable next-line llm: repeated keys are refused before this runs, so proposed.get(move.key) is move.parentKey ?? false; starting from proposed.get(parentKey) skips only the first hop, and a self-move (parentKey === key) is then caught one hop later because proposed.get(key) === key.
         let cursor = proposed.get(move.key);
         while(typeof cursor === 'string' && !seen.has(cursor)) {
             if(cursor === move.key) {

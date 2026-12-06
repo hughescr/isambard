@@ -277,6 +277,28 @@ describe('createCompactionThresholdTuner', () => {
         expect(setThresholdPercent).toHaveBeenCalledWith(55);
     });
 
+    it('tunes from exactly the five most recent telemetry intervals, no more and no fewer', () => {
+        // Six intervals, oldest first: 1000, 9000, 9000, 9000, 1000, 1000. The trailing five
+        // ([9000, 9000, 9000, 1000, 1000]) has median 9000, longer than the 5000 target, so it steps
+        // DOWN; the trailing four ([9000, 9000, 1000, 1000]) has median exactly 5000 (a no-op), and
+        // all six have median 5000 as well, so only an exact five-interval window calls the setter.
+        const startsMs = [0, 1000, 10_000, 19_000, 28_000, 29_000, 30_000];
+        const records: CompactionTelemetryRecord[] = startsMs.map(startedAtMs => ({
+            startedAt:        new Date(startedAtMs),
+            thresholdAtStart: 60,
+            finishedAt:       new Date(startedAtMs + 50),
+        }));
+        getThresholdPercent.mockReturnValue(50);
+        build({
+            telemetry: telemetryOf(records),
+            config:    { ...DEFAULT_CONFIG, compactThresholdMinPercent: 10, compactThresholdMaxPercent: 90, compactTargetIntervalMs: 5000 },
+        });
+
+        emit(boundaryEvent(new Date(30_050)));
+
+        expect(setThresholdPercent).toHaveBeenCalledWith(45);
+    });
+
     it('without telemetry, trims the fallback interval tracker to the trailing window as each boundary arrives', () => {
         // Six consecutive intervals (100, 200, ..., 600ms) pushed one at a time. A window that
         // trims eagerly (`>=` instead of `>` the window size, or on every push rather than only

@@ -242,6 +242,7 @@ export class ZoteroRequester {
             throw new InvariantViolationError('ZoteroRequester', 'only the group library and /items/new may be requested');
         }
         const url = new URL(`${this.#baseUrl}${prefix}${target.path}`);
+        // Stryker disable next-line llm: Object.entries of an empty object and of an empty array are both [], so the fallback for an absent query adds no search parameter either way
         for(const [name, value] of Object.entries(query ?? {})) {
             for(const item of Array.isArray(value) ? value : [value]) {
                 url.searchParams.append(name, String(item));
@@ -259,8 +260,10 @@ export class ZoteroRequester {
 
     #classify(error: unknown, idempotent: boolean): ErrorClassification {
         // retryAsync only logs the message, and the no-op default logger drops it.
+        // Stryker disable next-line LlmMethod: retryAsync reads the message only to log it and no logger is injected here, so any string, including '', behaves the same. The one difference is when String(error) itself throws, which needs a thrown object with a throwing Symbol.toPrimitive (for example from an injected timeoutSignal); no error this code or fetch produces is one.
         const message = String(error);
         if(error instanceof ZoteroRateLimitError) {
+            // Stryker disable next-line LlmString: retryAsync retries 'transient' and 'rate_limited' identically (only 'permanent' stops it) and the category is otherwise only logged, which the no-op default logger drops, so replacing 'rate_limited' with 'transient' changes nothing. The reversed ternary is not covered.
             return { category: error.overBudget ? 'permanent' : 'rate_limited', message };
         }
         if(error instanceof ZoteroServerError && idempotent) {

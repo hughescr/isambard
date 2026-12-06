@@ -62,6 +62,11 @@ describe('toQuotaWindow', () => {
         expect(toQuotaWindow(0.53, SEVEN_DAY_RESET_SECONDS)).toEqual({ utilization: 53, resetsAt: SEVEN_DAY_RESET });
     });
 
+    it('keeps the fractional part of a scaled utilization instead of rounding it to a whole percent', () => {
+        expect(toQuotaWindow(0.425, undefined)).toEqual({ utilization: 42.5 });
+        expect(toQuotaWindow(0.075, undefined)).toEqual({ utilization: 7.5 });
+    });
+
     it('omits resetsAt when it is missing or not a finite number', () => {
         expect(toQuotaWindow(0.02, undefined)).toEqual({ utilization: 2 });
         expect(toQuotaWindow(0.02, 'soon')).toEqual({ utilization: 2 });
@@ -95,6 +100,12 @@ describe('toQuotaWindow', () => {
 });
 
 describe('fileQuotaWindow', () => {
+    it.each(['seven_daylight', 'seven_days', 'seven_dayX'])('drops the type %s, which merely begins with seven_day, returning the windows by reference', (type) => {
+        const windows: QuotaWindows = { sevenDay: { utilization: 53 } };
+
+        expect(fileQuotaWindow(windows, type, { utilization: 40 })).toBe(windows);
+    });
+
     it('adds a five-hour reading without discarding the seven-day and per-model readings already collected from the frame', () => {
         const sevenDay = { utilization: 53, resetsAt: SEVEN_DAY_RESET };
         const opus = { utilization: 40, resetsAt: SEVEN_DAY_RESET };

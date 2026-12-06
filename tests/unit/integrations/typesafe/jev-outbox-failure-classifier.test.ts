@@ -104,6 +104,15 @@ describe('createJevOutboxFailureClassifier', () => {
         expect(await createJevOutboxFailureClassifier({ apiKey: 'test-key' }).classify({ message: 'x' })).toEqual({ disposition: 'retry', confidence: 0 });
     });
 
+    test.each([
+        ['an absent confidence', { choice: 'abandon' }],
+        ['a string confidence', { choice: 'abandon', confidence: '0.95' }],
+        ['a null confidence', { choice: 'abandon', confidence: null }],
+    ])('falls back for %s even with a valid choice', async (_name, disposition) => {
+        globalThis.fetch = mock(async (): Promise<Response> => Response.json({ answers: { disposition } })) as unknown as typeof fetch;
+        expect(await createJevOutboxFailureClassifier({ apiKey: 'test-key' }).classify({ message: 'x' })).toEqual({ disposition: 'retry', confidence: 0 });
+    });
+
     test('falls back for a null JSON payload', async () => {
         globalThis.fetch = mock(async (): Promise<Response> => Response.json(null)) as unknown as typeof fetch;
         expect(await createJevOutboxFailureClassifier({ apiKey: 'test-key' }).classify({ message: 'x' })).toEqual({ disposition: 'retry', confidence: 0 });

@@ -221,6 +221,7 @@ export function withToolErrorHandling<T>(
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             logger.warn({ tool: toolName, error: message }, 'MCP tool error');
+            // Stryker disable next-line LlmArgument: mcpErrorResult renders an Error as its message and anything else as String(value), so passing the already-derived `message` string yields the same "Error: <message>" text for every thrown value whose message or string form is stable across the two reads; only a thrown object whose toString (or an Error whose message getter) changes between calls tells them apart, and no producer in this codebase throws one.
             return mcpErrorResult(error);
         }
     };

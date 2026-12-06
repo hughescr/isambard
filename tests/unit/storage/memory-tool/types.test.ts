@@ -134,6 +134,7 @@ describe('memory path namespaces', () => {
         ['/foo/bar', { namespace: 'foo' }],
         ['/foo/state', { namespace: 'foo' }],
         ['/prefix/users/person', { namespace: 'prefix' }],
+        ['/user/person', { namespace: 'user' }],
         ['/stateful', { namespace: 'stateful' }],
         ['/stateoftheart.md', { namespace: 'stateoftheart.md' }],
     ] as const)('classifies %s by its first path segment', (path, expected) => {

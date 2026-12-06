@@ -64,6 +64,33 @@ describe('ApprovalCardEditGate', () => {
         expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('fulfilled');
     });
 
+    test('a pendingEdit taken while two holds are live waits for both, whichever is released first', async () => {
+        const gate = new ApprovalCardEditGate();
+        const releaseFirst = gate.hold('card-msg');
+        const releaseSecond = gate.hold('card-msg');
+        const pending = gate.pendingEdit('card-msg');
+
+        releaseFirst();
+        await flush();
+        expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('pending');
+
+        releaseSecond();
+        await flush();
+        expect(pending === undefined ? 'none' : Bun.peek.status(pending)).toBe('fulfilled');
+    });
+
+    test('pendingEdit resolves with one released-hold result per hold that was live', async () => {
+        const gate = new ApprovalCardEditGate();
+        const releaseFirst = gate.hold('card-msg');
+        const releaseSecond = gate.hold('card-msg');
+        const pending = gate.pendingEdit('card-msg');
+
+        releaseFirst();
+        releaseSecond();
+
+        await expect(pending).resolves.toEqual([undefined, undefined]);
+    });
+
     test('a card whose every hold is released is forgotten', () => {
         const gate = new ApprovalCardEditGate();
         const releaseFirst = gate.hold('card-msg');

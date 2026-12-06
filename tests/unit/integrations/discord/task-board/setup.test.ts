@@ -387,6 +387,30 @@ describe('setupTaskBoard', () => {
             expect(applied()).toEqual([[]]);
         });
 
+        test('a second stop() keeps a late-resolving fallback ignored', async () => {
+            const store = fakeStore(ledgerWith([runningTask({ channelId: undefined })]));
+            const deferred = deferredResolver();
+
+            const board = setupTaskBoard({
+                readyClient,
+                rateLimiter,
+                ledgers:                  [store.store],
+                config:                   CONFIG,
+                timeZone:                 'UTC',
+                logger,
+                now:                      () => T0,
+                resolveFallbackChannelId: deferred.resolver,
+            });
+            board.stop();
+            board.stop();
+
+            deferred.resolve('fallback-1');
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(applied()).toEqual([[]]);
+        });
+
         test('without a resolver, channel-less tasks get no board', () => {
             const store = fakeStore(ledgerWith([runningTask({ channelId: undefined })]));
 

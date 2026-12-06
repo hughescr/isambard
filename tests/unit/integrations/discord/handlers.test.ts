@@ -598,6 +598,31 @@ describe('Discord Event Handlers', () => {
             expect(result[0].width).toBeUndefined();
         });
 
+        it.each([
+            ['both dimensions set', 640, 480, 640, 480],
+            ['a zero dimension kept as 0', 0, 0, 0, 0],
+            ['only the width known', 640, null, 640, undefined],
+            ['only the height known', null, 480, undefined, 480],
+        ])('should map %s from the attachment to width and height respectively', (_label, width, height, expectedWidth, expectedHeight) => {
+            const message = {
+                id:          'msg-123',
+                attachments: new Map([['att-0', {
+                    id:          'att-0',
+                    name:        'photo.png',
+                    contentType: 'image/png',
+                    url:         'https://cdn.discord.com/attachments/test-0',
+                    size:        1024,
+                    width,
+                    height,
+                }]]),
+            } as unknown as Message;
+
+            const [metadata] = extractAttachmentMetadata(message);
+
+            expect(metadata.width).toBe(expectedWidth);
+            expect(metadata.height).toBe(expectedHeight);
+        });
+
         it('should handle multiple attachments', () => {
             const message = createMockMessageForExtraction([
                 { name: 'photo1.jpg', contentType: 'image/jpeg' },

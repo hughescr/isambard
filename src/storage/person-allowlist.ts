@@ -70,6 +70,7 @@ export class PersonAllowlist {
     private static indexContact(reverseMap: Map<ContactIdentifierKey, Set<PersonId>>, contact: Contact): void {
         const discordUserId = contact._internal?.discordUserId;
         const keys = [
+            // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key.
             ...contact.identifiers.map(identifier => contactIdentifierKey(identifier.platform, identifier.value)),
             ...(discordUserId ? [contactIdentifierKey('discord', discordUserId)] : []),
         ];
@@ -105,6 +106,7 @@ export class PersonAllowlist {
      * O(1) — a map lookup, then a set lookup per owner (almost always one).
      */
     isAllowed(platform: PlatformType, value: string): boolean {
+        // Stryker disable next-line llm: contactIdentifierKey normalizes with toLowerCase then trim, which are idempotent and do not interact (lower-casing neither creates nor removes whitespace), so lower-casing or trimming the value first gives the same key.
         const owners = this.reverseMap.get(contactIdentifierKey(platform, value));
         if(owners === undefined) {
             return false;
@@ -185,6 +187,7 @@ export class PersonAllowlist {
             const entry: PersonAllowlistEntry = {
                 personId: createPersonId(row.person_id),
                 addedAt:  row.added_at,
+                // Stryker disable next-line llm: allowlist.added_by is declared NOT NULL, so the row value is never nullish and a `?? 'system'` fallback is unreachable.
                 addedBy:  row.added_by,
             };
             if(row.notes !== null) {

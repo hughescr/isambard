@@ -138,6 +138,7 @@ function withAccessStats(metadata: Record<string, unknown>, access: AccessColumn
     if(access.last_accessed_at !== null) {
         return { ...metadata, accessCount: access.access_count, lastAccessed: access.last_accessed_at };
     }
+    // Stryker disable next-line llm: the memories table declares CHECK (access_count >= 0), so a stored count is never negative and `!== 0` and `> 0` agree.
     if(access.access_count !== 0) {
         return { ...metadata, accessCount: access.access_count };
     }
@@ -486,6 +487,7 @@ export class MemoryToolBackend {
             if(input.tags !== undefined) {
                 replaceTags(this.db, path, tags);
             }
+            // Stryker disable next-line llm: current is memoryFromRow(live.row), whose content is live.row.content passed through a z.string() with no transform, so the two operands are the same string.
             return { item: storedItem(data, metadataText, live.row, tags), contentChanged: data.content !== current.content };
         });
 

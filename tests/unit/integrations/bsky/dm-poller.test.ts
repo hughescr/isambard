@@ -186,6 +186,30 @@ describe('bsky-dm-poller', () => {
         expect(listConversations).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps ticking on every interval, not just the first', async () => {
+        const poller = createBskyDmPoller(options);
+
+        poller.start();
+        jest.advanceTimersByTime(3000);
+        await flushMicrotasks();
+
+        expect(listConversations).toHaveBeenCalledTimes(3);
+        poller.stop();
+    });
+
+    it('start() after stop() begins polling again', async () => {
+        const poller = createBskyDmPoller(options);
+
+        poller.start();
+        poller.stop();
+        poller.start();
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
+
+        expect(listConversations).toHaveBeenCalledTimes(1);
+        poller.stop();
+    });
+
     it('stop() before any start() is a no-op', () => {
         const poller = createBskyDmPoller(options);
 

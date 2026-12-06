@@ -161,6 +161,13 @@ describe('SessionJournalBackend', () => {
             expect(rows().map(row => row.id)).toEqual([1, 2, 3]);
         });
 
+        test('decodes a stored entry whose JSON text spans several lines', async () => {
+            insertRaw('conversation', '2026-09-05T10:00:00.000Z', 'shutdown', '{\n  "type": "shutdown",\n  "at": "2026-09-05T10:00:00.000Z"\n}');
+
+            expect(await backend.readSince('conversation', SINCE)).toEqual([{ type: 'shutdown', at: AT }]);
+            expect(mockLogger.warn).not.toHaveBeenCalled();
+        });
+
         test('orders by time first and by append order only within the same time', async () => {
             const late: JournalEntry = { type: 'shutdown', at: new Date('2026-09-05T10:00:02.000Z') };
             const early: JournalEntry = { type: 'compaction_completed', at: new Date('2026-09-05T10:00:01.000Z') };

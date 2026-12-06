@@ -95,6 +95,7 @@ interface Omissions {
 }
 
 function omissionsFor(previewUrl: string | undefined): Omissions {
+    // Stryker disable next-line LlmLogical: an empty previewUrl cannot reach a built card: approvalButtons hands it to ButtonBuilder.setURL, which throws "Invalid URL" for '', so the card throws either way and the omission wording never shows.
     return previewUrl === undefined
         ? { omitted: '(omitted to fit)', bodyOmitted: '(body omitted to fit)', more: count => `… and ${count} more` }
         : { omitted: '(omitted to fit — see preview)', bodyOmitted: '(body omitted to fit — see preview)', more: count => `… and ${count} more (see preview)` };
@@ -206,6 +207,7 @@ export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 
             { description: summary.snippet === '' ? '(empty body)' : escapeMarkdown(summary.snippet), fields: fieldsWith(recipients, attachmentLines(summary, omissions)) },
             { description: omissions.bodyOmitted, fields: fieldsWith(recipients, omissions.omitted) },
         ];
+    // Stryker disable next-line LlmArgument: embedLength sums title.length + description.length (plus the fields), so swapping the title and description arguments gives the same total.
     const fitting = candidates.find(candidate => embedLength(title, candidate.description, candidate.fields) <= EMBED_TOTAL_MAX);
     const overflow = fitting === undefined;
     const chosen = fitting ?? {
@@ -238,7 +240,10 @@ function* customIdsOf(components: readonly unknown[]): Generator<string> {
         const { components: children, customId } = (component ?? {}) as { components?: unknown, customId?: unknown };
         if(Array.isArray(children)) {
             yield* customIdsOf(children);
-        } else if(typeof customId === 'string') {
+            continue;
+        }
+        // Stryker disable next-line llm: an empty customId parses to undefined in currentCardDraftUid (parseCustomId needs a ':'), which skips it, so yielding or dropping '' gives the same uids.
+        if(typeof customId === 'string') {
             yield customId;
         }
     }

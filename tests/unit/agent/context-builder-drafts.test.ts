@@ -56,12 +56,14 @@ describe('draft context subsections', () => {
             [2, { id: 2, subject: 'no reason', to: [{ address: 'two@example.com' }], metaData: { rejectedAt: 'now' } }],
             [3, { id: 3, subject: 'no recipient', to: [], metaData: { rejectedAt: 'now', reason: 'denied' } }],
             [4, { id: 4, subject: 'numeric reason', to: [{ address: 'four@example.com' }], metaData: { rejectedAt: 'now', reason: 42 } }],
+            [5, { id: 5, subject: 'never rejected', to: [{ address: 'five@example.com' }], metaData: { reason: 'stray reason without rejectedAt' } }],
         ]);
-        const text = await buildAdminRejectedSubsection([1, 2, 3, 4], makeWildDuck(async (_mailbox, uid) => messages.get(uid) ?? null));
+        const text = await buildAdminRejectedSubsection([1, 2, 3, 4, 5], makeWildDuck(async (_mailbox, uid) => messages.get(uid) ?? null));
         expect(text).toContain('one@example.com');
         expect(text).not.toContain('two@example.com');
         expect(text).not.toContain('no recipient');
         expect(text).not.toContain('four@example.com');
+        expect(text).not.toContain('five@example.com');
     });
 
     test('keeps a missing subject empty without losing the rejection reason', async () => {

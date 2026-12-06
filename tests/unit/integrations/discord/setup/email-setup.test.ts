@@ -8,7 +8,7 @@
  *
  * The `_deps.sleep` override eliminates retryAsync backoff delays in tests.
  */
-import { describe, it, expect, mock, beforeEach, spyOn } from 'bun:test';
+import { describe, it, expect, mock, beforeEach, afterEach, spyOn, jest } from 'bun:test';
 import type { ButtonInteraction, Client } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
@@ -810,6 +810,10 @@ describe('buildEmailProcessorCallbacks', () => {
 
         expect(fetch).toHaveBeenCalledWith(adminDiscordChannelId);
         expect(mockSend).toHaveBeenCalledTimes(1);
+        // The channel receives the message payload, not the failure-log text.
+        expect(mockSend).toHaveBeenCalledWith({
+            content: 'Safe email from **sender@example.com** — not on allowlist.\nSubject: Test subject\n\nTo allowlist: first `/contact add` (if needed), then `/allowlist add <personId>`.',
+        });
         expect(notify).toHaveBeenCalledTimes(1);
     });
 
@@ -829,5 +833,51 @@ describe('buildEmailProcessorCallbacks', () => {
         await invoke(callbacks);
 
         expect(mockLogger.error).toHaveBeenCalledWith({ error: 'offline', msg: expectedMessage });
+    });
+});
+
+describe('setupEmail — listener timing', () => {
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    it('schedules the fallback poll at pollFallbackMs, not at the SSE reconnect delay', async () => {
+        jest.useFakeTimers();
+        const listMessages = mock(async () => []);
+        const result = await setupEmail({
+            emailConfig:           MINIMAL_EMAIL_CONFIG,
+            client:                {} as unknown as Client,
+            adminDiscordUserId:    'admin-user-id',
+            adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
+            wildDuckClient:        {
+                getUserAddresses: mock(async () => []),
+                listMessages,
+            } as unknown as WildDuckClient,
+            approvedActions:      {} as unknown as ApprovedOutboundActionBackend,
+            approvedActionReader: { get: mock(async () => undefined) },
+            personAllowlist:      {
+                isAllowed: mock((_platform: string, _value: string) => false),
+            } as unknown as PersonAllowlist,
+            allowlistInteractionHandler: {} as unknown as AllowlistInteractionHandler,
+            _deps:                       { sleep: noopSleep },
+            notify:                      makeNotify(),
+        });
+
+        await result.listener.start();
+        try {
+            expect(listMessages).toHaveBeenCalledTimes(1);
+
+            // The SSE reconnect delay (5000 ms) elapses without a poll.
+            jest.advanceTimersByTime(MINIMAL_EMAIL_CONFIG.sseReconnectDelayMs);
+            await drainMicrotasks();
+            expect(listMessages).toHaveBeenCalledTimes(1);
+
+            // The poll fires once the full pollFallbackMs has elapsed.
+            jest.advanceTimersByTime(MINIMAL_EMAIL_CONFIG.pollFallbackMs - MINIMAL_EMAIL_CONFIG.sseReconnectDelayMs);
+            await drainMicrotasks();
+            expect(listMessages).toHaveBeenCalledTimes(2);
+        } finally {
+            await result.listener.stop();
+        }
     });
 });

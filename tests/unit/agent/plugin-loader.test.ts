@@ -483,6 +483,23 @@ describe('loadPlugins', () => {
             });
         });
 
+        test('does not scan the marketplace versions of a plugin name that a higher-priority source already loaded', async () => {
+            const externalPlugin = path.join(tempDir, 'shared-plugin');
+            const marketplacePlugin = path.join(marketplaceDir, 'shared-plugin', '1.0.0');
+            await createMockPluginDir(externalPlugin);
+            await createMockPluginDir(marketplacePlugin);
+            await mockFsPromises.writeFile(
+                path.join(pluginsDir, 'plugins.json'),
+                JSON.stringify({ externalPaths: [externalPlugin], marketplace: ['shared-plugin'] })
+            );
+            mockFsPromises.readdir.mockClear();
+
+            await loadPlugins(pluginsDir, marketplaceDir);
+
+            const scanned = mockFsPromises.readdir.mock.calls.map(([dir]) => String(dir));
+            expect(scanned).not.toContain(path.join(marketplaceDir, 'shared-plugin'));
+        });
+
         test('should load a marketplace plugin only once when configured twice', async () => {
             const marketplacePlugin = path.join(marketplaceDir, 'repeated-plugin', '1.0.0');
             await createMockPluginDir(marketplacePlugin);
@@ -587,7 +604,9 @@ describe('loadPlugins', () => {
             const call = mockLogger.warn.mock.calls.find(([arg]) => (arg as { errors?: unknown }).errors !== undefined);
             expect(call).toBeDefined();
             // result.error.issues is an array of ZodIssue; .flatten().fieldErrors is a plain object keyed by field.
-            expect(Array.isArray((call![0] as { errors: unknown }).errors)).toBe(true);
+            const { errors } = call![0] as { errors: { path: unknown[] }[] };
+            expect(Array.isArray(errors)).toBe(true);
+            expect(errors.map(issue => issue.path)).toEqual([['externalPaths'], ['marketplace']]);
         });
 
         test('logs the underlying Error message (not String(error)) when plugins.json fails to read', async () => {

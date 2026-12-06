@@ -3,7 +3,8 @@
  * session's one-line summary and the shared-subscription quota line, composed purely from the
  * two ledgers. No clock is read — `now` is passed in, exactly as every envelope builder does.
  */
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
+import { Settings } from 'luxon';
 import { QUOTA_LINE_PREFIX, composeAmbientLines, withAmbientLines, type ComposeAmbientLinesParams } from '@/agent/session/ambient-lines';
 import { initialLedger, type Ledger, type LedgerQuota, type LedgerTask, type LedgerTurn, type QuotaSource, type QuotaWindow } from '@/agent/session/ledger';
 import type { VendorSnapshot } from '@/agent/session/provider-snapshot';
@@ -71,6 +72,28 @@ describe('composeAmbientLines: the other-session line', () => {
         expect(compose({ self: ledger('perch'), other: ledger('conversation') })).toEqual(['Conversation: idle']);
     });
 
+    it('zero-pads an hour before ten on a same-day stamp', () => {
+        const other = ledger('perch', { lastTurnEndedAt: new Date('2026-09-09T16:05:00Z') });
+
+        expect(compose({ other })).toEqual(['Perch: idle since 08:05']);
+    });
+
+    describe('when the process default zone differs from the requested zone', () => {
+        const originalZone = Settings.defaultZone;
+        afterEach(() => {
+            Settings.defaultZone = originalZone;
+        });
+
+        it('judges "same local day" in the requested zone, not the process default zone', () => {
+            // 14:02 and 14:07 on 09-09 in Los Angeles, but 07:02 and 07:07 on 09-10 in Tokyo: the
+            // `now` day must be computed in the requested zone for the two to read as the same day.
+            Settings.defaultZone = 'Asia/Tokyo';
+            const other = ledger('perch', { lastTurnEndedAt: TODAY_1402 });
+
+            expect(compose({ other })).toEqual(['Perch: idle since 14:02']);
+        });
+    });
+
     it('stamps an idle time from a previous local day with its weekday', () => {
         const other = ledger('perch', { lastTurnEndedAt: new Date('2026-09-08T22:02:00Z') });
 
@@ -115,6 +138,12 @@ describe('composeAmbientLines: the other-session line', () => {
         const other = ledger('conversation', { turn: turn({ phase }) });
 
         expect(compose({ self: ledger('perch'), other })).toEqual([expected]);
+    });
+
+    it('renders a tool name verbatim, without trimming surrounding whitespace', () => {
+        const other = ledger('conversation', { turn: turn({ phase: { type: 'using_tool', toolName: ' Read ', startedAt: NOW } }) });
+
+        expect(compose({ self: ledger('perch'), other })).toEqual(['Conversation: using  Read ']);
     });
 
     it('falls back to `working` for an open turn with no phase yet', () => {
@@ -647,6 +676,18 @@ describe('composeAmbientLines: provider reports', () => {
         });
     });
 
+    it('prefers this session\'s window over the other session\'s on an observedAt tie in SDK-only mode', () => {
+        const self = ledger('conversation', { quota: quotaAt('headers', NOW, { fiveHour: { utilization: 10 } }) });
+        const other = ledger('perch', { quota: quotaAt('headers', NOW, { fiveHour: { utilization: 20 } }) });
+
+        const data = quotaJson(compose({ self, other, anthropicQuotaSource: 'sdk' })[1]);
+
+        expect(data.anthropic).toEqual({
+            quota_values: { status: 'ok', source: 'session_ledger', last_update_source: 'sdk_rate_limit_event', age: 'unknown' },
+            quotas:       [{ id: 'five_hour', window: '5h', used_percent: 10, remaining_percent: 90 }],
+        });
+    });
+
     it('does not render an expired report as fresh capacity', () => {
         const snapshot = vendorSnapshot(35);
         snapshot.expiresAt = new Date(NOW.getTime() - 1);
@@ -664,6 +705,22 @@ describe('withAmbientLines', () => {
     it('appends each line as one more bullet under the header', () => {
         expect(withAmbientLines('## Current Time\n- UTC: now', ['Perch: idle', 'Quota: 5-hour 42% used']))
             .toBe('## Current Time\n- UTC: now\n- Perch: idle\n- Quota: 5-hour 42% used');
+    });
+});
+
+it('marks a direct-fallback seven-day quota expired at the render-time reset boundary, even when it was collected earlier', () => {
+    const snapshot = vendorSnapshot(35);
+    snapshot.anthropicFallback = {
+        collectedAt: new Date(NOW.getTime() - 60_000),
+        expiresAt:   new Date(NOW.getTime() + 60_000),
+        windows:     { sevenDay: { utilization: 61, resetsAt: NOW } },
+    };
+    const data = quotaJson(compose({ providerSnapshot: snapshot })[0]);
+
+    expect(data.anthropic).toEqual({
+        quota_lookup: { status: 'ok', last_attempt_at: '2026-09-09T22:06:00.000Z', source: 'direct_anthropic' },
+        observed_at:  '2026-09-09T22:06:00.000Z',
+        quotas:       [{ id: 'seven_day', window: '1w', status: 'expired' }],
     });
 });
 

@@ -245,29 +245,28 @@ function updateChannelMetadataInInbox(
 }
 
 /**
- * Helper function to refresh channel metadata in the inbox once a message is known to warrant a
- * response — presence/activity-phase transitions are driven entirely by the conductor's own
- * turn lifecycle (composed in `presence-setup.ts`), never by this handler.
+ * Helper function to refresh channel metadata in the inbox. The caller only runs it for a message
+ * that warrants a response — presence/activity-phase transitions are driven entirely by the
+ * conductor's own turn lifecycle (composed in `presence-setup.ts`), never by this handler.
  */
 function refreshInboxChannelMetadata(
     message: Message,
-    inboxManager: InboxManager | undefined,
-    shouldRespond: boolean
+    inboxManager: InboxManager | undefined
 ): void {
-    if(inboxManager && shouldRespond) {
+    if(inboxManager) {
         updateChannelMetadataInInbox(message, inboxManager);
     }
 }
 
 /**
- * Helper function to update inbox checkpoint after message processing.
+ * Helper function to update inbox checkpoint after message processing. The caller only runs it
+ * for a message that warrants a response.
  */
 async function updateInboxCheckpoint(
     message: Message,
-    inboxManager: InboxManager | undefined,
-    shouldRespond: boolean
+    inboxManager: InboxManager | undefined
 ): Promise<void> {
-    if(inboxManager && shouldRespond) {
+    if(inboxManager) {
         await inboxManager.recordActivity(
             createChannelId(message.channel.id),
             scopeOf(message),
@@ -527,6 +526,7 @@ async function submitPerchChannelMessage(
                     envelopeId:        envelope.id,
                     kind:              'discord',
                     channelId,
+                    // Stryker disable next-line llm: this callback only runs inside the `if(result?.response)` guard above and result is never reassigned, so response is a non-empty string and `?? ''` never applies.
                     text:              result.response!,
                     responseRouter:    perch.responseRouter,
                     client:            perch.client,
@@ -700,8 +700,8 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         // here, ahead of the gate — NOT gated on admission, so a message the boot sequence's
         // replay later excludes from onDrain entirely (see dispatchAdmittedMessage's own doc)
         // still gets them, exactly as it would have before this handler had a gate at all.
-        await updateInboxCheckpoint(message, inboxManager, shouldRespond);
-        refreshInboxChannelMetadata(message, inboxManager, shouldRespond);
+        await updateInboxCheckpoint(message, inboxManager);
+        refreshInboxChannelMetadata(message, inboxManager);
         addRecentMessage?.(message.cleanContent, 'user');
 
         if(ingressGate.admit(message) !== 'pass') {

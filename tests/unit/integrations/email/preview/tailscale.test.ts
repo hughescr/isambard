@@ -141,6 +141,15 @@ describe('TailscaleCli.readSelf', () => {
     });
 
     test.each([
+        [-1],
+        [-15],
+    ])('reports a command that exited with the negative code %i as failed, not as having succeeded', async (exitCode) => {
+        const { tailscale } = await cli({ 'status --json': [{ exitCode, stderr: 'killed' }] });
+
+        expect(await failure(tailscale.readSelf())).toBe(`\`tailscale status --json\` failed (exit ${exitCode}): killed`);
+    });
+
+    test.each([
         ['an Error', new Error('timed out after 5000 ms and was killed'), 'timed out after 5000 ms and was killed'],
         ['a non-Error', 'spawn blew up', 'spawn blew up'],
     ])('names the command when it cannot run to completion (%s), keeping the cause', async (_label, thrown, reason) => {

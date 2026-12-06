@@ -81,6 +81,14 @@ describe('createTaskLaunchRegistry', () => {
             }).not.toThrow();
         });
 
+        it('prefers the launch named by toolUseId over a different launch named by taskId when the query names both', () => {
+            const registry = createTaskLaunchRegistry();
+            registry.record(launch({ taskId: 'task-A', toolUseId: 'tool-A', description: 'A' }));
+            registry.record(launch({ taskId: 'task-B', toolUseId: 'tool-B', description: 'B' }));
+
+            expect(registry.lookup({ taskId: 'task-A', toolUseId: 'tool-B' })?.description).toBe('B');
+        });
+
         it('a second record() for the same taskId with a DIFFERENT toolUseId removes the stale toolUseId index entry, so a lookup by the old toolUseId (with a non-matching taskId) misses', () => {
             const registry = createTaskLaunchRegistry();
             registry.record(launch({ taskId: 'task-A', toolUseId: 'tool-T1' }));

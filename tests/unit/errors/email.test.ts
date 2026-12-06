@@ -36,4 +36,10 @@ describe('EmailPreviewError', () => {
         expect(new EmailPreviewError('preview failed', cause).cause).toBe(cause);
         expect(new EmailPreviewError('preview failed', 0).cause).toBe(0);
     });
+
+    test('keeps a null cause too: only an undefined one is left off', () => {
+        const error = new EmailPreviewError('preview failed', null);
+        expect('cause' in error).toBe(true);
+        expect(error.cause).toBeNull();
+    });
 });

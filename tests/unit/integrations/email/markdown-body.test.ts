@@ -177,6 +177,10 @@ describe('renderMarkdownBody', () => {
             expect(text('## Ünï')).toBe('Ünï\n---');
         });
 
+        test('an underline is as long as the whole heading text, trailing whitespace the trimmer would drop included', () => {
+            expect(text('# Hi ')).toBe('Hi \n===');
+        });
+
         test('a heading keeps its inline formatting in the HTML only', () => {
             expect(render('# A *b* `c`')).toEqual({ text: 'A b c\n=====', html: `<h1 ${HEADING('1.4em')}>A <em>b</em> ${CODE}c</code></h1>` });
         });
@@ -296,6 +300,11 @@ describe('renderMarkdownBody', () => {
                 text: 'a | b',
                 html: `${TABLE}\n<tr>\n<th style="text-align:left;${TH}">a</th>\n<th style="text-align:left;${TH}">b</th>\n</tr>\n</table>`,
             });
+        });
+
+        test('a table is closed on its own line, so the block after it starts on a new one', () => {
+            const out = render('| a |\n|---|\n| b |\n\nafter');
+            expect(out.html).toBe(`${TABLE}\n<tr>\n<th style="text-align:left;${TH}">a</th>\n</tr>\n<tr>\n<td style="text-align:left;${TD}">b</td>\n</tr>\n</table>\n${P}after</p>`);
         });
 
         test('cell text cannot break out of its cell or the table', () => {
@@ -697,6 +706,22 @@ describe('renderMarkdownBody', () => {
                 expect(walk('ab\n\ncd', { sourceBytes: 100, textBytes: 2, htmlBytes: 26 }).out).toEqual(HTML_OVER(26));
             });
 
+            test('a blank link label is replaced by its destination, so its markup does not count against the HTML limit', () => {
+                const source = '[` `](https://x.example)';
+                const whole = render(source);
+                expect(render(source, { sourceBytes: 100, textBytes: whole.text.length, htmlBytes: whole.html.length })).toEqual(whole);
+            });
+
+            test('text counts at its full length, the whitespace around a piece included', () => {
+                // "a b c" is 5 bytes of text and 30 of HTML (once the trailing newline goes); both pass their limit at the last piece, and the text is reported.
+                expect(walk('a *b* c', { sourceBytes: 100, textBytes: 4, htmlBytes: 29 }).out).toEqual(TEXT_OVER(4));
+            });
+
+            test('a link adds its destination to both limits as soon as it is rendered', () => {
+                // Past the link the text is at 21 and the HTML at 46; the text after it takes the text to 31, past its limit of 25, but the HTML limit of 40 was already passed at the link.
+                expect(walk('[a](https://x.example) tail text', { sourceBytes: 100, textBytes: 25, htmlBytes: 40 }).out).toEqual(HTML_OVER(40));
+            });
+
             test.each([
                 ['plain text', 'aaa'],
                 ['a link', 'see [a](https://x.example)'],
@@ -741,6 +766,11 @@ describe('composeEmailBody', () => {
 
     test('a markdown body that renders no HTML is text only', () => {
         expect(composeEmailBody(' \n', 'markdown')).toStrictEqual({ text: '' });
+    });
+
+    test('a markdown body with HTML but no text keeps its HTML', () => {
+        const composed = composeEmailBody('```\n```', 'markdown');
+        expect(composed).toStrictEqual({ text: '', html: `${PRE}</code></pre>` });
     });
 
     test('a markdown body the renderer refuses is the refusal', () => {

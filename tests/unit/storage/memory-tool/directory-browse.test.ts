@@ -112,6 +112,11 @@ describe('memory directory browsing queries', () => {
             ]);
         });
 
+        test('takes only the root as ending in a slash: any other trailing slash names no directory', async () => {
+            expect(await backend.listSubdirectories('/events/')).toEqual([]);
+            expect(await backend.listSubdirectories('/events/activity/')).toEqual([]);
+        });
+
         test('has no subdirectories under a leaf directory, a memory path or a path that does not exist', async () => {
             expect(await backend.listSubdirectories('/identity')).toEqual([]);
             expect(await backend.listSubdirectories('/events/direct')).toEqual([]);
@@ -240,6 +245,10 @@ describe('memory directory browsing queries', () => {
             expect(paths(result)).toContain('/events0');
             expect(paths(result)).toContain('/events-x/other');
             expect(paths(result)).toContain('/events0/other');
+        });
+
+        test('a recursive listing takes only the root as ending in a slash: any other trailing slash names no directory', async () => {
+            expect(paths(await backend.listMemoriesIn('/events/', { recursive: true }))).toEqual([]);
         });
 
         test('pages and date-filters a recursive listing', async () => {

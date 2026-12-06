@@ -206,6 +206,34 @@ describe('createQuotaNotes', () => {
         expect(notify.mock.calls[1][0].text).toBe('Quota: the five-hour window has reset; it was at 76%.');
     });
 
+    test('rounds a fractional peak below the half down, not up, in both threshold and reset notes', () => {
+        const notes = createQuotaNotes({ notify });
+
+        notes.record(fiveHour(75.4));
+        notes.record(fiveHour(2, RESET_B));
+
+        expect(notify).toHaveBeenCalledTimes(2);
+        expect(notify.mock.calls[0][0].text).toBe('Quota: the five-hour window has passed 75% (now 75%) of the shared Claude subscription.');
+        expect(notify.mock.calls[1][0].text).toBe('Quota: the five-hour window has reset; it was at 75%.');
+    });
+
+    test.each([74, 74.5, 74.99])('a peak of %d, below the lowest default threshold, notes nothing', (utilization) => {
+        const notes = createQuotaNotes({ notify });
+
+        notes.record(fiveHour(utilization));
+
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    test('keys a window instance by its plain epoch milliseconds, without zero padding', () => {
+        const notes = createQuotaNotes({ notify });
+
+        notes.record(fiveHour(80, new Date(5000)));
+        notes.record(fiveHour(2, new Date(6000)));
+
+        expect(notify.mock.calls.map(([params]) => params.key)).toEqual(['fiveHour:75:5000', 'fiveHour:reset:6000']);
+    });
+
     test('a window whose peak reached exactly the lowest threshold still reports its reset', () => {
         const notes = createQuotaNotes({ notify });
 

@@ -328,6 +328,9 @@ describe('CalendarCommandHandler - permission checks', () => {
 
         const replyArg = editReply.mock.calls[0]?.[0] as { content?: string };
         expect(replyArg.content).not.toContain('Only the admin can manage other users');
+        // The list is the targeted user's, not the invoking admin's.
+        expect(mockRegistry.getUserRecord).toHaveBeenCalledWith(OTHER_USER_ID);
+        expect(mockRegistry.getUserRecord).not.toHaveBeenCalledWith(ADMIN_USER_ID);
     });
 
     test('non-admin cannot manage shared calendars (write ops)', async () => {

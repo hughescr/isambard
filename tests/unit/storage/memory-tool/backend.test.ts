@@ -186,6 +186,19 @@ describe('MemoryToolBackend', () => {
             expect(await backend.get(EVENTS)).toStrictEqual(item);
         });
 
+        test('stores an expiry of zero as zero, not as no expiry', async () => {
+            await backend.create({ path: STATE, content: 'x', contentType: TEXT, ttl: seconds(0) });
+
+            expect(raw(STATE)?.expires_at).toBe(0);
+        });
+
+        test('reports every validation issue, not just the later ones, in the error context', async () => {
+            const error: unknown = await backend.create({ path: STATE, content: '', contentType: 'image/png' as ContentType }).catch((error_: unknown) => error_);
+
+            expect(error).toBeInstanceOf(ValidationError);
+            expect((error as ValidationError).context.issues.map(issue => (issue as { path: unknown[] }).path)).toEqual([['content'], ['contentType']]);
+        });
+
         test('ignores the two access keys in caller-supplied metadata', async () => {
             const item = await backend.create({
                 path: STATE, content: 'x', contentType: TEXT, metadata: { accessCount: 7, lastAccessed: T1, keep: true },
@@ -342,6 +355,14 @@ describe('MemoryToolBackend', () => {
 
             const item = await backend.get(STATE);
             expect([...item?.tags ?? []]).toEqual(['alpha', 'zeta']);
+        });
+
+        test('returns the stored tag text as it is, without changing its case', async () => {
+            insertRaw(STATE);
+            db.run("INSERT INTO memory_tags (tag, memory_id) VALUES ('Mixed', 1)");
+
+            const item = await backend.get(STATE);
+            expect([...item?.tags ?? []]).toEqual(['Mixed']);
         });
 
         test('a row that fails schema validation reads as absent and is logged', async () => {

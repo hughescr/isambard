@@ -162,6 +162,29 @@ describe('BskyHistoryProvider', () => {
             expect(mockGetAuthorFeed).toHaveBeenCalledWith('alice.bsky.social', 10);
         });
 
+        test('keeps a maxMessages of zero instead of replacing it with the default', async () => {
+            mockGetAuthorFeed.mockImplementation(async () => ({ items: [makeFeedItem({ text: 'only post' })] }));
+
+            const result = await provider.fetchHistory({ identifier: 'alice.bsky.social', maxMessages: 0 });
+
+            expect(mockGetAuthorFeed).toHaveBeenCalledTimes(1);
+            expect(mockGetAuthorFeed).toHaveBeenCalledWith('alice.bsky.social', 0);
+            expect(result.entries).toEqual([]);
+            expect(result.truncated).toBe(true);
+        });
+
+        test('does not reuse the previous cursor when a later page has none: the scan ends complete', async () => {
+            mockGetAuthorFeed.mockImplementation(async (_actor, _limit, cursor) => (cursor === undefined
+                ? { items: [makeFeedItem({ text: 'first page' })], cursor: 'second-page' }
+                : { items: [makeFeedItem({ text: 'last page' })] }));
+
+            const result = await provider.fetchHistory({ identifier: 'alice.bsky.social', maxMessages: 5 });
+
+            expect(mockGetAuthorFeed).toHaveBeenCalledTimes(2);
+            expect(result.entries.map(entry => entry.summary)).toEqual(['@alice.bsky.social: first page', '@alice.bsky.social: last page']);
+            expect(result.truncated).toBe(false);
+        });
+
         test('truncates long post text to ~200 chars', async () => {
             const longText = 'A'.repeat(300);
             mockGetAuthorFeed.mockImplementation(async () => ({
@@ -484,6 +507,31 @@ describe('BskyHistoryProvider', () => {
             await provider.fetchHistory(conversationParams());
 
             expect(mockGetAuthorFeed).not.toHaveBeenCalled();
+        });
+
+        test('truncates long DM text to 200 chars in the summary', async () => {
+            mockListConversations.mockImplementation(async () => ({ conversations: [makeConversation()] }));
+            mockGetMessages.mockImplementation(async () => ({
+                messages: [makeMessage({ text: `${'D'.repeat(200)}${'E'.repeat(50)}` })],
+            }));
+
+            const { entries: results } = await provider.fetchHistory(conversationParams());
+
+            expect(results[0].summary).toBe('D'.repeat(200));
+        });
+
+        test('passes an empty-string message cursor on to the next page instead of dropping it', async () => {
+            mockListConversations.mockImplementation(async () => ({ conversations: [makeConversation({ id: 'convo-alice' })] }));
+            mockGetMessages.mockImplementation(async (_convoId, _limit, cursor) => (cursor === undefined
+                ? { messages: [makeMessage({ text: 'first' })], cursor: '' }
+                : { messages: [makeMessage({ text: 'second' })] }));
+
+            const result = await provider.fetchHistory(conversationParams({ maxMessages: 5 }));
+
+            expect(mockGetMessages).toHaveBeenNthCalledWith(1, 'convo-alice', 5);
+            expect(mockGetMessages).toHaveBeenNthCalledWith(2, 'convo-alice', 5, '');
+            expect(mockGetMessages).toHaveBeenCalledTimes(2);
+            expect(result.entries.map(entry => entry.summary)).toEqual(['first', 'second']);
         });
 
         test('includes DM text in summary', async () => {

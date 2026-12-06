@@ -48,6 +48,20 @@ describe('InputQueue', () => {
         expect(result.value).toEqual(stamped(uuid, 'world'));
     });
 
+    test('forgets a parked waiter once a push has woken it, so spent resolvers never accumulate', async () => {
+        // A woken resolver is inert (its promise is already settled), so the leak this pins is only
+        // visible in the queue's own waiter set: one stale entry per park would grow without bound.
+        const parkedWaiters = (queue: InputQueue): number => (Reflect.get(queue, 'waiters') as Set<() => void>).size;
+        const queue = new InputQueue();
+        const pending = queue[Symbol.asyncIterator]().next();
+        expect(parkedWaiters(queue)).toBe(1);
+
+        queue.push(userMessage('wake'));
+        await pending;
+
+        expect(parkedWaiters(queue)).toBe(0);
+    });
+
     test('two independently parked iterators both complete when one message arrives and the queue closes', async () => {
         const queue = new InputQueue();
         const firstPending = queue[Symbol.asyncIterator]().next();

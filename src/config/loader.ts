@@ -98,12 +98,14 @@ type EnvReader = ReturnType<typeof envReader>;
 
 /** An env var's value, with an empty string counted as unset. */
 function nonEmptyEnv(reader: EnvReader, name: PlainEnvVarName): string | undefined {
+    // Stryker disable next-line LlmNullish: an unset variable reads as undefined, and `?? ''` would turn that into '' which the next line maps straight back to undefined, so the result is identical
     const value = reader.plain(name).asString();
     return value === '' ? undefined : value;
 }
 
 /** A positive-integer env var, with an empty string counted as unset (env-var throws on ''). */
 function positiveIntEnv(reader: EnvReader, name: PlainEnvVarName): number | undefined {
+    // Stryker disable next-line LlmNullish: the two reads of the variable agree for any EnvSource that holds values (a plain record, process.env), so once the first read is non-empty asIntPositive() returns a number or throws and never undefined; `?? 0` could differ only for a source whose getter returns different values on successive reads, which is not a source this loader is given.
     return nonEmptyEnv(reader, name) === undefined ? undefined : reader.plain(name).asIntPositive();
 }
 

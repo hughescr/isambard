@@ -1252,6 +1252,19 @@ describe('setupInboxAndCatchUp', () => {
         expect(ingressGate.open).toHaveBeenCalledTimes(1);
     });
 
+    test('a non-Error failure is logged by its string form', async () => {
+        const inboxManager = makeFakeInboxManager({
+            loadUnread: mock(async () => {
+                throw 'discord search unavailable';
+            }),
+        });
+
+        const warnSpy = spyOn(loggerModule.logger, 'warn');
+        spies.push(warnSpy);
+        await expect(setupInboxAndCatchUp(conductorInboxParams({ inboxManager }) as never)).resolves.toBeUndefined();
+        expect(warnSpy).toHaveBeenCalledWith({ error: 'discord search unavailable', msg: 'Failed to load inbox on startup' });
+    });
+
     test('a failure is caught and logged, never rejecting the returned promise', async () => {
         const inboxManager = makeFakeInboxManager({
             loadUnread: mock(async () => {
@@ -1410,6 +1423,130 @@ describe('catchup setup mutation witnesses', () => {
 
         const [envelope] = conductor.submit.mock.calls.find(([candidate]: [{ kind: string }]) => candidate.kind === 'catchup')! as unknown as [{ text: string }];
         expect(envelope.text).toContain('across 2 channels');
+    });
+
+    test('a live catch-up reports the unread total and channel count from the overview, timestamped at the current time', async () => {
+        const now = new Date('2027-05-06T07:08:09.010Z');
+        jest.useFakeTimers({ now });
+        const conductor = makeFakeConductor();
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 7, channels: [{ channelId: 'c1' }, { channelId: 'c2' }, { channelId: 'c3' }] })) });
+
+        await submitConductorCatchUp({
+            inboxManager: inboxManager as never, conversationConductor: conductor as never, responseRouter: {} as never, client: makeFakeClient(), rateLimiter: {} as never,
+        });
+
+        const [envelope] = conductor.submit.mock.calls[0] as unknown as [{ text: string, createdAt: Date }];
+        expect(envelope.text).toContain('You have 7 unread messages across 3 channels.');
+        expect(envelope.createdAt).toEqual(now);
+    });
+
+    test('an events mark seeded from a journal boundary at the epoch is used as-is, not replaced by the fallback window', async () => {
+        const contextPolicy = makeFakeContextPolicy();
+        const journal = makeFakeJournal({
+            readSince: mock(async () => [
+                { type: 'turn_completed', at: new Date(0), envelopeId: 'env-epoch' },
+            ]),
+        });
+
+        await runConductorInboxInit(conductorParams({ journal, contextPolicy: contextPolicy as never }));
+
+        expect(contextPolicy.markEventsSeenAt).toHaveBeenCalledWith(0);
+    });
+
+    test.each([
+        ['an empty testMode', {}],
+        ['triggerOnStartup false', { triggerOnStartup: false }],
+    ])('a perch testMode with %s does not suppress the catch-up', async (_name, testMode) => {
+        const conductor = makeFakeConductor();
+        const contextPolicy = makeFakeContextPolicy();
+        spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ status: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
+        const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 2, channels: [{ channelId: 'c1' }] })) });
+
+        await runConductorInboxInit(conductorParams({
+            conversationConductor: conductor as never,
+            inboxManager:          inboxManager as never,
+            contextPolicy:         contextPolicy as never,
+            perchConfig:           { testMode } as never,
+        }));
+
+        expect(contextPolicy.markEventsSeenAt).toHaveBeenCalledTimes(1);
+        expect(conductor.submit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'catchup' }), expect.anything());
+    });
+
+    test.each([
+        ['an Error with an empty message', Object.assign(new Error('placeholder'), { message: '' }), ''],
+        ['a non-Error value', 'sink exploded', 'sink exploded'],
+    ])('reports %s thrown while logging a failed inbox initialization', async (_name, thrown, expected) => {
+        const inboxManager = makeFakeInboxManager({
+            loadUnread: mock(async () => {
+                throw new Error('load failed');
+            }),
+        });
+        const warnSpy = spyOn(loggerModule.logger, 'warn').mockImplementation(() => {
+            throw thrown;
+        });
+        const errorSpy = spyOn(loggerModule.logger, 'error');
+        spies.push(warnSpy, errorSpy);
+
+        await expect(setupInboxAndCatchUp({
+            inboxManager,
+            readyClient:           makeFakeClient(),
+            perchConfig:           undefined,
+            conversationConductor: makeFakeConductor(),
+            recoveryRuntime:       recoveryRuntimeFor(makeFakeJournal()),
+            responseRouter:        {},
+            rateLimiter:           {},
+            ingressGate:           makeFakeIngressGate(),
+        } as never)).resolves.toBeUndefined();
+
+        expect(errorSpy).toHaveBeenCalledWith({
+            error: expected,
+            msg:   'Unhandled error in inbox initialization',
+        });
+    });
+
+    test.each([
+        ['an Error with an empty message', Object.assign(new Error('placeholder'), { message: '' }), ''],
+        ['a non-Error value', 'sink exploded', 'sink exploded'],
+    ])('reports %s thrown while logging a failed deferred inbox initialization', async (_name, thrown, expected) => {
+        let changeListener: ((change: { service: string, newState: string }) => void) | undefined;
+        const healthRegistry = {
+            isAvailable: mock(() => false),
+            subscribe:   mock((cb: (change: { service: string, newState: string }) => void) => {
+                changeListener = cb;
+                return mock(() => undefined);
+            }),
+        };
+        const inboxManager = makeFakeInboxManager({
+            loadUnread: mock(async () => {
+                throw new Error('load failed');
+            }),
+        });
+        const warnSpy = spyOn(loggerModule.logger, 'warn').mockImplementation(() => {
+            throw thrown;
+        });
+        const errorSpy = spyOn(loggerModule.logger, 'error');
+        spies.push(warnSpy, errorSpy);
+
+        const setup = setupInboxAndCatchUp({
+            inboxManager,
+            readyClient:           makeFakeClient(),
+            perchConfig:           undefined,
+            conversationConductor: makeFakeConductor(),
+            recoveryRuntime:       recoveryRuntimeFor(makeFakeJournal()),
+            responseRouter:        {},
+            rateLimiter:           {},
+            ingressGate:           makeFakeIngressGate(),
+            healthRegistry,
+        } as never);
+        changeListener?.({ service: 'discord', newState: 'online' });
+        await setup;
+
+        expect(errorSpy).toHaveBeenCalledWith({
+            error: expected,
+            msg:   'Unhandled error in inbox initialization',
+        });
     });
 
     test('timestamps the merged boot envelope at the current time', async () => {

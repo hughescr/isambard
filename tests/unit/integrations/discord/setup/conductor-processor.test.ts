@@ -754,6 +754,29 @@ describe('createConductorProcessor', () => {
             }));
         });
 
+        it('renders afternoon change-list times on a 24-hour clock', async () => {
+            const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
+            const afternoon = makeAgendaEntry({
+                summary: 'Afternoon review',
+                time:    { kind: 'timed', start: new Date('2026-09-04T21:00:00.000Z'), end: new Date('2026-09-04T22:30:00.000Z') },
+            });
+            contextPolicy = makeContextPolicy({
+                calendarDelta: jest.fn(() => Promise.resolve({
+                    agenda: [afternoon], events: [makeCalendarEvent()], added: [afternoon], removed: [], changed: [], isFirst: false, polled: true,
+                })),
+            });
+            coordinator.setProcessor(createConductorProcessor({
+                conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
+            }));
+
+            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
+            await flush();
+
+            expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
+                calendarChanged: expect.objectContaining({ added: ['13:00–14:30 Afternoon review'] }) as unknown,
+            }));
+        });
+
         it('passes calendarChanged and healthNote as undefined with no calendar service and an all-online registry (byte-identical to Q9 output)', async () => {
             const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
             // makeContextPolicy's defaults already model "no calendar service, all-online

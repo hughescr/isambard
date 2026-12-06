@@ -132,6 +132,7 @@ function composeBoard(group: BoardGroup, now: Date): TaskBoardView {
     const failed = ordered.some(task => task.status === 'failed' || task.status === 'stopped');
     const state: TaskBoardState = boardState(running, failed);
 
+    // Stryker disable next-line LlmComparison: finishedAt is typed Date | undefined (null is not representable), so == undefined and === undefined select the same tasks.
     const finishes = ordered.flatMap(task => (task.finishedAt === undefined ? [] : [task.finishedAt.getTime()]));
     const finishedAt = running || finishes.length === 0 ? undefined : new Date(Math.max(...finishes));
 

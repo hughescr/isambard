@@ -8,7 +8,7 @@ import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-a
 import { EmailApprovalCardPresenter, type ApprovalCardChannel, type ApprovalCardMessage } from '@/integrations/discord/approvals/email-approval-cards';
 import type { SendResult } from '@/integrations/discord/capability';
 import { createOutboxReplayDeliverFn } from '@/integrations/discord/outbox-replay';
-import { EmailOutboundApprovals, type DraftApprovalCardLink, type WildDuckMessage } from '@/integrations/email';
+import { EmailOutboundApprovals, htmlMarker, type DraftApprovalCardLink, type WildDuckMessage } from '@/integrations/email';
 import { CARD_LINK_LOCK_WAIT_MS } from '@/integrations/email/outbound-approvals';
 import { OutboxVerificationPendingError, type OutboxItem } from '@/services';
 
@@ -432,6 +432,14 @@ describe('EmailApprovalCardPresenter', () => {
             expect(h.updateMetadata.mock.calls).toEqual([['Drafts', NEW_UID, { approvalCard: { ...DELIVERED, edits: 3 } }]]);
             expect(h.fetchMessage.mock.calls).toEqual([[{ message: LINK.messageId, force: true }]]);
             expect(mockLogger.warn).not.toHaveBeenCalled();
+        });
+
+        test('links with the completion\'s edit count, never an edits field the delivered card itself carries', async () => {
+            const h = makeHarness(draft(NEW_UID));
+
+            await h.presenter.reconcileQueuedCard({ ...COMPLETION, edits: 3 }, { ...DELIVERED, edits: 9 } as typeof DELIVERED);
+
+            expect(h.updateMetadata.mock.calls).toEqual([['Drafts', NEW_UID, { approvalCard: { ...DELIVERED, edits: 3 } }]]);
         });
 
         test('does not overwrite a competing link that changed during the Discord read', async () => {
@@ -920,6 +928,18 @@ describe('EmailApprovalCardPresenter', () => {
             expect(h.gate.pendingEdit('card-1')).toBeUndefined();
         });
 
+        test('retries a transient failure of the in-place edit instead of falling back to a replacement card', async () => {
+            mockWithDiscordRetry.mockImplementation(async <T>(operation: () => Promise<T>, options?: unknown): Promise<T> => originalWithDiscordRetry(operation, { ...(options as object), deps: { sleep: async () => undefined } }));
+            const card = cardMessage(OLD_UID);
+            card.edit.mockRejectedValueOnce(Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }));
+            const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
+
+            expect(await h.presenter.present(NEW_UID, OLD_UID)).toBe('updated');
+
+            expect(card.edit).toHaveBeenCalledTimes(2);
+            expect(h.postCard).not.toHaveBeenCalled();
+        });
+
         test('a refused marking edit is logged once, never retried, and changes nothing about the posted card', async () => {
             // The setup module stubs withDiscordRetry to a pass-through; use the real retry (instant sleep) so a transient error would be retried if the edit were wrapped.
             mockWithDiscordRetry.mockImplementation(async <T>(operation: () => Promise<T>, options?: unknown): Promise<T> => originalWithDiscordRetry(operation, { ...(options as object), deps: { sleep: async () => undefined } }));
@@ -1018,6 +1038,11 @@ describe('EmailApprovalCardPresenter', () => {
     });
 
     describe('markDeleted', () => {
+        afterEach(() => {
+            mockWithDiscordRetry.mockReset();
+            mockWithDiscordRetry.mockImplementation(async <T>(operation: () => Promise<T>) => operation());
+        });
+
         test('edits a live card for the uid to the deleted state, with no buttons', async () => {
             const card = cardMessage(OLD_UID);
             const h = makeHarness(null, card);
@@ -1030,6 +1055,29 @@ describe('EmailApprovalCardPresenter', () => {
             expect(edited.embeds[0].toJSON().fields?.at(-1)).toEqual({ name: 'Draft', value: 'Drafts:42' });
             expect(edited.components).toEqual([]);
             expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+        });
+
+        test('keeps the draft\'s HTML-version line on the deleted card, read from the draft\'s own metaData', async () => {
+            const card = cardMessage(OLD_UID);
+            const h = makeHarness(null, card);
+            const html = '<p>Rendered</p>';
+
+            await h.presenter.markDeleted({ ...draft(OLD_UID, { approvalCard: LINK, ...htmlMarker(html) }), html: [html] }, OLD_UID);
+
+            const fields = card.edit.mock.calls[0][0].embeds[0].toJSON().fields;
+            expect(fields?.find(field => field.name === 'Body')).toEqual({ name: 'Body', value: 'Has an HTML version (not shown here)' });
+        });
+
+        test('retries a transient Discord failure when marking the card deleted', async () => {
+            mockWithDiscordRetry.mockImplementation(async <T>(operation: () => Promise<T>, options?: unknown): Promise<T> => originalWithDiscordRetry(operation, { ...(options as object), deps: { sleep: async () => undefined } }));
+            const card = cardMessage(OLD_UID);
+            card.edit.mockRejectedValueOnce(Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }));
+            const h = makeHarness(null, card);
+
+            await h.presenter.markDeleted(draft(OLD_UID, { approvalCard: LINK }), OLD_UID);
+
+            expect(card.edit).toHaveBeenCalledTimes(2);
+            expect(mockLogger.warn).not.toHaveBeenCalled();
         });
 
         test('leaves a card whose controls act on another uid', async () => {

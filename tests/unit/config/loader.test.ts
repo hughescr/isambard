@@ -790,6 +790,10 @@ describe('loadConfig - Zotero Config', () => {
         expect(() => loadConfig(zoteroEnv({ [key]: '-5' }))).toThrow();
     });
 
+    test.each(['ZOTERO_GROUP_ID', 'ZOTERO_USER_ID', 'ZOTERO_MAX_STORED_FILE_BYTES'])('rejects a negative %s as not a positive integer, before the schema sees it', (key) => {
+        expect(() => loadConfig(zoteroEnv({ [key]: '-5' }))).toThrow(`env-var: "${key}" should be a positive integer`);
+    });
+
     test('rejects an invalid crossref mailto, naming the setting', () => {
         const source = zoteroEnv({ ZOTERO_CROSSREF_MAILTO: 'not-an-email' });
 

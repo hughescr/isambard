@@ -29,6 +29,7 @@ export interface StartDraftPreviewDeps {
 const CLEANUP_NAME = 'email preview server';
 
 function errorText(err: unknown): string {
+    // Stryker disable next-line LlmLogical: an added `&& err.message !== undefined` differs only for an Error whose own message was forced to undefined (Object.defineProperty), never for one built by the engine or this code, whose message is always a string (Error.prototype.message is '').
     return err instanceof Error ? err.message : String(err);
 }
 

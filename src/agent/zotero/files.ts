@@ -142,7 +142,6 @@ export async function storePdfs(client: ZoteroClient, pdfs: PdfToStore[], now: (
     })));
 
     if(failedUploads.length > 0) {
-        // Stryker disable next-line MethodExpression,ArithmeticOperator: cleanupPlaceholders(entries) below returns its outcomes keyed to each entry's own key, not to array position (see client.ts), and failedUploads is only ever read via that same array afterward, so this sort's order (or a broken comparator) never reaches an observable result
         failedUploads.sort((a, b) => a.index - b.index);
         const outcomes = await client.cleanupPlaceholders(failedUploads.map(({ key, createdVersion, md5 }) => ({ key, createdVersion, md5 })));
         for(const [i, upload] of failedUploads.entries()) {

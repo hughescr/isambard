@@ -104,6 +104,12 @@ describe('sentinel utility', () => {
             expect(result.content).toBe('Just normal text');
         });
 
+        it('should return sentinel-free content untrimmed', () => {
+            const result = processResponse('  padded text \n');
+            expect(result.shouldSend).toBe(true);
+            expect(result.content).toBe('  padded text \n');
+        });
+
         it('should handle empty string', () => {
             const result = processResponse('');
             expect(result.shouldSend).toBe(true);

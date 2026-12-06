@@ -282,6 +282,44 @@ describe('OutboxBackend', () => {
         expect(logger.warn.mock.calls).toEqual([]);
     });
 
+    test('enqueue stores the dedupe key verbatim, keeping its case', async () => {
+        const queued = item({ dedupeKey: 'Mixed-CASE-Key' });
+        await backend.enqueue(queued);
+        expect(rows().map(row => row.dedupe_key)).toEqual(['Mixed-CASE-Key']);
+        expect(await backend.dequeue('discord')).toStrictEqual([queued]);
+    });
+
+    test('dequeue reads a stored item whose JSON spans several lines', async () => {
+        const queued = item({ dedupeKey: 'pretty' });
+        seedRaw('pretty', JSON.stringify(outboxItemSchema.parse(queued), null, 2));
+        expect(await backend.dequeue('discord')).toStrictEqual([queued]);
+        expect(logger.warn.mock.calls).toEqual([]);
+    });
+
+    test('dequeue removes an empty stored string as unparseable JSON, not as the JSON value null', async () => {
+        db.run('PRAGMA ignore_check_constraints = ON');
+        seedRaw('empty', '');
+        expect(await backend.dequeue('discord')).toStrictEqual([]);
+        expect(rows()).toEqual([]);
+        expect(logger.warn.mock.calls).toEqual([[{
+            service: 'discord', priority: 1, dedupeKey: 'empty', error: expect.any(SyntaxError),
+        }, 'Deleted malformed outbox item']]);
+    });
+
+    test('acknowledgeDelivered of an item with an unknown priority deletes nothing, not the high-priority row', async () => {
+        const high = item({ priority: 'high' });
+        await backend.enqueue(high);
+        await backend.acknowledgeDelivered({ ...high, priority: 'bogus' as unknown as OutboxItem['priority'] });
+        expect(rows()).toHaveLength(1);
+    });
+
+    test('acknowledgeDelivered of an item with no dedupe key deletes nothing, not the row with the empty key', async () => {
+        const emptyKey = item({ dedupeKey: '' });
+        await backend.enqueue(emptyKey);
+        await backend.acknowledgeDelivered({ ...emptyKey, dedupeKey: undefined as unknown as string });
+        expect(rows()).toHaveLength(1);
+    });
+
     test('dequeue removes a stored string that cannot be parsed by JavaScript', async () => {
         db.run('PRAGMA ignore_check_constraints = ON');
         seedRaw('invalid-json', '{');

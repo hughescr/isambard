@@ -127,6 +127,7 @@ describe('submitApprovedDraft', () => {
             ['is gone from Drafts', null, 'it is no longer in Drafts'],
             ['is no longer a draft', { ...DRAFT, draft: false }, 'it is no longer a draft'],
             ['has no draft flag', { ...DRAFT, draft: undefined }, 'it is no longer a draft'],
+            ['has a draft flag that is truthy but not true', { ...DRAFT, draft: 1 as unknown as boolean }, 'it is no longer a draft'],
             ['has another Message-ID', { ...DRAFT, messageId: '<other@example.com>' }, 'its Message-ID differs'],
             ['has no Message-ID', { ...DRAFT, messageId: undefined }, 'its Message-ID differs'],
             ['has another Date', { ...DRAFT, date: '2026-11-17T10:00:01.000Z' }, 'its Date differs'],
@@ -227,6 +228,16 @@ describe('submitApprovedDraft', () => {
             expect((error as WildDuckError).context).toEqual(context);
             expect(classifyFailure(error)).toBe(failureClass);
             expect(client.submitMessage).not.toHaveBeenCalled();
+        });
+
+        test('keeps the error code of a WildDuckError that has one of its own', async () => {
+            failRead(new WildDuckError('WildDuck API error: 400 Bad Request', ErrorCode.EMAIL_PROCESSING_ERROR, { status: 400, kind: 'http' }));
+
+            const error = await failure();
+
+            expect(error).toBeInstanceOf(WildDuckError);
+            expect((error as WildDuckError).code).toBe(ErrorCode.EMAIL_PROCESSING_ERROR);
+            expect((error as WildDuckError).message).toBe('could not read the draft before sending (HTTP 400)');
         });
 
         test('turns a refused login into a short WildDuckAuthError, still transient', async () => {

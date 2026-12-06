@@ -123,6 +123,21 @@ describe('createContactsMCPServer', () => {
             expect(mockBackend.fuzzyLookup).toHaveBeenCalledWith('alice');
         });
 
+        test('should return the ranked results in the backend order, best match first', async () => {
+            mockBackend.fuzzyLookup.mockImplementation(async () => [
+                makeContact({ personId: 'best' as PersonId }),
+                makeContact({ personId: 'middle' as PersonId }),
+                makeContact({ personId: 'worst' as PersonId }),
+            ]);
+            const server  = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
+            const handler = getToolHandler(server, 'lookupContact');
+
+            const result = await handler({ query: 'alice' });
+
+            const parsed = JSON.parse(textContent(result.content[0])) as { personId: string }[];
+            expect(parsed.map(contact => contact.personId)).toEqual(['best', 'middle', 'worst']);
+        });
+
         test('should return text message when no contacts found', async () => {
             mockBackend.fuzzyLookup.mockImplementation(async () => []);
             const server  = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });

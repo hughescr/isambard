@@ -531,6 +531,25 @@ describe('createTimeHeaderFormatter', () => {
         }
     });
 
+    test('formats the self-labelled and user lines each in their own zone, apart from UTC', () => {
+        const formatTimeHeader = createTimeHeaderFormatter({ selfLabel: ARBITRARY_LABEL });
+        const originalDefaultZone = Settings.defaultZone;
+        Settings.defaultZone = 'Asia/Tokyo';
+
+        try {
+            // FIXED_TIME is 2026-02-09T22:30:00Z: Monday night in UTC, Tuesday 07:30 morning in
+            // Tokyo (+9), Monday 14:30 afternoon in Los Angeles (-8, as the Intl mock in tests/setup.ts has it).
+            expect(formatTimeHeader('America/Los_Angeles').split('\n')).toEqual([
+                '## Current Time',
+                '- UTC: 2026-02-09T22:30:00.000Z (Monday night)',
+                `- ${ARBITRARY_LABEL}: 2026-02-10T07:30:00 Asia/Tokyo (Tuesday morning)`,
+                '- User: 2026-02-09T14:30:00 America/Los_Angeles (Monday afternoon)',
+            ]);
+        } finally {
+            Settings.defaultZone = originalDefaultZone;
+        }
+    });
+
     test('should format User line with local time, timezone, day of week, and time of day when different from server', () => {
         const formatTimeHeader = createTimeHeaderFormatter({ selfLabel: ARBITRARY_LABEL });
         const serverTz = resolveTimezone();

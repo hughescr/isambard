@@ -10,6 +10,7 @@ async function mapWithConcurrency<T, R>(
     concurrency: number,
     fn:          (item: T) => Promise<R>
 ): Promise<R[]> {
+    // Stryker disable next-line llm: every index 0..items.length-1 is assigned before the function returns (a worker failure rejects instead), so the initial length is always overwritten; for an empty items array Array.from clamps a length of -1 to 0.
     const results: R[] = Array.from({ length: items.length });
     let index = 0;
     async function worker(): Promise<void> {

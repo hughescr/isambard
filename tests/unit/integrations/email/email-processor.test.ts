@@ -717,6 +717,18 @@ describe('EmailProcessor', () => {
             });
             await expect(move.processEmail(email)).rejects.toMatchObject({ message: 'Failed to move email (uid=42, destination=Junk): route move failed', context: { uid: 42, from: 'alice@example.com', destination: EmailFolder.Junk } });
         });
+        test('reports a non-Error failure of the allowlist-bypass move by its text', async () => {
+            const bypass = new EmailProcessor({
+                allowlist:      makeAllowlist(true),
+                classifier:     makeClassifier(makeVerdict('safe')),
+                wildDuckClient: { moveMessage: mock(async () => {
+                    throw 'mailbox locked';
+                }) } as unknown as WildDuckClient,
+            });
+
+            await expect(bypass.processEmail(makeEmail())).rejects.toMatchObject({ message: 'Failed to move allowlist-bypassed email (uid=42): mailbox locked', context: { uid: 42, from: 'alice@example.com' } });
+        });
+
         test('classifier error → throws EmailProcessingError', async () => {
             const classifier = makeClassifier(new Error('API failed'));
             const { conn }   = makeImap();

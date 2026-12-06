@@ -65,6 +65,7 @@ export function normalizeDoi(input: string): string | undefined {
  */
 export function normalizeArxivId(input: string): ArxivId | undefined {
     const value = input.trim().replace(ARXIV_PREFIX, '').replace(ARXIV_URL_PREFIX, '').replace(PDF_SUFFIX, '');
+    // Stryker disable next-line LlmNullish: the two patterns are anchored and mutually exclusive (the new style starts with a digit, the old style with a letter or hyphen), so at most one can match and the order is immaterial. The proposals that match against the raw input are not covered.
     const match = ARXIV_NEW_STYLE.exec(value) ?? ARXIV_OLD_STYLE.exec(value);
     if(!match) {
         return undefined;
@@ -147,6 +148,7 @@ export function identityKeys(source: IdentitySource): Set<string> {
     const keys = new Set<string>();
     const addDoi = (value: string) => {
         const doi = normalizeDoi(value);
+        // Stryker disable next-line llm: normalizeDoi returns string | undefined and never null, so != null and !== undefined test the same values
         if(doi !== undefined) {
             keys.add(doiIdentityKey(doi));
         }

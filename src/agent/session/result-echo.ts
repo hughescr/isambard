@@ -21,5 +21,6 @@ import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
  * @returns `user_message_uuids` when present, else `[user_message_uuid]` when that is present, else `[]`
  */
 export function echoedUserMessageUuids(frame: SDKResultMessage): readonly string[] {
+    // Stryker disable next-line LlmComparison: the SDK declaration (sdk.d.ts, SDKResultMessage `user_message_uuid?: string`, documented as "Absent" when nothing was echoed) never carries null, so `== null` and `=== undefined` coincide for every frame the declared type allows; the CLI wire decoder was not verified to reject JSON null
     return frame.user_message_uuids ?? (frame.user_message_uuid === undefined ? [] : [frame.user_message_uuid]);
 }

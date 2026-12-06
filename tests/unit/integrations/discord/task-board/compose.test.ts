@@ -286,6 +286,14 @@ describe('composeTaskBoards', () => {
 
             expect(boards[0].finishedAt).toEqual(new Date(-500));
         });
+
+        test('an invalid finish timestamp stays invalid instead of being read as the epoch', () => {
+            const boards = composeTaskBoards([ledger([], [
+                task({ id: 'a', status: 'completed', finishedAt: new Date(Number.NaN) }),
+            ])], at(10));
+
+            expect(boards[0].finishedAt?.getTime()).toBeNaN();
+        });
     });
 
     describe('per-task derivation', () => {

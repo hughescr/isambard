@@ -102,6 +102,16 @@ describe('buildMetadataMarkdown', () => {
         expect(md).toContain('[02:10] No speaker label here');
     });
 
+    it('labels a segment by its speaker whenever one is present, even an empty one', () => {
+        // Pins current behaviour: only an absent speaker drops the label; '' still renders as an empty bold label.
+        const source: VideoTextSource = {
+            kind:    'transcription',
+            outcome: { kind: 'transcribed', segments: [{ startTime: 5, endTime: 8, speaker: '', text: 'Unnamed' }] },
+        };
+
+        expect(buildMetadataMarkdown(MINIMAL_METADATA, source)).toContain('[00:05] ****: Unnamed');
+    });
+
     it('omits a stream label when ffprobe did not report a stream index', () => {
         const metadata: VideoMetadata = {
             ...MINIMAL_METADATA,

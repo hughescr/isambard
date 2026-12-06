@@ -130,6 +130,7 @@ function describeActivity(ledger: Ledger, now: Date, timezone: string): string {
 
 /** `n` with `noun` pluralised the English way — the counts here are small and always concrete. */
 function plural(n: number, noun: string): string {
+    // Stryker disable next-line LlmComparison,LlmMethod: plural() is private and its only callers pass a running-workflow or running-task count already guarded by `> 0`, so n is always a positive integer and both `n <= 1` and `Math.abs(n) === 1` select the same arm as `n === 1`. Other LlmComparison mutants of this line are observable and are pinned by ambient-lines.test.ts "counts one running workflow" and "pluralises workflows and counts every other running task separately"; this line has no other LlmMethod mutant.
     return n === 1 ? `${n} ${noun}` : `${n} ${noun}s`;
 }
 
@@ -184,7 +185,9 @@ function roundedComplement(percent: number): number {
 }
 
 function roundedEstimate(value: number): number | undefined {
-    const rounded = Number(value.toPrecision(2));
+    // Stryker disable next-line LlmMethod: every caller passes a nonnegative value (usedPercent is validated 0-100 by percentValue and toQuotaWindow, cost and blended price are positive, the balance is checked >= 0), so Math.abs(value).toPrecision(2) equals value.toPrecision(2); the other toPrecision replacements are pinned by the two-significant-digit estimate tests
+    const significant = value.toPrecision(2);
+    const rounded = Number(significant);
     return Number.isFinite(rounded) ? rounded : undefined;
 }
 
@@ -243,6 +246,7 @@ function cheapestPrice(
             return [];
         }
         const blended = blendedPrice(provider, price, tokens);
+        // Stryker disable next-line llm: blendedPrice returns a number or undefined and never null, so == null and === undefined coincide
         return blended === undefined ? [] : [{ model: price.model, blended }];
     });
     candidates.sort((left, right) => left.blended - right.blended || left.model.localeCompare(right.model));
@@ -885,6 +889,7 @@ function ledgerFallbackData(
     const sources = new Set([fiveHour?.source, sevenDay?.source]);
     sources.delete(undefined);
     let lastUpdateSource = 'mixed';
+    // Stryker disable next-line llm: quotas is non-empty here and every QuotaWindowObservation carries a defined source, so the set holds one or two entries and size <= 1 coincides with size === 1
     if(sources.size === 1) {
         lastUpdateSource = sources.has('headers') ? 'sdk_rate_limit_event' : 'quota_poller';
     }
@@ -957,6 +962,7 @@ export function composeAmbientLines(params: ComposeAmbientLinesParams): string[]
         : providerLine(providerSnapshot, self.quota, other?.quota, now, timezone, sharedQuotaNote, anthropicQuotaSource);
     return [
         ...other === undefined ? [] : [otherSessionLine(other, now, timezone)],
+        // Stryker disable next-line llm: quota is a non-empty string or undefined (quotaBlock always returns the prefix), so !quota and quota === undefined coincide
         ...quota === undefined ? [] : [quota],
     ];
 }

@@ -1,4 +1,4 @@
-import { afterEach, describe, test, expect, mock, spyOn } from 'bun:test';
+import { afterEach, describe, test, expect, jest, mock, spyOn } from 'bun:test';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
 import { ChannelNotFoundByIdError } from '../../../../src/errors';
@@ -8,8 +8,10 @@ import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFo
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
 import type { OutboxBackend, OutboxItem } from '../../../../src/services/outbox';
 import { appendDeliveryCode, decodeDeliveryCode, maxContentLengthForDeliveryCode } from '../../../../src/utils/delivery-code';
+import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 
 afterEach(() => {
+    jest.useRealTimers();
     mock.restore();
 });
 
@@ -197,6 +199,43 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(second).not.toHaveProperty('completion');
     });
 
+    test('omits the completion key when other options are given but no completion', async () => {
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(false, outbox);
+
+        await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { priority: 'high' });
+
+        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0]?.[0] as OutboxItem;
+        expect(item.priority).toBe('high');
+        expect(Object.keys(item)).not.toContain('completion');
+    });
+
+    test('stamps a queued item with the time it was queued', async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-12-04T10:20:30.456Z'));
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(false, outbox);
+
+        await cap.sendToChannel(createChannelId('channel-1'), 'Hello');
+
+        expect((outbox.enqueue as ReturnType<typeof mock>).mock.calls[0]?.[0]).toMatchObject({ createdAt: '2026-12-04T10:20:30.456Z' });
+    });
+
+    test('retries a transient failure of the immediate send before queuing anything', async () => {
+        mockWithDiscordRetry.mockImplementationOnce(async <T>(operation: () => Promise<T>, options?: unknown): Promise<T> => originalWithDiscordRetry(operation, { ...(options as object), deps: { sleep: async () => undefined } }));
+        const channel = makeChannel();
+        (channel.send as ReturnType<typeof mock>).mockRejectedValueOnce(Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }));
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(true, outbox);
+        cap.setClient(makeClient(channel));
+
+        const result = await cap.sendToChannel(createChannelId('channel-1'), 'Hello');
+
+        expect(result.status).toBe('sent');
+        expect(channel.send).toHaveBeenCalledTimes(2);
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
     test('when ready but channel returns null: returns {status: unavailable}', async () => {
         const client = makeClient(null);
         const { cap } = makeCapability(true);
@@ -236,7 +275,11 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         const outbox = makeOutboxBackend();
         const { cap } = makeCapability(true, outbox);
         cap.setClient(makeClient(channel));
-        const token = deliveryTokenFor(makeOutboxItem({ progress: { attemptCount: 0, deliveryToken: 'lengthboundary' } }), 0);
+        const randomUuid = spyOn(crypto, 'randomUUID');
+        randomUuid.mockReturnValueOnce('11111111-2222-4333-8444-555555555555');
+        randomUuid.mockReturnValueOnce('22222222-3333-4444-8555-666666666666');
+        randomUuid.mockReturnValueOnce('12345678-90ab-cdef-1234-567890abcdef');
+        const token = 'iz1234567890abcdef000000';
 
         const result = await cap.sendToChannel(createChannelId('channel-1'), 'a'.repeat(maxContentLengthForDeliveryCode(token) + 1));
 
