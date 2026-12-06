@@ -10,26 +10,19 @@ describe('Discord Message Splitting', () => {
                 // Tests: chunks.push(trim(currentChunk)) vs chunks.push(_)
                 const message = 'word1 word2 word3 word4';
                 const result = splitMessage(message, 12);
-                for(const chunk of result) {
-                    expect(typeof chunk).toBe('string');
-                    expect(chunk).not.toBe('[object Object]');
-                }
+                expect(result).toEqual(['word1 word2', 'word3 word4']);
             });
 
             test('should apply trim to chunks in sentence splitting', () => {
                 const message = 'One. Two. Three.';
                 const result = splitMessage(message, 8);
-                for(const chunk of result) {
-                    expect(typeof chunk).toBe('string');
-                }
+                expect(result).toEqual(['One.', 'Two.', 'Three.']);
             });
 
             test('should apply trim to chunks in paragraph splitting', () => {
                 const message = 'Para1\n\nPara2\n\nPara3';
                 const result = splitMessage(message, 8);
-                for(const chunk of result) {
-                    expect(typeof chunk).toBe('string');
-                }
+                expect(result).toEqual(['Para1', 'Para2', 'Para3']);
             });
         });
 
@@ -127,7 +120,7 @@ describe('Discord Message Splitting', () => {
                 const s2 = `${'y'.repeat(45)}.`;
                 const message = `${s1} ${s2}`;
                 const result = splitMessage(message, 50);
-                expect(result).toHaveLength(2);
+                expect(result).toEqual([s1, s2]);
             });
         });
     });

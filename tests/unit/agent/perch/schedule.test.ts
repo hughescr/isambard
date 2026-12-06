@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import { getSlotForHour, getSlotConfig, getNextSlot, SLOT_CONFIGS } from '@/agent/perch/schedule';
-import type { PerchSlot } from '@/agent/perch/types';
+import { PerchSlotConfigSchema, PerchSlotSchema, type PerchSlot } from '@/agent/perch/types';
 
 describe('getSlotForHour', () => {
     describe('pre-dawn slot (5-7am)', () => {
@@ -142,9 +142,7 @@ describe('getSlotForHour', () => {
     describe('complete hour coverage', () => {
         test('all hours 0-23 should return a valid slot', () => {
             for(let hour = 0; hour < 24; hour++) {
-                const slot = getSlotForHour(hour);
-                expect(slot).toBeDefined();
-                expect(typeof slot).toBe('string');
+                expect(PerchSlotSchema.safeParse(getSlotForHour(hour)).success).toBe(true);
             }
         });
     });
@@ -222,18 +220,9 @@ describe('getSlotConfig', () => {
 
     describe('config properties', () => {
         test('all configs should have required properties', () => {
+            expect(SLOT_CONFIGS.map(config => config.slot)).toEqual(['pre-dawn', 'mid-morning', 'wikipedia', 'afternoon', 'evening', 'late-night']);
             for(const config of SLOT_CONFIGS) {
-                expect(config.slot).toBeDefined();
-                expect(typeof config.slot).toBe('string');
-                expect(typeof config.startHour).toBe('number');
-                expect(typeof config.endHour).toBe('number');
-                expect(config.startHour).toBeGreaterThanOrEqual(0);
-                expect(config.startHour).toBeLessThanOrEqual(23);
-                expect(config.endHour).toBeGreaterThanOrEqual(0);
-                expect(config.endHour).toBeLessThanOrEqual(23);
-                expect(config.level).toBeDefined();
-                expect(typeof config.hint).toBe('string');
-                expect(config.hint.length).toBeGreaterThan(0);
+                expect(PerchSlotConfigSchema.safeParse(config).success).toBe(true);
             }
         });
 
@@ -366,7 +355,7 @@ describe('getNextSlot', () => {
             (hour: number) => {
                 const slot = getNextSlot(hour);
                 expect(slot).not.toBe('unscheduled');
-                expect(typeof slot).toBe('string');
+                expect(SLOT_CONFIGS.map(config => config.slot)).toContain(slot);
             }
         );
     });

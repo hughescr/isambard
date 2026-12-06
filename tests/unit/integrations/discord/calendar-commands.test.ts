@@ -288,9 +288,8 @@ describe('CalendarCommandHandler - permission checks', () => {
         const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'list');
         await handler.handle(asChatInput);
         // Should not reject — should reach list logic
-        expect(editReply).toHaveBeenCalled();
         const replyArg = editReply.mock.calls[0]?.[0] as { content?: string };
-        expect(replyArg.content).not.toContain('Only the admin');
+        expect(replyArg.content).toBe('No calendars configured.');
     });
 
     test('user specifying themselves as target can manage their own calendars', async () => {
@@ -301,9 +300,8 @@ describe('CalendarCommandHandler - permission checks', () => {
         );
         await handler.handle(asChatInput);
         // Non-admin specifying themselves should not trigger the admin check
-        expect(editReply).toHaveBeenCalled();
         const replyArg = editReply.mock.calls[0]?.[0] as { content?: string };
-        expect(replyArg.content).not.toContain('Only the admin');
+        expect(replyArg.content).toBe('No calendars configured.');
     });
 
     test('non-admin cannot manage another user\'s calendars', async () => {
@@ -327,7 +325,7 @@ describe('CalendarCommandHandler - permission checks', () => {
         await handler.handle(asChatInput);
 
         const replyArg = editReply.mock.calls[0]?.[0] as { content?: string };
-        expect(replyArg.content).not.toContain('Only the admin can manage other users');
+        expect(replyArg.content).toBe('No calendars configured.');
         // The list is the targeted user's, not the invoking admin's.
         expect(mockRegistry.getUserRecord).toHaveBeenCalledWith(OTHER_USER_ID);
         expect(mockRegistry.getUserRecord).not.toHaveBeenCalledWith(ADMIN_USER_ID);
@@ -351,7 +349,7 @@ describe('CalendarCommandHandler - permission checks', () => {
         await handler.handle(asChatInput);
 
         const replyArg = editReply.mock.calls[0]?.[0] as { content?: string };
-        expect(replyArg.content).not.toContain('Only the admin can manage shared calendars');
+        expect(replyArg.content).toBe('No shared calendars configured.');
     });
 
     test('defers reply before processing', async () => {
@@ -606,7 +604,6 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
             components?: { toJSON: () => { components?: { placeholder?: string }[] } }[]
         };
         expect(promptArg.content).toContain('Found 3 calendar(s)');
-        expect(promptArg.components).toBeDefined();
         expect(promptArg.components?.[0]?.toJSON().components?.[0]?.placeholder).toBe('Select calendars to add');
 
         // addServer called with only selected calendars
@@ -918,6 +915,7 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
         await handler.handle(asChatInput);
 
         const promptArg = editReply.mock.calls[0]?.[0] as { content?: string };
+        expect(promptArg.content).toContain('Found 25 calendar(s)');
         expect(promptArg.content).not.toContain('Only showing the first 25');
         expect(promptArg.content).not.toContain('Discord limit');
     });
@@ -958,7 +956,6 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
         await handler.handle(asChatInput);
 
         const promptArg = editReply.mock.calls[0]?.[0] as { content?: string, components?: unknown[] };
-        expect(promptArg.components).toBeDefined();
         expect(promptArg.components).toHaveLength(1);
     });
 
@@ -1908,7 +1905,7 @@ describe('CalendarCommandHandler - /calendar shared add-server', () => {
         // First editReply = select menu prompt
         const promptArg = editReply.mock.calls[0]?.[0] as { content?: string, components?: unknown[] };
         expect(promptArg.content).toContain('Found 3 calendar(s)');
-        expect(promptArg.components).toBeDefined();
+        expect(promptArg.components).toHaveLength(1);
 
         // addSharedServer called with only selected calendars
         expect(mockRegistry.addSharedServer).toHaveBeenCalledTimes(1);

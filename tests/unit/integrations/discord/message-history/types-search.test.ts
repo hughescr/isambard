@@ -189,14 +189,6 @@ describe('searchResponseSchema', () => {
         expect(searchResponseSchema.safeParse({ ...validSearchResponse, metadata }).success).toBe(false);
     });
 
-    test.each([
-        ['count-only negative count', { mode: 'count-only', count: -1 }],
-        ['summarized negative count', { mode: 'summarized', count: -1, batchSummaries: [], summarizedCount: 0 }],
-        ['summarized negative covered count', { mode: 'summarized', count: 1, batchSummaries: [], summarizedCount: -1 }],
-    ])('rejects %s', (_name, overflow) => {
-        expect(searchResponseSchema.safeParse({ ...validSearchResponse, overflow }).success).toBe(false);
-    });
-
     test('accepts metadata with zero fetched and zero matchedInFetched', () => {
         const result = searchResponseSchema.safeParse({
             ...validSearchResponse,

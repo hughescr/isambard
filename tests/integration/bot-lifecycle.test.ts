@@ -192,25 +192,6 @@ describe('Bot Lifecycle Integration', () => {
     });
 
     describe('Component Wiring', () => {
-        it('should create App with start and stop methods', async () => {
-            // Mock all dependencies
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                } as unknown as Config),
-                spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
-            );
-
-            const app: App = await createApp();
-
-            expect(app).toBeDefined();
-            expect(typeof app.start).toBe('function');
-            expect(typeof app.stop).toBe('function');
-        });
-
         it('should load the config once', async () => {
             const loadConfigSpy = spyOn(configLoader, 'loadConfig').mockReturnValue({
                 discord: mockDiscordConfig,
@@ -230,6 +211,8 @@ describe('Bot Lifecycle Integration', () => {
         });
 
         it('should set OAuth token environment variable', async () => {
+            // beforeEach pre-sets the variable to the configured value; clear it so only createApp() can set it.
+            delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
             spies.push(
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
@@ -242,7 +225,8 @@ describe('Bot Lifecycle Integration', () => {
 
             await createApp();
 
-            expect(process.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('test-oauth-token-1234567890');
+            const oauthTokenAfterStart = (): string | undefined => process.env.CLAUDE_CODE_OAUTH_TOKEN;
+            expect(oauthTokenAfterStart()).toBe('test-oauth-token-1234567890');
         });
 
         it('should call createMcpSharedDeps exactly once during app creation', async () => {
@@ -277,7 +261,8 @@ describe('Bot Lifecycle Integration', () => {
 
             await createApp();
 
-            expect(createConversationConductorSpy).toHaveBeenCalled();
+            expect(createConversationConductorSpy).toHaveBeenCalledTimes(1);
+            expect(openAppDatabase.mock.calls).toEqual([[TEST_APP_DB_PATH]]);
         });
 
         it('should create Discord bot with config (no more agent field on DiscordBotOptions)', async () => {

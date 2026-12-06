@@ -21,11 +21,6 @@ describe('sigmoidScore', () => {
     });
 
     describe('recency decay', () => {
-        test('returns 1.0 recency at t=0', () => {
-            const score = sigmoidScore(5, 0);
-            expect(score).toBeCloseTo(0.5, 2);
-        });
-
         test('returns ~0.5 recency at one half-life (7 days)', () => {
             const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
             const score = sigmoidScore(5, sevenDaysMs);
@@ -70,11 +65,11 @@ describe('sigmoidScore', () => {
     describe('custom parameters', () => {
         test('custom steepness affects frequency curve', () => {
             const customParams: Partial<SigmoidParams> = { steepness: 1 };
-            const scoreDefault = sigmoidScore(5, 0);
-            const scoreCustom = sigmoidScore(5, 0, customParams);
+            const scoreDefault = sigmoidScore(7, 0);
+            const scoreCustom = sigmoidScore(7, 0, customParams);
 
-            expect(scoreDefault).toBeCloseTo(0.5, 1);
-            expect(scoreCustom).toBeCloseTo(0.5, 1);
+            expect(scoreDefault).toBeCloseTo(1 / (1 + Math.exp(-1)), 5);
+            expect(scoreCustom).toBeCloseTo(1 / (1 + Math.exp(-2)), 5);
         });
 
         test('custom midpoint shifts frequency curve', () => {

@@ -237,13 +237,6 @@ describe('createWebViewAdapter — constructor mapping', () => {
         expect(fakeView.constructorOptions.dataStore).toBeUndefined();
     });
 
-    test('wires console callback when constructing', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
-        await adapter.navigate('https://example.com');
-        expect(typeof fakeView.constructorOptions.console).toBe('function');
-    });
-
     test('omits backend when config.backend is auto', async () => {
         const factory = makeFactory();
         const adapter = createWebViewAdapter(
@@ -357,14 +350,6 @@ describe('createWebViewAdapter — close', () => {
         await adapter.navigate('https://example.com');
         adapter.close();
         expect(adapter.isClosed).toBe(true);
-    });
-
-    test('close() is idempotent — calling twice does not throw', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
-        await adapter.navigate('https://example.com');
-        adapter.close();
-        expect(() => adapter.close()).not.toThrow();
     });
 
     test('close() without init does not throw', () => {
@@ -563,13 +548,7 @@ describe('createWebViewAdapter — scroll validation', () => {
         const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
         await adapter.navigate('https://example.com');
         await expect(adapter.scroll(0, 0)).resolves.toBeUndefined();
-    });
-
-    test('scroll(-100, 200) does not reject', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
-        await adapter.navigate('https://example.com');
-        await expect(adapter.scroll(-100, 200)).resolves.toBeUndefined();
+        expect(fakeView.scroll).toHaveBeenCalledWith(0, 0);
     });
 
     test('scroll forwards dx then dy to the view unchanged, sign included', async () => {
@@ -1217,11 +1196,14 @@ describe('createWebViewAdapter — waitForSelector', () => {
         const adapter = createWebViewAdapter(shortPollConfig, factory, immediateDelay);
         await adapter.navigate('https://example.com');
 
-        let pollCount = 0;
-        // Evaluate returns false on first call (element absent), then true (element found)
-        fakeView.evaluate = mock(async (_expr: string): Promise<boolean> => {
-            pollCount++;
-            return pollCount > 1;
+        // The selector poll reports the element absent until the concurrent evaluate has returned its value,
+        // so waitForSelector cannot finish first: the concurrent call must run while it is still polling.
+        let concurrentDone = false;
+        fakeView.evaluate = mock(async (expr: string): Promise<boolean | string> => {
+            if(expr === 'document.title') {
+                return 'Example title';
+            }
+            return concurrentDone;
         });
 
         // Launch waitForSelector
@@ -1229,10 +1211,11 @@ describe('createWebViewAdapter — waitForSelector', () => {
 
         // A concurrent evaluate call should complete within a short time — the mutex
         // must be released between polls (after each Bun.sleep), not held for the full duration.
-        const concurrentResult = await adapter.evaluate<boolean>('document.title');
-        expect(typeof concurrentResult).toBe('boolean'); // resolved without hanging (mutex was released between polls)
+        const concurrentResult = await adapter.evaluate<string>('document.title');
+        concurrentDone = true;
+        expect(concurrentResult).toBe('Example title');
 
-        await waitP; // waitForSelector should also complete
+        await waitP; // waitForSelector should also complete once the element is reported present
     });
 });
 

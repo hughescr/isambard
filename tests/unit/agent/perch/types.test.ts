@@ -8,25 +8,6 @@ import {
 } from '@/agent/perch/types';
 
 describe('PerchSlotSchema', () => {
-    test('should validate all valid perch slots', () => {
-        const validSlots: PerchSlot[] = [
-            'pre-dawn',
-            'mid-morning',
-            'afternoon',
-            'evening',
-            'late-night',
-            'unscheduled',
-        ];
-
-        for(const slot of validSlots) {
-            const result = PerchSlotSchema.safeParse(slot);
-            expect(result.success).toBe(true);
-            if(result.success) {
-                expect(result.data).toBe(slot);
-            }
-        }
-    });
-
     test('should reject invalid perch slot strings', () => {
         const invalidSlots = ['', 'invalid', 'morning', 'night', 'dawn'];
 
@@ -42,6 +23,7 @@ describe('PerchSlotSchema', () => {
         'late-night',
         'afternoon',
         'mid-morning',
+        'wikipedia',
         'unscheduled',
     ])('should validate exact string "%s"', (slot) => {
         const result = PerchSlotSchema.safeParse(slot);
@@ -53,23 +35,6 @@ describe('PerchSlotSchema', () => {
 });
 
 describe('SuggestionLevelSchema', () => {
-    test('should validate all valid suggestion levels', () => {
-        const validLevels: SuggestionLevel[] = [
-            'strongly_suggestive',
-            'moderate',
-            'open',
-            'light_touch',
-        ];
-
-        for(const level of validLevels) {
-            const result = SuggestionLevelSchema.safeParse(level);
-            expect(result.success).toBe(true);
-            if(result.success) {
-                expect(result.data).toBe(level);
-            }
-        }
-    });
-
     test('should reject invalid suggestion level strings', () => {
         const invalidLevels = ['', 'invalid', 'strong', 'weak', 'high'];
 

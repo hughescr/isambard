@@ -29,12 +29,6 @@ describe('multimodal-message-builder', () => {
             expect(result.every(item => item.type === 'text')).toBe(true);
         });
 
-        test('should not add image blocks when images is undefined', () => {
-            const result = buildMultimodalContent('test', undefined);
-            expect(result).toHaveLength(1);
-            expect(result.every(item => item.type === 'text')).toBe(true);
-        });
-
         test('should skip image loop when images is undefined', () => {
             // Mutant 1422: if(images && images.length > 0) → if(true)
             // If mutated, would execute for loop with undefined images causing TypeError

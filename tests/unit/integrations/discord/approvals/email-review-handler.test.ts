@@ -190,14 +190,15 @@ describe('EmailReviewHandler.handleButton()', () => {
             expect(embedData.color).toBe(0xFF_00_00);
         });
 
-        test('does not call addEntry', async () => {
+        test('does not start the allowlist flow', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const allowlistHandler = makeAllowlistInteractionHandler();
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-trash:42:Review');
 
             await handler.handleButton(interaction);
 
-            expect(handler).toBeDefined(); // allowlist no longer has addEntry (uses PersonAllowlist)
+            expect(allowlistHandler.startFromApproval).not.toHaveBeenCalled();
         });
     });
 
@@ -232,14 +233,15 @@ describe('EmailReviewHandler.handleButton()', () => {
             expect(embedData.color).toBe(0xFF_00_00);
         });
 
-        test('does not call addEntry', async () => {
+        test('does not start the allowlist flow', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const allowlistHandler = makeAllowlistInteractionHandler();
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-junk:42:Review');
 
             await handler.handleButton(interaction);
 
-            expect(handler).toBeDefined(); // allowlist no longer has addEntry (uses PersonAllowlist)
+            expect(allowlistHandler.startFromApproval).not.toHaveBeenCalled();
         });
     });
 
@@ -284,14 +286,15 @@ describe('EmailReviewHandler.handleButton()', () => {
             expect(embedData.color).toBe(0x00_AA_00);
         });
 
-        test('does not call addEntry', async () => {
+        test('does not start the allowlist flow', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const allowlistHandler = makeAllowlistInteractionHandler();
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
             const { interaction } = makeInteraction('email-allow:42:Review');
 
             await handler.handleButton(interaction);
 
-            expect(handler).toBeDefined(); // allowlist no longer has addEntry (uses PersonAllowlist)
+            expect(allowlistHandler.startFromApproval).not.toHaveBeenCalled();
         });
     });
 
@@ -523,7 +526,7 @@ describe('EmailReviewHandler.handleButton()', () => {
 
             // Number.parseInt('0x10', 10) stops at 'x' and yields 0 (base-10 parse of "0"),
             // whereas an auto-detected/base-0 parse would read '0x10' as hex 16.
-            expect(wildDuck.moveMessage).toHaveBeenCalledWith('Review', 0, expect.anything());
+            expect(wildDuck.moveMessage).toHaveBeenCalledWith('Review', 0, 'Trash');
         });
     });
 
@@ -534,13 +537,14 @@ describe('EmailReviewHandler.handleButton()', () => {
     describe('unknown button prefix', () => {
         test('ignores buttons that do not match email-* pattern', async () => {
             const wildDuck  = makeWildDuck();
-            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const allowlistHandler = makeAllowlistInteractionHandler();
+            const handler   = new EmailReviewHandler({ wildDuckClient: wildDuck.conn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: allowlistHandler });
             const { interaction, editReply } = makeInteraction('question:abc:opt1');
 
             await handler.handleButton(interaction);
 
             expect(wildDuck.moveMessage).not.toHaveBeenCalled();
-            expect(handler).toBeDefined(); // allowlist no longer has addEntry (uses PersonAllowlist)
+            expect(allowlistHandler.startFromApproval).not.toHaveBeenCalled();
             expect(editReply).not.toHaveBeenCalled();
         });
 

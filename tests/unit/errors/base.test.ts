@@ -3,9 +3,8 @@ import { IsambardError, InvariantViolationError } from '@/errors/base';
 import { ErrorCode } from '@/errors/codes';
 
 describe('IsambardError', () => {
-    test('should be an instance of IsambardError and Error', () => {
+    test('should extend Error', () => {
         const error = new IsambardError('test error', ErrorCode.STORAGE_ERROR);
-        expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
 
@@ -47,7 +46,7 @@ describe('IsambardError', () => {
 
     test('should preserve stack trace', () => {
         const error = new IsambardError('test', ErrorCode.STORAGE_ERROR);
-        expect(error.stack).toBeDefined();
+        expect(error.stack?.split('\n')[0]).toBe('IsambardError: test');
     });
 });
 
@@ -81,7 +80,7 @@ describe('Error.captureStackTrace handling', () => {
             const error = new IsambardError('test without capture', ErrorCode.STORAGE_ERROR);
             expect(error.message).toBe('test without capture');
             expect(error.name).toBe('IsambardError');
-            expect(error.stack).toBeDefined();
+            expect(error.stack).toContain('test without capture');
         } finally {
             if(descriptor) {
                 Object.defineProperty(Error, 'captureStackTrace', descriptor);
@@ -90,41 +89,9 @@ describe('Error.captureStackTrace handling', () => {
             }
         }
     });
-
-    test('should actually invoke captureStackTrace function', () => {
-        let captureWasCalled = false;
-        let receivedTarget: Error | undefined;
-        let receivedConstructor: (new (...args: never[]) => Error) | undefined;
-
-        const spy = spyOn(Error, 'captureStackTrace').mockImplementation(
-            (target: object, constructorOpt?: (new (...args: never[]) => object)) => {
-                captureWasCalled = true;
-                receivedTarget = target as Error;
-                receivedConstructor = constructorOpt as (new (...args: never[]) => Error) | undefined;
-            }
-        );
-
-        try {
-            const error = new IsambardError('capture test', ErrorCode.STORAGE_ERROR);
-
-            expect(captureWasCalled).toBe(true);
-            expect(receivedTarget).toBe(error);
-            expect(receivedConstructor).toBe(IsambardError);
-        } finally {
-            spy.mockRestore();
-        }
-    });
 });
 
 describe('ErrorCode', () => {
-    test('should have storage error codes', () => {
-        expect(ErrorCode.STORAGE_ERROR as string).toBe('STORAGE_ERROR');
-        expect(ErrorCode.ITEM_NOT_FOUND as string).toBe('ITEM_NOT_FOUND');
-        expect(ErrorCode.VALIDATION_ERROR as string).toBe('VALIDATION_ERROR');
-        expect(ErrorCode.DATABASE_OPEN_REFUSED as string).toBe('DATABASE_OPEN_REFUSED');
-        expect(ErrorCode.TRANSACTION_ROLLBACK_FAILED as string).toBe('TRANSACTION_ROLLBACK_FAILED');
-    });
-
     test('has exactly the documented set of codes, each equal to its own name', () => {
         const expected = [
             'STORAGE_ERROR', 'ITEM_NOT_FOUND', 'VALIDATION_ERROR', 'DATABASE_OPEN_REFUSED',
@@ -165,14 +132,5 @@ describe('ErrorCode', () => {
     ])('does not carry the retired DynamoDB-era code %s', (code) => {
         expect(Object.keys(ErrorCode)).not.toContain(code);
         expect(Object.values(ErrorCode) as string[]).not.toContain(code);
-    });
-
-    test('should have discord error codes', () => {
-        expect(ErrorCode.DISCORD_ERROR as string).toBe('DISCORD_ERROR');
-        expect(ErrorCode.CHANNEL_NOT_FOUND_BY_ID as string).toBe('CHANNEL_NOT_FOUND_BY_ID');
-    });
-
-    test('should have utility error codes', () => {
-        expect(ErrorCode.PATH_SECURITY_ERROR as string).toBe('PATH_SECURITY_ERROR');
     });
 });

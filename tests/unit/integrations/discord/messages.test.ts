@@ -94,8 +94,6 @@ describe('splitMessage sentence splitting', () => {
             // Should be in 1 chunk with space between sentences
             expect(chunks).toHaveLength(1);
             expect(chunks[0]).toBe(`${sentence1} ${sentence2}`);
-            // Verify space separator exists
-            expect(chunks[0].includes(`${sentence1} ${sentence2}`)).toBe(true);
         });
 
         test('should correctly calculate testLength with separator in line 188', () => {

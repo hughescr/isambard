@@ -6,7 +6,6 @@ import { PathSecurityError, MediaProcessingError } from '@/errors/utils';
 describe('PathSecurityError', () => {
     test('should have correct inheritance chain', () => {
         const error = new PathSecurityError('test', '/path', 'outside_cwd');
-        expect(error).toBeInstanceOf(PathSecurityError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
@@ -41,7 +40,6 @@ describe('PathSecurityError', () => {
 describe('MediaProcessingError', () => {
     test('should have correct inheritance chain', () => {
         const error = new MediaProcessingError('failed', 'ffprobe');
-        expect(error).toBeInstanceOf(MediaProcessingError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });

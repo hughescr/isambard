@@ -346,12 +346,14 @@ describe('BlueskyClient', () => {
     describe('constructor', () => {
         test('creates client with default service URL', () => {
             const client = new BlueskyClient(CLIENT_OPTIONS);
-            expect(client).toBeInstanceOf(BlueskyClient);
+            expect(client.ownHandle).toBe('test.bsky.social');
+            expect(latestAgentOptions).toEqual({ service: 'https://bsky.social' });
         });
 
         test('creates client with custom service URL', () => {
             const client = new BlueskyClient({ ...CLIENT_OPTIONS, serviceUrl: 'https://custom.bsky.app' });
-            expect(client).toBeInstanceOf(BlueskyClient);
+            expect(client.ownHandle).toBe('test.bsky.social');
+            expect(latestAgentOptions).toEqual({ service: 'https://custom.bsky.app' });
         });
 
         test('ownHandle returns the configured handle', () => {
@@ -1594,16 +1596,6 @@ describe('BlueskyClient', () => {
                     },
                 },
             });
-        });
-
-        test('reply.root must be a full BskyStrongRef (uri+cid), not a bare uri', () => {
-            const client = new BlueskyClient(CLIENT_OPTIONS);
-            const call = (): Promise<BskyStrongRef> => client.replyToPost('t', {
-                parent: PARENT_REF,
-                // @ts-expect-error -- BskyReplyInput.root must be a full BskyStrongRef (uri+cid), not a bare uri
-                root:   { uri: createAtUri('at://r') },
-            });
-            expect(call).toBeDefined();
         });
 
         test('returns uri and cid from createRecord response', async () => {

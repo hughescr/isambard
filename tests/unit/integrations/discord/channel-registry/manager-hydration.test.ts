@@ -138,10 +138,10 @@ describe('ChannelRegistryManager — self-healing hydration via ReconnectionLoop
 
             manager.startHydration(loop);
 
-            await Promise.resolve();
-            await Promise.resolve();
+            await manager.ready;
 
-            // Loop auto-stops after success — no pending timers
+            // Loop auto-stops after success — hydration finished and no pending timers
+            expect(manager.isReady()).toBe(true);
             expect(jest.getTimerCount()).toBe(0);
         });
     });
@@ -479,9 +479,9 @@ describe('ChannelRegistryManager — self-healing hydration via ReconnectionLoop
 
             expect(() => manager.startHydration(loop2)).not.toThrow();
 
-            // Flush second hydration
-            await Promise.resolve();
-            await Promise.resolve();
+            // Flush second hydration: the restarted loop hydrates and re-arms the ready gate
+            await manager.ready;
+            expect(manager.isReady()).toBe(true);
 
             manager.stop();
         });
@@ -720,16 +720,6 @@ describe('ChannelRegistryManager — self-healing hydration via ReconnectionLoop
 
             expect(countA).toBe(1);
             expect(countB).toBe(0);
-        });
-
-        it('offReady on a never-registered callback is a no-op', () => {
-            const backend = createMockBackend(() => Promise.resolve([]));
-            const client = createMockClient();
-            const manager = new ChannelRegistryManager({ backend, homeGuildId, client });
-
-            const unregistered = (): void => undefined;
-            // Should not throw
-            expect(() => manager.offReady(unregistered)).not.toThrow();
         });
 
         it('does not remove any registration when the requested callback is absent', async () => {

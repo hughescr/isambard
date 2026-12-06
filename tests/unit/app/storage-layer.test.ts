@@ -583,7 +583,9 @@ describe('createStorageLayer', () => {
         const starting = create({ vectorIndexConfig, embedder: fakeEmbedder() });
 
         await expect(starting).rejects.toBeInstanceOf(TransactionRollbackFailedError);
-        await expect(starting).rejects.toMatchObject({ cause: error, context: { rollbackError } });
+        // toMatchObject does not compare nested Error values, so each is checked with toHaveProperty.
+        await expect(starting).rejects.toHaveProperty('cause', error);
+        await expect(starting).rejects.toHaveProperty('context', { rollbackError });
         expect(expiry).not.toHaveBeenCalled();
         expect(() => db.query('SELECT 1').get()).toThrow('closed');
     });

@@ -154,7 +154,7 @@ describe('encodeCustomId — rejects ambiguous or empty segments', () => {
     });
 
     test('does not throw when only value contains a colon', () => {
-        expect(() => encodeCustomId({ prefix: 'question', id: 'q1', value: '10:30' })).not.toThrow();
+        expect(String(encodeCustomId({ prefix: 'question', id: 'q1', value: '10:30' }))).toBe('question:q1:10:30');
     });
 });
 

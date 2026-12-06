@@ -172,9 +172,7 @@ describe('createBskyMCPServer', () => {
         test('should create MCP server with correct properties', () => {
             const server = createBskyMCPServer({ client: mockClient });
 
-            expect(server).toBeDefined();
             expect(server.name).toBe('bsky');
-            expect(server.instance).toBeDefined();
             expect(server.type).toBe('sdk');
             expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
         });

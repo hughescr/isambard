@@ -1415,18 +1415,6 @@ describe('createContextBuilder loading methods', () => {
             expect(backend.listByLayer).not.toHaveBeenCalled();
         });
 
-        test('should have isFallback=false when fallback also returns empty', async () => {
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadRecentEvents();
-
-            // Result should be empty with isFallback = false
-            expect(result.items).toEqual([]);
-            expect(result.isFallback).toBe(false);
-        });
-
         test('should pass limit to listByLayer in fallback', async () => {
             backend.searchByTimeRange = mock(async () => []);
             backend.listByLayer = mock(async () => ({ items: [] }));

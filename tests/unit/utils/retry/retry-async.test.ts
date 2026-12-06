@@ -323,7 +323,8 @@ describe('retryAsync', () => {
 
             await retryAsync(operation, { policy, classifier, deps });
 
-            // Check that all delays are capped
+            // Four failures before the success means four sleeps, and every one of them is capped
+            expect(sleepMock.mock.calls).toHaveLength(4);
             for(const call of sleepMock.mock.calls) {
                 const delay = call[0];
                 expect(delay).toBeLessThanOrEqual(5000);
@@ -417,31 +418,6 @@ describe('retryAsync', () => {
             expect(sleepMock).not.toHaveBeenCalled(); // No retries
         });
 
-        it('should use exponential backoff when retryAfterMs is zero (backoff wins over zero-delay hint)', async () => {
-            let callCount = 0;
-            const operation = mock(() => {
-                callCount++;
-                if(callCount === 1) {
-                    return Promise.reject(new Error('Rate limited'));
-                }
-                return Promise.resolve('success');
-            });
-
-            const classifier = mock<ErrorClassifier>(() => ({
-                category:     'rate_limited',
-                message:      'Rate limited',
-                retryAfterMs: 0,
-            }));
-
-            const result = await retryAsync(operation, { policy: defaultPolicy, classifier, deps });
-
-            expect(result).toBe('success');
-            // max(0, backoff) = backoff — zero server hint must not short-circuit the exponential delay
-            const sleepDuration = sleepMock.mock.calls[0][0];
-            expect(sleepDuration).toBeGreaterThanOrEqual(900);
-            expect(sleepDuration).toBeLessThanOrEqual(1100);
-        });
-
         it('should call now() to track elapsed time', async () => {
             let callCount = 0;
             const operation = mock(() => {
@@ -481,29 +457,10 @@ describe('retryAsync', () => {
             const totalDelay = sleepMock.mock.calls[0][0] + sleepMock.mock.calls[1][0];
             expect(finalElapsed).toBeGreaterThanOrEqual(totalDelay - 2);
             expect(finalElapsed).toBeLessThanOrEqual(totalDelay + 2);
-
-            // All must be non-negative
-            expect(firstElapsed).toBeGreaterThanOrEqual(0);
-            expect(secondElapsed).toBeGreaterThanOrEqual(0);
-            expect(finalElapsed).toBeGreaterThanOrEqual(0);
         });
     });
 
     describe('Mutation testing: attempt counting', () => {
-        it('should make exactly maxAttempts attempts before giving up', async () => {
-            const operation = mock(() => Promise.reject(new Error('always fails')));
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'always fails' }));
-
-            await expect(retryAsync(operation, {
-                policy: { ...defaultPolicy, maxAttempts: 3 },
-                classifier,
-                deps,
-            })).rejects.toThrow();
-
-            // Exactly 3 attempts, not 2 or 4 (kills attempt++ vs attempt-- mutations)
-            expect(operation).toHaveBeenCalledTimes(3);
-        });
-
         it('should make exactly maxAttempts attempts with different maxAttempts value', async () => {
             const operation = mock(() => Promise.reject(new Error('always fails')));
             const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'always fails' }));

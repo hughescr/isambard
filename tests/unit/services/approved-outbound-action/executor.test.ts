@@ -1339,11 +1339,14 @@ describe('createApprovedOutboundActionExecutor', () => {
             void executor.stop();
         });
 
-        test('stop is idempotent when not started', () => {
+        test('stop is idempotent when not started', async () => {
             const executor = build();
-            expect(() => {
-                void executor.stop();
-            }).not.toThrow();
+
+            await executor.stop();
+            await executor.stop();
+
+            expect(jest.getTimerCount()).toBe(0);
+            expect(listOpen).not.toHaveBeenCalled();
         });
 
         test('stop then start during a mid-flight tick leaves exactly one pending timer per lane', async () => {

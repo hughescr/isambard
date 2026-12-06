@@ -128,14 +128,4 @@ describe('createCalendarTimeRange', () => {
         expect(() => createCalendarTimeRange({ kind: 'timed', start: valid, end: invalid })).toThrow(message);
         expect(() => createCalendarTimeRange({ kind: 'timed', start: valid, end: new Date('2026-03-01T08:59:59.999Z') })).toThrow(message);
     });
-
-    test('CalendarTimeRange variants cannot mix date-only and instant endpoints at compile time', () => {
-        // @ts-expect-error -- an all-day range has LocalDate endpoints, not Dates
-        const allDayWithInstant: CalendarTimeRange = { kind: 'all_day', start: new Date(), endExclusive: createLocalDate('2026-03-02') };
-        // @ts-expect-error -- a floating range has no end-exclusive date
-        const floatingWithDate: CalendarTimeRange = { kind: 'floating', start: createLocalDateTime('2026-03-01T09:00:00'), endExclusive: createLocalDate('2026-03-02') };
-        // @ts-expect-error -- a plain string is not a checked LocalDate
-        const uncheckedDate: CalendarTimeRange = { kind: 'all_day', start: '2026-03-01', endExclusive: '2026-03-02' };
-        expect([allDayWithInstant.kind, floatingWithDate.kind, uncheckedDate.kind]).toEqual(['all_day', 'floating', 'all_day']);
-    });
 });

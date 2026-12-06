@@ -71,9 +71,7 @@ describe('createContactsMCPServer', () => {
         test('should create MCP server with correct properties', () => {
             const server = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
 
-            expect(server).toBeDefined();
             expect(server.name).toBe('contacts');
-            expect(server.instance).toBeDefined();
             expect(server.type).toBe('sdk');
             expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
         });

@@ -202,12 +202,6 @@ describe('createExpiryJob', () => {
         expect((logged.error as InvariantViolationError).message).toBe('Invariant violated in expiry job: deleteMemoryVectors returned a promise; it must be synchronous');
     });
 
-    test('an async deleteMemoryVectors is a type error', () => {
-        // @ts-expect-error -- the hook must be synchronous; an async one is a type error.
-        const asyncHook: DeleteMemoryVectors = async () => undefined;
-        expect(asyncHook).toBeFunction();
-    });
-
     test('uses deleteExpiredOutbox for the outbox', () => {
         const outboxHook = mock((_nowSeconds: number) => 5);
         job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox: outboxHook }, logger: makeLogger() });

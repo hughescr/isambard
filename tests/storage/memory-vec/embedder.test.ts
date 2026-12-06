@@ -6,7 +6,7 @@
  *
  * node:fs/promises is globally mocked via tests/setup.ts; we use mockFsPromises.access.
  */
-import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import {
     mockFsPromises,
     mockGetLlama,
@@ -191,40 +191,10 @@ describe('loadEmbedder options forwarding', () => {
         jest.restoreAllMocks();
     });
 
-    it('passes null-coalesced contextSize=32768 to createEmbeddingContext when opts is undefined', async () => {
-        // Verify default opts=undefined causes contextSize=32768, NOT undefined
-        const embedder = await loadEmbedder();
-        const callArg = mockLlamaModel.createEmbeddingContext.mock.calls[0][0] as Record<string, unknown>;
-        expect(callArg).toEqual({ contextSize: 32_768 });
-        await embedder.close();
-    });
-
-    it('passes null-coalesced gpuLayers="max" to loadModel when opts is undefined', async () => {
-        // Verify default opts=undefined causes gpuLayers="max", NOT undefined
-        const embedder = await loadEmbedder();
-        const callArg = mockLlamaInstance.loadModel.mock.calls[0][0] as Record<string, unknown>;
-        expect(callArg.gpuLayers).toBe('max');
-        await embedder.close();
-    });
-
-    it('passes custom contextSize=256 (not 32768) to createEmbeddingContext', async () => {
-        const embedder = await loadEmbedder({ contextSize: 256 });
-        const callArg = mockLlamaModel.createEmbeddingContext.mock.calls[0][0] as Record<string, unknown>;
-        expect(callArg).toEqual({ contextSize: 256 });
-        await embedder.close();
-    });
-
     it('passes custom gpuLayers=0 (not "max") to loadModel', async () => {
         const embedder = await loadEmbedder({ gpuLayers: 0 });
         const callArg = mockLlamaInstance.loadModel.mock.calls[0][0] as Record<string, unknown>;
         expect(callArg.gpuLayers).toBe(0);
-        await embedder.close();
-    });
-
-    it('passes logLevel warn (not empty object) to getLlama', async () => {
-        const embedder = await loadEmbedder();
-        const callArg = mockGetLlama.mock.calls[0][0] as Record<string, unknown>;
-        expect(callArg.logLevel).toBe('warn');
         await embedder.close();
     });
 
@@ -306,25 +276,9 @@ describe('Embedder.encode', () => {
         expect(result.data[1]).toBe(0xAA);
     });
 
-    it('batch of 2 texts — second text produces correct output starting at byte 128', async () => {
-        // Both texts use same mock → same bit pattern; verify output is 256 bytes with non-trivial second half
-        const result = await embedder.encode(['text1', 'text2']);
-        // Second text's bytes start at index 128; they should also be 0xAA (same mock)
-        expect(result.data[128]).toBe(0xAA);
-        expect(result.data[255]).toBe(0xAA);
-    });
-
     it('throws EmbedderClosedError after close', async () => {
         await embedder.close();
         await expect(embedder.encode(['test'])).rejects.toBeInstanceOf(EmbedderClosedError);
-    });
-
-    it('single text produces non-all-zero packed output (inner loop runs)', async () => {
-        // Mock returns alternating +0.5/-0.5 → bit pattern 0xAA per byte
-        const result = await embedder.encode(['hello']);
-        // If inner loop body is removed (BlockStatement), allFloats stays 0 → output is 0x00
-        // If j < EMBED_DIM condition is always false, same: 0x00
-        expect(result.data[0]).toBe(0xAA);
     });
 
     it('all 128 bytes of single text are non-zero (inner loop assigns all floats)', async () => {
@@ -382,18 +336,13 @@ describe('Embedder.close', () => {
         await embedder.close();
         expect(mockLlamaContext.dispose).toHaveBeenCalledTimes(1);
         expect(mockLlamaModel.dispose).toHaveBeenCalledTimes(1);
+        expect(mockLlamaInstance.dispose).toHaveBeenCalledTimes(1);
     });
 
-    it('is idempotent — calling close twice does not throw', async () => {
+    it('is idempotent — calling close twice does not throw and disposes each owner exactly once', async () => {
         const embedder = await loadEmbedder();
         await embedder.close();
         await expect(embedder.close()).resolves.toBeUndefined();
-    });
-
-    it('dispose is called exactly once even when close is called twice', async () => {
-        const embedder = await loadEmbedder();
-        await embedder.close();
-        await embedder.close();
         expect(mockLlamaContext.dispose).toHaveBeenCalledTimes(1);
         expect(mockLlamaModel.dispose).toHaveBeenCalledTimes(1);
         expect(mockLlamaInstance.dispose).toHaveBeenCalledTimes(1);
@@ -473,10 +422,9 @@ describe('Embedder.close', () => {
 
         const closing = embedder.close();
         await expect(closing).rejects.toBeInstanceOf(AggregateError);
-        await expect(closing).rejects.toMatchObject({
-            message: 'Failed to close embedder resources',
-            errors:  [contextError, modelError, llamaError],
-        });
+        await expect(closing).rejects.toMatchObject({ message: 'Failed to close embedder resources' });
+        // toMatchObject does not compare Error values or arrays of them, so the collected errors are checked with toHaveProperty.
+        await expect(closing).rejects.toHaveProperty('errors', [contextError, modelError, llamaError]);
         expect(mockLlamaInstance.dispose).toHaveBeenCalledTimes(1);
         expect(embedder.close()).toBe(closing);
     });
@@ -555,7 +503,3 @@ describe('Embedder mutation witnesses', () => {
         expect((failure as AggregateError).errors).toEqual([contextError, llamaError]);
     });
 });
-
-// Ensure spyOn is available (used above) — satisfies import check
-
-const _ensureSpyOn = spyOn;

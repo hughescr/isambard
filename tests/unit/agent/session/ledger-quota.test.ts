@@ -316,7 +316,10 @@ describe('reduceLedger quota dedupe', () => {
         const second = polled(first, { ...copyOfReading(), sevenDay: { utilization: 62 } }, T2);
 
         expect(second).not.toBe(first);
-        expect(second.quota).toMatchObject({ sevenDay: { utilization: 62, observedAt: T2 }, revisedAt: T2 });
+        expect(second.quota).toMatchObject({ sevenDay: { utilization: 62 } });
+        // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
+        expect(second.quota?.sevenDay?.observedAt).toEqual(T2);
+        expect(second.quota?.revisedAt).toEqual(T2);
     });
 
     it('refreshes when only resetsAt moves — the window rolled over at the same utilization', () => {

@@ -419,8 +419,10 @@ describe('createDiscordInfrastructure', () => {
     });
 
     test('handles missing presence config', () => {
+        const mockDiscordClient = { name: 'client-without-presence' } as unknown as Client;
+        const clientSpy = spyOn(clientModule, 'createDiscordClient').mockReturnValue(mockDiscordClient);
         spies.push(
-            spyOn(clientModule, 'createDiscordClient').mockReturnValue({} as unknown as Client),
+            clientSpy,
             // @ts-expect-error - Mocking constructor
             spyOn(channelRegistryModule, 'ChannelRegistryBackend').mockImplementation(() => ({})),
             // @ts-expect-error - Mocking constructor
@@ -439,11 +441,14 @@ describe('createDiscordInfrastructure', () => {
             presence: undefined,
         };
 
-        expect(() => discordInfrastructureModule.createDiscordInfrastructure({
+        const result = discordInfrastructureModule.createDiscordInfrastructure({
             discordConfig:         configWithoutPresence,
             db,
             operationalStateStore: mockOperationalStateStore,
-        })).not.toThrow();
+        });
+
+        expect(result.discordClient).toBe(mockDiscordClient);
+        expect(clientSpy).toHaveBeenCalledWith(configWithoutPresence);
     });
 
     test('handles missing inbox config', () => {

@@ -18,11 +18,7 @@ describe('Discord Message Splitting', () => {
                 const message = `  ${'x'.repeat(60)}  \n\n  ${'y'.repeat(60)}  `;
                 const result = splitMessage(message, 80);
                 // Each paragraph should be trimmed - no leading/trailing spaces
-                for(const chunk of result) {
-                    expect(chunk).toBe(chunk.trim());
-                }
-                // Should have at least 2 chunks (one for each paragraph)
-                expect(result.length).toBeGreaterThanOrEqual(2);
+                expect(result).toEqual(['x'.repeat(60), 'y'.repeat(60)]);
             });
 
             test('should filter out zero-length paragraphs', () => {

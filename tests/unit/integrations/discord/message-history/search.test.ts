@@ -539,7 +539,13 @@ describe('createMessageSearchService', () => {
 
                 expect(result.overflow).toBeDefined();
                 expect(result.overflow!.count).toBe(5);
-                expect(('batchSummaries' in result.overflow! ? result.overflow.batchSummaries : undefined)).toBeDefined();
+                expect(('batchSummaries' in result.overflow! ? result.overflow.batchSummaries : undefined)).toEqual([{
+                    startTimestamp: '2025-01-15T12:00:00.000Z',
+                    endTimestamp:   '2025-01-15T12:05:00.000Z',
+                    messageCount:   5,
+                    authors:        ['testuser'],
+                    synopsis:       'Batch summary',
+                }]);
                 expect(mockSummarizer.summarizeMessageBatch).toHaveBeenCalled();
             });
 
@@ -792,7 +798,13 @@ describe('createMessageSearchService', () => {
                 expect(result.overflow!.count).toBe(100);
                 expect(('summarizedCount' in result.overflow! ? result.overflow.summarizedCount : undefined)).toBe(100);
                 expect(result.overflow!.hint).toBeUndefined();
-                expect(('batchSummaries' in result.overflow! ? result.overflow.batchSummaries : undefined)).toBeDefined();
+                expect(('batchSummaries' in result.overflow! ? result.overflow.batchSummaries : undefined)).toEqual([{
+                    startTimestamp: '2025-01-15T12:00:00.000Z',
+                    endTimestamp:   '2025-01-15T12:05:00.000Z',
+                    messageCount:   100,
+                    authors:        ['testuser'],
+                    synopsis:       'Batch summary',
+                }]);
             });
 
             test('should set limitReached when overflow is exactly one more than cap (101)', async () => {

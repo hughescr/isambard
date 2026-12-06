@@ -76,16 +76,4 @@ describe('DEFAULT_INBOX_CONFIG', () => {
         const result = inboxConfigSchema.safeParse(DEFAULT_INBOX_CONFIG);
         expect(result.success).toBe(true);
     });
-
-    test('should have positive minGapDurationMs', () => {
-        expect(DEFAULT_INBOX_CONFIG.minGapDurationMs).toBeGreaterThan(0);
-    });
-
-    test('should have positive maxCatchUpMessages', () => {
-        expect(DEFAULT_INBOX_CONFIG.maxCatchUpMessages).toBeGreaterThan(0);
-    });
-
-    test('should have positive maxCatchUpAgeDays', () => {
-        expect(DEFAULT_INBOX_CONFIG.maxCatchUpAgeDays).toBeGreaterThan(0);
-    });
 });

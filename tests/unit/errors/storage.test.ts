@@ -32,7 +32,6 @@ describe('storage error module surface', () => {
 describe('DatabaseOpenRefusedError', () => {
     test('names the file, the reason and the restore procedure, and carries its own code', () => {
         const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'quick-check-failed', 'row 3 missing from index x');
-        expect(error).toBeInstanceOf(DatabaseOpenRefusedError);
         expect(error).toBeInstanceOf(StorageError);
         expect(error.name).toBe('DatabaseOpenRefusedError');
         expect(error.code).toBe(ErrorCode.DATABASE_OPEN_REFUSED);
@@ -74,7 +73,6 @@ describe('TransactionRollbackFailedError', () => {
         const failure = new RangeError('UNIQUE constraint failed');
         const rollbackFailure = new TypeError('disk I/O error');
         const error = new TransactionRollbackFailedError(failure, rollbackFailure);
-        expect(error).toBeInstanceOf(TransactionRollbackFailedError);
         expect(error).toBeInstanceOf(StorageError);
         expect(error.name).toBe('TransactionRollbackFailedError');
         expect(error.code).toBe(ErrorCode.TRANSACTION_ROLLBACK_FAILED);
@@ -88,9 +86,8 @@ describe('TransactionRollbackFailedError', () => {
 });
 
 describe('StorageError', () => {
-    test('should be an instance of StorageError, IsambardError, and Error', () => {
+    test('should extend IsambardError and Error', () => {
         const error = new StorageError('test error');
-        expect(error).toBeInstanceOf(StorageError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
@@ -112,14 +109,13 @@ describe('StorageError', () => {
 
     test('should preserve stack trace', () => {
         const error = new StorageError('test');
-        expect(error.stack).toBeDefined();
+        expect(error.stack?.split('\n')[0]).toBe('StorageError: test');
     });
 });
 
 describe('ItemNotFoundError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ItemNotFoundError('item-123');
-        expect(error).toBeInstanceOf(ItemNotFoundError);
         expect(error).toBeInstanceOf(StorageError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -149,7 +145,6 @@ describe('ItemNotFoundError', () => {
 describe('ValidationError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ValidationError([{ path: 'content', message: 'required' }]);
-        expect(error).toBeInstanceOf(ValidationError);
         expect(error).toBeInstanceOf(StorageError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -180,7 +175,6 @@ describe('ValidationError', () => {
 describe('ContactNotFoundError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ContactNotFoundError('alice-smith');
-        expect(error).toBeInstanceOf(ContactNotFoundError);
         expect(error).toBeInstanceOf(StorageError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -210,7 +204,6 @@ describe('ContactNotFoundError', () => {
 describe('ContactLastIdentifierError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ContactLastIdentifierError('alice-smith');
-        expect(error).toBeInstanceOf(ContactLastIdentifierError);
         expect(error).toBeInstanceOf(StorageError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -240,7 +233,6 @@ describe('ContactLastIdentifierError', () => {
 describe('ContactNoIdentifiersError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ContactNoIdentifiersError('alice-smith');
-        expect(error).toBeInstanceOf(ContactNoIdentifiersError);
         expect(error).toBeInstanceOf(StorageError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);

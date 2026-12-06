@@ -71,7 +71,6 @@ describe('ModelFileNotFoundError', () => {
 
     it('includes context with path, slug, and quant', () => {
         const err = new ModelFileNotFoundError('/path/to/model.gguf', '0.6b', 'Q8_0');
-        expect(err.context).toBeDefined();
         expect((err.context as Record<string, unknown>).modelPath).toBe('/path/to/model.gguf');
         expect((err.context as Record<string, unknown>).slug).toBe('0.6b');
         expect((err.context as Record<string, unknown>).quant).toBe('Q8_0');

@@ -107,26 +107,38 @@ describe('new DiscordRateLimiter', () => {
     });
 
     test('respects global concurrency limit', async () => {
-        const callOrder: string[] = [];
+        // No limitFn injected: the synchronous stand-in would ignore globalConcurrency entirely,
+        // so this exercises the real p-limit instance built from the explicit option.
+        const started: string[] = [];
+        const releases: ((msg: Message) => void)[] = [];
 
-        // Create 3 different channels
+        // 3 different channels whose sends only finish when the test releases them
         const channels = Array.from({ length: 3 }, (_, i) => ({
             id:   `channel-${i}`,
             send: mock(() => {
-                callOrder.push(`channel-${i}`);
-                return Promise.resolve({ id: `msg-${i}` } as Message);
+                started.push(`channel-${i}`);
+                return new Promise<Message>((resolve) => {
+                    releases[i] = resolve;
+                });
             }),
         } as unknown as TextChannel));
 
-        const limiter = new DiscordRateLimiter({ globalConcurrency: 2, limitFn: syncLimit });
+        const limiter = new DiscordRateLimiter({ globalConcurrency: 2 });
 
-        // Send to all 3 channels concurrently
-        await Promise.all(
-            channels.map(ch => limiter.sendToChannel(ch, 'test'))
-        );
+        const promises = channels.map(ch => limiter.sendToChannel(ch, 'test'));
+        await flushMicrotasks();
 
-        // All 3 should have been called
-        expect(callOrder).toHaveLength(3);
+        // Only 2 may be in flight; the third waits for a free slot
+        expect(started).toEqual(['channel-0', 'channel-1']);
+
+        releases[0]({ id: 'msg-0' } as Message);
+        await flushMicrotasks();
+
+        expect(started).toEqual(['channel-0', 'channel-1', 'channel-2']);
+
+        releases[1]({ id: 'msg-1' } as Message);
+        releases[2]({ id: 'msg-2' } as Message);
+        await Promise.all(promises);
 
         limiter.stop();
     });
@@ -395,15 +407,25 @@ describe('new DiscordRateLimiter', () => {
         expect(result.id).toBe('msg-1');
     });
 
-    test('multiple sequential stop() calls do not throw', async () => {
-        const limiter = new DiscordRateLimiter({ limitFn: syncLimit });
+    test('multiple sequential stop() calls clear the queues once and then report none pending', async () => {
+        const mockLogger = { debug: mock() };
+        const mockChannel = {
+            id:   'channel-1',
+            send: mock().mockResolvedValue({ id: 'msg-1' }),
+        } as unknown as TextChannel;
+        const limiter = new DiscordRateLimiter({ logger: mockLogger, limitFn: syncLimit });
+        await limiter.sendToChannel(mockChannel, 'Message');
 
         // Call stop multiple times
-        expect(() => {
-            limiter.stop();
-            limiter.stop();
-            limiter.stop();
-        }).not.toThrow();
+        limiter.stop();
+        limiter.stop();
+        limiter.stop();
+
+        const debugCalls = mockLogger.debug.mock.calls as [Record<string, unknown>][];
+        const pendingCounts = debugCalls
+            .filter(call => call[0].msg === 'Stopping rate limiter')
+            .map(call => call[0].pendingQueueCount);
+        expect(pendingCounts).toEqual([1, 0, 0]);
     });
 
     test('handles very long message content', async () => {

@@ -192,13 +192,6 @@ describe('registerErrorBoundaries', () => {
         expect(processExitSpy).not.toHaveBeenCalled();
     });
 
-    test('should return an object with unregister function', () => {
-        const result = errorBoundaryModule.registerErrorBoundaries(mockLogger);
-
-        expect(result).toBeDefined();
-        expect(typeof result.unregister).toBe('function');
-    });
-
     test('unregister should remove both handlers from process', () => {
         const { unregister } = errorBoundaryModule.registerErrorBoundaries(mockLogger);
 

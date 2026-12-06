@@ -20,7 +20,6 @@ import {
 describe('InvalidDeliveryTokenError', () => {
     test('names the offending character and carries its own code', () => {
         const error = new InvalidDeliveryTokenError('!');
-        expect(error).toBeInstanceOf(InvalidDeliveryTokenError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.name).toBe('InvalidDeliveryTokenError');
         expect(error.code).toBe(ErrorCode.INVALID_DELIVERY_TOKEN);
@@ -32,7 +31,6 @@ describe('InvalidDeliveryTokenError', () => {
 describe('DiscordError', () => {
     test('should have correct inheritance chain', () => {
         const error = new DiscordError('Test error');
-        expect(error).toBeInstanceOf(DiscordError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
@@ -45,7 +43,6 @@ describe('DiscordError', () => {
 
     test('should preserve stack trace', () => {
         const error = new DiscordError('Test error');
-        expect(error.stack).toBeDefined();
         expect(error.stack).toContain('DiscordError');
     });
 });
@@ -56,7 +53,6 @@ describe('ChannelNotFoundByIdError', () => {
         '111111111111111111',
     ])('should have correct properties for channelId: %s', (channelId) => {
         const error = new ChannelNotFoundByIdError(channelId);
-        expect(error).toBeInstanceOf(ChannelNotFoundByIdError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.message).toBe(`Discord channel not found: ${channelId}`);
         expect(error.code).toBe(ErrorCode.CHANNEL_NOT_FOUND_BY_ID);
@@ -68,7 +64,6 @@ describe('ChannelNotFoundByIdError', () => {
 describe('ChannelNotAccessibleError', () => {
     test('should have correct properties', () => {
         const error = new ChannelNotAccessibleError('123456789');
-        expect(error).toBeInstanceOf(ChannelNotAccessibleError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.message).toBe('Discord channel not accessible: 123456789');
         expect(error.code).toBe(ErrorCode.CHANNEL_NOT_ACCESSIBLE);
@@ -80,7 +75,6 @@ describe('ChannelNotAccessibleError', () => {
 describe('MessageFetchError', () => {
     test('should have correct properties', () => {
         const error = new MessageFetchError('123', 'timeout');
-        expect(error).toBeInstanceOf(MessageFetchError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.message).toBe('Failed to fetch messages from channel 123: timeout');
         expect(error.code).toBe(ErrorCode.MESSAGE_FETCH_ERROR);
@@ -93,7 +87,6 @@ describe('MessageFetchError', () => {
 describe('InvalidSnowflakeError', () => {
     test('should have correct properties', () => {
         const error = new InvalidSnowflakeError('invalid');
-        expect(error).toBeInstanceOf(InvalidSnowflakeError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.message).toBe('Invalid Discord snowflake: invalid');
         expect(error.code).toBe(ErrorCode.INVALID_SNOWFLAKE);
@@ -105,7 +98,6 @@ describe('InvalidSnowflakeError', () => {
 describe('ChannelRegistryError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ChannelRegistryError('Test error');
-        expect(error).toBeInstanceOf(ChannelRegistryError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -121,7 +113,6 @@ describe('ChannelRegistryError', () => {
 describe('ChannelNotFoundByNameError', () => {
     test('should have correct properties', () => {
         const error = new ChannelNotFoundByNameError('general');
-        expect(error).toBeInstanceOf(ChannelNotFoundByNameError);
         expect(error).toBeInstanceOf(ChannelRegistryError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.message).toBe('Channel not found: general');
@@ -134,7 +125,6 @@ describe('ChannelNotFoundByNameError', () => {
 describe('AmbiguousChannelError', () => {
     test('should have correct properties', () => {
         const error = new AmbiguousChannelError('general', 3);
-        expect(error).toBeInstanceOf(AmbiguousChannelError);
         expect(error).toBeInstanceOf(ChannelRegistryError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.message).toBe("Ambiguous channel name 'general': found 3 matches");
@@ -148,7 +138,6 @@ describe('AmbiguousChannelError', () => {
 describe('WellKnownChannelNotFoundError', () => {
     test('should have correct properties', () => {
         const error = new WellKnownChannelNotFoundError('general');
-        expect(error).toBeInstanceOf(WellKnownChannelNotFoundError);
         expect(error).toBeInstanceOf(ChannelRegistryError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error.message).toBe('Required well-known channel not found: general');
@@ -161,7 +150,6 @@ describe('WellKnownChannelNotFoundError', () => {
 describe('PresenceError', () => {
     test('should have correct inheritance chain and properties', () => {
         const error = new PresenceError('Test presence error');
-        expect(error).toBeInstanceOf(PresenceError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error.name).toBe('PresenceError');
@@ -183,7 +171,6 @@ describe('PresenceError', () => {
 describe('StatusGenerationError', () => {
     test('should have correct inheritance chain and properties', () => {
         const error = new StatusGenerationError('Status generation failed');
-        expect(error).toBeInstanceOf(StatusGenerationError);
         expect(error).toBeInstanceOf(PresenceError);
         expect(error).toBeInstanceOf(DiscordError);
         expect(error).toBeInstanceOf(IsambardError);

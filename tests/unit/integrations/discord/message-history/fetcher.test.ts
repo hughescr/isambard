@@ -252,7 +252,6 @@ describe('createMessageFetcher', () => {
                     filename: 'file.bin',
                 });
                 expect('contentType' in result.messages[0].attachments[0]).toBe(false);
-                expect('contentType' in result.messages[0].attachments[0]).toBe(false);
             });
 
             test('should NOT include title in embed when embed.title is null', async () => {
@@ -276,7 +275,6 @@ describe('createMessageFetcher', () => {
                 expect(result.messages[0].embeds[0]).toEqual({ description: 'Description only' });
                 expect('title' in result.messages[0].embeds[0]).toBe(false);
                 expect('url' in result.messages[0].embeds[0]).toBe(false);
-                expect('title' in result.messages[0].embeds[0]).toBe(false);
             });
 
             test('preserves the attachment filename from Discord', async () => {
@@ -455,7 +453,6 @@ describe('createMessageFetcher', () => {
                 const fetcher = createMessageFetcher(client);
                 const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
 
-                expect(result.messages[0].reactions).toHaveLength(0);
                 expect(result.messages[0].reactions).toEqual([]);
             });
         });
@@ -593,7 +590,6 @@ describe('createMessageFetcher', () => {
 
                 expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
                 expect(fetchCalls[0].before).toBeUndefined();
-                expect(fetchCalls[1].before).toBeDefined();
                 expect(fetchCalls[1].before).toBe(messages[50]?.id);
                 expect(result.messages[0]?.id).toBe(messages[0]?.id);
                 expect(result.messages.at(-1)?.id).toBe(messages.at(-1)?.id);
@@ -625,7 +621,6 @@ describe('createMessageFetcher', () => {
                 const result = await fetcher.fetchMessages({ channelId: '123456789012345678', limit: 1000 });
 
                 expect(result.messages).toHaveLength(100);
-                expect(fetchCallCount).toBe(2);
                 expect(fetchCallCount).toBe(2);
             });
 
@@ -844,8 +839,7 @@ describe('createMessageFetcher', () => {
                     startTime: new Date('2024-01-01T00:00:00.000Z'),
                 });
 
-                expect(result.messages.every(m =>
-                    new Date(m.timestamp) >= new Date('2024-01-01T00:00:00.000Z'))).toBe(true);
+                expect(result.messages.map(m => m.id)).toEqual([newSnowflake]);
             });
 
             test('should include message when ID equals afterSnowflake exactly (boundary test)', async () => {
@@ -955,12 +949,7 @@ describe('createMessageFetcher', () => {
 
                 const fetcher = createMessageFetcher(client);
 
-                try {
-                    await fetcher.fetchMessages({ channelId: 'nonexistent' });
-                    expect(true).toBe(false);
-                } catch (error) {
-                    expect(error).toBeInstanceOf(ChannelNotAccessibleError);
-                }
+                await expect(fetcher.fetchMessages({ channelId: 'nonexistent' })).rejects.toBeInstanceOf(ChannelNotAccessibleError);
             });
 
             test('should throw ChannelNotAccessibleError when channel fetch returns null', async () => {
@@ -969,12 +958,7 @@ describe('createMessageFetcher', () => {
 
                 const fetcher = createMessageFetcher(client);
 
-                try {
-                    await fetcher.fetchMessages({ channelId: '123456789012345678' });
-                    expect(true).toBe(false); // Should not reach here
-                } catch (error) {
-                    expect(error).toBeInstanceOf(ChannelNotAccessibleError);
-                }
+                await expect(fetcher.fetchMessages({ channelId: '123456789012345678' })).rejects.toBeInstanceOf(ChannelNotAccessibleError);
             });
 
             test('should preserve the original ChannelNotAccessibleError from channel access', async () => {
@@ -1020,13 +1004,10 @@ describe('createMessageFetcher', () => {
 
                 const fetcher = createMessageFetcher(client);
 
-                try {
-                    await fetcher.fetchMessages({ channelId: '123456789012345678' });
-                    expect(true).toBe(false);
-                } catch (error) {
-                    expect(error).toBeInstanceOf(MessageFetchError);
-                    expect((error as MessageFetchError).message).toContain('Unknown error');
-                }
+                const attempt = fetcher.fetchMessages({ channelId: '123456789012345678' });
+
+                await expect(attempt).rejects.toBeInstanceOf(MessageFetchError);
+                await expect(attempt).rejects.toThrow('Unknown error');
             });
 
             test('wraps generic transport errors while preserving their message as the reason', async () => {

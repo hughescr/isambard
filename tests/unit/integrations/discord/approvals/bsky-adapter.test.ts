@@ -2,7 +2,6 @@ import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:t
 import type { ButtonInteraction, ModalSubmitInteraction } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import type { NotifyFn } from '@/agent';
-import type { BlueskyClient } from '@/integrations/bsky/client';
 import { BskyOutboundApprovals } from '@/integrations/bsky/outbound-approvals';
 import type { BskyRejectionBackend } from '@/integrations/bsky/rejection-backend';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
@@ -13,11 +12,9 @@ import type { ApprovedOutboundActionBackend } from '@/services';
 /**
  * The collaborators behind the adapter: the Bluesky operations' dependencies plus the Discord
  * allowlist starter. These suites drive the adapter end to end through real
- * BskyOutboundApprovals, asserting on the rejection-backend/writer/notify mocks. `client` is
- * kept only to assert that approval never posts directly (the executor does).
+ * BskyOutboundApprovals, asserting on the rejection-backend/writer/notify mocks.
  */
 interface BskyOutboundApprovalHandlerDeps {
-    client:                      BlueskyClient
     rejectionBackend:            BskyRejectionBackend
     sagaBackend:                 ApprovedOutboundActionBackend
     activityLogger?:             { log: (entry: { type: string, summary: string }) => Promise<void> }
@@ -55,7 +52,6 @@ const PARENT_CID       = 'bafyreparentcid';
 const ROOT_URI         = 'at://did:plc:test/app.bsky.feed.post/root456';
 const ROOT_CID         = 'bafyrerootcid';
 const TEST_HANDLE      = 'someone.bsky.social';
-const TEST_DID         = 'did:plc:someoneabc';
 const POST_TEXT        = 'Hello @someone.bsky.social!';
 const DM_TEXT          = 'Hey, want to collaborate?';
 const DM_CONVO_ID      = 'convo-abc123';
@@ -190,12 +186,6 @@ function makeDMButtonInteraction(customId: string, opts: {
 }
 
 function makeDeps(overrides: Partial<BskyOutboundApprovalHandlerDeps> = {}): BskyOutboundApprovalHandlerDeps {
-    const mockClient: BlueskyClient = {
-        replyToPost:       mock(async (): Promise<{ uri: string, cid: string }> => ({ uri: 'at://result/uri', cid: 'bafyreresult' })),
-        getProfile:        mock(async () => ({ did: TEST_DID, handle: TEST_HANDLE })),
-        sendDirectMessage: mock(async (): Promise<{ id: string, rev: string, text: string, senderDid: string, sentAt: string }> => ({ id: 'msg-1', rev: 'rev-1', text: DM_TEXT, senderDid: 'did:plc:bot', sentAt: '2025-01-01T00:00:00Z' })),
-    } as unknown as BlueskyClient;
-
     const mockRejectionBackend: BskyRejectionBackend = {
         recordRejection: mock(async () => { /* intentionally empty */ }),
         listRejections:  mock(async () => []),
@@ -214,7 +204,6 @@ function makeDeps(overrides: Partial<BskyOutboundApprovalHandlerDeps> = {}): Bsk
     } as unknown as AllowlistInteractionHandler;
 
     return {
-        client:                      mockClient,
         rejectionBackend:            mockRejectionBackend,
         sagaBackend:                 mockSagaBackend,
         allowlistInteractionHandler: mockAllowlistInteractionHandler,
@@ -425,7 +414,6 @@ describe('BskyApprovalInteractionAdapter', () => {
             await handler.handleButton(interaction);
 
             expect(deferUpdate).not.toHaveBeenCalled();
-            expect(deps.client.replyToPost).not.toHaveBeenCalled();
         });
 
         test('should return early when uuid is missing (no colon in customId)', async () => {
@@ -471,7 +459,6 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deferUpdate).toHaveBeenCalledTimes(1);
                 expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.replyToPost).not.toHaveBeenCalled();
                 expect(editReply).toHaveBeenCalledTimes(1);
             });
 
@@ -523,7 +510,6 @@ describe('BskyApprovalInteractionAdapter', () => {
                 await handler.handleButton(interaction);
 
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
-                expect(deps.client.getProfile).not.toHaveBeenCalled();
             });
 
             test('should log error and show retry embed when embed is missing (empty embeds array)', async () => {
@@ -669,7 +655,6 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deferUpdate).toHaveBeenCalledTimes(1);
                 expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.replyToPost).not.toHaveBeenCalled();
                 // PersonAllowlist: allowlist addition goes through saga interaction handler
                 expect(deps.allowlistInteractionHandler.startFromApproval).toHaveBeenCalledTimes(1);
                 expect(editReply).toHaveBeenCalledTimes(1);
@@ -815,8 +800,6 @@ describe('BskyApprovalInteractionAdapter', () => {
                 await handler.handleButton(interaction);
 
                 expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.replyToPost).not.toHaveBeenCalled();
-                expect(deps.client.getProfile).not.toHaveBeenCalled();
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
 
@@ -868,7 +851,6 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deferUpdate).not.toHaveBeenCalled();
                 expect(showModal).toHaveBeenCalledTimes(1);
-                expect(deps.client.replyToPost).not.toHaveBeenCalled();
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
             });
 
@@ -1092,20 +1074,6 @@ describe('BskyApprovalInteractionAdapter', () => {
             expect(editReply).toHaveBeenCalledTimes(1);
         });
 
-        test('should NOT call replyToPost after rejection', async () => {
-            const deps    = makeDeps();
-            const handler = makeAdapter(deps);
-            const { interaction } = makeModalInteraction(
-                `bsky-send-reject-reason:${TEST_UUID}`,
-                'Not appropriate',
-                { description: POST_TEXT, fields: makeEmbedFields() }
-            );
-
-            await handler.handleModalSubmit(interaction);
-
-            expect(deps.client.replyToPost).not.toHaveBeenCalled();
-        });
-
         test('should show "Rejected" title with reason in description after modal submit', async () => {
             const deps    = makeDeps();
             const handler = makeAdapter(deps);
@@ -1199,6 +1167,8 @@ describe('BskyApprovalInteractionAdapter', () => {
         });
 
         test('should persist reply rejection to backend with uuid from customId', async () => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2026-12-06T12:00:00.000Z'));
             const deps    = makeDeps();
             const handler = makeAdapter(deps);
             const { interaction } = makeModalInteraction(
@@ -1218,7 +1188,7 @@ describe('BskyApprovalInteractionAdapter', () => {
             expect(recorded.reply.parent.uri).toBe(PARENT_URI);
             expect(recorded.reply.parent.cid).toBe(PARENT_CID);
             expect(recorded.reason).toBe('Too aggressive');
-            expect(recorded.rejectedAt).toBeDefined();
+            expect(recorded.rejectedAt).toBe('2026-12-06T12:00:00.000Z');
         });
 
         test('should persist DM rejection to backend with uuid from customId', async () => {
@@ -1786,7 +1756,6 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deferUpdate).toHaveBeenCalledTimes(1);
                 expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.sendDirectMessage).not.toHaveBeenCalled();
                 expect(editReply).toHaveBeenCalledTimes(1);
             });
 
@@ -1931,8 +1900,6 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deferUpdate).toHaveBeenCalledTimes(1);
                 expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.sendDirectMessage).not.toHaveBeenCalled();
-                expect(deps.client.getProfile).not.toHaveBeenCalled();
                 // PersonAllowlist: allowlist addition goes through saga interaction handler (1 per recipient)
                 expect(deps.allowlistInteractionHandler.startFromApproval).toHaveBeenCalledTimes(1);
                 expect(editReply).toHaveBeenCalledTimes(1);
@@ -2017,33 +1984,6 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(createArg.params.text).toBe('');
             });
 
-            test('should create saga and not call addPerson when Recipients field is absent from embed', async () => {
-                const deps = makeDeps();
-                const handler = makeAdapter(deps);
-                const fields: { name: string, value: string, inline: boolean }[] = [
-                    { name: 'Conversation ID', value: DM_CONVO_ID, inline: true },
-                    // No 'Recipients' field
-                ];
-                const interaction = {
-                    customId: `bsky-dm-approveallowlist:${TEST_UUID}`,
-                    message:  {
-                        embeds: [{
-                            description: DM_TEXT,
-                            fields,
-                        }],
-                    },
-                    deferUpdate: mock(async () => ({})),
-                    editReply:   mock(async () => ({})),
-                    showModal:   mock(async () => ({})),
-                } as unknown as ButtonInteraction;
-
-                await handler.handleButton(interaction);
-
-                expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.sendDirectMessage).not.toHaveBeenCalled();
-                expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
-            });
-
             test('should throw InvariantViolationError (caught by base handler) and NOT start allowlist if convoId is missing from embed (dm-approveallowlist path)', async () => {
                 const deps    = makeDeps();
                 const handler = makeAdapter(deps);
@@ -2067,7 +2007,6 @@ describe('BskyApprovalInteractionAdapter', () => {
                 await handler.handleButton(interaction);
 
                 // InvariantViolationError thrown and caught by base handleButton — generic error editReply
-                expect(deps.client.sendDirectMessage).not.toHaveBeenCalled();
                 expect(mockLogger.error).toHaveBeenCalled();
                 expect(editReply).toHaveBeenCalledTimes(1);
                 const replyArg = (editReply.mock.calls[0] as unknown as [{ content: string, embeds: unknown[], components: unknown[] }])[0];
@@ -2114,7 +2053,6 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deferUpdate).not.toHaveBeenCalled();
                 expect(showModal).toHaveBeenCalledTimes(1);
-                expect(deps.client.sendDirectMessage).not.toHaveBeenCalled();
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
             });
 
@@ -2292,7 +2230,6 @@ describe('BskyApprovalInteractionAdapter', () => {
                 await handler.handleButton(interaction);
 
                 expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.sendDirectMessage).not.toHaveBeenCalled();
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
                 const { editReply } = interaction as unknown as { editReply: ReturnType<typeof mock> };
                 const replyArg = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string } }[] };
@@ -2322,7 +2259,6 @@ describe('BskyApprovalInteractionAdapter', () => {
                 await handler.handleButton(interaction);
 
                 expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
-                expect(deps.client.sendDirectMessage).not.toHaveBeenCalled();
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
                 const { editReply } = interaction as unknown as { editReply: ReturnType<typeof mock> };
                 const replyArg = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string } }[] };

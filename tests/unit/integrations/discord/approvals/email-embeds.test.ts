@@ -201,9 +201,11 @@ describe('buildUnsafeAlert', () => {
     test('keeps every unsafe-alert metadata field inline', () => {
         const data = buildUnsafeAlert(makeEmail(), makeVerdict(), 'Quarantine').embed.toJSON();
 
-        for(const field of data.fields ?? []) {
-            expect(field.inline).toBe(true);
-        }
+        expect((data.fields ?? []).map(f => [f.name, f.inline])).toEqual([
+            ['From', true],
+            ['Subject', true],
+            ['Date', true],
+        ]);
     });
 
     test('includes verdict reason in description', () => {
@@ -318,9 +320,11 @@ describe('buildRestrictedAccessEmbed', () => {
     test('keeps every restricted-access metadata field inline', () => {
         const data = buildRestrictedAccessEmbed('Quarantine', 42, 'Quarantine:42').embed.toJSON();
 
-        for(const field of data.fields ?? []) {
-            expect(field.inline).toBe(true);
-        }
+        expect((data.fields ?? []).map(f => [f.name, f.inline])).toEqual([
+            ['Mailbox', true],
+            ['UID', true],
+            ['Reference', true],
+        ]);
     });
 
     test('should create action row with Move to CleanInbox button', () => {

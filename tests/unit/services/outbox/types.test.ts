@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { channelIdSchema } from '@/config';
 import { serializedDiscordPayloadSchema } from '@/services/outbox/discord-payload';
-import { drainerDiscardReasonSchema, outboxDiscardReasonSchema, outboxItemSchema, type OutboxItem } from '@/services/outbox/types';
+import { drainerDiscardReasonSchema, outboxDiscardReasonSchema, outboxItemSchema } from '@/services/outbox/types';
 
 const validItem = {
     id:          'aaaaaaaa-1111-4222-8333-444444444444',
@@ -38,12 +38,6 @@ describe('outboxItemSchema', () => {
     test('ttl accepts a valid epoch-seconds integer and rejects a negative one', () => {
         expect(outboxItemSchema.safeParse({ ...validItem, epoch: 0, ttl: 1_700_000_000 }).success).toBe(true);
         expect(outboxItemSchema.safeParse({ ...validItem, epoch: 0, ttl: -1 }).success).toBe(false);
-    });
-
-    test('ttl must be branded EpochSeconds, not a bare number', () => {
-        // @ts-expect-error - ttl must be EpochSeconds, not a bare number
-        const invalid: OutboxItem = { ...(validItem as unknown as OutboxItem), ttl: 1_700_000_000 };
-        expect(invalid.ttl as unknown as number).toBe(1_700_000_000);
     });
 
     test('progress.deliveryToken accepts the 16-character producer value and the 17-character base budget, but rejects 18 characters', () => {

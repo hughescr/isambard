@@ -10,7 +10,6 @@ import { ErrorCode } from '@/errors/codes';
 describe('EmailError', () => {
     test('should have correct inheritance chain', () => {
         const error = new EmailError('Test error');
-        expect(error).toBeInstanceOf(EmailError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
@@ -39,14 +38,13 @@ describe('EmailError', () => {
 
     test('should have stack trace defined', () => {
         const error = new EmailError('Test error');
-        expect(error.stack).toBeDefined();
+        expect(error.stack?.startsWith('EmailError: Test error\n')).toBe(true);
     });
 });
 
 describe('ClassifierError', () => {
     test('should have correct inheritance chain', () => {
         const error = new ClassifierError('Classification failed');
-        expect(error).toBeInstanceOf(ClassifierError);
         expect(error).toBeInstanceOf(EmailError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -78,7 +76,6 @@ describe('ClassifierError', () => {
 describe('EmailProcessingError', () => {
     test('should have correct inheritance chain', () => {
         const error = new EmailProcessingError('Processing failed');
-        expect(error).toBeInstanceOf(EmailProcessingError);
         expect(error).toBeInstanceOf(EmailError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);

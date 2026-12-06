@@ -132,7 +132,7 @@ describe('buildAllowlistCommand()', () => {
     test('returns a command with description', () => {
         const cmd  = buildAllowlistCommand();
         const json = cmd.toJSON();
-        expect(json.description).toBeDefined();
+        expect(json.description).toBe('Manage the allowlist');
     });
 
     test('has list, add, and remove subcommands', () => {
@@ -359,8 +359,7 @@ describe('AllowlistCommandHandler - list', () => {
         await handler.handle(asChatInput);
 
         const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).toContain('Allowlist: Trusted partner');
-        expect(fields[0]?.value).not.toContain('Contact:');
+        expect(fields[0]?.value).toBe('Person: `alice`\n📩 email\nAllowlist: Trusted partner');
     });
 
     test('does not show Allowlist: line when entry has no notes', async () => {
@@ -377,7 +376,7 @@ describe('AllowlistCommandHandler - list', () => {
         await handler.handle(asChatInput);
 
         const fields = getEmbedFields(editReply);
-        expect(fields[0]?.value).not.toContain('Allowlist:');
+        expect(fields[0]?.value).toBe('Person: `alice`\n📩 email');
     });
 
     test('separates parts (personId, platforms, allowlist notes, contact notes) with newlines', async () => {
@@ -554,7 +553,7 @@ describe('AllowlistCommandHandler - list', () => {
         const fields = getEmbedFields(editReply);
         expect(fields[0]?.value).not.toContain('name');
         expect(fields[0]?.value).not.toContain('nickname');
-        expect(fields[0]?.value).toContain('📩 email');
+        expect(fields[0]?.value).toBe('Person: `alice`\n📩 email');
     });
 
     test('appends single nickname to display name', async () => {
@@ -755,7 +754,7 @@ describe('AllowlistCommandHandler - list', () => {
 
         const arg = editReply.mock.calls[0]?.[0] as { embeds?: EmbedBuilder[] };
         expect(arg.embeds?.[0]?.data.title).toBe('Allowlist');
-        expect(arg.embeds?.[0]?.data.description).toBeDefined();
+        expect(arg.embeds?.[0]?.data.description).toBe('26 allowed people');
         expect(arg.embeds?.[1]?.data.title).toBeUndefined();
         expect(arg.embeds?.[1]?.data.description).toBeUndefined();
     });

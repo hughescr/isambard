@@ -101,18 +101,15 @@ describe('discordAttachmentSchema', () => {
         expect(discordAttachmentSchema.safeParse({ ...validAttachment, contentType: 'image/png' }).success).toBe(true);
     });
 
+    const { url: _url, ...withoutUrl } = validAttachment;
+    const { filename: _filename, ...withoutFilename } = validAttachment;
+
     test.each([
-        ['url missing', { url: undefined }, false],
-        ['url invalid', { url: 'not-a-url' }, false],
-        ['filename missing', { filename: undefined }, false],
-        ['filename empty', { filename: '' }, false],
-    ])('should validate %s', (_label, override, _shouldPass) => {
-        const key = Object.keys(override)[0] as keyof typeof validAttachment;
-        const { [key]: _removed, ...base } = validAttachment;
-        const overrideRecord = override as Record<string, unknown>;
-        const testData = key === 'url' && 'url' in overrideRecord && overrideRecord.url !== undefined
-            ? { ...validAttachment, ...override }
-            : base;
+        ['url missing', withoutUrl],
+        ['url invalid', { ...validAttachment, url: 'not-a-url' }],
+        ['filename missing', withoutFilename],
+        ['filename empty', { ...validAttachment, filename: '' }],
+    ])('should reject %s', (_label, testData) => {
         const result = discordAttachmentSchema.safeParse(testData);
         expect(result.success).toBe(false);
     });

@@ -41,31 +41,6 @@ describe('PerchScheduler', () => {
     });
 
     describe('constructor', () => {
-        test('should create scheduler with provided config', () => {
-            const deps: PerchSchedulerDeps = {
-                logger:         mockLogger,
-                config,
-                onPerchTrigger: mockOnPerchTrigger,
-            };
-
-            const scheduler = createPerchScheduler(deps);
-            expect(scheduler).toBeDefined();
-            expect(scheduler.start).toBeDefined();
-            expect(scheduler.stop).toBeDefined();
-            expect(scheduler.getState).toBeDefined();
-        });
-
-        test('should use default local hour function if not provided', () => {
-            const deps: PerchSchedulerDeps = {
-                logger:         mockLogger,
-                config,
-                onPerchTrigger: mockOnPerchTrigger,
-            };
-
-            const scheduler = createPerchScheduler(deps);
-            expect(scheduler).toBeDefined();
-        });
-
         test('default local hour uses the configured timezone', () => {
             jest.setSystemTime(new Date('2026-09-12T17:00:00Z'));
             const scheduler = createPerchScheduler({
@@ -85,7 +60,9 @@ describe('PerchScheduler', () => {
             };
 
             const scheduler = createPerchScheduler(deps);
-            expect(scheduler).toBeDefined();
+            scheduler.triggerNow();
+            expect(customHourFn).toHaveBeenCalled();
+            expect(mockOnPerchTrigger).toHaveBeenCalledWith('mid-morning');
         });
     });
 
@@ -147,18 +124,6 @@ describe('PerchScheduler', () => {
                 expect.stringContaining('started')
             );
 
-            scheduler.stop();
-        });
-
-        test('never subscribes to anything: it does not throw with no isPerchTurnRunning to consult', () => {
-            const deps: PerchSchedulerDeps = {
-                logger:         mockLogger,
-                config,
-                onPerchTrigger: mockOnPerchTrigger,
-            };
-
-            const scheduler = createPerchScheduler(deps);
-            expect(() => scheduler.start()).not.toThrow();
             scheduler.stop();
         });
     });
@@ -1003,22 +968,6 @@ describe('PerchScheduler', () => {
             );
 
             scheduler.stop();
-        });
-    });
-
-    describe('getDefaultLocalHour', () => {
-        test('scheduler can be created without custom local hour function', () => {
-            // Test that scheduler creation doesn't require custom hour function
-            const deps: PerchSchedulerDeps = {
-                logger:         mockLogger,
-                config,
-                onPerchTrigger: mockOnPerchTrigger,
-                // Note: getCurrentLocalHour is NOT provided
-            };
-
-            // Should not throw during creation
-            const scheduler = createPerchScheduler(deps);
-            expect(scheduler).toBeDefined();
         });
     });
 

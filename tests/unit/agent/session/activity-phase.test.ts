@@ -18,7 +18,7 @@ const AT = new Date('2026-09-04T12:00:00Z');
 describe('activityPhaseSchema', () => {
     describe('thinking', () => {
         it('accepts required fields only', () => {
-            expect(() => activityPhaseSchema.parse({ type: 'thinking', startedAt: AT })).not.toThrow();
+            expect(activityPhaseSchema.parse({ type: 'thinking', startedAt: AT })).toStrictEqual({ type: 'thinking', startedAt: AT });
         });
 
         it('strips a stale generatedStatus/userMessage key: a phase carries no synopsis (it lives on LedgerTurn.synopsis)', () => {
@@ -38,7 +38,7 @@ describe('activityPhaseSchema', () => {
 
     describe('using_tool', () => {
         it('accepts required fields only', () => {
-            expect(() => activityPhaseSchema.parse({ type: 'using_tool', toolName: 'Bash', startedAt: AT })).not.toThrow();
+            expect(activityPhaseSchema.parse({ type: 'using_tool', toolName: 'Bash', startedAt: AT })).toStrictEqual({ type: 'using_tool', toolName: 'Bash', startedAt: AT });
         });
 
         it('strips a stale generatedStatus key from a using_tool phase', () => {
@@ -62,7 +62,7 @@ describe('activityPhaseSchema', () => {
 
     describe('responding', () => {
         it('accepts required fields only', () => {
-            expect(() => activityPhaseSchema.parse({ type: 'responding', startedAt: AT })).not.toThrow();
+            expect(activityPhaseSchema.parse({ type: 'responding', startedAt: AT })).toStrictEqual({ type: 'responding', startedAt: AT });
         });
 
         it('strips a stale generatedStatus key from a responding phase', () => {

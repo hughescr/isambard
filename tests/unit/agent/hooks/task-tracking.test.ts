@@ -170,11 +170,6 @@ describe('createTaskTrackingHooks', () => {
     });
 
     describe('No StreamTracker parameter — hooks do not affect task tracking state', () => {
-        test('createTaskTrackingHooks takes no arguments', () => {
-            // Calling with no arguments is the expected API; TypeScript ensures no tracker param
-            expect(() => createTaskTrackingHooks()).not.toThrow();
-        });
-
         test('TaskCreated hook does not influence whether a task appears outstanding', async () => {
             // The hook is logging-only. Task state lives entirely in StreamTracker.update()
             // which parses Task tool_use blocks from the stream.

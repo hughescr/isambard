@@ -1447,7 +1447,6 @@ describe('createApp', () => {
             await createApp();
 
             expect(capturedBridge).toBeDefined();
-            expect(bskySetupSpy).toBeDefined();
             const bskyOptions = bskySetupSpy!.mock.calls[0]?.[0] as Parameters<typeof staticBskySetupModule.setupBsky>[0];
             expect(bskyOptions.db).toBe(openAppDatabase.mock.results[0].value as ReturnType<typeof createTestDatabase>);
             expect(bskyOptions).not.toHaveProperty('docClient');
@@ -1766,7 +1765,10 @@ describe('createApp', () => {
             // The coalescer is constructed exactly once, from systemClock and the bridge's own
             // notify function (plan amendments B1-B2) — not a hand-rolled closure.
             expect(createCoalescerSpy).toHaveBeenCalledTimes(1);
-            expect(createCoalescerSpy.mock.calls[0]?.[0]).toMatchObject({ clock: systemClock, notify: capturedBridge!.notify });
+            // toMatchObject ignores function-valued expectations, so each member is pinned by reference.
+            const coalescerParams = createCoalescerSpy.mock.calls[0]?.[0];
+            expect(coalescerParams.clock).toBe(systemClock);
+            expect(coalescerParams.notify).toBe(capturedBridge!.notify);
 
             // The listener is built from the real (unmocked) shouldNotifyHealthChange predicate,
             // the coalescer just constructed, and the bridge's notify — never a hand-rolled
@@ -1836,8 +1838,8 @@ describe('createApp', () => {
             const { createApp } = staticIndexModule;
             const app = await createApp();
 
-            expect(app.config).not.toHaveProperty('session.mode');
-            expect(app.config.session).not.toHaveProperty('mode');
+            const loadConfigSpy = staticConfigModule.loadConfig as unknown as ReturnType<typeof spyOn>;
+            expect(app.config).toBe(loadConfigSpy.mock.results[0].value);
         });
 
         test('createDiscordBot is called without a botStateManager option (P14: the state/ directory is gone)', async () => {
@@ -2432,87 +2434,6 @@ describe('createApp', () => {
             expect(createBotSpy).toHaveBeenCalled();
             const botCallArgs = createBotSpy.mock.calls[0][0];
             expect(botCallArgs.identityContext).toBe('Isambard - AI Assistant');
-        });
-
-        test('should use fallback when contextBuilder is undefined', async () => {
-            // Mock channelRegistry creation (REQUIRED)
-            // @ts-expect-error - Mocking constructor
-            const ChannelRegistryBackendSpy = spyOn(staticChannelRegistryModule, 'ChannelRegistryBackend').mockImplementation(() => ({} as unknown as InstanceType<typeof staticChannelRegistryModule.ChannelRegistryBackend>));
-            spies.push(ChannelRegistryBackendSpy);
-            // @ts-expect-error - Mocking constructor
-            const ChannelRegistryManagerSpy = spyOn(staticChannelRegistryModule, 'ChannelRegistryManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticChannelRegistryModule.ChannelRegistryManager>));
-            spies.push(ChannelRegistryManagerSpy);
-
-            // Mock MemoryToolBackend to throw error (so contextBuilder stays undefined)
-            // @ts-expect-error - Mocking constructor
-            const MemoryToolBackendSpy = spyOn(staticMemoryToolModule, 'MemoryToolBackend').mockImplementation(() => {
-                throw new Error('Memory not available');
-            });
-            spies.push(MemoryToolBackendSpy);
-
-            const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
-            spies.push(loadPluginsSpy);
-
-            const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor:           { open: mock(async () => ({ sessionId: 'sess-1', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor,
-                ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
-                contextPolicy:       {} as ContextPolicy,
-                compactionTelemetry: {} as CompactionTelemetry,
-                bootLostTasks:       [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            spies.push(createConversationConductorSpy);
-
-            const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
-            });
-            spies.push(createBotSpy);
-
-            // Mock loadConfig with valid oauthToken
-            const loadConfigSpy = spyOn(staticConfigModule, 'loadConfig').mockReturnValue({
-                app: {
-                    nodeEnv:  'development',
-                    logLevel: 'info',
-                    port:     3000,
-                },
-                agent: {
-                    oauthToken:    'test-oauth-token-123', // Truthy
-                    mainModel:     'sonnet',
-                    fallbackModel: 'sonnet',
-                    // Session-peers block 5: the quotaConfigSchema defaults, verbatim.
-                    quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
-                },
-                session: sessionConfig,
-                storage: { dbPath: TEST_APP_DB_PATH },
-                email:   {
-                    user:                           'user@example.com',
-                    password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
-                    maxBodySizeBytes:               50_000,
-                    wildDuckApiUrl:                 'https://wildduck.example.com',
-                    sendReservoirCapacity:          24,
-                    sendReservoirRefillRatePerHour: 1,
-                },
-                discord: {
-                    botToken:      'bot-token-123',
-                    applicationId: 'app-id-456',
-                    homeGuildId:   createGuildId('111222333444555666'),
-                    presence:      {
-                        updateThrottleMs:      2000,
-                        idleTimeoutMs:         60_000,
-                        idleRefreshIntervalMs: 300_000,
-                    },
-                },
-                adminDiscordUserId:    '423276934781468692',
-                adminDiscordChannelId: createChannelId('987654321098765432'),
-            });
-            spies.push(loadConfigSpy);
-
-            // Import and call createApp - should throw raw error from factory
-            const { createApp } = staticIndexModule;
-            await expect(createApp()).rejects.toThrow('Memory not available');
         });
     });
 

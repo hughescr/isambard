@@ -37,7 +37,7 @@ describe('Discord Message Splitting', () => {
                 // Tests: if(sentences.length === 0) return splitByWords
                 const message = 'no punctuation here just words that need splitting';
                 const result = splitMessage(message, 20);
-                expect(result.length).toBeGreaterThan(1);
+                expect(result).toEqual(['no punctuation here', 'just words that need', 'splitting']);
             });
         });
 
@@ -245,7 +245,7 @@ describe('Discord Message Splitting', () => {
                 // Kill: if(sentences.length === 0) block
                 const message = 'no punctuation here just words that need split';
                 const result = splitMessage(message, 20);
-                expect(result.length).toBeGreaterThan(1);
+                expect(result).toEqual(['no punctuation here', 'just words that need', 'split']);
             });
         });
 
@@ -254,21 +254,19 @@ describe('Discord Message Splitting', () => {
                 {
                     desc:      'sentences with extra spaces',
                     message:   'First.   Second.   Third.',
-                    maxLength: 10
+                    maxLength: 10,
+                    expected:  ['First.', 'Second.', 'Third.'] as string[]
                 },
                 {
                     desc:      'multiple sentences with unique occurrences',
                     message:   'One. Two. Three. Four.',
-                    maxLength: 10
+                    maxLength: 10,
+                    expected:  ['One. Two.', 'Three.', 'Four.'] as string[]
                 }
-            ])('should filter empty trimmed results - $desc', ({ message, maxLength }) => {
+            ])('should filter empty trimmed results - $desc', ({ message, maxLength, expected }) => {
                 // Kill: if(trimmed) condition - empty trimmed results should be excluded
                 const result = splitMessage(message, maxLength);
-                // All chunks should be non-empty
-                for(const chunk of result) {
-                    expect(chunk.length).toBeGreaterThan(0);
-                    expect(chunk.trim().length).toBeGreaterThan(0);
-                }
+                expect(result).toEqual(expected);
             });
 
             test('should filter empty remaining text after sentences', () => {
@@ -381,17 +379,6 @@ describe('Discord Message Splitting', () => {
         });
 
         describe('mutation coverage - regex patterns', () => {
-            test('should handle whitespace+ regex correctly', () => {
-                // Kill: /\s+/ -> /\s/ - must collapse multiple spaces
-                const word1 = 'a'.repeat(30);
-                const word2 = 'b'.repeat(30);
-                const message = `${word1}    ${word2}`;
-                const result = splitMessage(message, 35);
-                expect(result).toHaveLength(2);
-                expect(result[0]).toBe(word1);
-                expect(result[1]).toBe(word2);
-            });
-
             test('should extract sentences with various punctuation patterns', () => {
                 // Kill: sentence regex mutations - all punctuation types
                 const sent1 = `${'a'.repeat(40)}.`;
@@ -399,10 +386,7 @@ describe('Discord Message Splitting', () => {
                 const sent3 = `${'c'.repeat(40)}?`;
                 const message = `${sent1} ${sent2} ${sent3}`;
                 const result = splitMessage(message, 50);
-                const allText = result.join(' ');
-                expect(allText).toContain('.');
-                expect(allText).toContain('!');
-                expect(allText).toContain('?');
+                expect(result).toEqual([sent1, sent2, sent3]);
             });
         });
 
@@ -419,6 +403,7 @@ describe('Discord Message Splitting', () => {
                     desc:           'normal words (correct separator)',
                     message:        'first second',
                     maxLength:      100,
+                    expectedChunks: ['first second'] as string[],
                     noLeadingSpace: true
                 },
                 {

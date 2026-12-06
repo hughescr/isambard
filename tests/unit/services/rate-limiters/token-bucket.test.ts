@@ -25,12 +25,13 @@ describe('TokenBucketRateLimiter', () => {
 
         test('should accept custom refillRatePerHour', () => {
             const limiter = new TokenBucketRateLimiter({ capacity: 6, refillRatePerHour: 2 });
-            expect(limiter.tokensRemaining()).toBe(6);
-        });
+            for(let i = 0; i < 6; i++) {
+                limiter.increment();
+            }
+            expect(limiter.tokensRemaining()).toBe(0);
 
-        test('should start not at limit when capacity > 0', () => {
-            const limiter = new TokenBucketRateLimiter({ capacity: 5 });
-            expect(limiter.isAtLimit()).toBe(false);
+            jest.setSystemTime(new Date('2025-06-15T11:00:00.000Z'));
+            expect(limiter.tokensRemaining()).toBe(2);
         });
 
         test('should use default refillRatePerHour of 1 per hour', () => {
@@ -105,13 +106,6 @@ describe('TokenBucketRateLimiter', () => {
             const limiter = new TokenBucketRateLimiter({ capacity: 2 });
             limiter.increment();
             limiter.increment();
-            expect(limiter.tokensRemaining()).toBe(0);
-        });
-
-        test('should never go below 0', () => {
-            const limiter = new TokenBucketRateLimiter({ capacity: 1 });
-            limiter.increment();
-            limiter.increment(); // extra increment on empty bucket
             expect(limiter.tokensRemaining()).toBe(0);
         });
     });

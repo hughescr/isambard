@@ -29,7 +29,6 @@ describe('patched Stryker checker batching', () => {
         expect(result.withPartial.earlyResultIds).toEqual(['4096']);
 
         expect(result.exactMultiple.groupCalls.map(group => group.length)).toEqual([4096, 4096]);
-        expect(result.exactMultiple.groupCalls.every(group => group.length > 0)).toBe(true);
         expect(result.exactMultiple.groupCalls.flat()).toEqual(expectedExactIds);
         expect(result.exactMultiple.resultIds).toEqual(expectedExactIds);
     });

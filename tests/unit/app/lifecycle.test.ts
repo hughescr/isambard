@@ -232,19 +232,6 @@ describe('createDiscordRecoveryHandler', () => {
         jest.restoreAllMocks();
     });
 
-    test('the params carry no mode, botStateManager, or bot field (P13b: the one-shot branch is gone)', () => {
-        const warmCache = mock(async () => undefined);
-        const submitCatchUp = mock(async () => undefined);
-        const params = { warmCache, submitCatchUp, logger: makeFakeLogger() };
-
-        expect(params).not.toHaveProperty('mode');
-        expect(params).not.toHaveProperty('botStateManager');
-        expect(params).not.toHaveProperty('bot');
-
-        // Type-level check: createDiscordRecoveryHandler accepts exactly this shape.
-        createDiscordRecoveryHandler(params);
-    });
-
     test('ignores a change for a service other than discord', async () => {
         const warmCache = mock(async () => undefined);
         const submitCatchUp = mock(async () => undefined);

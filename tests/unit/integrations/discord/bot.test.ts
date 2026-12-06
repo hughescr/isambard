@@ -317,23 +317,6 @@ describe('createDiscordBot', () => {
         return coordinator;
     }
 
-    test('should return an object with start and stop methods', async () => {
-        const bot = createDiscordBot({
-            config: mockConfig,
-
-            channelRegistry: mockChannelRegistry,
-        });
-
-        try {
-            expect(bot).toBeDefined();
-            expect(typeof bot.start).toBe('function');
-            expect(typeof bot.stop).toBe('function');
-        } finally {
-            // The bot built a real discord.js Client (REST sweeper intervals); stop() destroys it.
-            await bot.stop();
-        }
-    });
-
     test('should call client.login with bot token when start() is called', async () => {
         const mockClient = {
             on:                 mock(() => mockClient),
@@ -700,7 +683,14 @@ describe('createDiscordBot', () => {
 
             await triggerReady(client);
 
-            expect(setupConductorPresenceSpy).toHaveBeenCalled();
+            expect(setupConductorPresenceSpy).toHaveBeenCalledTimes(1);
+            const call = setupConductorPresenceSpy.mock.calls[0]?.[0];
+            expect(call.identityContext).toBe('Test identity');
+            expect(call.presenceConfig).toEqual({
+                updateThrottleMs:      2000,
+                idleTimeoutMs:         60_000,
+                idleRefreshIntervalMs: 300_000,
+            });
         });
 
         test('setupCoordinatorIntegration is no longer given the presence-synopsis wiring (it moved to presence setup)', async () => {
@@ -1477,9 +1467,11 @@ describe('createDiscordBot', () => {
                 updated:    1,
                 errors:     [],
             });
+            const loggerInfoSpy = spyOn(loggerModule.logger, 'info');
             spies.push(
                 discoverSpy,
-                spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
+                spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined),
+                loggerInfoSpy
             );
 
             createDiscordBot({ config: mockConfig, channelRegistry: registry });
@@ -1494,6 +1486,12 @@ describe('createDiscordBot', () => {
             await Promise.resolve();
 
             expect(discoverSpy).toHaveBeenCalled();
+            expect(loggerInfoSpy).toHaveBeenCalledWith({
+                discovered: 3,
+                updated:    1,
+                errors:     0,
+                msg:        'Channel discovery completed: 3 new, 1 updated',
+            });
         });
 
         test('discovery failure logs error after hydration succeeds', async () => {
@@ -2357,6 +2355,9 @@ describe('createDiscordBot', () => {
                     if(id === 'nullnamed') {
                         return { name: null };
                     }
+                    if(id === 'emptynamed') {
+                        return { name: '' };
+                    }
                     if(id === 'unnamed') {
                         return {};
                     }
@@ -2377,8 +2378,9 @@ describe('createDiscordBot', () => {
                 await loadRecentActivityLog!(7);
                 expect(loadRecentEventsSince).toHaveBeenCalledWith(7_200_000, 7);
                 expect(resolveChannelName?.('named')).toBe('General Chat');
-                // A group DM's name is null at runtime: passed through as is, never stringified to 'null'.
-                expect(resolveChannelName?.('nullnamed')).toBeNull();
+                // A group DM's name is null at runtime, and a channel can carry an empty one: both fall back like a nameless channel, never null, '' or 'null'.
+                expect(resolveChannelName?.('nullnamed')).toBeUndefined();
+                expect(resolveChannelName?.('emptynamed')).toBeUndefined();
                 expect(resolveChannelName?.('unnamed')).toBeUndefined();
                 expect(resolveChannelName?.('missing')).toBeUndefined();
             });
@@ -4005,8 +4007,13 @@ describe('createDiscordBot', () => {
                 rest:               mockRest(),
             } as unknown as Client;
 
+            // Spy on the coordinator constructor so we can prove it was never invoked,
+            // i.e. that "coordinator is not created" is actually true for this test.
+            const coordinatorConstructorSpy = spyOn(messageCoordinatorModule, 'MessageCoordinator');
+
             // Mock channel registry functions
             spies.push(
+                coordinatorConstructorSpy,
                 spyOn(clientModule, 'createDiscordClient').mockReturnValue(mockClient),
                 spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({
                     discovered: 0,
@@ -4036,9 +4043,12 @@ describe('createDiscordBot', () => {
             // channelDelete handler should still be registered (no-op when coordinator is undefined)
             expect(channelDeleteHandler).toBeDefined();
 
-            // Trigger channelDelete event - should not throw
+            // Trigger channelDelete event - it must not throw even without a coordinator
             const deletedChannelId = '123456789';
             expect(() => channelDeleteHandler!({ id: deletedChannelId })).not.toThrow();
+            // Coordinator was genuinely never created, so removeChannel() had no
+            // instance to be called on.
+            expect(coordinatorConstructorSpy).not.toHaveBeenCalled();
         });
 
         test('should call coordinator.removeGuildChannels() on guildDelete event', async () => {
@@ -4991,9 +5001,9 @@ describe('createDiscordBot', () => {
             // Fire clientReady handler
             const onceCalls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
             const clientReadyHandler = onceCalls.find(([event]) => event === 'clientReady')?.[1];
-            if(clientReadyHandler) {
-                await Promise.resolve(clientReadyHandler(mockClient));
-            }
+            // Without the handler the negative assertion below would pass vacuously.
+            expect(clientReadyHandler).toBeDefined();
+            await Promise.resolve(clientReadyHandler!(mockClient));
             await startHarnessedSessions(mockClient);
 
             // muteChannel must NOT be called when adminReviewChannelId is absent (even with email enabled)

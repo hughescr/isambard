@@ -120,6 +120,10 @@ describe('serviceLifecycleMachine', () => {
 
         test('should reset failureCount to 0 on CONNECT_SUCCESS from starting', () => {
             const actor = actorInState('starting');
+            actor.send({ type: 'CONNECT_FAIL' });
+            actor.send({ type: 'CONFIGURE' });
+            expect(actor.getSnapshot().value).toBe('starting');
+            expect(actor.getSnapshot().context.failureCount).toBe(1);
             actor.send({ type: 'CONNECT_SUCCESS' });
             expect(actor.getSnapshot().context.failureCount).toBe(0);
             actor.stop();
@@ -127,6 +131,10 @@ describe('serviceLifecycleMachine', () => {
 
         test('should clear lastError on CONNECT_SUCCESS from starting', () => {
             const actor = actorInState('starting');
+            actor.send({ type: 'CONNECT_FAIL', error: 'Connection refused' });
+            actor.send({ type: 'CONFIGURE' });
+            expect(actor.getSnapshot().value).toBe('starting');
+            expect(actor.getSnapshot().context.lastError).toEqual({ code: 'CONNECTION_FAILED', message: 'Connection refused' });
             actor.send({ type: 'CONNECT_SUCCESS' });
             expect(actor.getSnapshot().context.lastError).toBeUndefined();
             actor.stop();
@@ -462,16 +470,6 @@ describe('serviceLifecycleMachine', () => {
             expect(actor.getSnapshot().context.nextRetryAt).toBeUndefined();
             actor.stop();
         });
-
-        test('should not set nextRetryAt when value is not a Date', () => {
-            const actor = createActor(serviceLifecycleMachine);
-            actor.start();
-            actor.send({ type: 'CONFIGURE' });
-            // Send CONNECT_FAIL without nextRetryAt (undefined path through setNextRetry)
-            actor.send({ type: 'CONNECT_FAIL' });
-            expect(actor.getSnapshot().context.nextRetryAt).toBeUndefined();
-            actor.stop();
-        });
     });
 });
 
@@ -506,12 +504,13 @@ describe('createServiceActor', () => {
 
         defaultActor.start();
         explicitActor.start();
-        expect(explicitActor.getSnapshot()).toMatchObject(defaultActor.getSnapshot());
+        // toMatchObject ignores the Map, Set and function members of a snapshot, so compare with toEqual.
+        expect(explicitActor.getSnapshot()).toEqual(defaultActor.getSnapshot());
         expect(explicitSnapshots).toEqual(defaultSnapshots);
 
         defaultActor.send({ type: 'CONFIGURE' });
         explicitActor.send({ type: 'CONFIGURE' });
-        expect(explicitActor.getSnapshot()).toMatchObject(defaultActor.getSnapshot());
+        expect(explicitActor.getSnapshot()).toEqual(defaultActor.getSnapshot());
         expect(explicitSnapshots).toEqual(defaultSnapshots);
         defaultActor.stop();
         explicitActor.stop();

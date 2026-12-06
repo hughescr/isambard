@@ -94,10 +94,11 @@ describe('classifyWithHaiku', () => {
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         const warnCall = mockLogger.warn.mock.calls[0];
         expect(warnCall[0]).toMatchObject({
-            err:       apiError,
             channelId: 'channel-123',
             msg:       'Haiku classification failed; defaulting to interruption',
         });
+        // toMatchObject ignores Error differences, so the logged error is compared explicitly.
+        expect(warnCall[0]).toHaveProperty('err', apiError);
     });
 
     it('should include thread context if present', async () => {

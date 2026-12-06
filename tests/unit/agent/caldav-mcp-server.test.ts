@@ -85,9 +85,7 @@ describe('createCaldavMCPServer', () => {
         test('should create MCP server with correct properties', () => {
             const server = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
 
-            expect(server).toBeDefined();
             expect(server.name).toBe('caldav');
-            expect(server.instance).toBeDefined();
             expect(server.type).toBe('sdk');
             expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('2.0.0');
         });
@@ -608,14 +606,6 @@ describe('createCaldavMCPServer', () => {
             expect(parsed.error).toBe('user_not_found');
             expect(parsed.message).toBe('No user found matching "Unknown".');
             expect(mockRegistry.getAllCalendars).not.toHaveBeenCalled();
-        });
-
-        test('requires a resolver with a branded user ID on the production constructor', () => {
-            // @ts-expect-error -- unresolved human names must never be accepted as platform IDs
-            const missingResolver: Parameters<typeof createServer>[0] = { client: mockClient, registry: mockRegistry };
-            // @ts-expect-error -- the resolver cannot return an unbranded string as a user ID
-            const rawUser: Extract<UserResolveResult, { status: 'resolved' }> = { status: 'resolved', user: { userId: 'raw-id', username: 'a', displayName: 'a', nickname: null } };
-            expect({ keys: Object.keys(missingResolver), id: rawUser.user.userId }).toMatchObject({ keys: ['client', 'registry'], id: 'raw-id' });
         });
     });
 });

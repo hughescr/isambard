@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, jest } from 'bun:test';
-import { Settings } from 'luxon';
+import { DateTime, Settings } from 'luxon';
 import { mockLogger } from '../../setup';
 import {
     timeContextSchema,
@@ -320,9 +320,8 @@ describe('resolveTimezone', () => {
             expect.stringContaining('Invalid timezone')
         );
 
-        // Should return a valid timezone (the server's default)
-        expect(result).toBeTruthy();
-        expect(typeof result).toBe('string');
+        // Should return the server's default timezone
+        expect(result).toBe(DateTime.local().zoneName);
     });
 
     test('should return valid timezone without warning when timezone is valid', () => {
@@ -345,9 +344,8 @@ describe('resolveTimezone', () => {
         // Should NOT have logged a warning
         expect(mockLogger.warn).not.toHaveBeenCalled();
 
-        // Should return a valid timezone
-        expect(result).toBeTruthy();
-        expect(typeof result).toBe('string');
+        // Should return the server's default timezone
+        expect(result).toBe(DateTime.local().zoneName);
     });
     test('returns the configured local zone rather than UTC when no user zone is provided', () => {
         const originalDefaultZone = Settings.defaultZone;

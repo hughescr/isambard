@@ -72,13 +72,6 @@ describe('DMTracker', () => {
         mockClient = {} as Client;
     });
 
-    describe('constructor', () => {
-        test('should create instance with manager and client', () => {
-            tracker = new DMTracker(mockManager, mockClient);
-            expect(tracker).toBeInstanceOf(DMTracker);
-        });
-    });
-
     describe('getDMChannel', () => {
         beforeEach(() => {
             tracker = new DMTracker(mockManager, mockClient);
@@ -185,11 +178,8 @@ describe('DMTracker', () => {
             expect(upsertCall.guildId).toBe('DM');
             expect(upsertCall.channelName).toBe('@alice');
             expect(upsertCall.isMuted).toBe(false);
-            expect(upsertCall.discoveredAt).toBeDefined();
             expect(upsertCall.discoveredAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.lastSeenAt).toBeDefined();
             expect(upsertCall.lastSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.updatedAt).toBeDefined();
             expect(upsertCall.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
         });
 
@@ -477,11 +467,8 @@ describe('DMTracker', () => {
             expect(upsertCall.guildId).toBe('DM');
             expect(upsertCall.channelName).toBe('@alice');
             expect(upsertCall.isMuted).toBe(false);
-            expect(upsertCall.discoveredAt).toBeDefined();
             expect(upsertCall.discoveredAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.lastSeenAt).toBeDefined();
             expect(upsertCall.lastSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-            expect(upsertCall.updatedAt).toBeDefined();
             expect(upsertCall.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
         });
 

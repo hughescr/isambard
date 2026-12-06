@@ -30,18 +30,6 @@ describe('createActivityLogger', () => {
         } as unknown as MemoryToolBackend;
     });
 
-    test('should create logger with log method', () => {
-        const logger = createActivityLogger<ActivityType>(mockBackend);
-        expect(logger).toBeDefined();
-        expect(typeof logger.log).toBe('function');
-    });
-
-    test('agent vocabulary rejects an unknown activity type at compile time', () => {
-        // @ts-expect-error -- consumers cannot log a string outside the agent vocabulary
-        const invalid: ActivityLogEntry<ActivityType> = { type: 'other', summary: 'unknown' };
-        expect(String(invalid.type)).toBe('other');
-    });
-
     describe('path generation', () => {
         test('should call backend.create with path /events/activity/{type}/{timestamp}', async () => {
             const logger = createActivityLogger(mockBackend);

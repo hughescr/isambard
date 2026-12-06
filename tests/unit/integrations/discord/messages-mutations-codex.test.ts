@@ -28,16 +28,6 @@ describe('Discord Message Splitting', () => {
                 expect(result[1]).toBe(s2); // Critical: s2 ends the string with no trailing space
             });
 
-            test('should extract sentences via while loop execution (kills while(false))', () => {
-                // Kill: line 114 while(false)
-                const s1 = `${'a'.repeat(45)}.`;
-                const s2 = `${'b'.repeat(45)}.`;
-                const message = `${s1} ${s2}`;
-                const result = splitMessage(message, 50);
-                expect(result[0]).toBe(s1);
-                expect(result[1]).toBe(s2);
-            });
-
             test('should filter empty trimmed sentences (kills if(trimmed) -> if(true))', () => {
                 // Kill: line 116 if(trimmed) -> if(true)
                 const s1 = `${'a'.repeat(45)}.`;
@@ -92,7 +82,7 @@ describe('Discord Message Splitting', () => {
 
                 const noPunct = 'aa bb cc dd ee ff';
                 const result2 = splitMessage(noPunct, 10);
-                expect(result2.length).toBeGreaterThan(1); // Must word split
+                expect(result2).toEqual(['aa bb cc', 'dd ee ff']); // Must word split
             });
 
             test('should fall back to word split when no sentences exist (kills if(false))', () => {
@@ -135,12 +125,6 @@ describe('Discord Message Splitting', () => {
                 expect(result[0]).toBe(p1);
                 expect(result[1]).toBe(p2);
                 expect(result).not.toContain('');
-            });
-
-            test('should compare normalized to empty string exactly (kills string literal mutation)', () => {
-                // Kill: line 290 normalized === '' -> normalized === "Stryker was here!"
-                const result = splitMessage('');
-                expect(result).toEqual(['']);
             });
 
             test('should check empty input condition (kills if(false))', () => {

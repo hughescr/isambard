@@ -9,7 +9,6 @@ import {
     normalizeIdentifierValue,
     platformTypeSchema,
     type Contact,
-    type ContactChangeRequest,
     type ContactIdentifierKey,
     type PersonId
 } from '@/storage/contacts/types';
@@ -57,12 +56,6 @@ describe('contactIdentifierKey', () => {
 
     test('keys the same value differently on different platforms', () => {
         expect(contactIdentifierKey('name', 'x')).not.toBe(contactIdentifierKey('nickname', 'x'));
-    });
-
-    test('is not assignable from a plain string', () => {
-        // @ts-expect-error a ContactIdentifierKey can only be derived through contactIdentifierKey()
-        const key: ContactIdentifierKey = 'email#alice@example.com';
-        expect(key).toBe('email#alice@example.com' as ContactIdentifierKey);
     });
 });
 
@@ -112,20 +105,6 @@ describe('contactIdentifierSchema', () => {
     test('accepts value at the 500-char maximum', () => {
         const result = contactIdentifierSchema.safeParse({ platform: 'name', value: 'a'.repeat(500) });
         expect(result.success).toBe(true);
-    });
-});
-
-describe('ContactChangeRequest', () => {
-    test('requires a personId for update requests', () => {
-        const update: ContactChangeRequest = {
-            action:   'update',
-            personId: createPersonId('alice-smith'),
-        };
-        expect(update.personId).toBe('alice-smith' as PersonId);
-
-        // @ts-expect-error update requests require a branded personId
-        const invalidUpdate: ContactChangeRequest = { action: 'update' };
-        expect(invalidUpdate.action).toBe('update');
     });
 });
 

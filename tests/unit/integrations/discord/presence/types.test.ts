@@ -10,6 +10,8 @@ describe('types.ts', () => {
             // All memory tools in ToolStatusMap should have descriptions
 
             const memoryTools = Object.keys(ToolStatusMap).filter(k => k.startsWith('mcp__memory__'));
+            // Guard: the loop below asserts nothing if the filter ever matches no tool
+            expect(memoryTools.length).toBeGreaterThan(0);
             for(const tool of memoryTools) {
                 expect(ToolDescriptions[tool]).toBeDefined();
             }
@@ -47,35 +49,6 @@ describe('types.ts', () => {
             // All should be distinct
             const uniqueValues = new Set(values);
             expect(uniqueValues.size).toBe(values.length);
-        });
-
-        test('should provide meaningful status text in nullish coalescing chain (not empty string)', () => {
-            // Simulate how ToolStatusMap is used in status-generator-active.ts
-            // const statusText = ToolStatusMap[phase.toolName] ?? 'Working...';
-            const resolveStatus = (toolStatus: string | undefined): string => toolStatus ?? 'Working...';
-            const statusForStoreUserMemory = resolveStatus(ToolStatusMap.mcp__memory__storeUserMemory);
-            const statusForLogEvent = resolveStatus(ToolStatusMap.mcp__memory__logEvent);
-            const statusForSearch = resolveStatus(ToolStatusMap.mcp__memory__search);
-
-            // Verify the values are meaningful (not empty strings)
-            // These assertions kill the StringLiteral mutants on lines 85, 86, 87
-            expect(statusForStoreUserMemory).toBe('Recording user memory...');
-            expect(statusForLogEvent).toBe('Logging event...');
-            expect(statusForSearch).toBe('Searching memories...');
-
-            // If they were empty strings, they would still be used (not fall through to 'Working...')
-            // but that would be a bug - we want meaningful status text
-            expect(statusForStoreUserMemory).not.toBe('');
-            expect(statusForLogEvent).not.toBe('');
-            expect(statusForSearch).not.toBe('');
-
-            // Verify each character is correct (to catch partial mutations)
-            expect(statusForStoreUserMemory[0]).toBe('R');
-            expect(statusForStoreUserMemory[statusForStoreUserMemory.length - 1]).toBe('.');
-            expect(statusForLogEvent[0]).toBe('L');
-            expect(statusForLogEvent[statusForLogEvent.length - 1]).toBe('.');
-            expect(statusForSearch[0]).toBe('S');
-            expect(statusForSearch[statusForSearch.length - 1]).toBe('.');
         });
     });
 });

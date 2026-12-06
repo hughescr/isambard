@@ -58,7 +58,6 @@ describe('appConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.port).toBe(8080);
-            expect(typeof result.data.port).toBe('number');
         }
     });
 
@@ -95,7 +94,6 @@ describe('agentConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.mainModel).toBe('opus');
-            expect(result.data.mainModel).not.toBe('');
         }
     });
 
@@ -131,7 +129,6 @@ describe('agentConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.fallbackModel).toBe('sonnet');
-            expect(result.data.fallbackModel).not.toBe('');
         }
     });
 
@@ -241,7 +238,6 @@ describe('emailConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.sseReconnectDelayMs).toBe(5000);
-            expect(result.data.sseReconnectDelayMs).toBeGreaterThan(0);
         }
     });
 
@@ -250,8 +246,6 @@ describe('emailConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.pollFallbackMs).toBe(300_000);
-            expect(result.data.pollFallbackMs).toBeGreaterThan(0);
-            expect(result.data.pollFallbackMs).toBeLessThan(600_000);
         }
     });
 
@@ -260,8 +254,6 @@ describe('emailConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.maxBodySizeBytes).toBe(50_000);
-            expect(result.data.maxBodySizeBytes).toBeGreaterThan(0);
-            expect(result.data.maxBodySizeBytes).toBeLessThan(100_000);
         }
     });
 
@@ -270,7 +262,6 @@ describe('emailConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.sendReservoirCapacity).toBe(24);
-            expect(result.data.sendReservoirCapacity).toBeGreaterThan(0);
         }
     });
 
@@ -279,7 +270,6 @@ describe('emailConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.sendReservoirRefillRatePerHour).toBe(1);
-            expect(result.data.sendReservoirRefillRatePerHour).toBeGreaterThan(0);
         }
     });
 
@@ -550,7 +540,6 @@ describe('storageConfigSchema (#155)', () => {
 
     test('the default is a plain absolute string under Application Support, built without touching the file system', () => {
         const parsed = storageConfigSchema.parse({});
-        expect(typeof parsed.dbPath).toBe('string');
         expect(path.isAbsolute(parsed.dbPath)).toBe(true);
         expect(parsed.dbPath.endsWith('/Library/Application Support/Isambard/isambard.sqlite')).toBe(true);
     });
@@ -877,29 +866,6 @@ describe('perchConfigSchema', () => {
         }
     });
 
-    test('should ensure enabled defaults to true not false', () => {
-        const configWithoutEnabled = {};
-
-        const result = perchConfigSchema.safeParse(configWithoutEnabled);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data?.enabled).toBe(true);
-            expect(result.data?.enabled).not.toBe(false);
-        }
-    });
-
-    test('should ensure timezone defaults to system timezone not empty string', () => {
-        const configWithoutTimezone = {};
-
-        const result = perchConfigSchema.safeParse(configWithoutTimezone);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data?.timezone).toBe(resolveTimezone());
-            expect(result.data?.timezone).not.toBe('');
-            expect(result.data?.timezone.length).toBeGreaterThan(0);
-        }
-    });
-
     test('should apply default triggerOnStartup = false when not provided', () => {
         const configWithTestMode = {
             enabled:           true,
@@ -1022,7 +988,6 @@ describe('browserConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.backend).toBe('webkit');
-            expect(result.data.backend).not.toBe('chrome');
         }
     });
 
@@ -1031,7 +996,6 @@ describe('browserConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.backend).toBe('chrome');
-            expect(result.data.backend).not.toBe('webkit');
         }
     });
 
@@ -1069,60 +1033,6 @@ describe('browserConfigSchema', () => {
         }
     });
 
-    test('should ensure viewportWidth defaults to 1280 not 0', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.viewportWidth).toBe(1280);
-            expect(result.data.viewportWidth).toBeGreaterThan(0);
-        }
-    });
-
-    test('should ensure viewportHeight defaults to 800 not 0', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.viewportHeight).toBe(800);
-            expect(result.data.viewportHeight).toBeGreaterThan(0);
-        }
-    });
-
-    test('should ensure navigationTimeoutMs defaults to 30000 not 0', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.navigationTimeoutMs).toBe(30_000);
-            expect(result.data.navigationTimeoutMs).toBeGreaterThan(0);
-        }
-    });
-
-    test('should ensure actionTimeoutMs defaults to 10000 not 0', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.actionTimeoutMs).toBe(10_000);
-            expect(result.data.actionTimeoutMs).toBeGreaterThan(0);
-        }
-    });
-
-    test('should ensure maxScreenshotBytes defaults to 2000000 not 0', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.maxScreenshotBytes).toBe(2_000_000);
-            expect(result.data.maxScreenshotBytes).toBeGreaterThan(0);
-        }
-    });
-
-    test('should ensure maxTextBytes defaults to 100000 not 0', () => {
-        const result = browserConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.maxTextBytes).toBe(100_000);
-            expect(result.data.maxTextBytes).toBeGreaterThan(0);
-        }
-    });
-
     // FIX 20: viewport dimensions have upper bound 4096
     test('should reject viewportWidth below 320', () => {
         const result = browserConfigSchema.safeParse({ viewportWidth: 100 });
@@ -1144,26 +1054,6 @@ describe('browserConfigSchema', () => {
         expect(result.success).toBe(false);
     });
 
-    test('should accept viewportWidth at 320 (min boundary)', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 320 });
-        expect(result.success).toBe(true);
-    });
-
-    test('should accept viewportWidth at 4096 (max boundary)', () => {
-        const result = browserConfigSchema.safeParse({ viewportWidth: 4096 });
-        expect(result.success).toBe(true);
-    });
-
-    test('should accept viewportHeight at 320 (min boundary)', () => {
-        const result = browserConfigSchema.safeParse({ viewportHeight: 320 });
-        expect(result.success).toBe(true);
-    });
-
-    test('should accept viewportHeight at 4096 (max boundary)', () => {
-        const result = browserConfigSchema.safeParse({ viewportHeight: 4096 });
-        expect(result.success).toBe(true);
-    });
-
     test('enforces the viewport bounds immediately inside and outside each edge', () => {
         for(const dimension of ['viewportWidth', 'viewportHeight'] as const) {
             expect(browserConfigSchema.safeParse({ [dimension]: 319 }).success).toBe(false);
@@ -1183,15 +1073,6 @@ describe('vectorIndexConfigSchema', () => {
         }
     });
 
-    test('should ensure enabled defaults to true not false', () => {
-        const result = vectorIndexConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.enabled).toBe(true);
-            expect(result.data.enabled).not.toBe(false);
-        }
-    });
-
     test('should accept enabled = false', () => {
         const result = vectorIndexConfigSchema.safeParse({ enabled: false });
         expect(result.success).toBe(true);
@@ -1204,17 +1085,7 @@ describe('vectorIndexConfigSchema', () => {
         const result = vectorIndexConfigSchema.safeParse({ dbPath: '/data/vec.sqlite' });
         expect(result.success).toBe(true);
         if(result.success) {
-            expect(result.data).not.toHaveProperty('dbPath');
             expect(result.data).toStrictEqual({ enabled: true, modelSlug: '0.6b', modelQuant: 'Q8_0' });
-        }
-    });
-
-    test('should ensure modelSlug defaults to 0.6b not 4b', () => {
-        const result = vectorIndexConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.modelSlug).toBe('0.6b');
-            expect(result.data.modelSlug).not.toBe('4b');
         }
     });
 
@@ -1229,15 +1100,6 @@ describe('vectorIndexConfigSchema', () => {
     test('should reject invalid modelSlug value', () => {
         const result = vectorIndexConfigSchema.safeParse({ modelSlug: '2b' });
         expect(result.success).toBe(false);
-    });
-
-    test('should ensure modelQuant defaults to Q8_0 not Q4_K_M', () => {
-        const result = vectorIndexConfigSchema.safeParse({});
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.modelQuant).toBe('Q8_0');
-            expect(result.data.modelQuant).not.toBe('Q4_K_M');
-        }
     });
 
     test('should accept modelQuant = Q4_K_M', () => {

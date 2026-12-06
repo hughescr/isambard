@@ -67,9 +67,7 @@ describe('createDiscordInboxMCPServer', () => {
         test('should create MCP server with correct properties', () => {
             const server = createDiscordInboxMCPServer(mockInboxManager, mockChannelRegistry);
 
-            expect(server).toBeDefined();
             expect(server.name).toBe('inbox');
-            expect(server.instance).toBeDefined();
             expect(server.type).toBe('sdk');
             expect((server.instance as unknown as { server: { _serverInfo: { version: string } } }).server._serverInfo.version).toBe('1.0.0');
         });

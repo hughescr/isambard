@@ -946,15 +946,13 @@ describe('createConversationConductor', () => {
         });
     });
 
-    it('returns a Conductor, a LedgerStore for role \'conversation\', and a ContextPolicy', async () => {
+    it('returns a LedgerStore for role \'conversation\'', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
 
         const result = await createConversationConductor(h.params);
 
         expect(result.ledgerStore.get().role).toBe('conversation');
-        expect(typeof result.conductor.submit).toBe('function');
-        expect(typeof result.contextPolicy.resetAll).toBe('function');
     });
 
     it('Q12: threads a supplied healthRegistry into the context policy\'s healthNote gate', async () => {
@@ -1762,14 +1760,13 @@ describe('createPerchConductor', () => {
         expect(h.instances[0].receivedParams?.options.resume).toBe('sess-stored-perch');
     });
 
-    it('returns a Conductor and a LedgerStore for role \'perch\'', async () => {
+    it('returns a LedgerStore for role \'perch\'', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
 
         const result = await createPerchConductor(h.params);
 
         expect(result.ledgerStore.get().role).toBe('perch');
-        expect(typeof result.conductor.submit).toBe('function');
     });
 
     it('returns a compactionTelemetry subscribed to the ledgerStore, recording a compaction_started/compaction_completed pair as one completed record', async () => {

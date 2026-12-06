@@ -97,8 +97,8 @@ describe('ChannelRegistryManager', () => {
 
     describe('constructor', () => {
         it('should initialize with empty caches', () => {
-            expect(manager).toBeDefined();
             expect(manager.homeGuild).toBe(homeGuildId);
+            expect(manager.getAllChannels()).toEqual([]);
         });
     });
 
@@ -424,11 +424,19 @@ describe('ChannelRegistryManager', () => {
             expect(backend.getWellKnownChannel).toHaveBeenCalledTimes(1);
         });
 
-        it('should handle invalidating channel not in cache (early return)', () => {
+        it('should handle invalidating channel not in cache (early return)', async () => {
+            const channel = createMockChannel();
+            mockDiscordChannels([channel]);
+            backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord({ channelId: channel.channelId, guildId: channel.guildId, isMuted: channel.isMuted })]));
+            await manager.warmCache();
             const nonExistentId = createChannelId('nonexistent');
 
-            // Should not throw
             expect(() => manager.invalidateCache(nonExistentId)).not.toThrow();
+
+            // The unrelated cached channel is untouched: still served from cache, backend never consulted
+            const stillCached = await manager.getChannel(channel.channelId);
+            expect(stillCached?.channelName).toBe('general');
+            expect(backend.getChannel).not.toHaveBeenCalled();
         });
     });
 

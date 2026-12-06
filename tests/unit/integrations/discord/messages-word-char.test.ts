@@ -22,10 +22,7 @@ describe('Discord Message Splitting', () => {
                 const result = splitMessage(message, 15);
 
                 // Should split at word boundaries
-                for(const chunk of result) {
-                    // Each chunk should contain complete words
-                    expect(chunk).toMatch(/^[\w\s]*$/);
-                }
+                expect(result).toEqual(['hello world', 'test example']);
             });
 
             test('should handle single word that fits', () => {
@@ -106,10 +103,6 @@ describe('Discord Message Splitting', () => {
                 const result = splitMessage(word, 5);
                 expect(result).toEqual(['xxxxx', 'xxxxx']);
                 expect(result).toHaveLength(2);
-                // Ensure no empty strings
-                for(const chunk of result) {
-                    expect(chunk.length).toBeGreaterThan(0);
-                }
             });
         });
     });

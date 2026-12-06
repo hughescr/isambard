@@ -163,11 +163,6 @@ describe('mcpServiceUnavailableResult', () => {
         expect(loop.triggerNow).toHaveBeenCalledTimes(1);
     });
 
-    test('without reconnectionLoop → no error', () => {
-        const entry = makeEntry({ state: 'offline' });
-        expect(() => mcpServiceUnavailableResult('email', entry)).not.toThrow();
-    });
-
     test('returns isError: true', () => {
         const result = mcpServiceUnavailableResult('email', makeEntry({ state: 'offline' }));
         expect(result.isError).toBe(true);

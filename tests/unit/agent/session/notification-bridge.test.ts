@@ -462,11 +462,12 @@ describe('createNotificationBridge', () => {
         test('with no delivery attached, a resolved wake submit() with a real response does not throw', async () => {
             conductor.submit.mockImplementationOnce(() => Promise.resolve(completed('a reply')));
 
-            expect(() => {
-                bridge.notify(baseParams({ wake: true, key: 'no-delivery-key' }));
-            }).not.toThrow();
+            expect(bridge.notify(baseParams({ wake: true, key: 'no-delivery-key' }))).toBe(true);
             await Promise.resolve();
             await Promise.resolve();
+
+            expect(conductor.submit).toHaveBeenCalledTimes(1);
+            expect(logger.warn).not.toHaveBeenCalled();
         });
     });
 });

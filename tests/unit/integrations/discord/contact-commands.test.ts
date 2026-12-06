@@ -123,6 +123,12 @@ function makeButtonInteraction(customId: string): {
     return { interaction, deferUpdate, editReply };
 }
 
+/** The JSON of the first embed sent in the first call to an editReply mock. */
+function firstEmbedJson(editReply: { mock: { calls: unknown[][] } }): { title?: string, description?: string } {
+    const reply = editReply.mock.calls[0]?.[0] as { embeds: EmbedBuilder[] };
+    return reply.embeds[0].toJSON();
+}
+
 function controlledPromise<T>(): { promise: Promise<T>, start: () => void, started: Promise<void>, resolve: (value: T) => void } {
     const gate = Promise.withResolvers<T>();
     const signal = Promise.withResolvers<void>();
@@ -273,17 +279,6 @@ describe('buildContactCommand()', () => {
 // ---------------------------------------------------------------------------
 
 describe('buildContactApprovalEmbed()', () => {
-    test('returns embed and actionRow', () => {
-        const request: ContactChangeRequest = {
-            action:         'create',
-            displayName:    'Bob Smith',
-            addIdentifiers: [{ platform: 'email', value: 'bob@example.com' }],
-        };
-        const { embed, actionRow } = buildContactApprovalEmbed(request);
-        expect(embed).toBeDefined();
-        expect(actionRow).toBeDefined();
-    });
-
     test('create request has "Contact Create Request" title', () => {
         const request: ContactChangeRequest = { action: 'create', displayName: 'Bob', addIdentifiers: [] };
         const { embed }                        = buildContactApprovalEmbed(request);
@@ -1063,9 +1058,7 @@ describe('ContactCommandHandler - show subcommand', () => {
         await handler.handle(asChatInput);
 
         expect(backend.getContact).toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply).title).toBe('Alice Wonderland');
     });
 
     test('falls back to fuzzy lookup when getContact returns undefined', async () => {
@@ -1078,9 +1071,7 @@ describe('ContactCommandHandler - show subcommand', () => {
         await handler.handle(asChatInput);
 
         expect(backend.fuzzyLookup).toHaveBeenCalledWith('alice');
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply).title).toBe('Alice Wonderland');
     });
 
     test('replies with not-found message when no contacts match', async () => {
@@ -1106,9 +1097,7 @@ describe('ContactCommandHandler - show subcommand', () => {
         await handler.handle(asChatInput);
 
         expect(backend.fuzzyLookup).toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply).title).toBe('Alice Wonderland');
     });
 
     test('embed includes Person ID, Identifiers, and Updated fields for contact with identifiers', async () => {
@@ -1306,9 +1295,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
         expect(contact.displayName).toBe('Bob Smith');
         expect(contact.identifiers).toEqual([{ platform: 'email', value: 'bob@example.com' }]);
         expect(contact.createdAt).toBe(contact.updatedAt);
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply).title).toBe('Approved ✓');
         expect(mockLogger.info).toHaveBeenCalledWith({
             personId:    createPersonId('bob-smith'),
             displayName: 'Bob Smith',
@@ -1335,9 +1322,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
 
         expect(backend.createWithFreeId).not.toHaveBeenCalled();
         expect(backend.putContact).not.toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply).title).toBe('Request Not Found');
         expect(mockLogger.warn).toHaveBeenCalledWith({
             uuid: 'nonexistent-uuid',
             msg:  'Contact approval: no pending request found for uuid',
@@ -1482,9 +1467,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
         await handler.handleButton(interaction2);
 
         expect(backend.createWithFreeId).toHaveBeenCalledTimes(1); // Only once
-        expect(editReply2).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply2).title).toBe('Request Not Found');
     });
 
     test('reject — shows Rejected embed and removes pending request', async () => {
@@ -1503,9 +1486,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
         expect(deferUpdate).toHaveBeenCalledTimes(1);
         expect(backend.createWithFreeId).not.toHaveBeenCalled();
         expect(backend.putContact).not.toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply).title).toBe('Rejected');
         expect(mockLogger.info).toHaveBeenCalledWith({
             action:   'create',
             personId: undefined,
@@ -1525,9 +1506,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
 
         await handler.handleButton(interaction);
 
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ embeds: expect.arrayContaining([expect.anything()]) as unknown as unknown[] })
-        );
+        expect(firstEmbedJson(editReply).title).toBe('Request Not Found');
         expect(mockLogger.warn).toHaveBeenCalledWith({
             uuid: 'nonexistent-uuid',
             msg:  'Contact rejection: no pending request found for uuid',
@@ -1646,12 +1625,6 @@ describe('ContactApprovalHandler - approve create against the real SQLite backen
 // ---------------------------------------------------------------------------
 
 describe('buildDeleteConfirmationEmbed()', () => {
-    test('returns embed and actionRow', () => {
-        const { embed, actionRow } = buildDeleteConfirmationEmbed(SAMPLE_CONTACT, 'test-uuid');
-        expect(embed).toBeDefined();
-        expect(actionRow).toBeDefined();
-    });
-
     test('embed contains contact display name as title', () => {
         const { embed } = buildDeleteConfirmationEmbed(SAMPLE_CONTACT, 'test-uuid');
         const json      = embed.toJSON();
@@ -1676,14 +1649,14 @@ describe('buildDeleteConfirmationEmbed()', () => {
         const { embed } = buildDeleteConfirmationEmbed(SAMPLE_CONTACT, 'test-uuid');
         const json      = embed.toJSON();
         const field     = json.fields?.find((f: { name: string }) => f.name === 'Identifiers');
-        expect(field).toBeDefined();
+        expect(field?.value).toBe('name: Alice Wonderland\nemail: alice@example.com');
     });
 
     test('embed contains Updated field', () => {
         const { embed } = buildDeleteConfirmationEmbed(SAMPLE_CONTACT, 'test-uuid');
         const json      = embed.toJSON();
         const field     = json.fields?.find((f: { name: string }) => f.name === 'Updated');
-        expect(field).toBeDefined();
+        expect(field?.value).toBe('2025-01-01T00:00:00.000Z');
     });
 
     test('actionRow has confirm and cancel buttons with correct customId prefixes', () => {
@@ -1735,12 +1708,9 @@ describe('ContactCommandHandler - delete subcommand', () => {
         await handler.handle(asChatInput);
 
         expect(backend.getContact).toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({
-                embeds:     expect.arrayContaining([expect.anything()]) as unknown as unknown[],
-                components: expect.arrayContaining([expect.anything()]) as unknown as unknown[],
-            })
-        );
+        expect(firstEmbedJson(editReply)).toMatchObject({ title: 'Alice Wonderland', description: 'Are you sure you want to delete this contact?' });
+        const reply = editReply.mock.calls[0]?.[0] as { components: unknown[] };
+        expect(reply.components).toHaveLength(1);
     });
 
     test('shows confirmation embed when contact found by fuzzy lookup', async () => {
@@ -1753,12 +1723,9 @@ describe('ContactCommandHandler - delete subcommand', () => {
         await handler.handle(asChatInput);
 
         expect(backend.fuzzyLookup).toHaveBeenCalledWith('alice');
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({
-                embeds:     expect.arrayContaining([expect.anything()]) as unknown as unknown[],
-                components: expect.arrayContaining([expect.anything()]) as unknown as unknown[],
-            })
-        );
+        expect(firstEmbedJson(editReply)).toMatchObject({ title: 'Alice Wonderland', description: 'Are you sure you want to delete this contact?' });
+        const reply = editReply.mock.calls[0]?.[0] as { components: unknown[] };
+        expect(reply.components).toHaveLength(1);
     });
 
     test('replies not found when no contact matches', async () => {

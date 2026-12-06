@@ -16,11 +16,9 @@ describe('safeAsyncHandler', () => {
 
         const wrapped = safeAsyncHandler(handler, logger);
 
-        // The result should be a function
-        expect(typeof wrapped).toBe('function');
-        // Calling it should return void (undefined), not a Promise
-        // The TypeScript return type is void — the function executes without throwing
-        wrapped();
+        // Calling it returns undefined, not the handler's Promise
+        const returned: unknown = wrapped();
+        expect(returned).toBeUndefined();
     });
 
     test('calls the wrapped async handler', async () => {
@@ -74,7 +72,7 @@ describe('safeAsyncHandler', () => {
         const handler = async (): Promise<void> => {
             throw new Error('boom');
         };
-        const { logger } = createTestLogger();
+        const { logger, errorMock } = createTestLogger();
 
         const wrapped = safeAsyncHandler(handler, logger);
 
@@ -82,6 +80,9 @@ describe('safeAsyncHandler', () => {
         expect(() => wrapped()).not.toThrow();
 
         await Promise.resolve();
+
+        // The rejection is absorbed into the logger rather than escaping
+        expect(errorMock).toHaveBeenCalledTimes(1);
     });
 
     test('passes through all arguments to the wrapped handler', async () => {

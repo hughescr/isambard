@@ -136,6 +136,8 @@ describe('Discord Event Handlers', () => {
             handler('String error' as unknown as Error);
 
             expect(mockLogger.error).toHaveBeenCalled();
+            const lastCall = mockLogger.error.mock.calls[mockLogger.error.mock.calls.length - 1];
+            expect((lastCall[0] as { error: unknown }).error).toBe('String error');
         });
     });
 
@@ -491,7 +493,6 @@ describe('Discord Event Handlers', () => {
 
             expect(contextCaptured).not.toBeNull();
             // CRITICAL: If ConditionalExpression mutated to false, attachments would always be undefined
-            expect(contextCaptured!.attachments).toBeDefined();
             expect(contextCaptured!.attachments).toHaveLength(1);
             expect(contextCaptured!.attachments![0].filename).toBe('photo.png');
         });
@@ -644,8 +645,7 @@ describe('Discord Event Handlers', () => {
             ]);
             const result = extractAttachmentMetadata(message);
             // If mutant survives, this would be []
-            expect(result.length).toBeGreaterThan(0);
-            expect(result).not.toEqual([]);
+            expect(result).toHaveLength(1);
         });
 
         it('should return empty array ONLY when undefined or size 0, not always', () => {

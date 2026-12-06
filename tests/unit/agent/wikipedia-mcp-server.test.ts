@@ -48,9 +48,7 @@ describe('createWikipediaMCPServer', () => {
         test('should create MCP server with correct properties', () => {
             const server = createWikipediaMCPServer();
 
-            expect(server).toBeDefined();
             expect(server.name).toBe('wikipedia');
-            expect(server.instance).toBeDefined();
             expect(server.type).toBe('sdk');
             expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
         });

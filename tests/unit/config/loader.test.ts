@@ -102,7 +102,6 @@ describe('loadConfig', () => {
             const config = loadConfig(makeEnv({ ISAMBARD_MAIN_MODEL: 'opus' }));
 
             expect(config.agent.mainModel).toBe('opus');
-            expect(config.agent.mainModel).not.toBe('sonnet');
         });
 
         test('should use default mainModel "opus" when ISAMBARD_MAIN_MODEL is unset', () => {
@@ -113,7 +112,6 @@ describe('loadConfig', () => {
             const config = loadConfig(makeEnv({ ISAMBARD_FALLBACK_MODEL: 'opus' }));
 
             expect(config.agent.fallbackModel).toBe('opus');
-            expect(config.agent.fallbackModel).not.toBe('sonnet');
         });
 
         test('should use default fallbackModel "sonnet" when ISAMBARD_FALLBACK_MODEL is unset', () => {
@@ -301,14 +299,6 @@ describe('loadConfig', () => {
             expect(presence.updateThrottleMs).toBe(12_000);
             expect(presence.idleTimeoutMs).toBe(60_000);
             expect(presence.idleRefreshIntervalMs).toBe(300_000);
-
-            // Verify exact numeric values with range checks to catch mutations
-            expect(presence.updateThrottleMs).toBeGreaterThan(0);
-            expect(presence.updateThrottleMs).toBeLessThanOrEqual(12_000);
-            expect(presence.idleTimeoutMs).toBeGreaterThan(0);
-            expect(presence.idleTimeoutMs).toBeLessThan(120_000);
-            expect(presence.idleRefreshIntervalMs).toBeGreaterThan(0);
-            expect(presence.idleRefreshIntervalMs).toBeLessThan(600_000);
         });
 
         test('enables bsky-discover, bsky-notifications, activity-log idle signals; keeps for-you disabled', () => {
@@ -337,10 +327,6 @@ describe('loadConfig', () => {
             expect(taskBoard.enabled).toBe(true);
             expect(taskBoard.editIntervalMs).toBe(3000);
             expect(taskBoard.refreshIntervalMs).toBe(10_000);
-
-            expect(taskBoard.editIntervalMs).toBeGreaterThan(0);
-            expect(taskBoard.editIntervalMs).toBeLessThan(taskBoard.refreshIntervalMs);
-            expect(taskBoard.refreshIntervalMs).toBeLessThan(60_000);
         });
     });
 
@@ -349,7 +335,6 @@ describe('loadConfig', () => {
             const config = loadConfig(makeEnv({ PORT: '9000' }));
 
             expect(config.app.port).toBe(9000);
-            expect(typeof config.app.port).toBe('number');
         });
     });
 
@@ -411,7 +396,6 @@ describe('loadConfig', () => {
             const config = loadConfig(emailEnv());
 
             expect(config.adminDiscordUserId).toBe('111111111111111111');
-            expect(config.adminDiscordUserId.length).toBeGreaterThan(0);
         });
 
         test('should fail validation when WILDDUCK_API_URL is not set', () => {
@@ -520,7 +504,6 @@ describe('loadConfig - vector index', () => {
         const config = loadConfig(makeEnv({ VECTOR_INDEX_DB_PATH: '/tmp/vec-test.sqlite' }));
 
         expect(config.vectorIndex).toStrictEqual({ enabled: true, modelSlug: '0.6b', modelQuant: 'Q8_0' });
-        expect(config.vectorIndex).not.toHaveProperty('dbPath');
         expect(config.storage.dbPath).not.toBe('/tmp/vec-test.sqlite');
     });
 });
@@ -784,10 +767,6 @@ describe('loadConfig - Zotero Config', () => {
             maxStoredFileBytes: 1000,
             crossrefMailto:     'izzy@example.com',
         });
-    });
-
-    test.each(['ZOTERO_GROUP_ID', 'ZOTERO_USER_ID', 'ZOTERO_MAX_STORED_FILE_BYTES'])('rejects a non-positive %s', (key) => {
-        expect(() => loadConfig(zoteroEnv({ [key]: '-5' }))).toThrow();
     });
 
     test.each(['ZOTERO_GROUP_ID', 'ZOTERO_USER_ID', 'ZOTERO_MAX_STORED_FILE_BYTES'])('rejects a negative %s as not a positive integer, before the schema sees it', (key) => {

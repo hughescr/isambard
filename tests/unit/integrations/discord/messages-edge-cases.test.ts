@@ -61,18 +61,14 @@ describe('Discord Message Splitting', () => {
                 const message = 'word1 word2 word3 word4 word5';
                 const result = splitMessage(message, 12);
 
-                for(const chunk of result) {
-                    expect(chunk).toBe(chunk.trim());
-                }
+                expect(result).toEqual(['word1 word2', 'word3 word4', 'word5']);
             });
 
             test('should not leave leading whitespace in chunks', () => {
                 const message = 'word1 word2 word3 word4';
                 const result = splitMessage(message, 10);
 
-                for(const chunk of result) {
-                    expect(chunk).toBe(chunk.trim());
-                }
+                expect(result).toEqual(['word1', 'word2', 'word3', 'word4']);
             });
 
             test('should handle message with only newlines', () => {
@@ -137,7 +133,7 @@ describe('Discord Message Splitting', () => {
         });
 
         describe('chunk guarantees', () => {
-            test('should never return empty chunks (except for empty input)', () => {
+            test('should never return empty chunks for non-empty input', () => {
                 const messages = [
                     'Hello world',
                     'Test\n\nParagraph',
@@ -147,12 +143,9 @@ describe('Discord Message Splitting', () => {
 
                 for(const msg of messages) {
                     const result = splitMessage(msg, 100);
+                    expect(result.length).toBeGreaterThan(0);
                     for(const chunk of result) {
-                        if(msg.trim() === '') {
-                            expect(chunk).toBe('');
-                        } else {
-                            expect(chunk.length).toBeGreaterThan(0);
-                        }
+                        expect(chunk.length).toBeGreaterThan(0);
                     }
                 }
             });

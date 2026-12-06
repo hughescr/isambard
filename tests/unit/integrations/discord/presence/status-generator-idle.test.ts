@@ -1391,7 +1391,7 @@ describe('IdleStatusGenerator', () => {
                 // No setPreviousStatus
             });
 
-            await expect(generator.generate()).resolves.toBeDefined();
+            await expect(generator.generate()).resolves.toEqual({ name: '💤 Deep in thought', type: ActivityType.Custom });
         });
 
         test('should call setPreviousStatus even when the generation is rejected as too_long (using the fallback text)', async () => {

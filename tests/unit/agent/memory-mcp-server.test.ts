@@ -72,9 +72,7 @@ describe('createMemoryMCPServer', () => {
         test('should create MCP server with correct properties', () => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
 
-            expect(server).toBeDefined();
             expect(server.name).toBe('memory');
-            expect(server.instance).toBeDefined();
             expect(server.type).toBe('sdk');
             expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
         });
@@ -115,9 +113,6 @@ describe('createMemoryMCPServer', () => {
         ])('should have %s tool with required input schema fields', (toolName, requiredFields) => {
             const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
             const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
-
-            expect(tool.inputSchema).toBeDefined();
-            expect(tool.inputSchema.shape).toBeDefined();
 
             // Check all required fields are present
             for(const field of requiredFields) {

@@ -119,7 +119,6 @@ describe('InvalidSnowflakeError', () => {
         expect(error.code).toBe(ErrorCode.INVALID_SNOWFLAKE);
         expect(error.context.snowflake).toBe('test-snowflake');
         expect(error.message).toContain('test-snowflake');
-        expect(error.stack).toBeDefined();
     });
 });
 

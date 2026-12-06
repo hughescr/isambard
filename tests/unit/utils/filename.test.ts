@@ -9,7 +9,6 @@ describe('sanitizeFilename', () => {
     test('should return safe name for a normal filename with extension', () => {
         const result = sanitizeFilename('document.txt');
         expect(result).toBe('document.txt');
-        expect(result).not.toBe('');
     });
 
     test('should replace path separator / with _', () => {

@@ -139,10 +139,6 @@ describe('inferImageContentType', () => {
             expect(inferImageContentType('README', 'application/pdf')).toBe('application/pdf');
         });
 
-        it('uses octet-stream when both extension and contentType are unknown', () => {
-            expect(inferImageContentType('file.xyz', null)).toBe('application/octet-stream');
-        });
-
         it('uses octet-stream when extension is unknown and contentType is null', () => {
             expect(inferImageContentType('document.abc', null)).toBe('application/octet-stream');
         });
@@ -250,11 +246,6 @@ describe('inferImageContentType', () => {
     });
 
     describe('conditional branch coverage', () => {
-        it('takes true branch when Discord provides valid image type', () => {
-            // if(_.startsWith(...)) → true path
-            expect(inferImageContentType('file.txt', 'image/png')).toBe('image/png');
-        });
-
         it('takes false branch when Discord provides non-image type', () => {
             // if(_.startsWith(...)) → false path
             expect(inferImageContentType('file.png', 'text/plain')).toBe('image/png');
@@ -264,19 +255,18 @@ describe('inferImageContentType', () => {
             // if((null ?? '') .startsWith('image/')) → false path
             expect(inferImageContentType('file.png', null)).toBe('image/png');
         });
+
+        it('skips mime branch for non-image extension known to mrmime', () => {
+            // mime is defined but does NOT start with image/ → falls through to fallback
+            expect(inferImageContentType('file.txt', null)).toBe('application/octet-stream');
+        });
+
+        it('skips mime branch for the non-image pdf extension known to mrmime', () => {
+            expect(inferImageContentType('file.pdf', null)).toBe('application/octet-stream');
+        });
     });
 
     describe('nullish coalescing operator coverage', () => {
-        it('uses empty string when discordContentType is null in startsWith check', () => {
-            // discordContentType ?? '' → ''
-            expect(inferImageContentType('file.png', null)).toBe('image/png');
-        });
-
-        it('uses empty string when discordContentType is null in fallback', () => {
-            // In fallback: discordContentType ?? 'application/octet-stream' → 'application/octet-stream'
-            expect(inferImageContentType('file.xyz', null)).toBe('application/octet-stream');
-        });
-
         it('uses provided contentType when not null in fallback', () => {
             // In fallback: discordContentType ?? 'application/octet-stream' → discordContentType
             expect(inferImageContentType('file.xyz', 'video/mp4')).toBe('video/mp4');
@@ -292,16 +282,6 @@ describe('inferImageContentType', () => {
     });
 
     describe('mime?.startsWith branch coverage', () => {
-        it('takes the mime image/ branch for known image extension', () => {
-            // mime is defined and starts with image/ → returns mime
-            expect(inferImageContentType('photo.png', null)).toBe('image/png');
-        });
-
-        it('skips mime branch for non-image extension known to mrmime', () => {
-            // mime is defined but does NOT start with image/ → falls through to fallback
-            expect(inferImageContentType('file.txt', null)).toBe('application/octet-stream');
-        });
-
         it('skips mime branch when ext produces undefined from mrmime', () => {
             // mime is undefined (unknown extension) → falls through to fallback
             expect(inferImageContentType('file.zzz', null)).toBe('application/octet-stream');

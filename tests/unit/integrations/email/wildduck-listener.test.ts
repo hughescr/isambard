@@ -734,17 +734,6 @@ describe('WildDuckListener', () => {
             expect(listener.running).toBe(false);
         });
 
-        test('stop() sets running to false', async () => {
-            const { client }    = makeWildDuckClient();
-            const { processor } = makeProcessor();
-
-            const listener = new WildDuckListener(client, processor, DEFAULT_CONFIG);
-            await listener.start();
-            await listener.stop();
-
-            expect(listener.running).toBe(false);
-        });
-
         test('stop() clears pending poll timer', async () => {
             const { client }    = makeWildDuckClient();
             const { processor } = makeProcessor();

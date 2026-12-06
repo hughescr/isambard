@@ -11,7 +11,6 @@ describe('checkSource', () => {
         ['a `restore all` closing an open `disable X` region', "// Stryker disable StringLiteral: reason\nconst a = 'x';\n// Stryker restore all\nconst b = 'y';\n"],
         ['nested disable regions that close in order', ['// Stryker disable all: reason', 'const a = 1;', '// Stryker disable StringLiteral: nested', "const b = 'x';", '// Stryker restore StringLiteral', 'const c = 2;', '// Stryker restore all', 'const d = 3;', ''].join('\n')],
         ['a `/* block */` comment directive', '/* Stryker disable next-line StringLiteral: reason */\nconst x = 1;\n'],
-        ['a directive with exactly one space after `//`', '// Stryker disable next-line StringLiteral: reason\nconst x = 1;\n'],
         ['a disable next-line with multiple comma-separated known mutator names', '// Stryker disable next-line StringLiteral, ArithmeticOperator: reason\nconst x = 1;\n'],
         ['a restore that must skip a non-matching, more-recently-opened disable to find its match', '// Stryker disable ArithmeticOperator: reason\nconst a = 1;\n// Stryker disable StringLiteral: reason\nconst b = 47;\n// Stryker restore ArithmeticOperator\nconst c = 2;\n'],
         ['a restore listing multiple names where only one overlaps the open disable', '// Stryker disable StringLiteral: reason\nconst a = 47;\n// Stryker restore StringLiteral, ArithmeticOperator\nconst b = 1;\n'],

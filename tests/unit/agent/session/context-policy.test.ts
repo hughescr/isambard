@@ -669,12 +669,6 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         expect(policy.healthNote()).toBe('caldav: offline [ETIMEDOUT]');
     });
 
-    test('markHealthSeen without a healthRegistry never throws', () => {
-        const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder() });
-
-        expect(() => policy.markHealthSeen()).not.toThrow();
-    });
-
     test('markHealthSeen commits the state healthNote() actually observed, not a later re-sample (a mid-turn recovery must still surface as a note)', () => {
         // healthNote() runs at envelope-build time; markHealthSeen() runs after the turn settles,
         // potentially much later. If the registry's state changes in between, markHealthSeen()

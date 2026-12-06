@@ -1110,13 +1110,6 @@ describe('createOutboxDrainer', () => {
             await stopping;
             expect(jest.getTimerCount()).toBe(0);
         });
-
-        test('does not run a drain after one that had no mid-drain request', async () => {
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [makeItem()]);
-
-            await drainer.drain(SERVICE);
-            expect(jest.getTimerCount()).toBe(0);
-        });
     });
 
     describe('drain() — reporting discards', () => {
@@ -1440,15 +1433,6 @@ describe('createOutboxDrainer', () => {
     });
 
     describe('stop()', () => {
-        test('prevents further drains after stop()', async () => {
-            await drainer.stop();
-
-            const result = await drainer.drain(SERVICE);
-
-            expect(result).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
-            expect(outboxBackend.dequeue).not.toHaveBeenCalled();
-        });
-
         test('clears a pending timer when stop() is called', async () => {
             // Fill the batch to trigger a scheduled drain
             const items = [

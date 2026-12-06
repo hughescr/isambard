@@ -529,12 +529,10 @@ describe('LiveSignals.snapshot()', () => {
                 getPreviousStatus:  () => 'prev',
             });
             const signals = await new LiveSignals(deps).snapshot();
+            expect(signals.length).toBeGreaterThan(0);
             for(const s of signals) {
-                expect(typeof s.kind).toBe('string');
                 expect(s.kind.length).toBeGreaterThan(0);
-                expect(typeof s.label).toBe('string');
                 expect(s.label.length).toBeGreaterThan(0);
-                expect(typeof s.content).toBe('string');
                 expect(s.content.length).toBeGreaterThan(0);
             }
         });

@@ -21,6 +21,7 @@ describe('packSignBits', () => {
     it('returns all 0xFF bytes when all input values are positive', () => {
         const input = new Float32Array(1024).fill(1);
         const result = packSignBits(input, 1, 1024);
+        expect(result).toHaveLength(128);
         for(const element of result) {
             expect(element).toBe(0xFF);
         }
@@ -29,6 +30,7 @@ describe('packSignBits', () => {
     it('returns all 0x00 bytes when all input values are negative', () => {
         const input = new Float32Array(1024).fill(-1);
         const result = packSignBits(input, 1, 1024);
+        expect(result).toHaveLength(128);
         for(const element of result) {
             expect(element).toBe(0x00);
         }

@@ -154,6 +154,7 @@ describe('ServiceHealthRegistryImpl', () => {
 
         test('should return all services initially in disabled state', () => {
             const all = registry.getAll();
+            expect(Object.keys(all)).toHaveLength(5);
             for(const entry of Object.values(all)) {
                 expect(entry.state).toBe('disabled');
             }
@@ -251,11 +252,6 @@ describe('ServiceHealthRegistryImpl', () => {
             expect(registry.getState('email')).toBe('starting');
             expect(registry.getState('bsky')).toBe('disabled');
             expect(registry.getState('caldav')).toBe('disabled');
-        });
-
-        test('should work without payload', () => {
-            registry.sendEvent('discord', { type: 'CONFIGURE' });
-            expect(registry.getState('discord')).toBe('starting');
         });
 
         test('rejects an event whose type is not in the closed ServiceLifecycleEvent union at compile time', () => {
@@ -432,17 +428,6 @@ describe('ServiceHealthRegistryImpl', () => {
             expect(summary).toBeUndefined();
         });
 
-        test('should not include disabled services in summary', () => {
-            // All services start disabled; summary should be undefined (nothing to report)
-            const summary = registry.buildStatusSummary();
-            expect(summary).toBeUndefined();
-        });
-
-        test('should return undefined when all four services are disabled', () => {
-            const summary = registry.buildStatusSummary();
-            expect(summary).toBeUndefined();
-        });
-
         test('should return undefined when all services are online or disabled', () => {
             registry.sendEvent('discord', { type: 'CONFIGURE' });
             registry.sendEvent('discord', { type: 'CONNECT_SUCCESS' });
@@ -452,22 +437,13 @@ describe('ServiceHealthRegistryImpl', () => {
             expect(summary).toBeUndefined();
         });
 
-        test('should return undefined when all services are online', () => {
-            for(const service of ['discord', 'email', 'bsky', 'caldav'] as ServiceName[]) {
-                registry.sendEvent(service, { type: 'CONFIGURE' });
-                registry.sendEvent(service, { type: 'CONNECT_SUCCESS' });
-            }
-            expect(registry.buildStatusSummary()).toBeUndefined();
-        });
-
         test('should include offline duration in summary when lastOfflineAt is set', () => {
+            jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
             registry.sendEvent('discord', { type: 'CONFIGURE' });
             registry.sendEvent('discord', { type: 'CONNECT_FAIL' });
 
-            const summary = registry.buildStatusSummary();
-            expect(summary).toContain('discord: offline');
-            // The lastOfflineAt is very recent (within seconds), so formatShortRelativeTime returns "now"
-            expect(summary).toContain('offline');
+            // lastOfflineAt equals the summary time, so formatShortRelativeTime returns "now"
+            expect(registry.buildStatusSummary()).toBe('discord: offline (offline now)');
         });
 
         test('should include error details in summary when lastError is set', () => {
@@ -685,23 +661,19 @@ describe('ServiceHealthRegistryImpl', () => {
     });
 
     describe('stop()', () => {
-        test('should not throw when called once', () => {
-            expect(() => {
-                registry.stop();
-            }).not.toThrow();
-        });
-
         test('should stop actors so no more transitions fire', () => {
+            registry.sendEvent('discord', { type: 'CONFIGURE' }); // primes previousStates, so the next transition would notify
             const changes: ServiceHealthChange[] = [];
             registry.subscribe((change) => {
                 changes.push(change);
             });
 
             registry.stop();
+            // XState actors do not process events after stop
+            registry.sendEvent('discord', { type: 'CONNECT_SUCCESS' });
 
-            // After stop, actors are stopped and events should not produce listener calls
-            // (XState actors don't process events after stop)
             expect(changes).toHaveLength(0);
+            expect(registry.getState('discord')).toBe('starting');
         });
 
         test('should stop actors so previous state is preserved', () => {
@@ -765,14 +737,6 @@ describe('ServiceHealthRegistryImpl', () => {
             }).not.toThrow();
 
             // State should still update correctly even with no listeners
-            expect(registry.getState('discord')).toBe('online');
-        });
-
-        test('should still update state even with zero listeners', () => {
-            // No subscribers at all
-            registry.sendEvent('discord', { type: 'CONFIGURE' });
-            registry.sendEvent('discord', { type: 'CONNECT_SUCCESS' });
-
             expect(registry.getState('discord')).toBe('online');
         });
     });

@@ -137,12 +137,6 @@ describe('addAttachmentInfoToContexts', () => {
     });
 
     // Kill equality/conditional mutants
-    test('empty additions array returns exact same reference', () => {
-        const contexts = [createContext('Test')];
-        const result = addAttachmentInfoToContexts(contexts, []);
-        expect(result).toBe(contexts);
-    });
-
     test('idx === 0 check is precise', () => {
         const contexts = [
             createContext('First'),

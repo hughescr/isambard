@@ -594,9 +594,8 @@ describe('browserMcpServer — screenshot', () => {
             throw new TypeError('screenshot did not return image content');
         }
         const { data } = imageContent;
-        // The fake adapter returned Buffer.from('base64screenshot'), so the base64 of that ASCII is its bytes encoded
-        expect(typeof data).toBe('string');
-        expect(data.length).toBeGreaterThan(0);
+        // The fake adapter returned Buffer.from('base64screenshot'); the MCP layer base64-encodes those bytes
+        expect(data).toBe(Buffer.from('base64screenshot').toString('base64'));
         expect(imageContent.mimeType).toBe('image/png');
         expect(adapter.screenshot).toHaveBeenCalledWith({});
         const screenshotOptions = (adapter.screenshot as ReturnType<typeof mock>).mock.calls[0]?.[0] as Record<string, unknown>;

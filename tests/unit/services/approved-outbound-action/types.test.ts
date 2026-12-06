@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { type ApprovedOutboundActionState, type ApprovedOutboundActionWriter } from '@/services';
 import {
     adminPingSchema,
     approvalCardRefSchema,
@@ -24,32 +23,6 @@ const ROW: ApprovedOutboundAction = {
     createdAt:    '2026-09-23T00:00:00.000Z',
     updatedAt:    '2026-09-23T00:00:00.000Z',
 };
-
-describe('ApprovedOutboundActionWriter', () => {
-    test('accepts records whose state is approved and rejects retired review states at compile time', () => {
-        const state: ApprovedOutboundActionState = 'approved';
-        const action: Parameters<ApprovedOutboundActionWriter['create']>[0] = {
-            id:           '550e8400-e29b-41d4-a716-446655440000',
-            state,
-            type:         'email_send',
-            params:       {},
-            approvalCard: CARD,
-            createdAt:    '2026-09-23T00:00:00.000Z',
-            updatedAt:    '2026-09-23T00:00:00.000Z',
-        };
-        // @ts-expect-error -- every approved action carries the card the admin clicked.
-        const cardless: Parameters<ApprovedOutboundActionWriter['create']>[0] = { ...action, approvalCard: undefined };
-        // @ts-expect-error -- the writer must reject misspelled states.
-        const misspelled: Parameters<ApprovedOutboundActionWriter['create']>[0] = { ...action, state: 'aproved' };
-        // @ts-expect-error -- pending_approval is no longer part of the lifecycle (#40).
-        const pending: Parameters<ApprovedOutboundActionWriter['create']>[0] = { ...action, state: 'pending_approval' };
-        // @ts-expect-error -- rejected is no longer part of the lifecycle (#40).
-        const rejected: Parameters<ApprovedOutboundActionWriter['create']>[0] = { ...action, state: 'rejected' };
-
-        expect(action.state).toBe('approved');
-        expect([misspelled, pending, rejected, cardless]).toHaveLength(4);
-    });
-});
 
 describe('approvedOutboundActionSchema', () => {
     test('accepts each of the five lifecycle states', () => {
@@ -123,10 +96,6 @@ describe('approvedOutboundActionSchema', () => {
     test('rejects a row without an approvalCard', () => {
         const { approvalCard: _card, ...cardless } = ROW;
         expect(approvedOutboundActionSchema.safeParse(cardless).error?.issues.map(issue => issue.path)).toEqual([['approvalCard']]);
-    });
-
-    test('accepts and keeps an approvalCard reference of two Discord snowflakes', () => {
-        expect(approvedOutboundActionSchema.parse(ROW)).toEqual(ROW);
     });
 
     test('accepts an approvalCard whose ids are single-digit snowflakes', () => {

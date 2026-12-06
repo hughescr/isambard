@@ -277,7 +277,6 @@ describe('createDiscordMCPServer', () => {
     describe('createDiscordMCPServer function', () => {
         test.each([
             ['name', (server: ReturnType<typeof createDiscordMCPServer>) => server.name, 'discord'],
-            ['instance', (server: ReturnType<typeof createDiscordMCPServer>) => server.instance, expect.anything()],
             ['type', (server: ReturnType<typeof createDiscordMCPServer>) => server.type, 'sdk'],
             ['version', (server: ReturnType<typeof createDiscordMCPServer>) => (server.instance as unknown as RegisteredToolInstance).server._serverInfo.version, '1.0.0'],
         ])('should create MCP server with correct %s', (_name, accessor, expected) => {
@@ -320,9 +319,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             const server = createServer();
             const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName];
 
-            expect(tool.inputSchema).toBeDefined();
-
-            expect(tool.inputSchema.shape).toBeDefined();
             for(const field of expectedFields) {
                 expect(tool.inputSchema.shape[field]).toBeDefined();
             }
@@ -363,7 +359,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
         test('should accept timezone parameter for localTimestamp enrichment', () => {
             const server = createServer('America/New_York');
             // Server should be created successfully with timezone parameter
-            expect(server).toBeDefined();
             expect(server.name).toBe('discord');
         });
 
@@ -1018,8 +1013,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
         test('should have correct input schema fields', () => {
             const server = createServer();
             const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.sendDiscordMessage;
-
-            expect(tool.inputSchema).toBeDefined();
 
             const shape = tool.inputSchema.shape;
             expect(shape.channelId).toBeDefined();
@@ -2223,8 +2216,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
         test('should have correct input schema fields', () => {
             const server = createServer();
             const tool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.askUserQuestion;
-
-            expect(tool.inputSchema).toBeDefined();
 
             const shape = tool.inputSchema.shape;
             expect(shape.channelId).toBeDefined();

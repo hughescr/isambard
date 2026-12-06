@@ -19,7 +19,6 @@ describe('ApprovedDraftChangedError', () => {
 describe('EmailPreviewError', () => {
     test('is an EmailError with its own name and code', () => {
         const error = new EmailPreviewError('preview failed');
-        expect(error).toBeInstanceOf(EmailPreviewError);
         expect(error).toBeInstanceOf(EmailError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error.name).toBe('EmailPreviewError');

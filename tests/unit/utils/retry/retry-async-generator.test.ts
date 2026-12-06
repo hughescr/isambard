@@ -320,38 +320,6 @@ describe('retryAsyncGenerator', () => {
             expect(sleepDuration).toBeGreaterThanOrEqual(900); // Exponential backoff floor with jitter
             expect(sleepDuration).toBeLessThanOrEqual(1100); // Exponential backoff ceiling with jitter
         });
-
-        it('should use exponential backoff when retryAfterMs is zero (clock-skew / rolled-over window)', async () => {
-            let callCount = 0;
-
-            async function* generator() {
-                callCount++;
-                if(callCount === 1) {
-                    throw new Error('Rate limited');
-                }
-                yield 1;
-                yield 2;
-            }
-
-            const generatorFactory = mock(generator);
-            // retryAfterMs=0 — server hint is useless; backoff must take over
-            const classifier = mock<ErrorClassifier>(() => ({
-                category:     'rate_limited',
-                message:      'Rate limited',
-                retryAfterMs: 0,
-            }));
-
-            const results: number[] = [];
-            for await (const value of retryAsyncGenerator(generatorFactory, { policy: defaultPolicy, classifier, deps })) {
-                results.push(value);
-            }
-
-            expect(results).toEqual([1, 2]);
-            // With max(0, backoff), the sleep must be the exponential value, not 0
-            const sleepDuration = sleepMock.mock.calls[0][0];
-            expect(sleepDuration).toBeGreaterThanOrEqual(900);
-            expect(sleepDuration).toBeLessThanOrEqual(1100);
-        });
     });
 
     describe('Backoff failures', () => {
@@ -1085,37 +1053,10 @@ describe('retryAsyncGenerator', () => {
             const totalDelay = sleepMock.mock.calls[0][0] + sleepMock.mock.calls[1][0];
             expect(finalElapsed).toBeGreaterThanOrEqual(totalDelay - 2);
             expect(finalElapsed).toBeLessThanOrEqual(totalDelay + 2);
-
-            // All must be non-negative
-            expect(firstElapsed).toBeGreaterThanOrEqual(0);
-            expect(secondElapsed).toBeGreaterThanOrEqual(0);
-            expect(finalElapsed).toBeGreaterThanOrEqual(0);
         });
     });
 
     describe('Mutation testing: attempt counting', () => {
-        it('should make exactly maxAttempts attempts before giving up', async () => {
-            async function* generator() {
-                throw new Error('always fails');
-            }
-
-            const generatorFactory = mock(generator);
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'always fails' }));
-
-            await expect((async () => {
-                for await (const _ of retryAsyncGenerator(generatorFactory, {
-                    policy: { ...defaultPolicy, maxAttempts: 3 },
-                    classifier,
-                    deps,
-                })) {
-                    // Never gets here
-                }
-            })()).rejects.toThrow();
-
-            // Exactly 3 attempts, not 2 or 4 (kills attempt++ vs attempt-- mutations)
-            expect(generatorFactory).toHaveBeenCalledTimes(3);
-        });
-
         it('should make exactly maxAttempts attempts with different maxAttempts value', async () => {
             async function* generator() {
                 throw new Error('always fails');

@@ -271,7 +271,7 @@ describe('the triggers keep the index in step', () => {
     });
 
     it('drop the rows the expiry job deletes, and keep the unexpired ones', () => {
-        const gone = insert('/state/gone', 'glacier', 50);
+        insert('/state/gone', 'glacier', 50);
         const kept = insert('/state/kept', 'glacier', 500);
         const result = createExpiryJob({
             db, now: () => 100_000, tables: ['memories'], logger: { error: jest.fn(), info: jest.fn() },
@@ -279,7 +279,6 @@ describe('the triggers keep the index in step', () => {
         expect(result.deleted.memories).toBe(1);
         expect(hits('glacier')).toEqual([kept]);
         expect(hits('gone')).toEqual([]);
-        expect(gone).not.toBe(kept);
         expectConsistent();
     });
 

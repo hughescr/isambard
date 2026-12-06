@@ -384,7 +384,7 @@ describe('approved outbound action executor and outcome reporter, driven against
         expect(onRecordedB).toHaveBeenCalledTimes(1);
     });
 
-    test('two reconnect passes over one transiently failed row reset it once; the second is refused and logged, and nothing is resent', async () => {
+    test('two reconnect passes over one transiently failed row reset it once; the second is refused and logged', async () => {
         // A transaction reads the row and rewrites it under its guard in one step, so the revision
         // guard cannot be lost inside the store; the serialised outcome is that the pass that
         // reads the row second finds it already `approved` and its reset is an illegal transition.
@@ -401,7 +401,6 @@ describe('approved outbound action executor and outcome reporter, driven against
             updatedAt:      FROZEN_AT,
         });
         const logger = makeLogger();
-        const executors = makeExecutors();
 
         await Promise.all([
             retryTransientFailures({ backend, logger }, 'bsky'),
@@ -418,7 +417,6 @@ describe('approved outbound action executor and outcome reporter, driven against
         const reset = await backend.get(ACTION_ID);
         expect(reset).toMatchObject({ state: 'approved', firstClaimedAt: FROZEN_AT, lastError: 'rate limited' });
         expect(reset).not.toHaveProperty('failureKind');
-        expect(executors.bsky_reply).not.toHaveBeenCalled();
     });
 
     test('settleClaim\'s claimId guard alone rejects a stale claim once the row is reclaimed under a new claimId while still sending', async () => {

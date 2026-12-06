@@ -18,7 +18,7 @@ describe('Discord Message Splitting', () => {
                 // Tests: while((match = sentencePattern.exec(text)) !== null)
                 const message = 'One. Two. Three.';
                 const result = splitMessage(message, 10);
-                expect(result.length).toBeGreaterThanOrEqual(1);
+                expect(result).toEqual(['One. Two.', 'Three.']);
             });
 
             test('should handle text with remaining content after last sentence', () => {
@@ -34,16 +34,14 @@ describe('Discord Message Splitting', () => {
                 // Tests: lastIndex < text.length boundary
                 const message = 'Just sentences. All complete.';
                 const result = splitMessage(message, 20);
-                expect(result.length).toBeGreaterThanOrEqual(1);
+                expect(result).toEqual(['Just sentences.', 'All complete.']);
             });
 
             test('should not add empty remaining text', () => {
                 // Tests: if(remaining.length > 0)
                 const message = 'Sentence one. Sentence two.';
                 const result = splitMessage(message, 20);
-                for(const chunk of result) {
-                    expect(chunk.length).toBeGreaterThan(0);
-                }
+                expect(result).toEqual(['Sentence one.', 'Sentence two.']);
             });
 
             test('should slice text from lastIndex for remaining', () => {

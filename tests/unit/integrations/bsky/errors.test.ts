@@ -11,7 +11,6 @@ import { ErrorCode } from '@/errors/codes';
 describe('BskyError', () => {
     test('should have correct inheritance chain', () => {
         const error = new BskyError('Test error');
-        expect(error).toBeInstanceOf(BskyError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
@@ -40,14 +39,13 @@ describe('BskyError', () => {
 
     test('should have stack trace defined', () => {
         const error = new BskyError('Test error');
-        expect(error.stack).toBeDefined();
+        expect(error.stack?.startsWith('BskyError: Test error\n')).toBe(true);
     });
 });
 
 describe('BskyAuthError', () => {
     test('should have correct inheritance chain', () => {
         const error = new BskyAuthError('Auth failed');
-        expect(error).toBeInstanceOf(BskyAuthError);
         expect(error).toBeInstanceOf(BskyError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -79,7 +77,6 @@ describe('BskyAuthError', () => {
 describe('BskyRateLimitError', () => {
     test('should have correct inheritance chain', () => {
         const error = new BskyRateLimitError('Rate limited');
-        expect(error).toBeInstanceOf(BskyRateLimitError);
         expect(error).toBeInstanceOf(BskyError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -133,7 +130,6 @@ describe('Error instanceof cross-checks', () => {
 describe('BskyValidationError', () => {
     test('should have correct inheritance chain', () => {
         const error = new BskyValidationError('Post too long');
-        expect(error).toBeInstanceOf(BskyValidationError);
         expect(error).toBeInstanceOf(BskyError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);

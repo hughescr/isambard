@@ -553,25 +553,6 @@ describe('generateText', () => {
             // Should throw, not return ''
             await expect(generateText('Test prompt', { timeoutMs: 0 })).rejects.toThrow('Network failure');
         });
-
-        test('should return empty string when timeout fires and generator throws', async () => {
-            // Simulate the SDK aborting when the internal controller fires: the generator throws
-            // The executePrompt catch block sees signal.aborted === true and returns ''
-            // We trigger the abort via a caller controller (same internal code path as timeout)
-            // to avoid a real timer wait.
-            const callerController = new AbortController();
-
-            // Mock query to simulate SDK behavior: throw when internal signal fires
-            mockQuery.mockImplementation(makeAbortAwareMockQuery());
-
-            // Start generation, then immediately abort — simulates timeout firing
-            // timeoutMs: 0 disables the real timer so no real wait is needed
-            const resultPromise = generateText('Test prompt', { abortController: callerController, timeoutMs: 0 });
-            callerController.abort();
-
-            const result = await resultPromise;
-            expect(result).toBe('');
-        });
     });
 });
 

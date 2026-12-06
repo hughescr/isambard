@@ -4,9 +4,8 @@ import { ErrorCode } from '@/errors/codes';
 import { ConfigValidationError } from '@/errors/config';
 
 describe('ConfigValidationError', () => {
-    test('should be an instance of ConfigValidationError, IsambardError, and Error', () => {
+    test('should extend IsambardError and Error', () => {
         const error = new ConfigValidationError('Config validation failed', [{ path: 'app.port', message: 'Invalid number' }]);
-        expect(error).toBeInstanceOf(ConfigValidationError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
@@ -58,6 +57,6 @@ describe('ConfigValidationError', () => {
 
     test('should preserve stack trace', () => {
         const error = new ConfigValidationError('Config validation failed', []);
-        expect(error.stack).toBeDefined();
+        expect(error.stack?.split('\n')[0]).toStartWith('ConfigValidationError: Config validation failed');
     });
 });

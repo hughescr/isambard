@@ -32,7 +32,6 @@ test('missing registered tools are rejected by the lookup guard', () => {
 test('should create server with correct properties', () => {
     const server = createMediaMCPServer();
     expect(server.name).toBe('media');
-    expect(server.instance).toBeDefined();
     expect(server.type).toBe('sdk');
     expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
 });

@@ -12,7 +12,6 @@ import { ErrorCode } from '@/errors/codes';
 describe('CaldavError', () => {
     test('should have correct inheritance chain', () => {
         const error = new CaldavError('Test error');
-        expect(error).toBeInstanceOf(CaldavError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
     });
@@ -41,14 +40,13 @@ describe('CaldavError', () => {
 
     test('should have stack trace defined', () => {
         const error = new CaldavError('Test error');
-        expect(error.stack).toBeDefined();
+        expect(error.stack?.startsWith('CaldavError: Test error\n')).toBe(true);
     });
 });
 
 describe('CaldavAuthError', () => {
     test('should have correct inheritance chain', () => {
         const error = new CaldavAuthError('Auth failed');
-        expect(error).toBeInstanceOf(CaldavAuthError);
         expect(error).toBeInstanceOf(CaldavError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -80,7 +78,6 @@ describe('CaldavAuthError', () => {
 describe('CaldavFetchError', () => {
     test('should have correct inheritance chain', () => {
         const error = new CaldavFetchError('Fetch failed');
-        expect(error).toBeInstanceOf(CaldavFetchError);
         expect(error).toBeInstanceOf(CaldavError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -112,7 +109,6 @@ describe('CaldavFetchError', () => {
 describe('CaldavTimeoutError', () => {
     test('should have correct inheritance chain', () => {
         const error = new CaldavTimeoutError('Timeout');
-        expect(error).toBeInstanceOf(CaldavTimeoutError);
         expect(error).toBeInstanceOf(CaldavError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);
@@ -186,7 +182,6 @@ describe('Error instanceof cross-checks', () => {
 describe('AmbiguousCalendarMatchError', () => {
     test('should have correct inheritance chain', () => {
         const error = new AmbiguousCalendarMatchError('server', 'apple', []);
-        expect(error).toBeInstanceOf(AmbiguousCalendarMatchError);
         expect(error).toBeInstanceOf(CaldavError);
         expect(error).toBeInstanceOf(IsambardError);
         expect(error).toBeInstanceOf(Error);

@@ -610,7 +610,6 @@ describe('validateUrl — result shape', () => {
         const result = validateUrl('http://127.0.0.1', noPolicy);
         expect(result.ok).toBe(false);
         if(!result.ok) {
-            expect(typeof result.reason).toBe('string');
             expect(result.reason.length).toBeGreaterThan(0);
         }
     });

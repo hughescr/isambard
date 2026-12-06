@@ -492,7 +492,8 @@ describe('provider report parsing', () => {
 
     it('accepts an observation without a source field and keeps its reading under whichever provider carries it', () => {
         const snapshot = parseVendorSnapshot(providerReport({ provider: 'codex', quota: { collected_at: GENERATED } }));
-        expect(snapshot?.providers[0]?.quota).toMatchObject({ collectedAt: new Date(GENERATED), quotas: [], balances: [], spendLimits: [] });
+        expect(snapshot?.providers[0]?.quota).toMatchObject({ quotas: [], balances: [], spendLimits: [] });
+        expect(snapshot?.providers[0]?.quota?.collectedAt.getTime()).toBe(new Date(GENERATED).getTime());
     });
 
     it('rejects empty or non-string required provider fields', () => {
@@ -865,9 +866,8 @@ describe('provider polling', () => {
         }));
         const event = ledgers.at(0)?.dispatch.mock.calls.at(0)?.at(0);
         expect(event?.type).toBe('quota_polled');
-        if(event?.type === 'quota_polled' && event.quota.fiveHour) {
-            expect(Object.hasOwn(event.quota.fiveHour, 'resetsAt')).toBe(false);
-        }
+        const fiveHour = event?.type === 'quota_polled' ? event.quota.fiveHour : undefined;
+        expect(Object.keys(fiveHour ?? {})).toEqual(['utilization']);
     });
 
     it('selects Anthropic by provider name when another provider is listed first', async () => {

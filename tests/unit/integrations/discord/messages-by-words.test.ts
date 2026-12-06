@@ -29,10 +29,7 @@ describe('Discord Message Splitting', () => {
                 const result = splitMessage(message, 8);
                 // After word splitting, multiple spaces become single spaces in each chunk
                 // Each chunk should not contain multiple consecutive spaces
-                for(const chunk of result) {
-                    // Words should be separated by single spaces, not multiple
-                    expect(chunk).not.toMatch(/\s{2,}/);
-                }
+                expect(result).toEqual(['aa bb cc', 'dd']);
             });
 
             test(String.raw`should respect \s+ regex not just \s`, () => {
@@ -41,9 +38,7 @@ describe('Discord Message Splitting', () => {
                 const message = 'aa   bb   cc   dd   ee';
                 const result = splitMessage(message, 8);
                 // Multiple spaces should be treated as single separator when splitting
-                for(const chunk of result) {
-                    expect(chunk).not.toMatch(/\s{2,}/);
-                }
+                expect(result).toEqual(['aa bb cc', 'dd ee']);
             });
 
             test('should normalize multiple spaces when splitting - exact assertion', () => {
@@ -82,11 +77,7 @@ describe('Discord Message Splitting', () => {
                 // Tests: currentChunk.trim() - verify trimming happens
                 const message = 'word1 word2 word3';
                 const result = splitMessage(message, 12);
-                for(const chunk of result) {
-                    expect(chunk).toBe(chunk.trim());
-                    expect(chunk.startsWith(' ')).toBe(false);
-                    expect(chunk.endsWith(' ')).toBe(false);
-                }
+                expect(result).toEqual(['word1 word2', 'word3']);
             });
 
             test('should reset currentChunk to empty after flushing for long word', () => {
@@ -133,7 +124,6 @@ describe('Discord Message Splitting', () => {
                 // Tests: return chunks.length > 0 ? chunks : ['']
                 const message = 'test word';
                 const result = splitMessage(message, 100);
-                expect(result.length).toBeGreaterThan(0);
                 expect(result).toEqual(['test word']);
             });
         });

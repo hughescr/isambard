@@ -1554,20 +1554,13 @@ describe('InboxManager', () => {
         });
 
         test('should handle marking non-existent messages', async () => {
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:    'discord',
-                channelId,
-                guildId,
-                lastSeenAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
-                updatedAt:  nowIso,
-            };
+            const managerWithChannel = managerForLoadedMessages([makeSearchMessage('111', nowIso)]);
+            await managerWithChannel.loadUnread();
 
-            mockCheckpointManager.listAll = mock(async () => [checkpoint]);
-            await manager.loadUnread();
-
-            await manager.markAsRead(channelId, ['999']);
+            await managerWithChannel.markAsRead(channelId, ['999']);
 
             expect(mockCheckpointManager.updateLastSeen).not.toHaveBeenCalled();
+            expect(managerWithChannel.totalUnread).toBe(1);
         });
     });
 

@@ -30,7 +30,6 @@ describe('QuestionRegistry', () => {
             };
 
             const resultPromise = registry.register(question);
-            expect(resultPromise).toBeInstanceOf(Promise);
             expect(mockLogger.debug).toHaveBeenCalledWith({
                 questionId: 'q1',
                 channelId:  'ch1',

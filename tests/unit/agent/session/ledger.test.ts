@@ -22,6 +22,7 @@ const SENTINEL = new Date('2099-01-01T00:00:00Z');
 const T1 = new Date('2026-09-04T12:00:00Z');
 const T2 = new Date('2026-09-04T12:00:01Z');
 const T3 = new Date('2026-09-04T12:00:02Z');
+const T4 = new Date('2026-09-04T12:00:03Z');
 
 beforeEach(() => {
     jest.useFakeTimers();
@@ -241,7 +242,6 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
 
     it('leaves firstTokenAt unchanged on a second assistant frame', () => {
         const afterFirst = reduceLedger(submitted(), frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('hi'), at: T3 }));
-        const T4 = new Date('2026-09-04T12:00:03Z');
 
         const afterSecond = reduceLedger(afterFirst, frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('more'), at: T4 }));
 
@@ -269,7 +269,10 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
     it('opens a notification turn with startedAt === at when an assistant frame arrives with no turn open', () => {
         const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'sdk_frame', frame: frames.assistantText('unsolicited'), at: T1 }));
 
-        expect(ledger.turn).toMatchObject({ kind: 'notification', startedAt: T1, interrupting: false, phase: { type: 'responding', startedAt: T1 } });
+        expect(ledger.turn).toMatchObject({ kind: 'notification', interrupting: false, phase: { type: 'responding' } });
+        // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
+        expect(ledger.turn?.startedAt).toEqual(T1);
+        expect(ledger.turn?.phase?.startedAt).toEqual(T1);
         expect(ledger.latency.bySource).toEqual({});
     });
 
@@ -284,7 +287,10 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
 
         expect(child).toBe(initial);
         expect(child.turn).toBeNull();
-        expect(root.turn).toMatchObject({ kind: 'notification', startedAt: T2, phase: { type: 'responding', startedAt: T2 } });
+        expect(root.turn).toMatchObject({ kind: 'notification', phase: { type: 'responding' } });
+        // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
+        expect(root.turn?.startedAt).toEqual(T2);
+        expect(root.turn?.phase?.startedAt).toEqual(T2);
     });
 
     it('keeps child assistant progress on an already-open root turn', () => {
@@ -292,7 +298,10 @@ describe('reduceLedger: sdk_frame assistant + latency', () => {
             type: 'sdk_frame', frame: frames.assistantText('child progress', { parent_tool_use_id: 'toolu-parent' }), at: T3,
         }));
 
-        expect(child.turn).toMatchObject({ kind: 'discord', firstTokenAt: T3, phase: { type: 'responding', startedAt: T3 } });
+        expect(child.turn).toMatchObject({ kind: 'discord', phase: { type: 'responding' } });
+        // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
+        expect(child.turn?.firstTokenAt).toEqual(T3);
+        expect(child.turn?.phase?.startedAt).toEqual(T3);
         expect(child.latency.bySource.discord).toBe(T3.getTime() - T1.getTime());
     });
 
@@ -692,8 +701,8 @@ describe('reduceLedger: sdk_frame result', () => {
         const ledger = reduceLedger(withBoth, frozenEvent({ type: 'sdk_frame', frame: frames.resultInterrupted({ total_cost_usd: 0.02 }), at: T2 }));
 
         expect(ledger.tasks).toMatchObject([{ id: 'bg-1', status: 'running' }]);
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'fg-1', status: 'stopped', finishedAt: T2 }]);
-        // toMatchObject treats any two Dates as equal, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'fg-1', status: 'stopped' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned with toEqual.
         expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
     });
 
@@ -776,7 +785,9 @@ describe('reduceLedger: tasks', () => {
     ] as const)('task_started maps task_type %s to kind %s', (taskType, kind) => {
         const ledger = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: taskType, description: 'do a thing' }, T1);
 
-        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType, kind, description: 'do a thing', startedAt: T1 }]);
+        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType, kind, description: 'do a thing' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.tasks[0]?.startedAt).toEqual(T1);
     });
 
     it('task_started records the whole task: tool_use_id, label, background, running status', () => {
@@ -806,7 +817,9 @@ describe('reduceLedger: tasks', () => {
     it('task_started with no task_type defaults taskType to \'unknown\' and kind to \'other\'', () => {
         const ledger = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: undefined, description: 'do a thing' }, T1);
 
-        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType: 'unknown', kind: 'other', description: 'do a thing', startedAt: T1 }]);
+        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType: 'unknown', kind: 'other', description: 'do a thing' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.tasks[0]?.startedAt).toEqual(T1);
     });
 
     it('task_started stamps channelId and turnId from the open turn', () => {
@@ -897,10 +910,11 @@ describe('reduceLedger: tasks', () => {
             toolUseId:   'toolu-1',
             label:       'sonnet-high',
             description: 'from the payload',
-            startedAt:   T1,
             background:  false,
             status:      'running',
         });
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.tasks[1]?.startedAt).toEqual(T1);
     });
 
     it('a second task_started keeps the tool_use_id and label the first one recorded, and changes nothing (same reference)', () => {
@@ -965,7 +979,9 @@ describe('reduceLedger: tasks', () => {
         }));
 
         expect(ledger.tasks).toEqual([]);
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status, finishedAt: T2 }]);
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
     });
 
     it.each(['not_failed', 'failed_hard', 'FAILED'])('task_notification with the unrecognised status %s treats the task as completed', (status) => {
@@ -1046,7 +1062,9 @@ describe('reduceLedger: tasks', () => {
         expect(ledger.tasks).toEqual([]);
         expect(ledger.finishedTasks).toHaveLength(2);
         expect(ledger.finishedTasks[0]).toBe(vanished.finishedTasks[0]);
-        expect(ledger.finishedTasks[1]).toMatchObject({ id: 'task-2', status: 'failed', finishedAt: T2 });
+        expect(ledger.finishedTasks[1]).toMatchObject({ id: 'task-2', status: 'failed' });
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[1]?.finishedAt).toEqual(T2);
         expect(ledger.finishedTasks[1]?.progress).toEqual({ summary: 'Halfway', lastToolName: 'Bash', totalTokens: 99, toolUses: 7, durationMs: 500, at: T3 });
     });
 
@@ -1061,6 +1079,65 @@ describe('reduceLedger: tasks', () => {
         expect(ledger).toBe(vanished);
     });
 
+    describe('a late task_notification for an id that finished twice', () => {
+        /** Two finished runs of `task-1`: 'first run' completed (usage 10 tokens), 'second run' failed (no usage). */
+        function twiceFinished(): Ledger {
+            const first = reduceLedger(startTask(initialLedger('conversation'), { task_id: 'task-1', description: 'first run' }, T1), frozenEvent({
+                type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'task-1', usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 } }),
+            }));
+            return reduceLedger(startTask(first, { task_id: 'task-1', description: 'second run' }, T2), frozenEvent({
+                type: 'sdk_frame', at: T3, frame: frames.taskNotification('failed', { task_id: 'task-1', usage: undefined }),
+            }));
+        }
+
+        it('corrects only the most recent finished record, leaving the earlier run untouched', () => {
+            const before = twiceFinished();
+            expect(before.finishedTasks.map(task => [task.description, task.status])).toEqual([['first run', 'completed'], ['second run', 'failed']]);
+
+            const ledger = reduceLedger(before, frozenEvent({
+                type:  'sdk_frame', at:    T4,
+                frame: frames.taskNotification('stopped', { task_id: 'task-1', usage: { total_tokens: 99, tool_uses: 7, duration_ms: 500 } }),
+            }));
+
+            expect(ledger.finishedTasks).toHaveLength(2);
+            expect(ledger.finishedTasks[0]).toBe(before.finishedTasks[0]);
+            expect(ledger.finishedTasks[1]).toMatchObject({ id: 'task-1', description: 'second run', status: 'stopped' });
+            // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
+            expect(ledger.finishedTasks[1]?.finishedAt).toEqual(before.finishedTasks[1]?.finishedAt);
+            expect(ledger.finishedTasks[1]?.progress).toEqual({ totalTokens: 99, toolUses: 7, durationMs: 500, at: T4 });
+            expect(ledger.tasks).toEqual([]);
+        });
+
+        it('leaves the other ids and the order of the finished records alone', () => {
+            const withOther = reduceLedger(startTask(twiceFinished(), { task_id: 'task-2', description: 'other' }, T3), frozenEvent({
+                type: 'sdk_frame', at: T3, frame: frames.taskNotification('completed', { task_id: 'task-2' }),
+            }));
+
+            const ledger = reduceLedger(withOther, frozenEvent({
+                type: 'sdk_frame', at: T4, frame: frames.taskNotification('stopped', { task_id: 'task-1' }),
+            }));
+
+            expect(ledger.finishedTasks.map(task => [task.id, task.description, task.status])).toEqual([
+                ['task-1', 'first run', 'completed'], ['task-1', 'second run', 'stopped'], ['task-2', 'other', 'completed'],
+            ]);
+            expect(ledger.finishedTasks[0]).toBe(withOther.finishedTasks[0]);
+            expect(ledger.finishedTasks[2]).toBe(withOther.finishedTasks[2]);
+        });
+
+        it('with no usage keeps the latest record\'s own progress, not the earlier run\'s', () => {
+            const before = twiceFinished();
+
+            const ledger = reduceLedger(before, frozenEvent({
+                type: 'sdk_frame', at: T4, frame: frames.taskNotification('stopped', { task_id: 'task-1', usage: undefined }),
+            }));
+
+            expect(ledger.finishedTasks[1]).toMatchObject({ description: 'second run', status: 'stopped' });
+            expect(ledger.finishedTasks[1]?.progress).toBeUndefined();
+            expect(ledger.finishedTasks[0]).toBe(before.finishedTasks[0]);
+            expect(ledger.finishedTasks[0]?.progress).toEqual({ totalTokens: 10, toolUses: 1, durationMs: 5, at: T2 });
+        });
+    });
+
     it('task_notification with no usage leaves an already-finished task\'s progress as it was', () => {
         const started = startTask(initialLedger('conversation'), { task_id: 'task-1' }, T1);
         const progressed = reduceLedger(started, frozenEvent({
@@ -1073,7 +1150,9 @@ describe('reduceLedger: tasks', () => {
             type: 'sdk_frame', at: T3, frame: frames.taskNotification('completed', { task_id: 'task-1', usage: undefined }),
         }));
 
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'completed', finishedAt: T2 }]);
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'completed' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
         expect(ledger.finishedTasks[0]?.progress).toEqual({ summary: 'Halfway', lastToolName: 'Bash', totalTokens: 10, toolUses: 1, durationMs: 5, at: T2 });
     });
 
@@ -1319,21 +1398,67 @@ describe('reduceLedger: tasks', () => {
         });
     });
 
-    it('task_progress for a task id listed twice by a background_tasks_changed payload advances from the first entry', () => {
-        const duplicated = reduceLedger(initialLedger('conversation'), frozenEvent({
+    it('a task id listed twice by one background_tasks_changed payload creates one task, from the first listing', () => {
+        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({
+            type:  'sdk_frame', at:    T1,
+            frame: frames.backgroundTasksChanged([
+                { task_id: 'task-1', task_type: 'local_agent', description: 'first listing' },
+                { task_id: 'task-2', task_type: 'local_bash', description: 'other task' },
+                { task_id: 'task-1', task_type: 'local_bash', description: 'second listing' },
+            ]),
+        }));
+
+        expect(ledger.tasks).toMatchObject([
+            { id: 'task-1', taskType: 'local_agent', kind: 'subagent', description: 'first listing', background: true, status: 'running' },
+            { id: 'task-2', taskType: 'local_bash', kind: 'shell', description: 'other task', background: true, status: 'running' },
+        ]);
+        expect(ledger.tasks).toHaveLength(2);
+        expect(ledger.finishedTasks).toEqual([]);
+    });
+
+    it('a tracked task id listed twice by one payload is refreshed once, from the first listing', () => {
+        const started = startTask(initialLedger('conversation'), { task_id: 'task-1', task_type: 'local_bash', description: 'before' }, T1);
+
+        const ledger = reduceLedger(started, frozenEvent({
+            type:  'sdk_frame', at:    T2,
+            frame: frames.backgroundTasksChanged([
+                { task_id: 'task-1', task_type: 'local_agent', description: 'first listing' },
+                { task_id: 'task-1', task_type: 'local_bash', description: 'second listing' },
+            ]),
+        }));
+
+        expect(ledger.tasks).toMatchObject([{ id: 'task-1', taskType: 'local_agent', kind: 'subagent', description: 'first listing', background: true }]);
+        expect(ledger.tasks).toHaveLength(1);
+        expect(ledger.tasks[0]?.startedAt).toEqual(T1);
+        expect(ledger.finishedTasks).toEqual([]);
+    });
+
+    it('an ambient listing of a repeated task id does not count as its first occurrence', () => {
+        const ledger = reduceLedger(initialLedger('conversation'), frozenEvent({
+            type:  'sdk_frame', at:    T1,
+            frame: frames.backgroundTasksChanged([
+                { task_id: 'task-1', task_type: 'local_agent', description: 'ambient listing', ambient: true },
+                { task_id: 'task-1', task_type: 'local_agent', description: 'real listing' },
+            ]),
+        }));
+
+        expect(ledger.tasks.map(task => task.description)).toEqual(['real listing']);
+    });
+
+    it('task_progress for a task id listed twice by a background_tasks_changed payload advances the one task', () => {
+        const listed = reduceLedger(initialLedger('conversation'), frozenEvent({
             type:  'sdk_frame', at:    T1,
             frame: frames.backgroundTasksChanged([
                 { task_id: 'task-1', task_type: 'local_agent', description: 'first listing' },
                 { task_id: 'task-1', task_type: 'local_agent', description: 'second listing' },
             ]),
         }));
-        expect(duplicated.tasks.map(task => task.description)).toEqual(['first listing', 'second listing']);
 
-        const ledger = reduceLedger(duplicated, frozenEvent({
+        const ledger = reduceLedger(listed, frozenEvent({
             type: 'sdk_frame', at: T2, frame: frames.taskProgress({ task_id: 'task-1', summary: 'Halfway' }),
         }));
 
-        expect(ledger.tasks.map(task => task.description)).toEqual(['first listing', 'first listing']);
+        expect(ledger.tasks.map(task => [task.description, task.progress?.summary])).toEqual([['first listing', 'Halfway']]);
     });
 
     it('background_tasks_changed replaces the background set, drops ambient entries, keeps startedAt for known ids and stamps at for new ids', () => {
@@ -1349,9 +1474,12 @@ describe('reduceLedger: tasks', () => {
         }));
 
         expect(ledger.tasks).toMatchObject([
-            { id: 'task-1', taskType: 'local_agent', kind: 'subagent', description: 'still running', startedAt: T1, background: true, status: 'running' },
-            { id: 'task-2', taskType: 'local_bash', kind: 'shell', description: 'new task', startedAt: T3, background: true, status: 'running' },
+            { id: 'task-1', taskType: 'local_agent', kind: 'subagent', description: 'still running', background: true, status: 'running' },
+            { id: 'task-2', taskType: 'local_bash', kind: 'shell', description: 'new task', background: true, status: 'running' },
         ]);
+        // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
+        expect(ledger.tasks[0]?.startedAt).toEqual(T1);
+        expect(ledger.tasks[1]?.startedAt).toEqual(T3);
     });
 
     it('background_tasks_changed leaves foreground tasks alone', () => {
@@ -1408,7 +1536,9 @@ describe('reduceLedger: tasks', () => {
             frame: frames.backgroundTasksChanged([{ task_id: 'fg-1', task_type: 'local_agent', description: 'moved to background' }]),
         }));
 
-        expect(ledger.tasks).toMatchObject([{ id: 'fg-1', background: true, startedAt: T1 }]);
+        expect(ledger.tasks).toMatchObject([{ id: 'fg-1', background: true }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.tasks[0]?.startedAt).toEqual(T1);
     });
 
     // Changed from the pre-task-board behaviour: a background task that vanishes from the payload
@@ -1422,7 +1552,9 @@ describe('reduceLedger: tasks', () => {
         }));
 
         expect(ledger.tasks).toEqual([]);
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped', finishedAt: T3 }]);
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T3);
     });
 
     it('task_lost moves the task to finishedTasks as stopped', () => {
@@ -1431,7 +1563,9 @@ describe('reduceLedger: tasks', () => {
         const ledger = reduceLedger(started, frozenEvent({ type: 'task_lost', taskId: 'task-1', at: T2 }));
 
         expect(ledger.tasks).toEqual([]);
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped', finishedAt: T2 }]);
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'stopped' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
     });
 
     it('task_lost stops only the task it names', () => {
@@ -1458,7 +1592,9 @@ describe('reduceLedger: tasks', () => {
         const ledger = reduceLedger(started, frozenEvent({ type: 'sdk_frame', at: T2, frame: toolResult('toolu-1') }));
 
         expect(ledger.tasks).toEqual([]);
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'completed', finishedAt: T2 }]);
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'completed' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
     });
 
     it('a tool_result with is_error true finishes the foreground task as failed', () => {
@@ -1466,7 +1602,9 @@ describe('reduceLedger: tasks', () => {
 
         const ledger = reduceLedger(started, frozenEvent({ type: 'sdk_frame', at: T2, frame: toolResult('toolu-1', true) }));
 
-        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'failed', finishedAt: T2 }]);
+        expect(ledger.finishedTasks).toMatchObject([{ id: 'task-1', status: 'failed' }]);
+        // toMatchObject ignores Date differences, so the stamp is pinned explicitly.
+        expect(ledger.finishedTasks[0]?.finishedAt).toEqual(T2);
     });
 
     it('a tool_result never finishes a background task with the same tool_use_id', () => {
@@ -1723,9 +1861,11 @@ describe('reduceLedger: context, process, phase, session', () => {
         expect(ledger.sessionId).toBe('sess-2');
         expect(ledger.tasks).toEqual([]);
         expect(ledger.finishedTasks).toMatchObject([
-            { id: 'fg-1', status: 'stopped', finishedAt: T3 },
-            { id: 'bg-1', status: 'stopped', finishedAt: T3 },
+            { id: 'fg-1', status: 'stopped' },
+            { id: 'bg-1', status: 'stopped' },
         ]);
+        // toMatchObject ignores Date differences, so the stamps are pinned explicitly.
+        expect(ledger.finishedTasks.map(task => task.finishedAt)).toEqual([T3, T3]);
         expect(ledger.cost.cumulativeUsd).toBe(0);
     });
 

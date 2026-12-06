@@ -313,9 +313,7 @@ describe('createEmailMCPServer', () => {
         test('should create MCP server with correct properties', () => {
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuck });
 
-            expect(server).toBeDefined();
             expect(server.name).toBe('email');
-            expect(server.instance).toBeDefined();
             expect(server.type).toBe('sdk');
             expect((server.instance as unknown as RegisteredToolInstance).server._serverInfo.version).toBe('1.0.0');
         });

@@ -73,17 +73,27 @@ describe('MessageCoordinator', () => {
     });
 
     describe('Configuration', () => {
-        it('should create coordinator with default config', () => {
-            coordinator = new MessageCoordinator();
-            expect(coordinator).toBeDefined();
-            expect(typeof coordinator.handleMessage).toBe('function');
-            expect(typeof coordinator.setProcessor).toBe('function');
-            expect(typeof coordinator.stop).toBe('function');
-        });
-
-        it('should create coordinator with custom debounceMs', () => {
+        // The default (2000ms) is pinned by 'uses the documented two-second default before interrupting queued work'.
+        it('should use a custom debounceMs for the interrupt debounce', () => {
+            let signal: AbortSignal | undefined;
             coordinator = new MessageCoordinator({ debounceMs: 500 });
-            expect(coordinator).toBeDefined();
+            coordinator.setProcessor(async (_contexts, _continuation, abortSignal) => {
+                signal = abortSignal;
+                // Never settles: the run stays active so the second message has to interrupt it.
+                return new Promise<ProcessResult>(() => {
+                    // intentionally never resolves
+                });
+            });
+            coordinator.handleMessage(mockContext, mockMessage);
+            jest.advanceTimersByTime(10);
+            const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Interrupt!' };
+            const secondMessage = { ...mockMessage, id: 'msg-002', content: 'Interrupt!' } as unknown as Message;
+            coordinator.handleMessage(secondContext, secondMessage);
+
+            jest.advanceTimersByTime(499);
+            expect(signal?.aborted).toBe(false);
+            jest.advanceTimersByTime(1);
+            expect(signal?.aborted).toBe(true);
         });
     });
 
@@ -93,7 +103,12 @@ describe('MessageCoordinator', () => {
         });
 
         it('should set the processor function', () => {
-            expect(() => coordinator.setProcessor(processorMock)).not.toThrow();
+            coordinator.setProcessor(processorMock);
+
+            coordinator.handleMessage(mockContext, mockMessage);
+            jest.advanceTimersByTime(10);
+
+            expect(processorMock).toHaveBeenCalledTimes(1);
         });
 
         it('should throw error when handleMessage called without processor set', () => {
@@ -217,7 +232,7 @@ describe('MessageCoordinator', () => {
             const callArgs = processorMock.mock.calls[0] as unknown[];
             expect(callArgs[0]).toEqual([mockContext]); // contexts array
             expect(callArgs[1]).toBeNull(); // continuationContext
-            expect(callArgs[2]).toBeDefined(); // abortSignal
+            expect(callArgs[2]).toBeInstanceOf(AbortSignal); // abortSignal
         });
     });
 
@@ -255,7 +270,6 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(secondContext, secondMessage);
 
             // Check abort signal NOT triggered yet (debounce hasn't expired)
-            expect(abortSignalReceived).toBeDefined();
             expect(abortSignalReceived!.aborted).toBe(false);
 
             // Wait for debounce timer to expire
@@ -281,6 +295,7 @@ describe('MessageCoordinator', () => {
             });
 
             let callCount = 0;
+            const resumedContinuations: (ContinuationContext | null)[] = [];
             const progressProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
                 callCount++;
                 if(callCount === 1) {
@@ -294,10 +309,9 @@ describe('MessageCoordinator', () => {
                         streamTracker:  trackerWithProgress,
                     };
                 } else {
-                    // Second call (after interrupt) - should have resume context
-                    expect(continuationContext).toBeDefined();
-                    expect(continuationContext?.partialWork.thinking).toBe('I am thinking...');
-                    expect(continuationContext?.partialWork.text).toBe('Partial response...');
+                    // Second call (after interrupt) - should have resume context, asserted after the run
+                    // (an expectation thrown inside the processor would only be logged by the coordinator)
+                    resumedContinuations.push(continuationContext);
                     return {
                         response:       'Resumed response',
                         wasInterrupted: false,
@@ -320,6 +334,11 @@ describe('MessageCoordinator', () => {
             jest.advanceTimersByTime(400);
 
             expect(callCount).toBe(2);
+            expect(resumedContinuations).toHaveLength(1);
+            expect(resumedContinuations[0]).toEqual({
+                partialWork: expect.objectContaining({ thinking: 'I am thinking...', text: 'Partial response...' }),
+                newMessages: [{ messageId: 'msg-002', content: 'New message' }],
+            });
         });
 
         it('should NOT pass continuationContext to the resumed call when interrupted stream had zero progress', async () => {
@@ -941,6 +960,7 @@ describe('MessageCoordinator', () => {
         it('should process pending messages without interruption if active query finishes before debounce', async () => {
             let callCount = 0;
             let firstCallInterrupted = false;
+            let secondCallContinuation: ContinuationContext | null | undefined;
             const fastProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
                 callCount++;
                 if(callCount === 1) {
@@ -955,8 +975,8 @@ describe('MessageCoordinator', () => {
                         streamTracker:  new StreamTracker(),
                     };
                 } else {
-                    // Second call - should NOT have resume context (no interruption)
-                    expect(continuationContext).toBeNull();
+                    // Second call - should NOT have resume context (no interruption), asserted after the run
+                    secondCallContinuation = continuationContext;
                     return {
                         response:       'Second response',
                         wasInterrupted: false,
@@ -984,6 +1004,7 @@ describe('MessageCoordinator', () => {
 
             expect(callCount).toBe(2);
             expect(firstCallInterrupted).toBe(false); // First call should NOT be interrupted
+            expect(secondCallContinuation).toBeNull();
         });
     });
 
@@ -1096,9 +1117,9 @@ describe('MessageCoordinator', () => {
                 }
             });
 
-            let continuationContextReceived: ContinuationContext | null = null;
+            const continuationContextsReceived: (ContinuationContext | null)[] = [];
             const contextProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                continuationContextReceived = continuationContext;
+                continuationContextsReceived.push(continuationContext);
                 await new Promise((resolve) => {
                     setTimeout(resolve, 150);
                 });
@@ -1122,8 +1143,12 @@ describe('MessageCoordinator', () => {
             // Wait for debounce + processing
             jest.advanceTimersByTime(300);
 
-            // Check resume context includes new messages
-            expect(continuationContextReceived).toBeDefined();
+            // Check resume context includes the interrupted partial work and the new message
+            expect(continuationContextsReceived).toHaveLength(2);
+            expect(continuationContextsReceived[1]).toEqual({
+                partialWork: expect.objectContaining({ text: 'Original response' }),
+                newMessages: [{ messageId: 'msg-002', content: 'New info' }],
+            });
         });
     });
 
@@ -1272,11 +1297,16 @@ describe('MessageCoordinator', () => {
             coordinator = new MessageCoordinator(); // No onResponse
             coordinator.setProcessor(processorMock);
 
-            // Should not throw
-            expect(() => coordinator.handleMessage(mockContext, mockMessage)).not.toThrow();
+            mockLogger.error.mockClear();
+
+            coordinator.handleMessage(mockContext, mockMessage);
             jest.advanceTimersByTime(50);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
+
+            // The turn ran to completion without the coordinator logging a processing failure
+            expect(processorMock).toHaveBeenCalledTimes(1);
+            expect(mockLogger.error).not.toHaveBeenCalled();
         });
 
         it('should invoke onResponse with a batch containing the single message on the fresh path', async () => {
@@ -1544,7 +1574,6 @@ describe('MessageCoordinator', () => {
             expect(callCount).toBe(2);
             // Resume context should have partial work from interrupted call
             expect(continuationContextReceived).not.toBeNull();
-            expect(continuationContextReceived!.partialWork).toBeDefined();
             expect(continuationContextReceived!.partialWork.text).toBe('Partial text');
         });
     });
@@ -1734,7 +1763,6 @@ describe('MessageCoordinator', () => {
 
             expect(callCount).toBe(3);
             expect(continuationContextInThirdCall).not.toBeNull();
-            expect(continuationContextInThirdCall!.partialWork).toBeDefined();
             expect(continuationContextInThirdCall!.partialWork.text).toBe('Resume partial');
         });
     });
@@ -1885,16 +1913,6 @@ describe('MessageCoordinator', () => {
         it('should throw error with correct message when processor not set in handleMessage', () => {
             expect(() => coordinator.handleMessage(mockContext, mockMessage))
                 .toThrow('Processor not set. Call setProcessor() before handling messages.');
-        });
-
-        it('should throw error when handleMessage called without processor (verify error message string)', () => {
-            let errorMessage = '';
-            try {
-                coordinator.handleMessage(mockContext, mockMessage);
-            } catch (error) {
-                errorMessage = (error as Error).message;
-            }
-            expect(errorMessage).toContain('Processor not set. Call setProcessor() before handling messages.');
         });
     });
 
@@ -3311,16 +3329,6 @@ describe('MessageCoordinator', () => {
             };
         });
 
-        it('should have removeChannel method', () => {
-            expect(coordinator).toHaveProperty('removeChannel');
-            expect(typeof coordinator.removeChannel).toBe('function');
-        });
-
-        it('should have removeGuildChannels method', () => {
-            expect(coordinator).toHaveProperty('removeGuildChannels');
-            expect(typeof coordinator.removeGuildChannels).toBe('function');
-        });
-
         it('should clear typing interval when removing a channel', async () => {
             let intervalCleared: boolean;
             const originalClearInterval = clearInterval;
@@ -3504,9 +3512,12 @@ describe('MessageCoordinator', () => {
 
         it('should handle removing a channel that does not exist', () => {
             const nonExistentChannelId = createChannelId('does-not-exist');
+            coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
-            // Should not throw
-            expect(() => coordinator.removeChannel(nonExistentChannelId)).not.toThrow();
+            coordinator.removeChannel(nonExistentChannelId);
+
+            // The unrelated channel's state is untouched
+            expect([...coordinator['channelStates'].keys()]).toEqual([mockContext.channelId]);
         });
 
         it('should handle removing guild channels when none exist', () => {
@@ -3514,9 +3525,12 @@ describe('MessageCoordinator', () => {
                 createChannelId('channel-1'),
                 createChannelId('channel-2'),
             ];
+            coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
-            // Should not throw
-            expect(() => coordinator.removeGuildChannels(channelIds)).not.toThrow();
+            coordinator.removeGuildChannels(channelIds);
+
+            // The unrelated channel's state is untouched
+            expect([...coordinator['channelStates'].keys()]).toEqual([mockContext.channelId]);
         });
     });
 

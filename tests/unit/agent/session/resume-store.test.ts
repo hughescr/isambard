@@ -30,7 +30,6 @@ describe('createResumeStore', () => {
         const backend = createFakeBackend();
         const store = createResumeStore(backend as unknown as SessionResumeBackend, 'conversation');
 
-        expect(typeof store.load).toBe('function');
         expect(store.load).toHaveLength(0);
         expect(store.save).toHaveLength(1);
     });

@@ -186,7 +186,8 @@ describe('MemoryToolBackend.restoreRevision', () => {
             const { item, outcome } = await backend.restoreRevision(id);
 
             expect(outcome).toBe('replaced');
-            expect(item).toMatchObject({ content: 'gone text', contentType: MARKDOWN, createdAt: T1, updatedAt: T2, metadata: { live: true }, tags: new Set(['t']) });
+            expect(item).toMatchObject({ content: 'gone text', contentType: MARKDOWN, createdAt: T1, updatedAt: T2, metadata: { live: true } });
+            expect(item.tags).toEqual(new Set(['t']));
         });
 
         test('with the same content but another content type replaces the type, records the displaced version and wakes no embedding', async () => {
@@ -199,7 +200,8 @@ describe('MemoryToolBackend.restoreRevision', () => {
             const { item, outcome } = await backend.restoreRevision(id);
 
             expect(outcome).toBe('replaced');
-            expect(item).toMatchObject({ content: 'same text', contentType: MARKDOWN, updatedAt: T2, tags: new Set(['old']) });
+            expect(item).toMatchObject({ content: 'same text', contentType: MARKDOWN, updatedAt: T2 });
+            expect(item.tags).toEqual(new Set(['old']));
             expect(revisionRows()).toHaveLength(before + 1);
             expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
         });
@@ -214,7 +216,8 @@ describe('MemoryToolBackend.restoreRevision', () => {
             const { item, outcome } = await backend.restoreRevision(id);
 
             expect(outcome).toBe('unchanged-content');
-            expect(item).toMatchObject({ content: 'same text', contentType: MARKDOWN, updatedAt: T2, tags: new Set(['old']) });
+            expect(item).toMatchObject({ content: 'same text', contentType: MARKDOWN, updatedAt: T2 });
+            expect(item.tags).toEqual(new Set(['old']));
             expect(tagRows(STATE)).toEqual(['old']);
             expect(revisionRows()).toHaveLength(before);
             expect(wakeEmbeddingWorker).not.toHaveBeenCalled();

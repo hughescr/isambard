@@ -104,9 +104,7 @@ describe('cacheDir', () => {
         it('normalizes a trailing separator in XDG_CACHE_HOME', () => {
             process.env.XDG_CACHE_HOME = '/custom/xdg-cache/';
             const result = cacheDir();
-            const expected = path.join('/custom/xdg-cache/', 'llama.cpp');
-            expect(expected).toBe('/custom/xdg-cache/llama.cpp');
-            expect(result).toBe(expected);
+            expect(result).toBe('/custom/xdg-cache/llama.cpp');
         });
     });
 });

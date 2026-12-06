@@ -17,7 +17,7 @@ describe('channel-registry/types', () => {
         it('should accept valid well-known channel types', () => {
             const validChannels: WellKnownChannel[] = ['general', 'catch-up', 'perch-time', 'fallback'];
             for(const channel of validChannels) {
-                expect(() => wellKnownChannelSchema.parse(channel)).not.toThrow();
+                expect(wellKnownChannelSchema.parse(channel)).toBe(channel);
             }
         });
 
@@ -32,7 +32,7 @@ describe('channel-registry/types', () => {
             expect(WELL_KNOWN_CHANNELS).toEqual(['general', 'catch-up', 'perch-time', 'fallback']);
             // Verify all constants are valid
             for(const channel of WELL_KNOWN_CHANNELS) {
-                expect(() => wellKnownChannelSchema.parse(channel)).not.toThrow();
+                expect(wellKnownChannelSchema.parse(channel)).toBe(channel);
             }
         });
     });
@@ -85,7 +85,6 @@ describe('channel-registry/types', () => {
 
         it('should accept valid channel metadata with guild ID', () => {
             const result = channelMetadataSchema.parse(validMetadata);
-            expect(result).toBeDefined();
             expect(result.channelId).toBe(validMetadata.channelId);
             expect(result.guildId).toBe(validMetadata.guildId);
             expect(result.isMuted).toBe(false); // default value
@@ -175,7 +174,6 @@ describe('channel-registry/types', () => {
 
         it('should create valid ChannelMetadata from valid data', () => {
             const result = createChannelMetadata(validData);
-            expect(result).toBeDefined();
             expect(result.channelId).toBe(validData.channelId);
             expect(result.isMuted).toBe(false);
         });

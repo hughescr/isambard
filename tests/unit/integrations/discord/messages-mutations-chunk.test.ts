@@ -111,34 +111,17 @@ describe('Discord Message Splitting', () => {
                 expect(result).toHaveLength(2);
                 expect(result[0]).toBe('x'.repeat(50));
                 expect(result[1]).toBe('x'.repeat(50));
-                // No empty chunks
-                for(const chunk of result) {
-                    expect(chunk.length).toBeGreaterThan(0);
-                }
             });
 
             test('should handle exact multiple without extra chunk', () => {
                 // 20 chars split by 5 = exactly 4 chunks
                 const word = 'abcde'.repeat(4); // 20 chars
                 const result = splitMessage(word, 5);
-                expect(result).toHaveLength(4);
-                // Each chunk should have exactly 5 chars
-                for(const chunk of result) {
-                    expect(chunk).toHaveLength(5);
-                }
+                expect(result).toEqual(['abcde', 'abcde', 'abcde', 'abcde']);
             });
         });
 
         describe('mutation coverage - splitMessage main function', () => {
-            test('should filter out empty chunks from final result', () => {
-                // Tests: filter(chunks, chunk => chunk.length > 0)
-                const text = 'word1 word2 word3';
-                const result = splitMessage(text, 10);
-                for(const chunk of result) {
-                    expect(chunk.length).toBeGreaterThan(0);
-                }
-            });
-
             test('should use DISCORD_SAFE_LENGTH as default', () => {
                 // Tests default parameter
                 const text = 'x'.repeat(DISCORD_SAFE_LENGTH);
@@ -153,12 +136,10 @@ describe('Discord Message Splitting', () => {
                 expect(result).toHaveLength(2);
             });
 
-            test('should produce non-empty result for any non-whitespace input', () => {
+            test('should return a short non-whitespace input unchanged as a single chunk', () => {
                 const inputs = ['a', 'ab', 'abc', 'a.', 'a!', 'a?', 'a\n\nb'];
                 for(const input of inputs) {
-                    const result = splitMessage(input, 100);
-                    expect(result.length).toBeGreaterThan(0);
-                    expect(result[0].length).toBeGreaterThan(0);
+                    expect(splitMessage(input, 100)).toEqual([input]);
                 }
             });
         });

@@ -37,12 +37,6 @@ function makeDMParams(overrides: Partial<BskyDmApprovalEmbedParams> = {}): BskyD
 
 describe('buildBskyApprovalEmbed', () => {
     describe('type: reply', () => {
-        test('returns embed and actionRow', () => {
-            const result = buildBskyApprovalEmbed(makeParams());
-            expect(result.embed).toBeDefined();
-            expect(result.actionRow).toBeDefined();
-        });
-
         test('embed has correct title', () => {
             const result = buildBskyApprovalEmbed(makeParams());
             expect(result.embed.toJSON().title).toBe('Bluesky Post Approval Required');
@@ -95,15 +89,6 @@ describe('buildBskyApprovalEmbed', () => {
             expect(field?.inline).toBe(true);
         });
 
-        test('reply.parent is required — a rejection embed always has a strong ref, so no empty-fallback case exists', () => {
-            // Documents the deliberate type-level change: unlike the old flat parentUri?/parentCid?
-            // fields (independently optional), reply.parent is now a required BskyStrongRef —
-            // there is no "missing parent" state left to render an empty '' fallback for.
-            const params = makeParams();
-            expect(params.reply.parent.uri).toBe(createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz456'));
-            expect(params.reply.parent.cid).toBe(createCid('bafyreiabc123'));
-        });
-
         describe('without root', () => {
             test('omits Root URI field when root is not provided', () => {
                 const result = buildBskyApprovalEmbed(makeParams());
@@ -143,17 +128,6 @@ describe('buildBskyApprovalEmbed', () => {
                 const field  = result.embed.toJSON().fields?.find(f => f.name === 'Root CID');
                 expect(field?.value).toBe('bafyreroot123');
                 expect(field?.inline).toBe(true);
-            });
-
-            test('reply.root must be a full BskyStrongRef (uri+cid), not a bare uri', () => {
-                const build = (): BskyReplyApprovalEmbedParams => makeParams({
-                    reply: {
-                        parent: { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz456'), cid: createCid('bafyreiabc123') },
-                        // @ts-expect-error -- reply.root must be a full BskyStrongRef (uri+cid), not a bare uri
-                        root:   { uri: 'at://did:plc:root/app.bsky.feed.post/root123' },
-                    },
-                });
-                expect(build).toBeDefined();
             });
         });
 
@@ -247,12 +221,6 @@ describe('buildBskyApprovalEmbed', () => {
     // ---------------------------------------------------------------------------
 
     describe('type: dm', () => {
-        test('returns embed and actionRow', () => {
-            const result = buildBskyApprovalEmbed(makeDMParams());
-            expect(result.embed).toBeDefined();
-            expect(result.actionRow).toBeDefined();
-        });
-
         test('embed has title "Bluesky DM Approval Required"', () => {
             const result = buildBskyApprovalEmbed(makeDMParams());
             expect(result.embed.toJSON().title).toBe('Bluesky DM Approval Required');

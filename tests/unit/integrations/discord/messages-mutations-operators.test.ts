@@ -124,10 +124,7 @@ describe('Discord Message Splitting', () => {
                 // Tests final filter: filter(chunks, chunk => chunk.length > 0)
                 const message = 'word1 word2 word3';
                 const result = splitMessage(message, 10);
-                for(const chunk of result) {
-                    expect(chunk.length).toBeGreaterThan(0);
-                    expect(chunk).not.toBe('');
-                }
+                expect(result).toEqual(['word1', 'word2', 'word3']);
             });
         });
 

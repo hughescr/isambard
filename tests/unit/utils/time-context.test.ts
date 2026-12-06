@@ -1,4 +1,5 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, afterEach, jest } from 'bun:test';
+import { mockLogger } from '../../setup';
 import {
     getTimeOfDay,
     getDayOfWeek,
@@ -6,6 +7,10 @@ import {
     resolveTimezone,
     formatLocalDateTime
 } from '@/utils/time';
+
+afterEach(() => {
+    jest.useRealTimers();
+});
 
 describe('getTimeOfDay', () => {
     describe('with UTC timezone (explicit)', () => {
@@ -177,9 +182,13 @@ describe('resolveTimezone', () => {
 
     test('should return server TZ and log warning when invalid timezone passed', () => {
         const expectedServerTz = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+        mockLogger.warn.mockClear();
         const timezone = resolveTimezone('Invalid/Timezone');
         expect(timezone).toBe(expectedServerTz);
-        // Note: Can't easily test logger.warn was called without mocking
+        expect(mockLogger.warn).toHaveBeenCalledWith(
+            expect.objectContaining({ userTimezone: 'Invalid/Timezone' }),
+            expect.stringContaining('Invalid timezone')
+        );
     });
 
     test('rejects a valid zone padded with whitespace rather than returning an invalid zone string', () => {
@@ -248,7 +257,6 @@ describe('getCurrentTimeContext', () => {
             expect(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']).toContain(context.utcDayOfWeek);
             expect(['morning', 'afternoon', 'evening', 'night']).toContain(context.utcTimeOfDay);
             expect(context.userTimezone).toBe(expectedServerTz);
-            expect(context.userLocalTime).toBeDefined();
             expect(context.userLocalTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
         });
     });
@@ -257,33 +265,30 @@ describe('getCurrentTimeContext', () => {
         test('should include user timezone and local time for America/Los_Angeles', () => {
             const context = getCurrentTimeContext('America/Los_Angeles');
             expect(context.userTimezone).toBe('America/Los_Angeles');
-            expect(context.userLocalTime).toBeDefined();
             expect(context.userLocalTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
         });
 
         test('should include user timezone and local time for Europe/London', () => {
             const context = getCurrentTimeContext('Europe/London');
             expect(context.userTimezone).toBe('Europe/London');
-            expect(context.userLocalTime).toBeDefined();
+            expect(context.userLocalTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
         });
 
         test('should include user timezone and local time for Asia/Tokyo', () => {
             const context = getCurrentTimeContext('Asia/Tokyo');
             expect(context.userTimezone).toBe('Asia/Tokyo');
-            expect(context.userLocalTime).toBeDefined();
+            expect(context.userLocalTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
         });
 
         test('should handle invalid timezone gracefully', () => {
             const expectedServerTz = new Intl.DateTimeFormat().resolvedOptions().timeZone;
             const context = getCurrentTimeContext('Invalid/Timezone');
             expect(context.userTimezone).toBe(expectedServerTz);
-            expect(context.userLocalTime).toBeDefined();
             expect(context.userLocalTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
         });
 
         test('should format local time in 24-hour format', () => {
             const context = getCurrentTimeContext('UTC');
-            expect(context.userLocalTime).toBeDefined();
             // Verify no AM/PM in the output (24-hour format)
             expect(context.userLocalTime).not.toContain('AM');
             expect(context.userLocalTime).not.toContain('PM');
@@ -298,14 +303,11 @@ describe('getCurrentTimeContext', () => {
             const utcContext = getCurrentTimeContext('UTC');
             const pacificContext = getCurrentTimeContext('Pacific/Kwajalein'); // UTC+12
 
-            expect(utcContext.userLocalTime).toBeDefined();
-            expect(pacificContext.userLocalTime).toBeDefined();
-
             // Extract hours from both contexts
             const utcHourMatch = /T(\d{2}):/.exec(utcContext.userLocalTime ?? '');
             const pacificHourMatch = /T(\d{2}):/.exec(pacificContext.userLocalTime ?? '');
-            expect(utcHourMatch).toBeTruthy();
-            expect(pacificHourMatch).toBeTruthy();
+            expect(utcHourMatch).not.toBeNull();
+            expect(pacificHourMatch).not.toBeNull();
 
             const utcHour = Number.parseInt(utcHourMatch![1], 10);
             const pacificHour = Number.parseInt(pacificHourMatch![1], 10);
@@ -318,36 +320,30 @@ describe('getCurrentTimeContext', () => {
         });
 
         test('should have UTC-specific dayOfWeek/timeOfDay fields', () => {
-            // Test at a specific UTC time that will differ in America/Los_Angeles
             // At 6am UTC Wednesday, it's 10pm Tuesday in Los Angeles (PST is UTC-8)
-            const testDate = new Date('2025-01-15T06:00:00.000Z');
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2025-01-15T06:00:00.000Z'));
 
-            // Verify getDayOfWeek and getTimeOfDay work correctly with timezones
-            const utcDay = getDayOfWeek(testDate, 'UTC');
-            const utcTime = getTimeOfDay(testDate, 'UTC');
-            const localDay = getDayOfWeek(testDate, 'America/Los_Angeles');
-            const localTime = getTimeOfDay(testDate, 'America/Los_Angeles');
+            const context = getCurrentTimeContext('America/Los_Angeles');
 
-            expect(utcDay).toBe('Wednesday');
-            expect(utcTime).toBe('morning'); // 6am is morning
-            expect(localDay).toBe('Tuesday');
-            expect(localTime).toBe('night'); // 10pm is night
+            expect(context.utcDayOfWeek).toBe('Wednesday');
+            expect(context.utcTimeOfDay).toBe('morning'); // 6am is morning
+            expect(context.dayOfWeek).toBe('Tuesday');
+            expect(context.timeOfDay).toBe('night'); // 10pm is night
         });
 
         test('should populate both UTC and local day/time fields in getCurrentTimeContext', () => {
+            // At 8pm UTC Wednesday, it's noon Wednesday in Los Angeles (PST is UTC-8)
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2025-01-15T20:00:00.000Z'));
+
             const context = getCurrentTimeContext('America/Los_Angeles');
 
-            // UTC fields should always be populated
-            expect(context.utcDayOfWeek).toBeDefined();
-            expect(context.utcTimeOfDay).toBeDefined();
-            expect(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']).toContain(context.utcDayOfWeek);
-            expect(['morning', 'afternoon', 'evening', 'night']).toContain(context.utcTimeOfDay);
-
-            // Local fields should be populated with LA timezone
-            expect(context.dayOfWeek).toBeDefined();
-            expect(context.timeOfDay).toBeDefined();
-            expect(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']).toContain(context.dayOfWeek);
-            expect(['morning', 'afternoon', 'evening', 'night']).toContain(context.timeOfDay);
+            expect(context.utcDayOfWeek).toBe('Wednesday');
+            expect(context.utcTimeOfDay).toBe('evening');
+            expect(context.dayOfWeek).toBe('Wednesday');
+            expect(context.timeOfDay).toBe('afternoon');
+            expect(context.userLocalTime).toBe('2025-01-15T12:00:00');
         });
     });
 });

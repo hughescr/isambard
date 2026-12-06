@@ -66,7 +66,7 @@ describe('setupPerchDriverAndScheduler', () => {
         mockLogger.info.mockClear();
     });
 
-    it('creates a driver with no stateManager/runner dependency and a scheduler with no isPerchTurnRunning', () => {
+    it('creates a driver with no stateManager/runner dependency and a scheduler with no isPerchTurnRunning', async () => {
         const fakeDriver = { runSlot: mock(), stop: mock() };
         const fakeScheduler = { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
         const createPerchDriverSpy = jest.spyOn(agentModule, 'createPerchDriver').mockReturnValue(fakeDriver);
@@ -80,7 +80,11 @@ describe('setupPerchDriverAndScheduler', () => {
 
         expect(createPerchDriverSpy).toHaveBeenCalledTimes(1);
         const driverArgs = createPerchDriverSpy.mock.calls[0][0];
-        expect(typeof driverArgs.conductor.submit).toBe('function');
+        const envelope = { id: 'env-discord-wired', kind: 'discord' } as unknown as Parameters<typeof driverArgs.conductor.submit>[0];
+        const turnResult = makeTurnResult({ envelopeId: 'env-discord-wired' });
+        conductor.submit.mockResolvedValueOnce(turnResult);
+        await expect(driverArgs.conductor.submit(envelope, { priority: 'normal' })).resolves.toBe(turnResult);
+        expect(conductor.submit).toHaveBeenCalledWith(envelope, { priority: 'normal' });
         expect(driverArgs.clock).toBe(clock);
         expect(driverArgs.config).toBe(PERCH_CONFIG);
 
@@ -292,7 +296,7 @@ describe('setupPerchDriverAndScheduler', () => {
                 ...deliveryDeps(),
             });
 
-            await expect(getConductor()?.submit({ id: 'env-perch-unavailable', kind: 'perch' }, { priority: 'normal' })).resolves.toBeDefined();
+            await expect(getConductor()?.submit({ id: 'env-perch-unavailable', kind: 'perch' }, { priority: 'normal' })).resolves.toMatchObject({ envelopeId: 'env-perch-unavailable', response: 'Perch reply' });
 
             expect(mockLogger.error).toHaveBeenCalledWith({
                 err:        expect.any(ResponseUnavailableError),

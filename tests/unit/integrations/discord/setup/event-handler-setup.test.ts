@@ -1104,7 +1104,6 @@ describe('setupChannelCleanupHandlers', () => {
             // Each entry should be the channelId string, not the full channel metadata object
             expect(calledWith).toHaveLength(1);
             expect(calledWith[0]).toBe(channelId);
-            expect(calledWith.filter(item => typeof item === 'object' && item !== null)).toHaveLength(0);
         });
     });
 });

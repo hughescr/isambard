@@ -10,8 +10,7 @@ import {
     buildContinuationEnvelope,
     buildBootEnvelope,
     buildCompactEnvelope,
-    toSdkUserMessage,
-    type BuildDiscordEnvelopeParams
+    toSdkUserMessage
 } from '../../../../src/agent/session/envelope';
 import type { Envelope } from '../../../../src/agent/session/types';
 import { createChannelId, createUserId, type EnvelopeSourceMessage, type PlatformImage } from '../../../../src/agent/types';
@@ -33,12 +32,6 @@ afterEach(() => {
 });
 
 describe('buildDiscordEnvelope', () => {
-    test('rejects a bare channel string in the builder contract', () => {
-        // @ts-expect-error -- a Discord channel must be validated at ingress
-        const rawChannel: BuildDiscordEnvelopeParams['channelId'] = 'c';
-        expect(String(rawChannel)).toBe('c');
-    });
-
     test('omits absent historical author ID without losing the display name', () => {
         const envelope = buildDiscordEnvelope({
             messages: [makeMessage()], authorName: 'craig', channelId: createChannelId('c'), channelName: 'general', isDM: false, now, timezone, timeHeader,

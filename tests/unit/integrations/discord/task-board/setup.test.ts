@@ -130,6 +130,7 @@ describe('setupTaskBoard', () => {
     });
 
     test('defaults the clock to the system clock when none is injected', () => {
+        jest.setSystemTime(T0);
         const store = fakeStore(ledgerWith([]));
 
         const board = setupTaskBoard({
@@ -141,8 +142,9 @@ describe('setupTaskBoard', () => {
             logger,
         });
 
-        expect(capturedDeps?.now).toBeDefined();
-        expect(capturedDeps?.now()).toBeInstanceOf(Date);
+        expect(capturedDeps?.now().getTime()).toBe(T0.getTime());
+        jest.setSystemTime(T0.getTime() + 5000);
+        expect(capturedDeps?.now().getTime()).toBe(T0.getTime() + 5000);
         expect(applied()).toHaveLength(1);
 
         board.stop();

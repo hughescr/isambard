@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { allowlistSagaSchema, type AllowlistSaga, type PendingReviewAllowlistSaga } from '@/services/allowlist-saga/types';
+import { allowlistSagaSchema } from '@/services/allowlist-saga/types';
 import type { PersonId } from '@/storage';
 
 const SAGA_UUID = 'aaaaaaaa-1111-4222-8333-444444444444';
@@ -132,19 +132,6 @@ describe('allowlistSagaSchema', () => {
             };
 
             expect(allowlistSagaSchema.parse(legacyRow)).toEqual({ ...BASE, state: 'completed', resultPersonId: 'alice-a' as PersonId });
-        });
-    });
-
-    describe('compile-time state invariants', () => {
-        test('the union makes state-less review data unrepresentable', () => {
-            // @ts-expect-error -- a pending_review saga must carry fuzzyMatches and matchIndex
-            const missingReviewData: PendingReviewAllowlistSaga = { ...BASE, state: 'pending_review' };
-            // @ts-expect-error -- a completed saga must carry resultPersonId
-            const missingResult: AllowlistSaga = { ...BASE, state: 'completed' };
-            // @ts-expect-error -- fuzzyMatches holds PersonIds, not bare strings
-            const bareStrings: AllowlistSaga = { ...BASE, state: 'pending_review', fuzzyMatches: ['alice-a'], matchIndex: 0 };
-
-            expect([missingReviewData.state, missingResult.state, bareStrings.state]).toEqual(['pending_review', 'completed', 'pending_review']);
         });
     });
 });

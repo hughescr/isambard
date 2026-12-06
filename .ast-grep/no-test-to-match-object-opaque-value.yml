@@ -1,0 +1,53 @@
+id: no-test-to-match-object-opaque-value
+language: typescript
+severity: error
+message: |
+  Bun's toMatchObject does not compare a Date, Set, Map or Error given as the expected value:
+  any two of the same kind pass, whatever they hold (top level, nested or inside arrays). The
+  assertion silently checks nothing for that member.
+
+  Fix: drop that member from the toMatchObject argument and pin it with a comparing assertion:
+    expect(actual).toMatchObject({ id: 'a' });
+    expect(actual.at).toEqual(new Date(1));         // or expect(actual.at.getTime()).toBe(1)
+    expect(actual).toHaveProperty('err', apiError); // or toBe(apiError) for identity
+  Or compare the whole value with toEqual.
+note: |
+  Syntactic check: flags `new Date(`, `new Set(`, `new Map(`, `new Error(` and `new <Name>Error(`
+  (conventional Error subclasses) that sit directly in the toMatchObject argument, through object
+  literals, arrays, spreads, parentheses, casts and ternaries. A constructor call that is only
+  used (`new Date(1).toISOString()`, `foo(new Date())`, an arrow body) is not flagged. The
+  same blind spot applies to RegExp, ArrayBuffer, URLSearchParams, Promise and function values
+  (verified on Bun 1.4.5), which are not detectable syntactically; a value held in a variable is
+  not detectable either.
+files:
+  - '**/{tests,test,__tests__}/**'
+  - '**/*.{test,spec}.*'
+rule:
+  all:
+    - kind: new_expression
+    - has:
+        field: constructor
+        kind: identifier
+        regex: '^(Date|Set|Map|Error|\w+Error)$'
+    - inside:
+        kind: arguments
+        stopBy:
+          not:
+            any:
+              - kind: object
+              - kind: pair
+              - kind: array
+              - kind: spread_element
+              - kind: parenthesized_expression
+              - kind: as_expression
+              - kind: satisfies_expression
+              - kind: non_null_expression
+              - kind: ternary_expression
+        inside:
+          kind: call_expression
+          has:
+            field: function
+            kind: member_expression
+            has:
+              field: property
+              regex: '^toMatchObject$'

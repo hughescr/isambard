@@ -35,79 +35,48 @@ describe('createDiscordClient', () => {
     test('should configure client with GuildMessages intent', async () => {
         await withClient((client) => {
             // discord.js stores intents as a bitfield in client.options.intents
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
-            // Check that GuildMessages intent is set
-            expect(intents.has(GatewayIntentBits.GuildMessages)).toBe(true);
+            expect(client.options.intents.has(GatewayIntentBits.GuildMessages)).toBe(true);
         });
     });
 
     test('should configure client with MessageContent intent', async () => {
         await withClient((client) => {
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
-            // Check that MessageContent intent is set
-            expect(intents.has(GatewayIntentBits.MessageContent)).toBe(true);
+            expect(client.options.intents.has(GatewayIntentBits.MessageContent)).toBe(true);
         });
     });
 
     test('should configure client with Guilds intent', async () => {
         await withClient((client) => {
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
-            // Check that Guilds intent is set
-            expect(intents.has(GatewayIntentBits.Guilds)).toBe(true);
+            expect(client.options.intents.has(GatewayIntentBits.Guilds)).toBe(true);
         });
     });
 
     test('should configure client with DirectMessages intent', async () => {
         await withClient((client) => {
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
-            // Check that DirectMessages intent is set
-            expect(intents.has(GatewayIntentBits.DirectMessages)).toBe(true);
+            expect(client.options.intents.has(GatewayIntentBits.DirectMessages)).toBe(true);
         });
     });
 
     test('should configure client with GuildMessageReactions intent', async () => {
         await withClient((client) => {
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
-            // Check that GuildMessageReactions intent is set
-            expect(intents.has(GatewayIntentBits.GuildMessageReactions)).toBe(true);
+            expect(client.options.intents.has(GatewayIntentBits.GuildMessageReactions)).toBe(true);
         });
     });
 
     test('should configure client with DirectMessageReactions intent', async () => {
         await withClient((client) => {
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
-            // Check that DirectMessageReactions intent is set
-            expect(intents.has(GatewayIntentBits.DirectMessageReactions)).toBe(true);
+            expect(client.options.intents.has(GatewayIntentBits.DirectMessageReactions)).toBe(true);
         });
     });
 
     test('should configure client with GuildPresences intent', async () => {
         await withClient((client) => {
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
-            // Check that GuildPresences intent is set
-            expect(intents.has(GatewayIntentBits.GuildPresences)).toBe(true);
+            expect(client.options.intents.has(GatewayIntentBits.GuildPresences)).toBe(true);
         });
     });
 
     test('should configure client with all seven required intents', async () => {
         await withClient((client) => {
-            const intents = client.options.intents;
-            expect(intents).toBeDefined();
-
             // Check all seven intents are set together
             const expectedIntents = [
                 GatewayIntentBits.Guilds,
@@ -119,15 +88,13 @@ describe('createDiscordClient', () => {
                 GatewayIntentBits.GuildPresences,
             ];
 
-            expect(intents.has(expectedIntents)).toBe(true);
+            expect(client.options.intents.has(expectedIntents)).toBe(true);
         });
     });
 
     test('should configure client with Channel partial for DM support', async () => {
         await withClient((client) => {
-            const partials = client.options.partials;
-            expect(partials).toBeDefined();
-            expect(partials).toContain(Partials.Channel);
+            expect(client.options.partials).toContain(Partials.Channel);
         });
     });
 
@@ -136,16 +103,5 @@ describe('createDiscordClient', () => {
             // The client should not be logged in yet (no ready state)
             expect(client.isReady()).toBe(false);
         });
-    });
-
-    test('should not throw error when creating client', async () => {
-        let created: Client | undefined;
-        try {
-            expect(() => {
-                created = createDiscordClient(validConfig);
-            }).not.toThrow();
-        } finally {
-            await created?.destroy();
-        }
     });
 });
