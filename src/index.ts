@@ -397,7 +397,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             // Every Tailscale command runs under a hard deadline, so shutdown cannot stall on one.
             // Registered after the client, so shutdown stops it first. Requests before WildDuck
             // init finishes answer 502.
-            const previewUrlFor = startDraftPreview(config.email.preview, {
+            const preview = startDraftPreview(config.email.preview, {
                 wildDuckClient: stableWildDuckClient,
                 serve:          options => Bun.serve(options),
                 registerCleanup,
@@ -407,7 +407,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                     fileExists: async file => Bun.file(file).exists(),
                     timeoutMs:  TAILSCALE_COMMAND_TIMEOUT_MS,
                 },
-            })?.urlFor;
+            });
 
             // Create reconnection loop eagerly so post-connect drops are also handled.
             emailReconnectionLoop = createReconnectionLoop({
@@ -450,7 +450,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                     personAllowlist,
                     allowlistInteractionHandler,
                     notify:                notificationBridge.notify,
-                    previewUrlFor,
+                    previewUrlFor:         preview?.urlFor,
+                    inboundPreviewUrlFor:  preview?.inboundUrlFor,
                 });
                 // Construction rollback remains fatal; only graceful shutdown is best-effort.
                 registerCleanup({ name: 'email listener', run: () => emailSetup?.listener.stop() });

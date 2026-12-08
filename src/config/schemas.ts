@@ -52,7 +52,7 @@ export const agentConfigSchema = z.object({
 
 /**
  * The draft preview server (#158, `docs/email-preview.md`): a loopback-only HTTP server that
- * `tailscale serve` exposes to the admin's tailnet. Absent means disabled. Port and TTL are
+ * `tailscale serve` exposes to the admin's tailnet. Absent means disabled. Port and TTLs are
  * coerced so the loader can pass the env-var strings verbatim.
  */
 export const emailPreviewConfigSchema = z.object({
@@ -60,20 +60,22 @@ export const emailPreviewConfigSchema = z.object({
      * `auto` publishes the server on the tailnet itself with `tailscale serve` (unless
      * `publicBaseUrl` is set); `off` disables the preview.
      */
-    mode:          z.enum(['auto', 'off']).default('auto'),
-    port:          z.coerce.number().int().min(1).max(65_535).default(8787),
+    mode:            z.enum(['auto', 'off']).default('auto'),
+    port:            z.coerce.number().int().min(1).max(65_535).default(8787),
     /**
      * Manual mode: the tailnet HTTPS origin (and optional path) links point at, without a trailing
      * slash, published by the admin's own `tailscale serve`. Isambard then runs no Tailscale command.
      */
-    publicBaseUrl: z.url({ protocol: /^https$/u }).transform(url => url.replace(/\/$/u, '')).optional(),
+    publicBaseUrl:   z.url({ protocol: /^https$/u }).transform(url => url.replace(/\/$/u, '')).optional(),
     /** How long after the draft's Date a preview link keeps working. */
-    ttlHours:      z.coerce.number().int().positive().default(168),
+    ttlHours:        z.coerce.number().int().positive().default(168),
+    /** How long after WildDuck received an inbound message its preview link keeps working. */
+    inboundTtlHours: z.coerce.number().int().positive().default(168),
     /**
      * When set, only these `Tailscale-User-Login` values may open a preview (compared lower-cased).
      * Unset in auto mode means the Mac's own Tailscale login; in manual mode, anyone on the tailnet.
      */
-    allowedLogins: z.array(z.string().trim().toLowerCase().min(1)).min(1).optional(),
+    allowedLogins:   z.array(z.string().trim().toLowerCase().min(1)).min(1).optional(),
 });
 
 export type EmailPreviewConfig = z.infer<typeof emailPreviewConfigSchema>;

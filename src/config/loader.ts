@@ -65,6 +65,7 @@ export const PLAIN_ENV_VAR_NAMES = [
     'EMAIL_PREVIEW_PORT',
     'EMAIL_PREVIEW_PUBLIC_BASE_URL',
     'EMAIL_PREVIEW_TTL_HOURS',
+    'EMAIL_PREVIEW_INBOUND_TTL_HOURS',
     'EMAIL_PREVIEW_ALLOWED_LOGINS',
     'BSKY_HANDLE',
     'ZOTERO_GROUP_ID',
@@ -116,11 +117,12 @@ function positiveIntEnv(reader: EnvReader, name: PlainEnvVarName): number | unde
 function rawEmailPreviewConfig(reader: EnvReader): Record<string, unknown> {
     const allowedLogins = reader.plain('EMAIL_PREVIEW_ALLOWED_LOGINS').asArray();
     return {
-        mode:          nonEmptyEnv(reader, 'EMAIL_PREVIEW'),
-        port:          nonEmptyEnv(reader, 'EMAIL_PREVIEW_PORT'),
-        publicBaseUrl: nonEmptyEnv(reader, 'EMAIL_PREVIEW_PUBLIC_BASE_URL'),
-        ttlHours:      nonEmptyEnv(reader, 'EMAIL_PREVIEW_TTL_HOURS'),
-        allowedLogins: allowedLogins?.length ? allowedLogins : undefined,
+        mode:            nonEmptyEnv(reader, 'EMAIL_PREVIEW'),
+        port:            nonEmptyEnv(reader, 'EMAIL_PREVIEW_PORT'),
+        publicBaseUrl:   nonEmptyEnv(reader, 'EMAIL_PREVIEW_PUBLIC_BASE_URL'),
+        ttlHours:        nonEmptyEnv(reader, 'EMAIL_PREVIEW_TTL_HOURS'),
+        inboundTtlHours: nonEmptyEnv(reader, 'EMAIL_PREVIEW_INBOUND_TTL_HOURS'),
+        allowedLogins:   allowedLogins?.length ? allowedLogins : undefined,
     };
 }
 

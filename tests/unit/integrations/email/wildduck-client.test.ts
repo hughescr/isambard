@@ -1192,6 +1192,16 @@ describe('WildDuckClient', () => {
             expect(jest.getTimerCount()).toBe(0);
         });
 
+        test('getMessage passes through the time WildDuck received the message', async () => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ id: 42, idate: '2026-03-04T05:06:07.000Z', date: '2001-01-01T00:00:00.000Z' }));
+
+            const message = await client.getMessage('Drafts', 42);
+
+            expect(message?.idate).toBe('2026-03-04T05:06:07.000Z');
+            expect(message?.date).toBe('2001-01-01T00:00:00.000Z');
+        });
+
         test('getMessage cancels an unread stalled 404 body before its deadline stands down', async () => {
             const client = await makeInitializedClient();
             const stalled = stalledResponse(404);

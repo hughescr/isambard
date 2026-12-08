@@ -11,7 +11,7 @@ import { amendError, counted, displayName } from './email-tool-text';
 import { mcpTextResult, withHealthGuard, withWriteHealthGuard } from './mcp-helpers';
 import { EmailFolder, READABLE_EMAIL_FOLDERS } from '@/config';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The MCP server is the email integration's public agent-facing boundary.
-import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatMailboxMessageRef, hasDecisionMarker, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type ComposedEmailBody, type DraftApprovalMeta, type EmailBodyFormat, type WildDuckAttachment, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
+import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatEmailContentLines, formatMailboxMessageRef, hasDecisionMarker, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type ComposedEmailBody, type DraftApprovalMeta, type EmailBodyFormat, type WildDuckAttachment, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
 import type { DeliveryCheck, ServiceHealthRegistry, ReconnectionLoop, TokenBucketRateLimiter } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 import { createDeadline, openContainedForRead } from '@/utils';
@@ -579,19 +579,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                             // A body that was cut has its whole text saved beside the attachments, for Izzy to read the rest.
                             const fullBodyLine = email.fullBodyText === undefined ? undefined : await saveFullEmailBody(folder, uid, email.fullBodyText);
 
-                            const toList = email.to.map(addr => formatAddressForDisplay(addr)).join(', ');
-                            const lines = ([
-                                `From: ${formatAddressForDisplay(email.from)}`,
-                                `To: ${toList}`,
-                                email.cc.length > 0 ? `Cc: ${email.cc.map(addr => formatAddressForDisplay(addr)).join(', ')}` : undefined,
-                                `Subject: ${email.subject}`,
-                                `Date: ${email.date.toISOString()}`,
-                                '',
-                                email.bodyText,
-                                fullBodyLine,
-                                ...(attachmentLines.length > 0 ? ['\nAttachments:', ...attachmentLines] : []),
-                            ]).filter(line => line !== undefined);
-                            const text = lines.join('\n');
+                            const text = formatEmailContentLines(email, { fullBodyLine, attachmentLines }).join('\n');
                             return mcpTextResult(text.trim());
                         })),
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } }

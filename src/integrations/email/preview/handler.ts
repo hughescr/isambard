@@ -1,6 +1,7 @@
 import { logger } from '@hughescr/logger';
 import { hasDecisionMarker, previewTokenMatches, readDraftApprovalMeta } from '../draft-approval-meta';
 import type { WildDuckClient, WildDuckMessage } from '../wildduck-client';
+import { MAIL_SERVER_ERROR, NOT_FOUND, PAGE_CSP, attachmentResponse, errorText, refuseRequest, respond, text, withoutMount } from './http';
 import { renderPreviewPage } from './render';
 import { EmailFolder } from '@/config';
 
@@ -13,20 +14,8 @@ const PREVIEW_PATH = /^\/d\/(\d{1,10})\/([\w-]{43})(\/body|\/a\/(ATT\d{1,6}))?$/
 /** An attachment's declared type is passed through only when it is a bare `type/subtype`. */
 const MIME_TYPE = /^[\w.+-]+\/[\w.+-]+$/u;
 
-const PAGE_CSP = 'default-src \'none\'; style-src \'unsafe-inline\'; frame-src \'self\'; img-src \'none\'; base-uri \'none\'; form-action \'none\'; frame-ancestors \'none\'';
 /** `sandbox` gives the HTML body an opaque origin with no script, even when opened directly. */
 const BODY_CSP = 'sandbox; default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; frame-ancestors \'self\'';
-
-const NOT_FOUND = 'Not found.';
-const MAIL_SERVER_ERROR = 'Could not read the draft from the mail server.';
-
-/** Headers on every preview response. */
-const COMMON_HEADERS: Readonly<Record<string, string>> = {
-    'Cache-Control':          'no-store',
-    'Referrer-Policy':        'no-referrer',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options':        'SAMEORIGIN',
-};
 
 export interface DraftPreviewHandlerDeps {
     wildDuckClient: Pick<WildDuckClient, 'getMessage' | 'openAttachmentStream'>
@@ -41,25 +30,6 @@ export interface DraftPreviewHandlerDeps {
      */
     mountPath:      string
     now:            () => number
-}
-
-/** `pathname` without a leading `mountPath` segment, when it has one. */
-function withoutMount(pathname: string, mountPath: string): string {
-    const prefix = mountPath.replace(/\/?$/u, '/');
-    return pathname.startsWith(prefix) ? pathname.slice(prefix.length - 1) : pathname;
-}
-
-function respond(status: number, body: BodyInit | null, headers: Record<string, string>): Response {
-    return new Response(body, { status, headers: { ...COMMON_HEADERS, ...headers } });
-}
-
-function text(status: number, message: string, headers: Record<string, string> = {}): Response {
-    return respond(status, message, { 'Content-Type': 'text/plain; charset=utf-8', ...headers });
-}
-
-function errorText(err: unknown): string {
-    // Stryker disable next-line LlmLogical: an added `&& err.message !== undefined` differs only for an Error whose own message was forced to undefined (Object.defineProperty), never for one built by the engine or this code, whose message is always a string (Error.prototype.message is '').
-    return err instanceof Error ? err.message : String(err);
 }
 
 /**
@@ -131,31 +101,24 @@ export function createDraftPreviewHandler(deps: DraftPreviewHandlerDeps): (reque
         if(declared === undefined) {
             return text(404, NOT_FOUND);
         }
-        let stream: Awaited<ReturnType<typeof wildDuckClient.openAttachmentStream>>;
-        try {
-            stream = await wildDuckClient.openAttachmentStream(EmailFolder.Drafts, uid, attachmentId, request.signal);
-        } catch (err: unknown) {
-            logger.warn({ uid, status: 502, error: errorText(err), msg: 'Draft preview could not read the attachment' });
-            return text(502, MAIL_SERVER_ERROR);
-        }
-        if(stream === null) {
-            return text(404, NOT_FOUND);
-        }
-        return respond(200, stream.body, {
-            'Content-Type':            MIME_TYPE.test(declared.contentType) ? declared.contentType : 'application/octet-stream',
-            'Content-Disposition':     attachmentContentDisposition(declared.filename),
-            'Content-Security-Policy': 'sandbox',
-            ...(stream.contentLength === undefined ? {} : { 'Content-Length': String(stream.contentLength) }),
+        return attachmentResponse({
+            wildDuckClient,
+            folder:             EmailFolder.Drafts,
+            uid,
+            attachmentId,
+            signal:             request.signal,
+            contentType:        MIME_TYPE.test(declared.contentType) ? declared.contentType : 'application/octet-stream',
+            contentDisposition: attachmentContentDisposition(declared.filename),
+            logFields:          { uid },
+            logMessage:         'Draft preview could not read the attachment',
+            failureText:        MAIL_SERVER_ERROR,
         });
     }
 
     return async (request: Request): Promise<Response> => {
-        if(request.method !== 'GET') {
-            return text(405, 'Method not allowed.', { Allow: 'GET' });
-        }
-        const login = request.headers.get('Tailscale-User-Login');
-        if(allowedLogins !== undefined && (login === null || !allowedLogins.includes(login.toLowerCase()))) {
-            return text(403, 'Forbidden.');
+        const refused = refuseRequest(request, allowedLogins);
+        if(refused !== undefined) {
+            return refused;
         }
         const match = PREVIEW_PATH.exec(withoutMount(new URL(request.url).pathname, mountPath));
         if(match === null) {

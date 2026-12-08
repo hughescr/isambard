@@ -1444,7 +1444,7 @@ describe('emailPreviewConfigSchema', () => {
     const base = { port: 8791, publicBaseUrl: 'https://mac.tailnet.ts.net' };
 
     test('defaults to automatic Tailscale setup on port 8787 with the 168-hour TTL', () => {
-        expect(emailPreviewConfigSchema.parse({})).toEqual({ mode: 'auto', port: 8787, ttlHours: 168 });
+        expect(emailPreviewConfigSchema.parse({})).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
     });
 
     test('accepts both modes', () => {
@@ -1453,11 +1453,33 @@ describe('emailPreviewConfigSchema', () => {
     });
 
     test('keeps a manual public base URL, leaving allowedLogins unset', () => {
-        expect(emailPreviewConfigSchema.parse(base)).toEqual({ mode: 'auto', port: 8791, publicBaseUrl: 'https://mac.tailnet.ts.net', ttlHours: 168 });
+        expect(emailPreviewConfigSchema.parse(base)).toEqual({ mode: 'auto', port: 8791, publicBaseUrl: 'https://mac.tailnet.ts.net', ttlHours: 168, inboundTtlHours: 168 });
     });
 
     test('coerces string port and TTL values from the environment', () => {
         expect(emailPreviewConfigSchema.parse({ ...base, port: '8792', ttlHours: '24' })).toMatchObject({ port: 8792, ttlHours: 24 });
+    });
+
+    test('defaults the inbound TTL to 168 hours, apart from the draft TTL', () => {
+        expect(emailPreviewConfigSchema.parse({}).inboundTtlHours).toBe(168);
+        expect(emailPreviewConfigSchema.parse({ ttlHours: 2 })).toMatchObject({ ttlHours: 2, inboundTtlHours: 168 });
+    });
+
+    test('coerces a string inbound TTL from the environment, apart from the draft TTL', () => {
+        expect(emailPreviewConfigSchema.parse({ ttlHours: '5', inboundTtlHours: '24' })).toMatchObject({ ttlHours: 5, inboundTtlHours: 24 });
+    });
+
+    test.each([
+        ['a zero inbound TTL', { inboundTtlHours: 0 }],
+        ['a negative inbound TTL', { inboundTtlHours: -1 }],
+        ['a fractional inbound TTL', { inboundTtlHours: 1.5 }],
+        ['a non-numeric inbound TTL', { inboundTtlHours: 'soon' }],
+    ])('rejects %s', (_label, patch) => {
+        expect(emailPreviewConfigSchema.safeParse(patch).success).toBe(false);
+    });
+
+    test('accepts an inbound TTL of one hour', () => {
+        expect(emailPreviewConfigSchema.parse({ inboundTtlHours: 1 }).inboundTtlHours).toBe(1);
     });
 
     test('strips a trailing slash from the public base URL', () => {
@@ -1500,6 +1522,6 @@ describe('emailPreviewConfigSchema', () => {
     test('is optional on emailConfigSchema', () => {
         const email = { user: 'u@example.com', password: 'p', wildDuckApiUrl: 'https://wildduck.example.com' };
         expect(emailConfigSchema.parse(email).preview).toBeUndefined();
-        expect(emailConfigSchema.parse({ ...email, preview: base }).preview).toEqual({ ...base, mode: 'auto', ttlHours: 168 });
+        expect(emailConfigSchema.parse({ ...email, preview: base }).preview).toEqual({ ...base, mode: 'auto', ttlHours: 168, inboundTtlHours: 168 });
     });
 });

@@ -19,8 +19,8 @@ import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
 import { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { buildReviewEmbed, buildUnsafeAlert } from '@/integrations/discord/approvals/email-embeds';
-import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbacks, type EmailSetupOptions } from '@/integrations/discord/setup/email-setup';
-import { type EmailMetadata, type ClassifierVerdict, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
+import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbacks, prepareInboundCard, type EmailSetupOptions, type PrepareInboundCardDeps } from '@/integrations/discord/setup/email-setup';
+import { type EmailMetadata, type ClassifierVerdict, type ProcessEmailCallbacks, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 
@@ -70,6 +70,43 @@ function makeVerdict(
 /** No-op sleep for instant retry in tests. */
 async function noopSleep(_ms: number): Promise<void> {
     // no-op: eliminates retryAsync backoff delays in tests
+}
+
+/** A rejected promise: what a failing WildDuck call returns. */
+function failure(message: string): Promise<never> {
+    return Promise.reject(new Error(message));
+}
+
+/** A synchronous failure. */
+function throwNow(message: string): never {
+    throw new Error(message);
+}
+
+/** What Izzy's tool reads for a message:`makeEmail` plus the attachment list `getFullMessage` adds. */
+function makeFullMessage(overrides: Partial<WildDuckEmailMetadata> = {}): WildDuckEmailMetadata {
+    return { ...makeEmail(), attachmentMeta: [], ...overrides };
+}
+
+type CardWildDuck = PrepareInboundCardDeps['wildDuckClient'];
+
+interface CardDepsOverrides {
+    wildDuckClient?:       Partial<Record<keyof CardWildDuck, unknown>>
+    inboundPreviewUrlFor?: PrepareInboundCardDeps['inboundPreviewUrlFor']
+    sleep?:                (ms: number) => Promise<void>
+}
+
+/** Deps for `prepareInboundCard` (and the callbacks): a healthy WildDuck, no preview URL, instant sleep. */
+function cardDeps(overrides: CardDepsOverrides = {}): PrepareInboundCardDeps {
+    return {
+        wildDuckClient: {
+            getFullMessage:        mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => makeFullMessage()),
+            getMessage:            mock(async (_folder: string, _uid: number) => ({ id: 1, metaData: {} })),
+            updateMessageMetadata: mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined),
+            ...overrides.wildDuckClient,
+        } as unknown as CardWildDuck,
+        inboundPreviewUrlFor: overrides.inboundPreviewUrlFor,
+        retryDeps:            { deps: { sleep: overrides.sleep ?? noopSleep } },
+    };
 }
 
 function makeDeferred(): { promise: Promise<void>, resolve: () => void } {
@@ -275,6 +312,34 @@ describe('setupEmail — isSendableChannel type guard', () => {
 
         expect(fetch).toHaveBeenCalledTimes(3);
         expect(sleep).toHaveBeenCalledTimes(2);
+    });
+
+    it('wires its WildDuck client, preview URL function and retry sleep into the review and unsafe cards', async () => {
+        const sleep = mock(async (_ms: number) => undefined);
+        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => failure('wildduck down'));
+        const sendToChannel = mock(async (_channelId: string, _content: unknown, _options?: unknown) => ({ status: 'sent' as const }));
+        const inboundPreviewUrlFor = mock((folder: EmailFolder, uid: number, token: string): string | undefined => `https://preview.example/${folder}/${uid}/${token}`);
+        options._deps = { sleep };
+        options.discordCapability = { sendToChannel } as never;
+        options.inboundPreviewUrlFor = inboundPreviewUrlFor;
+        options.wildDuckClient = {
+            ...options.wildDuckClient,
+            getFullMessage,
+            getMessage:            mock(async () => ({ id: 1, metaData: {} })),
+            updateMessageMetadata: mock(async () => undefined),
+        } as unknown as WildDuckClient;
+        const result = await setupEmail(options);
+        // The listener holds the processor, which holds the callbacks setupEmail built.
+        const { callbacks } = (result.listener as unknown as { processor: { callbacks: ProcessEmailCallbacks } }).processor;
+
+        await callbacks.onReview?.(makeEmail({ uid: 5 }), makeVerdict());
+
+        expect(getFullMessage).toHaveBeenCalledTimes(3);
+        expect(sleep).toHaveBeenCalledTimes(2);
+        expect(inboundPreviewUrlFor).toHaveBeenCalledTimes(1);
+        const card = sendToChannel.mock.calls[0][1] as { embeds: { toJSON: () => { description?: string } }[], components: { toJSON: () => { components: unknown[] } }[] };
+        expect(card.embeds[0].toJSON().description).toStartWith('**Findings:** could not be computed\n');
+        expect(card.components[0].toJSON().components).toHaveLength(5);
     });
 
     it('does not expose the admin review channel on the email setup result', async () => {
@@ -588,6 +653,249 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
     });
 });
 
+describe('prepareInboundCard', () => {
+    const TOKEN_SHAPE = /^[\w-]{43}$/u;
+    const urlFor = (folder: EmailFolder, uid: number, token: string): string | undefined => `https://preview.example/i/${folder}/${uid}/${token}`;
+
+    /** The token a metaData write stored. */
+    function storedToken(metaData: unknown): string {
+        return (metaData as { inboundPreview: { token: string } }).inboundPreview.token;
+    }
+
+    beforeEach(() => {
+        mockLogger.warn.mockClear();
+        mockLogger.error.mockClear();
+    });
+
+    it('reads the message as Izzy does, summarises its findings and stores a token the URL carries', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number) => makeFullMessage({ bodyText: 'a​b' }));
+        const getMessage = mock(async (_folder: string, _uid: number) => ({ id: 7, metaData: { keep: 'me' } }));
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
+        const inboundPreviewUrlFor = mock(urlFor);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage, getMessage, updateMessageMetadata }, inboundPreviewUrlFor }), EmailFolder.Review, 7);
+
+        expect(getFullMessage.mock.calls).toEqual([[EmailFolder.Review, 7]]);
+        expect(getMessage.mock.calls).toEqual([[EmailFolder.Review, 7]]);
+        expect(updateMessageMetadata).toHaveBeenCalledTimes(1);
+        const [folder, uid, metaData] = updateMessageMetadata.mock.calls[0];
+        expect([folder, uid]).toEqual([EmailFolder.Review, 7]);
+        const token = storedToken(metaData);
+        expect(token).toMatch(TOKEN_SHAPE);
+        expect(metaData).toEqual({ keep: 'me', inboundPreview: { token, folder: EmailFolder.Review, uid: 7 } });
+        expect(inboundPreviewUrlFor.mock.calls).toEqual([[EmailFolder.Review, 7, token]]);
+        expect(result).toStrictEqual({ findingsLine: '1 finding: 1 run of invisible characters', previewUrl: `https://preview.example/i/Review/7/${token}` });
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
+
+    it('says "No findings" for a clean message', async () => {
+        const result = await prepareInboundCard(cardDeps(), EmailFolder.Quarantine, 3);
+
+        expect(result).toStrictEqual({ findingsLine: 'No findings' });
+    });
+
+    it('does not read or write the token when there is no preview URL function', async () => {
+        const getMessage = mock(async (_folder: string, _uid: number) => ({ id: 1, metaData: {} }));
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getMessage, updateMessageMetadata } }), EmailFolder.Review, 7);
+
+        expect(getMessage).not.toHaveBeenCalled();
+        expect(updateMessageMetadata).not.toHaveBeenCalled();
+        expect(result).toStrictEqual({ findingsLine: 'No findings' });
+    });
+
+    it('stores a metaData that starts empty when the message has none', async () => {
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
+        const getMessage = mock(async (_folder: string, _uid: number) => ({ id: 1 }));
+
+        await prepareInboundCard(cardDeps({ wildDuckClient: { getMessage, updateMessageMetadata }, inboundPreviewUrlFor: urlFor }), EmailFolder.Quarantine, 9);
+
+        expect(Object.keys(updateMessageMetadata.mock.calls[0][2])).toEqual(['inboundPreview']);
+    });
+
+    it('retries the findings read and succeeds on the third attempt', async () => {
+        const sleep = mock(async (_ms: number) => undefined);
+        let calls = 0;
+        const getFullMessage = mock(async (_folder: string, _uid: number) => {
+            calls++;
+            if(calls < 3) {
+                throw new Error('wildduck down');
+            }
+            return makeFullMessage();
+        });
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage }, sleep }), EmailFolder.Review, 7);
+
+        expect(getFullMessage).toHaveBeenCalledTimes(3);
+        expect(sleep).toHaveBeenCalledTimes(2);
+        expect(result).toStrictEqual({ findingsLine: 'No findings' });
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
+
+    it('gives up on the findings after exactly 3 attempts and says "could not be computed", with one log line', async () => {
+        const sleep = mock(async (_ms: number) => undefined);
+        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => failure('wildduck down'));
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage }, sleep }), EmailFolder.Review, 7);
+
+        expect(getFullMessage).toHaveBeenCalledTimes(3);
+        expect(sleep).toHaveBeenCalledTimes(2);
+        expect(result).toStrictEqual({ findingsLine: 'could not be computed' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: 'wildduck down', msg: 'Inbound card findings could not be computed' });
+        expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+
+    it('counts a message that is not there as a failed findings attempt', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => null);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage } }), EmailFolder.Quarantine, 4);
+
+        expect(getFullMessage).toHaveBeenCalledTimes(3);
+        expect(result).toStrictEqual({ findingsLine: 'could not be computed' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Quarantine, uid: 4, error: 'Message Quarantine:4 was not found', msg: 'Inbound card findings could not be computed' });
+    });
+
+    it('logs a non-Error failure as text', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => {
+            throw 'plain string failure';
+        });
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage } }), EmailFolder.Review, 7);
+
+        expect(result).toStrictEqual({ findingsLine: 'could not be computed' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: 'plain string failure', msg: 'Inbound card findings could not be computed' });
+    });
+
+    it('does not let a malformed message escape', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number) => ({ ...makeFullMessage(), attachmentMeta: undefined }) as unknown as WildDuckEmailMetadata);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage } }), EmailFolder.Review, 7);
+
+        expect(getFullMessage).toHaveBeenCalledTimes(3);
+        expect(result).toStrictEqual({ findingsLine: 'could not be computed' });
+    });
+
+    it('retries the token step as a whole and uses the token of the write that worked', async () => {
+        let reads = 0;
+        const getMessage = mock(async (_folder: string, _uid: number) => {
+            reads++;
+            if(reads === 1) {
+                throw new Error('read failed');
+            }
+            return { id: 7, metaData: {} };
+        });
+        let writes = 0;
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => {
+            writes++;
+            if(writes === 1) {
+                throw new Error('write failed');
+            }
+        });
+        const inboundPreviewUrlFor = mock(urlFor);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getMessage, updateMessageMetadata }, inboundPreviewUrlFor }), EmailFolder.Review, 7);
+
+        expect(getMessage).toHaveBeenCalledTimes(3);
+        expect(updateMessageMetadata).toHaveBeenCalledTimes(2);
+        const [firstWrite, secondWrite] = updateMessageMetadata.mock.calls.map(call => storedToken(call[2]));
+        expect(firstWrite).not.toBe(secondWrite);
+        expect(inboundPreviewUrlFor.mock.calls).toEqual([[EmailFolder.Review, 7, secondWrite]]);
+        expect(result.previewUrl).toBe(`https://preview.example/i/Review/7/${secondWrite}`);
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
+
+    it('gives no preview URL after 3 failed token writes, never logs a token, and logs once', async () => {
+        const sleep = mock(async (_ms: number) => undefined);
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>): Promise<undefined> => failure('write refused'));
+        const inboundPreviewUrlFor = mock(urlFor);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { updateMessageMetadata }, inboundPreviewUrlFor, sleep }), EmailFolder.Review, 7);
+
+        expect(updateMessageMetadata).toHaveBeenCalledTimes(3);
+        expect(sleep).toHaveBeenCalledTimes(2);
+        expect(inboundPreviewUrlFor).not.toHaveBeenCalled();
+        expect(result).toStrictEqual({ findingsLine: 'No findings' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: 'write refused', msg: 'Inbound card preview link could not be prepared' });
+        const logged = JSON.stringify(mockLogger.warn.mock.calls);
+        for(const call of updateMessageMetadata.mock.calls) {
+            expect(logged).not.toContain(storedToken(call[2]));
+        }
+    });
+
+    it('gives no preview URL when the message to tag is not there', async () => {
+        const getMessage = mock(async (_folder: string, _uid: number): Promise<{ id: number } | null> => null);
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getMessage, updateMessageMetadata }, inboundPreviewUrlFor: urlFor }), EmailFolder.Quarantine, 4);
+
+        expect(getMessage).toHaveBeenCalledTimes(3);
+        expect(updateMessageMetadata).not.toHaveBeenCalled();
+        expect(result).toStrictEqual({ findingsLine: 'No findings' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Quarantine, uid: 4, error: 'Message Quarantine:4 was not found', msg: 'Inbound card preview link could not be prepared' });
+    });
+
+    it('gives no preview URL, without a log line or a retry, when the URL function answers undefined', async () => {
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
+        const inboundPreviewUrlFor = mock((_folder: EmailFolder, _uid: number, _token: string): string | undefined => undefined);
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { updateMessageMetadata }, inboundPreviewUrlFor }), EmailFolder.Review, 7);
+
+        expect(updateMessageMetadata).toHaveBeenCalledTimes(1);
+        expect(inboundPreviewUrlFor).toHaveBeenCalledTimes(1);
+        expect(result).toStrictEqual({ findingsLine: 'No findings' });
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+    });
+
+    it('never throws when the URL function throws, and tries 3 times', async () => {
+        const inboundPreviewUrlFor = mock((_folder: EmailFolder, _uid: number, _token: string): string | undefined => throwNow('url broke'));
+
+        const result = await prepareInboundCard(cardDeps({ inboundPreviewUrlFor }), EmailFolder.Review, 7);
+
+        expect(inboundPreviewUrlFor).toHaveBeenCalledTimes(3);
+        expect(result).toStrictEqual({ findingsLine: 'No findings' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ folder: EmailFolder.Review, uid: 7, error: 'url broke', msg: 'Inbound card preview link could not be prepared' });
+    });
+
+    it('still prepares the token when the findings fail', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => failure('read failed'));
+
+        const result = await prepareInboundCard(cardDeps({ wildDuckClient: { getFullMessage }, inboundPreviewUrlFor: urlFor }), EmailFolder.Review, 7);
+
+        expect(result.findingsLine).toBe('could not be computed');
+        expect(result.previewUrl).toMatch(/^https:\/\/preview\.example\/i\/Review\/7\/[\w-]{43}$/u);
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('still computes the findings when the token fails, and logs one line per failed step', async () => {
+        const getMessage = mock(async (_folder: string, _uid: number): Promise<{ id: number } | null> => failure('read failed'));
+        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => failure('full failed'));
+
+        const failedBoth = await prepareInboundCard(cardDeps({ wildDuckClient: { getMessage, getFullMessage }, inboundPreviewUrlFor: urlFor }), EmailFolder.Review, 7);
+        expect(failedBoth).toStrictEqual({ findingsLine: 'could not be computed' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+
+        mockLogger.warn.mockClear();
+        const failedToken = await prepareInboundCard(cardDeps({ wildDuckClient: { getMessage }, inboundPreviewUrlFor: urlFor }), EmailFolder.Review, 7);
+        expect(failedToken).toStrictEqual({ findingsLine: 'No findings' });
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('sleeps between attempts of each step independently', async () => {
+        const sleep = mock(async (_ms: number) => undefined);
+        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => failure('full failed'));
+        const getMessage = mock(async (_folder: string, _uid: number): Promise<{ id: number } | null> => failure('read failed'));
+
+        await prepareInboundCard(cardDeps({ wildDuckClient: { getMessage, getFullMessage }, inboundPreviewUrlFor: urlFor, sleep }), EmailFolder.Review, 7);
+
+        expect(sleep).toHaveBeenCalledTimes(4);
+    });
+});
+
 describe('buildEmailProcessorCallbacks', () => {
     const adminDiscordChannelId = createChannelId('admin-channel-id');
     let notify: ReturnType<typeof makeNotify>;
@@ -602,6 +910,7 @@ describe('buildEmailProcessorCallbacks', () => {
 
     it('onSafe notifies with wake:false and a uid-keyed notify key, and posts the unchanged admin content', async () => {
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client:            {} as unknown as Client,
             adminDiscordChannelId,
             discordCapability: discordCapability as never,
@@ -627,6 +936,7 @@ describe('buildEmailProcessorCallbacks', () => {
 
     it('onReview notifies with wake:false and a uid-keyed notify key, and posts the unchanged review embed', async () => {
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client:            {} as unknown as Client,
             adminDiscordChannelId,
             discordCapability: discordCapability as never,
@@ -646,7 +956,7 @@ describe('buildEmailProcessorCallbacks', () => {
         expect(sendToChannel).toHaveBeenCalledTimes(1);
         const [channelId, content] = sendToChannel.mock.calls[0];
         expect(channelId).toBe(adminDiscordChannelId);
-        const expected = buildReviewEmbed(email, EmailFolder.Review);
+        const expected = buildReviewEmbed(email, EmailFolder.Review, { findingsLine: 'No findings' });
         const actual = content as { embeds: { toJSON: () => unknown }[], components: { toJSON: () => unknown }[] };
         expect(actual.embeds).toHaveLength(1);
         expect(actual.embeds[0].toJSON()).toEqual(expected.embed.toJSON());
@@ -656,6 +966,7 @@ describe('buildEmailProcessorCallbacks', () => {
 
     it('onAuthFailed notifies with wake:false and a uid-keyed notify key, and posts the unchanged admin content', async () => {
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client:            {} as unknown as Client,
             adminDiscordChannelId,
             discordCapability: discordCapability as never,
@@ -681,6 +992,7 @@ describe('buildEmailProcessorCallbacks', () => {
 
     it('onUnsafe notifies with wake:true and a uid-keyed notify key, and posts the unchanged unsafe alert embed', async () => {
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client:            {} as unknown as Client,
             adminDiscordChannelId,
             discordCapability: discordCapability as never,
@@ -700,7 +1012,7 @@ describe('buildEmailProcessorCallbacks', () => {
         expect(sendToChannel).toHaveBeenCalledTimes(1);
         const [channelId, content] = sendToChannel.mock.calls[0];
         expect(channelId).toBe(adminDiscordChannelId);
-        const expected = buildUnsafeAlert(email, verdict, EmailFolder.Quarantine);
+        const expected = buildUnsafeAlert(email, verdict, EmailFolder.Quarantine, { findingsLine: 'No findings' });
         const actual = content as { embeds: { toJSON: () => unknown }[], components: { toJSON: () => unknown }[] };
         expect(actual.embeds).toHaveLength(1);
         expect(actual.embeds[0].toJSON()).toEqual(expected.embed.toJSON());
@@ -719,6 +1031,7 @@ describe('buildEmailProcessorCallbacks', () => {
             return true;
         });
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client:            {} as unknown as Client,
             adminDiscordChannelId,
             discordCapability: { sendToChannel: orderedSendToChannel } as never,
@@ -740,6 +1053,7 @@ describe('buildEmailProcessorCallbacks', () => {
         const started = makeDeferred();
         const deferredNotify = makeNotify();
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client:            {} as unknown as Client,
             adminDiscordChannelId,
             discordCapability: {
@@ -770,6 +1084,7 @@ describe('buildEmailProcessorCallbacks', () => {
         const started = makeDeferred();
         const deferredNotify = makeNotify();
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client: {
                 channels: {
                     fetch: mock(async () => ({
@@ -801,6 +1116,7 @@ describe('buildEmailProcessorCallbacks', () => {
         const mockSend = mock(async () => undefined);
         const fetch = mock(async (_channelId: string) => ({ send: mockSend }));
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client: { channels: { fetch } } as unknown as Client,
             adminDiscordChannelId,
             notify,
@@ -825,6 +1141,7 @@ describe('buildEmailProcessorCallbacks', () => {
     ])('%s logs its specific admin delivery failure', async (_name, invoke, expectedMessage) => {
         mockLogger.error.mockClear();
         const callbacks = buildEmailProcessorCallbacks({
+            ...cardDeps(),
             client: { channels: { fetch: mock(async () => { throw new Error('offline'); }) } } as unknown as Client,
             adminDiscordChannelId,
             notify,
@@ -833,6 +1150,119 @@ describe('buildEmailProcessorCallbacks', () => {
         await invoke(callbacks);
 
         expect(mockLogger.error).toHaveBeenCalledWith({ error: 'offline', msg: expectedMessage });
+    });
+});
+
+describe('buildEmailProcessorCallbacks — inbound cards', () => {
+    const adminDiscordChannelId = createChannelId('admin-channel-id');
+    const urlFor = (folder: EmailFolder, uid: number, token: string): string | undefined => `https://preview.example/i/${folder}/${uid}/${token}`;
+    let sendToChannel: ReturnType<typeof mock<(channelId: string, content: unknown, options?: unknown) => Promise<{ status: 'sent' }>>>;
+
+    interface PostedCard {
+        embeds:     { toJSON: () => { description?: string } }[]
+        components: { toJSON: () => { components: { label?: string, url?: string, custom_id?: string }[] } }[]
+    }
+
+    function callbacksWith(deps: PrepareInboundCardDeps): ReturnType<typeof buildEmailProcessorCallbacks> {
+        return buildEmailProcessorCallbacks({
+            ...deps,
+            client:            {} as unknown as Client,
+            adminDiscordChannelId,
+            discordCapability: { sendToChannel } as never,
+            notify:            makeNotify(),
+        });
+    }
+
+    function postedCard(): PostedCard {
+        return sendToChannel.mock.calls[0][1] as PostedCard;
+    }
+
+    beforeEach(() => {
+        mockLogger.warn.mockClear();
+        sendToChannel = mock((_channelId: string, _content: unknown, _options?: unknown) => Promise.resolve({ status: 'sent' as const }));
+    });
+
+    it('onReview reads the message in Review at its uid and posts the findings line and the preview button', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number) => makeFullMessage({ bodyText: 'a​b' }));
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
+        const callbacks = callbacksWith(cardDeps({ wildDuckClient: { getFullMessage, updateMessageMetadata }, inboundPreviewUrlFor: urlFor }));
+
+        await callbacks.onReview?.(makeEmail({ uid: 8 }), makeVerdict());
+
+        expect(getFullMessage.mock.calls).toEqual([[EmailFolder.Review, 8]]);
+        expect(updateMessageMetadata.mock.calls[0].slice(0, 2)).toEqual([EmailFolder.Review, 8]);
+        const token = (updateMessageMetadata.mock.calls[0][2] as { inboundPreview: { token: string } }).inboundPreview.token;
+        const card = postedCard();
+        expect(card.embeds[0].toJSON().description).toStartWith('**Findings:** 1 finding: 1 run of invisible characters\n\n```\n');
+        const buttons = card.components[0].toJSON().components;
+        expect(buttons).toHaveLength(5);
+        expect(buttons[4].label).toBe('Open full preview');
+        expect(buttons[4].url).toBe(`https://preview.example/i/Review/8/${token}`);
+    });
+
+    it('onUnsafe reads the message in Quarantine at its uid and posts the findings line and the preview button', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number) => makeFullMessage({ bodyText: 'a​b' }));
+        const updateMessageMetadata = mock(async (_folder: string, _uid: number, _metaData: Record<string, unknown>) => undefined);
+        const callbacks = callbacksWith(cardDeps({ wildDuckClient: { getFullMessage, updateMessageMetadata }, inboundPreviewUrlFor: urlFor }));
+
+        await callbacks.onUnsafe?.(makeEmail({ uid: 10 }), makeVerdict({ verdict: ClassifierVerdictType.Unsafe, reason: 'bad' }));
+
+        expect(getFullMessage.mock.calls).toEqual([[EmailFolder.Quarantine, 10]]);
+        expect(updateMessageMetadata.mock.calls[0].slice(0, 2)).toEqual([EmailFolder.Quarantine, 10]);
+        const token = (updateMessageMetadata.mock.calls[0][2] as { inboundPreview: { token: string } }).inboundPreview.token;
+        const card = postedCard();
+        expect(card.embeds[0].toJSON().description).toStartWith('**Reason:** bad\n**Findings:** 1 finding: 1 run of invisible characters\n\n```\n');
+        const buttons = card.components[0].toJSON().components;
+        expect(buttons).toHaveLength(5);
+        expect(buttons[4].url).toBe(`https://preview.example/i/Quarantine/10/${token}`);
+    });
+
+    it.each([
+        ['onReview', (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onReview?.(makeEmail(), makeVerdict())],
+        ['onUnsafe', (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onUnsafe?.(makeEmail(), makeVerdict())],
+    ])('%s still posts the card with its four buttons when WildDuck fails', async (_name, invoke) => {
+        const failing = mock(async () => failure('wildduck down'));
+        const callbacks = callbacksWith(cardDeps({
+            wildDuckClient:       { getFullMessage: failing, getMessage: failing, updateMessageMetadata: failing },
+            inboundPreviewUrlFor: urlFor,
+        }));
+
+        await invoke(callbacks);
+
+        expect(sendToChannel).toHaveBeenCalledTimes(1);
+        expect(postedCard().embeds[0].toJSON().description).toContain('**Findings:** could not be computed');
+        expect(postedCard().components[0].toJSON().components.map(button => button.label)).toEqual(['Trash', 'Junk', 'Allow', 'Allow + Allowlist']);
+        expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+    });
+
+    it('onSafe and onAuthFailed do not touch WildDuck', async () => {
+        const getFullMessage = mock(async (_folder: string, _uid: number) => makeFullMessage());
+        const getMessage = mock(async (_folder: string, _uid: number) => ({ id: 1 }));
+        const callbacks = callbacksWith(cardDeps({ wildDuckClient: { getFullMessage, getMessage }, inboundPreviewUrlFor: urlFor }));
+
+        await callbacks.onSafe?.(makeEmail(), makeVerdict());
+        await callbacks.onAuthFailed?.(makeEmail());
+
+        expect(getFullMessage).not.toHaveBeenCalled();
+        expect(getMessage).not.toHaveBeenCalled();
+        expect(sendToChannel).toHaveBeenCalledTimes(2);
+    });
+
+    it('prepares the card before posting it', async () => {
+        const order: string[] = [];
+        const getFullMessage = mock(async (_folder: string, _uid: number) => {
+            order.push('prepare');
+            return makeFullMessage();
+        });
+        sendToChannel = mock((_channelId: string, _content: unknown, _options?: unknown) => {
+            order.push('send');
+            return Promise.resolve({ status: 'sent' as const });
+        });
+        const callbacks = callbacksWith(cardDeps({ wildDuckClient: { getFullMessage } }));
+
+        await callbacks.onReview?.(makeEmail(), makeVerdict());
+
+        expect(order).toEqual(['prepare', 'send']);
     });
 });
 

@@ -420,13 +420,35 @@ describe('loadConfig - email preview', () => {
     const PREVIEW_KEYS = ['EMAIL_PREVIEW', 'EMAIL_PREVIEW_PORT', 'EMAIL_PREVIEW_PUBLIC_BASE_URL', 'EMAIL_PREVIEW_TTL_HOURS', 'EMAIL_PREVIEW_ALLOWED_LOGINS'];
 
     test('sets the preview up automatically on port 8787 when nothing is configured', () => {
-        expect(loadConfig(emailEnv()).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168 });
+        expect(loadConfig(emailEnv()).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
     });
 
     test('treats empty values as unset', () => {
         const source = emailEnv(Object.fromEntries(PREVIEW_KEYS.map(key => [key, ''])));
 
-        expect(loadConfig(source).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168 });
+        expect(loadConfig(source).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
+    });
+
+    test('reads the inbound TTL from EMAIL_PREVIEW_INBOUND_TTL_HOURS, apart from the draft TTL', () => {
+        const preview = loadConfig(emailEnv({ EMAIL_PREVIEW_TTL_HOURS: '5', EMAIL_PREVIEW_INBOUND_TTL_HOURS: '24' })).email?.preview;
+
+        expect(preview?.ttlHours).toBe(5);
+        expect(preview?.inboundTtlHours).toBe(24);
+    });
+
+    test('defaults the inbound TTL to 168 hours when its variable is empty', () => {
+        expect(loadConfig(emailEnv({ EMAIL_PREVIEW_INBOUND_TTL_HOURS: '' })).email?.preview?.inboundTtlHours).toBe(168);
+    });
+
+    test('fails validation for a zero inbound TTL, naming the setting', () => {
+        let caught: unknown;
+        try {
+            loadConfig(emailEnv({ EMAIL_PREVIEW_INBOUND_TTL_HOURS: '0' }));
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(ConfigValidationError);
+        expect(JSON.stringify((caught as ConfigValidationError).context)).toMatch(/email\.preview\.inboundTtlHours/);
     });
 
     test('turns the preview off with EMAIL_PREVIEW=off', () => {
@@ -443,18 +465,19 @@ describe('loadConfig - email preview', () => {
         });
 
         expect(loadConfig(source).email?.preview).toEqual({
-            mode:          'auto',
-            port:          8791,
-            publicBaseUrl: 'https://mac.tailnet.ts.net',
-            ttlHours:      24,
-            allowedLogins: ['craig@example.com', 'other@example.com'],
+            mode:            'auto',
+            port:            8791,
+            publicBaseUrl:   'https://mac.tailnet.ts.net',
+            ttlHours:        24,
+            inboundTtlHours: 168,
+            allowedLogins:   ['craig@example.com', 'other@example.com'],
         });
     });
 
     test.each<[string, string, string, EmailPreviewConfig]>([
-        ['only the port', 'EMAIL_PREVIEW_PORT', '8791', { mode: 'auto', port: 8791, ttlHours: 168 }],
-        ['only the base URL', 'EMAIL_PREVIEW_PUBLIC_BASE_URL', 'https://mac.tailnet.ts.net', { mode: 'auto', port: 8787, publicBaseUrl: 'https://mac.tailnet.ts.net', ttlHours: 168 }],
-        ['only the logins', 'EMAIL_PREVIEW_ALLOWED_LOGINS', 'craig@example.com', { mode: 'auto', port: 8787, ttlHours: 168, allowedLogins: ['craig@example.com'] }],
+        ['only the port', 'EMAIL_PREVIEW_PORT', '8791', { mode: 'auto', port: 8791, ttlHours: 168, inboundTtlHours: 168 }],
+        ['only the base URL', 'EMAIL_PREVIEW_PUBLIC_BASE_URL', 'https://mac.tailnet.ts.net', { mode: 'auto', port: 8787, publicBaseUrl: 'https://mac.tailnet.ts.net', ttlHours: 168, inboundTtlHours: 168 }],
+        ['only the logins', 'EMAIL_PREVIEW_ALLOWED_LOGINS', 'craig@example.com', { mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168, allowedLogins: ['craig@example.com'] }],
     ])('accepts %s, defaulting the rest', (_label, key, value, expected) => {
         expect(loadConfig(emailEnv({ [key]: value })).email?.preview).toEqual(expected);
     });

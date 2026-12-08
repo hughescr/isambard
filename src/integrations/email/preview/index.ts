@@ -1,10 +1,13 @@
 export { attachmentContentDisposition, createDraftPreviewHandler } from './handler';
 export type { DraftPreviewHandlerDeps } from './handler';
+export { createInboundPreviewHandler } from './inbound-handler';
+export type { InboundPreviewHandlerDeps } from './inbound-handler';
+export { renderInboundPage } from './inbound-render';
 export { escapeHtml, renderPreviewPage } from './render';
 export { startDraftPreviewServer } from './server';
 export type { PreviewServe, PreviewServeOptions, PreviewServer } from './server';
 export { startDraftPreview } from './start';
-export type { DraftPreview, PreviewUrlFor, StartDraftPreviewDeps } from './start';
+export type { DraftPreview, InboundPreviewUrlFor, PreviewUrlFor, StartDraftPreviewDeps } from './start';
 export { KILL_GRACE_MS, createBoundedRunner } from './bounded-runner';
 export type { BoundedRunner, CommandResult } from './bounded-runner';
 export { MAC_APP_TAILSCALE_CLI, TAILSCALE_COMMAND_TIMEOUT_MS, openTailscaleCli, previewMountPath } from './tailscale';

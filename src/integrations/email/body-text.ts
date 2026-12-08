@@ -38,6 +38,14 @@ export interface MessageBody {
     fullBodyText?: string
 }
 
+/** The start of the last line a cut body gets, from its line break on. */
+const NOTICE_START = '\n[body truncated: showing the first ';
+
+/** The last line of a cut body: `end` of `total` bytes are shown. */
+function truncationNotice(end: number, total: number): string {
+    return `${NOTICE_START}${end} of ${total} bytes]`;
+}
+
 /**
  * `body` cut to at most `maxBytes` bytes of UTF-8, backing up to a whole character, with a last
  * line saying how many bytes of how many are shown, and the whole `body` beside it; a body within
@@ -55,7 +63,22 @@ function truncateBody(body: string, maxBytes: number): MessageBody {
         end--;
     }
     // Stryker disable next-line llm: Buffer.slice is the deprecated alias of subarray; both return the same view.
-    return { bodyText: `${bytes.subarray(0, end).toString('utf8')}\n[body truncated: showing the first ${end} of ${bytes.length} bytes]`, fullBodyText: body };
+    return { bodyText: `${bytes.subarray(0, end).toString('utf8')}${truncationNotice(end, bytes.length)}`, fullBodyText: body };
+}
+
+/**
+ * Where the cut is in a body that {@link messageBody} cut: the UTF-16 length of the kept text, which
+ * is the start of the last line saying so and a prefix of both `bodyText` and `fullBodyText`; so
+ * `bodyText.slice(0, index)` is what Izzy sees by default. Undefined for a body that was not cut.
+ * The kept text may itself contain a line like the notice (the sender wrote it), so the last one is
+ * the real one: the notice is appended, and holds no second copy of its own start.
+ */
+export function defaultCutIndex(body: MessageBody): number | undefined {
+    if(body.fullBodyText === undefined) {
+        return undefined;
+    }
+    const index = body.bodyText.lastIndexOf(NOTICE_START);
+    return index === -1 ? undefined : index;
 }
 
 /**

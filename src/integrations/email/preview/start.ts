@@ -1,9 +1,11 @@
 import { logger } from '@hughescr/logger';
 import type { WildDuckClient } from '../wildduck-client';
 import { createDraftPreviewHandler } from './handler';
+import { withoutMount } from './http';
+import { INBOUND_PATH_PREFIX, createInboundPreviewHandler, inboundSlugFor } from './inbound-handler';
 import { startDraftPreviewServer, type PreviewServe, type PreviewServer } from './server';
 import { openTailscaleCli, previewMountPath, type TailscaleCli, type TailscaleDeps } from './tailscale';
-import type { EmailPreviewConfig } from '@/config';
+import type { EmailFolder, EmailPreviewConfig } from '@/config';
 import { EmailPreviewError } from '@/errors';
 
 const HOUR_MS = 3_600_000;
@@ -11,14 +13,21 @@ const HOUR_MS = 3_600_000;
 /** A draft's preview URL, or undefined while the preview is not published. */
 export type PreviewUrlFor = (uid: number, token: string) => string | undefined;
 
+/**
+ * An inbound message's preview URL, or undefined while the preview is not published and for any
+ * mailbox other than Review and Quarantine.
+ */
+export type InboundPreviewUrlFor = (folder: EmailFolder, uid: number, token: string) => string | undefined;
+
 export interface DraftPreview {
-    urlFor: PreviewUrlFor
+    urlFor:        PreviewUrlFor
+    inboundUrlFor: InboundPreviewUrlFor
     /** Whether the preview was published; settles once setup has finished and never rejects. */
-    ready:  Promise<boolean>
+    ready:         Promise<boolean>
 }
 
 export interface StartDraftPreviewDeps {
-    wildDuckClient:  Pick<WildDuckClient, 'getMessage' | 'openAttachmentStream'>
+    wildDuckClient:  Pick<WildDuckClient, 'getMessage' | 'getFullMessage' | 'openAttachmentStream'>
     /** `Bun.serve` in production. */
     serve:           PreviewServe
     registerCleanup: (step: { name: string, run: () => void | Promise<void> }) => void
@@ -33,14 +42,22 @@ function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
 }
 
+/** The inbound preview link under `baseUrl`, or undefined while it is unpublished or for a mailbox with no inbound preview. */
+function inboundUrl(baseUrl: string | undefined, folder: EmailFolder, uid: number, token: string): string | undefined {
+    const slug = inboundSlugFor(folder);
+    return baseUrl === undefined || slug === undefined ? undefined : `${baseUrl}${INBOUND_PATH_PREFIX}${slug}/${uid}/${token}`;
+}
+
+/** One server for both previews: a path under `/i/` (after the mount) is an inbound preview, everything else a draft's. */
 function startServer(config: EmailPreviewConfig, deps: StartDraftPreviewDeps, allowedLogins: readonly string[] | undefined, mountPath: string): PreviewServer | undefined {
-    const handler = createDraftPreviewHandler({
-        wildDuckClient: deps.wildDuckClient,
-        ttlMs:          config.ttlHours * HOUR_MS,
-        allowedLogins,
-        mountPath,
-        now:            () => Date.now(),
-    });
+    const shared = { wildDuckClient: deps.wildDuckClient, allowedLogins, mountPath, now: () => Date.now() };
+    const draftHandler = createDraftPreviewHandler({ ...shared, ttlMs: config.ttlHours * HOUR_MS });
+    const inboundHandler = createInboundPreviewHandler({ ...shared, ttlMs: config.inboundTtlHours * HOUR_MS });
+    const handler = async (request: Request): Promise<Response> => {
+        // Stryker disable next-line StringMethodArgSwap: the mutant (`includes`) differs only for a path with `/i/` somewhere after its start, which matches neither handler's anchored pattern, and both answer such a path with the same 404 after the same method and login checks.
+        const inbound = withoutMount(new URL(request.url).pathname, mountPath).startsWith(INBOUND_PATH_PREFIX);
+        return inbound ? inboundHandler(request) : draftHandler(request);
+    };
     return startDraftPreviewServer(config.port, handler, deps.serve);
 }
 
@@ -52,8 +69,9 @@ function startManual(config: EmailPreviewConfig, publicBaseUrl: string, deps: St
     }
     deps.registerCleanup({ name: CLEANUP_NAME, run: () => server.stop() });
     return {
-        urlFor: (uid, token) => `${publicBaseUrl}/d/${uid}/${token}`,
-        ready:  Promise.resolve(true),
+        urlFor:        (uid, token) => `${publicBaseUrl}/d/${uid}/${token}`,
+        inboundUrlFor: (folder, uid, token) => inboundUrl(publicBaseUrl, folder, uid, token),
+        ready:         Promise.resolve(true),
     };
 }
 
@@ -143,8 +161,9 @@ function startAuto(config: EmailPreviewConfig, deps: StartDraftPreviewDeps): Dra
     });
 
     return {
-        urlFor: (uid, token) => (publicBaseUrl === undefined ? undefined : `${publicBaseUrl}/d/${uid}/${token}`),
-        ready:  published.then(live => live !== undefined),
+        urlFor:        (uid, token) => (publicBaseUrl === undefined ? undefined : `${publicBaseUrl}/d/${uid}/${token}`),
+        inboundUrlFor: (folder, uid, token) => inboundUrl(publicBaseUrl, folder, uid, token),
+        ready:         published.then(live => live !== undefined),
     };
 }
 

@@ -3,13 +3,13 @@ import { logger } from '@hughescr/logger';
 import type { Client, Message } from 'discord.js';
 import { createEmailMCPServer, generateTextWithSystemPrompt, type ActivityLogger, type NotifyFn } from '@/agent';
 import type { EmailConfig } from '@/config';
-import { ChannelNotAccessibleError } from '@/errors';
+import { ChannelNotAccessibleError, WildDuckError } from '@/errors';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { EmailApprovalInteractionAdapter } from '@/integrations/discord/approvals/email-adapter';
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
 import { EmailApprovalCardPresenter, type ApprovalCardChannel, type EmailApprovalCardPresenterDeps } from '@/integrations/discord/approvals/email-approval-cards';
-import { buildReviewEmbed, buildUnsafeAlert, buildRestrictedAccessEmbed } from '@/integrations/discord/approvals/email-embeds';
+import { buildReviewEmbed, buildUnsafeAlert, buildRestrictedAccessEmbed, type InboundCardExtras } from '@/integrations/discord/approvals/email-embeds';
 import { EmailReviewHandler } from '@/integrations/discord/approvals/email-review-handler';
 import type { ChannelContent, DiscordCapability, SendResult } from '@/integrations/discord/capability';
 import { createChannelId, type ChannelId } from '@/integrations/discord/types';
@@ -21,6 +21,10 @@ import {
     formatMailboxMessageRef,
     WildDuckClient,
     EmailOutboundApprovals,
+    analyzeInboundEmail,
+    findingsSummary,
+    newInboundPreviewMeta,
+    withInboundPreviewMeta,
     type ProcessEmailCallbacks
 } from '@/integrations/email';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionBackend, type ApprovedOutboundActionWriter, type ReconnectionLoop, type ServiceHealthRegistry } from '@/services';
@@ -95,6 +99,12 @@ export interface EmailSetupOptions {
      * undefined while it is not published, so cards carry an "Open full preview" link only then.
      */
     previewUrlFor?:              (uid: number, token: string) => string | undefined
+    /**
+     * Builds the inbound preview page URL (#158) for a message in Review or Quarantine; absent when
+     * the preview is off, and answering undefined while it is not published or for any other
+     * mailbox. The review and unsafe cards link to it ({@link prepareInboundCard}).
+     */
+    inboundPreviewUrlFor?:       (folder: EmailFolder, uid: number, token: string) => string | undefined
 }
 
 export interface EmailSetupResult {
@@ -136,6 +146,79 @@ export interface BuildEmailProcessorCallbacksDeps {
     discordCapability?:    DiscordCapability
     /** Shared notification bridge submission function (Q5/Q7, plan amendment B1-B2) */
     notify:                NotifyFn
+    /** The WildDuck client the review and unsafe cards read the message and store its preview token through */
+    wildDuckClient:        PrepareInboundCardDeps['wildDuckClient']
+    /** Builds the inbound preview page URL; absent when the preview is off, undefined while it is not published */
+    inboundPreviewUrlFor?: PrepareInboundCardDeps['inboundPreviewUrlFor']
+    /** How the card preparation's retries sleep (injected in tests) */
+    retryDeps:             PrepareInboundCardDeps['retryDeps']
+}
+
+/** The findings line when the findings could not be computed, so the card never reads "No findings" by mistake. */
+const FINDINGS_UNAVAILABLE = 'could not be computed';
+
+/** Dependencies for {@link prepareInboundCard}. */
+export interface PrepareInboundCardDeps {
+    wildDuckClient:        Pick<WildDuckClient, 'getMessage' | 'getFullMessage' | 'updateMessageMetadata'>
+    /** Absent when the preview is off; answers undefined while the preview service is not published. */
+    inboundPreviewUrlFor?: (folder: EmailFolder, uid: number, token: string) => string | undefined
+    /** The `deps` handed to `retryAsync`; only the sleep is overridden, and only in tests. */
+    retryDeps:             { deps?: { sleep: (ms: number) => Promise<void> } }
+}
+
+/**
+ * Runs `operation` with `retryAsync`'s default policy (three attempts). After the last failure it writes one
+ * warn line (folder, uid, the error's text, never a token) and answers undefined; it never throws.
+ * `retryAsync` itself logs nothing here (its default logger discards everything), so this is the
+ * only line a failed step leaves.
+ */
+async function triedOrLogged<T>(deps: PrepareInboundCardDeps, folder: EmailFolder, uid: number, msg: string, operation: () => Promise<T>): Promise<T | undefined> {
+    try {
+        return await retryAsync(operation, deps.retryDeps);
+    } catch (error) {
+        logger.warn({ folder, uid, error: error instanceof Error ? error.message : String(error), msg });
+        return undefined;
+    }
+}
+
+/**
+ * What the review and unsafe cards show about the message now in `folder` at `uid`, two independent
+ * steps each tried 3 times:
+ * - the findings line: the message as Izzy's tool reads it, analysed and summarised; "could not be
+ *   computed" when that fails (never "No findings");
+ * - the preview link, only when `inboundPreviewUrlFor` is set: a fresh token written into the
+ *   message's metaData, and the URL carrying the token that write stored; no link when the write
+ *   fails or no URL is published.
+ * One step failing never stops the other, and this never throws: the card is always posted.
+ */
+export async function prepareInboundCard(deps: PrepareInboundCardDeps, folder: EmailFolder, uid: number): Promise<InboundCardExtras> {
+    const { wildDuckClient, inboundPreviewUrlFor } = deps;
+    const missing = (): WildDuckError => new WildDuckError(`Message ${folder}:${uid} was not found`);
+
+    const [summary, previewUrl] = await Promise.all([
+        triedOrLogged(deps, folder, uid, 'Inbound card findings could not be computed', async () => {
+            const email = await wildDuckClient.getFullMessage(folder, uid);
+            if(email === null) {
+                throw missing();
+            }
+            return findingsSummary(analyzeInboundEmail(email).findings);
+        }),
+        inboundPreviewUrlFor === undefined
+            ? undefined
+            : triedOrLogged(deps, folder, uid, 'Inbound card preview link could not be prepared', async () => {
+                const message = await wildDuckClient.getMessage(folder, uid);
+                if(message === null) {
+                    throw missing();
+                }
+                // A new token for every attempt that writes: the URL carries the one the write that worked stored.
+                const meta = newInboundPreviewMeta(folder, uid);
+                await wildDuckClient.updateMessageMetadata(folder, uid, withInboundPreviewMeta(message.metaData, meta));
+                return inboundPreviewUrlFor(folder, uid, meta.token);
+            }),
+    ]);
+
+    const findingsLine = summary ?? FINDINGS_UNAVAILABLE;
+    return previewUrl === undefined ? { findingsLine } : { findingsLine, previewUrl };
 }
 
 /**
@@ -172,7 +255,8 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
             });
         },
         onReview: async (email, _verdict) => {
-            const { embed, actionRow } = buildReviewEmbed(email, EmailFolder.Review);
+            const extras = await prepareInboundCard(deps, EmailFolder.Review, email.uid);
+            const { embed, actionRow } = buildReviewEmbed(email, EmailFolder.Review, extras);
             await sendToAdminChannel(
                 client,
                 adminDiscordChannelId,
@@ -190,7 +274,8 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
             });
         },
         onUnsafe: async (email, verdict) => {
-            const { embed, actionRow } = buildUnsafeAlert(email, verdict, EmailFolder.Quarantine);
+            const extras = await prepareInboundCard(deps, EmailFolder.Quarantine, email.uid);
+            const { embed, actionRow } = buildUnsafeAlert(email, verdict, EmailFolder.Quarantine, extras);
             await sendToAdminChannel(
                 client,
                 adminDiscordChannelId,
@@ -282,8 +367,11 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
         buildEmailProcessorCallbacks({
             client,
             adminDiscordChannelId,
-            discordCapability: options.discordCapability,
-            notify:            options.notify,
+            discordCapability:    options.discordCapability,
+            notify:               options.notify,
+            wildDuckClient,
+            inboundPreviewUrlFor: options.inboundPreviewUrlFor,
+            retryDeps,
         })
     );
 

@@ -165,7 +165,7 @@ export interface WildDuckAttachmentMeta {
  * EmailMetadata extended with WildDuck attachment metadata for lazy fetch.
  * Attachments array is empty (data not fetched); use attachmentMeta for IDs.
  */
-interface WildDuckEmailMetadata extends EmailMetadata {
+export interface WildDuckEmailMetadata extends EmailMetadata {
     /** WildDuck attachment metadata (IDs + names) for lazy fetching */
     attachmentMeta: WildDuckAttachmentMeta[]
     /** The whole body text, uncut; present only when `bodyText` was cut at `maxBodySizeBytes` */
@@ -250,6 +250,8 @@ export interface WildDuckMessage {
     messageId?:   string
     /** The Date header, as an ISO timestamp. WildDuck rewrites a draft's Date when it is submitted. */
     date?:        string | null
+    /** When WildDuck received the message (ISO); unlike `date`, the sender does not control it. */
+    idate?:       string
     /** Whether the message is still a draft. */
     draft?:       boolean
     /** The References header split into Message-IDs (WildDuck returns `[]` when there is none). */

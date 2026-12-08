@@ -1563,7 +1563,7 @@ describe('createApp', () => {
                 conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             }));
             const previewUrlFor = (uid: number, token: string): string => `https://mac.ts.net/d/${uid}/${token}`;
-            const startPreviewSpy = spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue({ urlFor: previewUrlFor, ready: Promise.resolve(true) });
+            const startPreviewSpy = spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue({ urlFor: previewUrlFor, inboundUrlFor: () => undefined, ready: Promise.resolve(true) });
             spies.push(startPreviewSpy);
             const boundedRun = mock(async () => ({ stdout: '', stderr: '', exitCode: 0 }));
             spies.push(spyOn(staticWildDuckClientModule, 'createBoundedRunner').mockReturnValue(boundedRun));
@@ -1582,6 +1582,36 @@ describe('createApp', () => {
             const emailOptions = emailSetupSpy.mock.calls[0]?.[0] as { wildDuckClient?: unknown, previewUrlFor?: unknown };
             expect(emailOptions.previewUrlFor).toBe(previewUrlFor);
             expect(emailOptions.wildDuckClient).toBe(deps.wildDuckClient);
+        });
+
+        test('threads the inbound preview URL builder into setupEmail beside the draft one (#158)', async () => {
+            const { emailSetupSpy } = wireHappyPath(spies);
+            const inboundUrlFor = (folder: string, uid: number, token: string): string => `https://mac.ts.net/i/${folder}/${uid}/${token}`;
+            spies.push(
+                spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
+                    conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                }),
+                spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue({ urlFor: () => undefined, inboundUrlFor, ready: Promise.resolve(true) })
+            );
+
+            await staticIndexModule.createApp();
+
+            const emailOptions = emailSetupSpy.mock.calls[0]?.[0] as { inboundPreviewUrlFor?: unknown };
+            expect(emailOptions.inboundPreviewUrlFor).toBe(inboundUrlFor);
+        });
+
+        test('hands setupEmail no inbound preview URL builder when the preview is off (#158)', async () => {
+            const { emailSetupSpy } = wireHappyPath(spies);
+            spies.push(
+                spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
+                    conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                }),
+                spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue(undefined)
+            );
+
+            await staticIndexModule.createApp();
+
+            expect(emailSetupSpy.mock.calls[0]?.[0]).toHaveProperty('inboundPreviewUrlFor', undefined);
         });
 
         test('hands setupEmail no preview URL builder when the draft preview is off or failed to bind (#158)', async () => {

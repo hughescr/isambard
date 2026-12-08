@@ -33,7 +33,8 @@ function orNone(value: string | null | undefined): string {
     return value ? escapeHtml(value) : NONE;
 }
 
-const STYLE = `body{font:15px/1.45 system-ui,sans-serif;margin:16px;max-width:960px;color:#1d1d1f;background:#fff}
+/** The style both preview pages share. */
+export const STYLE = `body{font:15px/1.45 system-ui,sans-serif;margin:16px;max-width:960px;color:#1d1d1f;background:#fff}
 @media (prefers-color-scheme:dark){body{color:#e8e8ea;background:#1c1c1e}th{color:#aaa}}
 h1{font-size:1.3em}h2{font-size:1.1em;margin-top:1.6em}
 table{border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:3px 10px 3px 0;overflow-wrap:anywhere}

@@ -17,8 +17,8 @@ const UNMOUNT_FAILED = 'Could not remove the draft preview from tailscale serve;
 const TIMED_OUT = new Error('timed out after 5000 ms and was killed');
 const NOT_PUBLISHED = '`tailscale serve` did not publish /izzy-preview-8787 → http://127.0.0.1:8787; check `tailscale serve status`';
 
-const AUTO: EmailPreviewConfig = { mode: 'auto', port: 8787, ttlHours: 2 };
-const MANUAL: EmailPreviewConfig = { mode: 'auto', port: 8791, publicBaseUrl: 'https://mac.tailnet.ts.net', ttlHours: 2 };
+const AUTO: EmailPreviewConfig = { mode: 'auto', port: 8787, ttlHours: 2, inboundTtlHours: 168 };
+const MANUAL: EmailPreviewConfig = { mode: 'auto', port: 8791, publicBaseUrl: 'https://mac.tailnet.ts.net', ttlHours: 2, inboundTtlHours: 168 };
 
 const STATUS = {
     BackendState: 'Running',
@@ -70,6 +70,7 @@ function draftClient(date = new Date(NOW).toISOString()): StartDraftPreviewDeps[
     const draft: WildDuckMessage = { id: 42, draft: true, date, metaData: { previewToken: TOKEN } };
     return {
         getMessage:           mock(async () => draft),
+        getFullMessage:       mock(async () => null),
         openAttachmentStream: mock(async () => null),
     };
 }
