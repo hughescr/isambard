@@ -242,8 +242,8 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
             },
             agent: {
                 oauthToken:    'test-oauth-token-123',
-                mainModel:     'sonnet',
-                fallbackModel: 'sonnet',
+                mainModel:     'configured-main',
+                fallbackModel: 'configured-fallback',
                 // Session-peers block 5: the quotaConfigSchema defaults, verbatim.
                 quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
             },
@@ -1027,6 +1027,10 @@ describe('createApp', () => {
             await createApp();
 
             expect(createPerchConductorSpy).toHaveBeenCalledTimes(1);
+            // Both sessions must take their models from config (ISAMBARD_MAIN_MODEL / ISAMBARD_FALLBACK_MODEL).
+            const configuredModels = { mainModel: 'configured-main', fallbackModel: 'configured-fallback' };
+            expect(createConversationConductorSpy.mock.calls[0]?.[0]).toMatchObject(configuredModels);
+            expect(createPerchConductorSpy.mock.calls[0]?.[0]).toMatchObject(configuredModels);
             const conversationOrder = createConversationConductorSpy.mock.invocationCallOrder[0];
             const perchOrder = createPerchConductorSpy.mock.invocationCallOrder[0];
             expect(conversationOrder).toBeDefined();

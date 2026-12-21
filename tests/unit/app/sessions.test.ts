@@ -201,6 +201,8 @@ function build(overrides: Partial<CreateConversationConductorParams> = {}) {
         config:        DEFAULT_CONFIG,
         queryFn,
         mcpShared:     {} as McpSharedDeps,
+        mainModel:     'configured-main',
+        fallbackModel: 'configured-fallback',
         contextBuilder,
         identityCache: { get: identityGet, onChange: identityOnChange, revision: identityRevision },
         taskListReader,
@@ -299,7 +301,8 @@ describe('createConversationConductor', () => {
 
         expect(h.identityGet).toHaveBeenCalledTimes(1);
         expect(systemPromptOf(h.instances[0])).toContain('I am Izzy');
-        expect(h.instances[0].receivedParams?.options.model).toBe('sonnet');
+        expect(h.instances[0].receivedParams?.options.model).toBe('configured-main');
+        expect(h.instances[0].receivedParams?.options.fallbackModel).toBe('configured-fallback');
     });
 
     it('rebuilds the system prompt and reopens the session when the identity changes', async () => {
@@ -1359,6 +1362,8 @@ function buildPerch(overrides: Partial<CreatePerchConductorParams> = {}) {
         config:        DEFAULT_CONFIG,
         queryFn,
         mcpShared:     {} as McpSharedDeps,
+        mainModel:     'configured-main',
+        fallbackModel: 'configured-fallback',
         contextBuilder,
         identityCache: { get: identityGet, onChange: identityOnChange, revision: identityRevision },
         taskListReader,
@@ -1727,7 +1732,8 @@ describe('createPerchConductor', () => {
 
         expect(systemPromptOf(h.instances[0])).toContain('I am Izzy');
         expect(systemPromptOf(h.instances[0])).toContain('This session: perch');
-        expect(h.instances[0].receivedParams?.options.model).toBe('sonnet');
+        expect(h.instances[0].receivedParams?.options.model).toBe('configured-main');
+        expect(h.instances[0].receivedParams?.options.fallbackModel).toBe('configured-fallback');
     });
 
     it('registers the effort sub-agent tiers for perch too, carrying the Isambard sub-agent prompt', async () => {

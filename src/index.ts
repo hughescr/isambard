@@ -924,6 +924,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
         const builtConductor = await createConversationConductor({
             config:                  config.session,
+            mainModel:               config.agent.mainModel,
+            fallbackModel:           config.agent.fallbackModel,
             queryFn:                 query,
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
@@ -978,6 +980,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
         const builtPerchConductor = await createPerchConductor({
             config:                  config.session,
+            mainModel:               config.agent.mainModel,
+            fallbackModel:           config.agent.fallbackModel,
             queryFn:                 query,
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,

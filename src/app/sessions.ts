@@ -328,6 +328,10 @@ export function createSessionAmbience(params: CreateSessionAmbienceParams): Sess
 /** Dependencies and configuration for {@link createConversationConductor}. */
 export interface CreateConversationConductorParams {
     config:              SessionConfig
+    /** Main model for the session (`config.agent.mainModel`, from ISAMBARD_MAIN_MODEL). */
+    mainModel:           string
+    /** Model used when the main one is unavailable (`config.agent.fallbackModel`, from ISAMBARD_FALLBACK_MODEL). */
+    fallbackModel:       string
     queryFn:             SessionQueryFn
     /** Shared MCP dependencies (P2's `createMcpSharedDeps`); this module builds its own instance set from it, once. */
     mcpShared:           McpSharedDeps
@@ -405,7 +409,7 @@ export interface ConversationConductorResult {
 export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationConductorResult> {
     const {
         config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, healthRegistry,
-        identityCache, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes,
+        identityCache, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
         onThinkingContentUpdate,
     } = params;
 
@@ -622,7 +626,8 @@ export async function createConversationConductor(params: CreateConversationCond
             // query's cause. Fresh and restart-resume bundles go in the conductor's handshake (#98).
             hooks:                mergeHookMaps(createBootBundleHooks(async () => buildBootBundleText('compact', cause)), sharedHooks),
             resume,
-            mainModel:            'sonnet',
+            mainModel,
+            fallbackModel,
             crossVendorRoutes,
             // The per-open InterruptFlag conductor.ts creates in openWithHandle() is private to
             // that module and not threaded into this callback's signature (only `resume` and the
@@ -746,6 +751,10 @@ export async function createConversationConductor(params: CreateConversationCond
 /** Dependencies and configuration for {@link createPerchConductor}. */
 export interface CreatePerchConductorParams {
     config:              SessionConfig
+    /** Main model for the session (`config.agent.mainModel`, from ISAMBARD_MAIN_MODEL). */
+    mainModel:           string
+    /** Model used when the main one is unavailable (`config.agent.fallbackModel`, from ISAMBARD_FALLBACK_MODEL). */
+    fallbackModel:       string
     queryFn:             SessionQueryFn
     /** Shared MCP dependencies (P2's `createMcpSharedDeps`); this module builds its OWN instance set from it — a second, distinct set from the conversation conductor's own (a shared instance cannot serve two concurrent sessions). */
     mcpShared:           McpSharedDeps
@@ -832,7 +841,7 @@ export interface PerchConductorResult {
  */
 export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchConductorResult> {
     const {
-        config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes,
+        config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
         onThinkingContentUpdate,
     } = params;
 
@@ -973,7 +982,8 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
             plugins,
             hooks,
             resume,
-            mainModel:            'sonnet',
+            mainModel,
+            fallbackModel,
             crossVendorRoutes,
             // See createConversationConductor's identical comment: no per-open InterruptFlag is
             // threaded into this callback, so the stderr classifier cannot distinguish an
