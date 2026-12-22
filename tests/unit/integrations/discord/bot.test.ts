@@ -9,10 +9,11 @@ import { fakeQueryFn } from '../../../helpers/fake-query';
 import { FakeResumeStore } from '../../../helpers/fake-resume-store';
 import * as frames from '../../../helpers/sdk-frames';
 import * as agentModule from '@/agent';
-import { systemClock, type Conductor, type LedgerStore, type SessionJournal } from '@/agent';
+import { createNotificationBridge, systemClock, type Conductor, type LedgerStore, type SessionJournal } from '@/agent';
 import { createConductor } from '@/agent/session/conductor';
 import { createLedgerStore } from '@/agent/session/ledger';
-import { createProducerJoin, createSessionSupervisor, startSessions, type SessionSupervisor } from '@/app/runtime';
+import { createProducerJoin, createSessionSupervisor, startSessions, stopSessions, type SessionSupervisor } from '@/app/runtime';
+import { createStartupChain } from '@/app/startup-chain';
 import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
 import { DEFAULT_TASK_BOARD_CONFIG, sessionConfigSchema, type DiscordConfig } from '@/config/schemas';
 import { InvariantViolationError } from '@/errors';
@@ -3875,7 +3876,98 @@ describe('createDiscordBot', () => {
             expect(perchSpy).not.toHaveBeenCalled();
         });
 
-        test('stop() stops the ingress gate and then runs the attached shutdown', async () => {
+        test('a stop while perch opens keeps Discord sends alive for the conversation wake turn and its reply', async () => {
+            jest.useFakeTimers();
+            const { queryFn, instances } = fakeQueryFn();
+            const clock = new FakeClock();
+            const journal = new FakeJournal();
+            const ledgerStore = createLedgerStore('conversation', { logger: mockLogger });
+            const conversationConductor = createConductor({
+                queryFn, clock, journal, ledgerStore,
+                role:         'conversation',
+                logger:       mockLogger,
+                config:       sessionConfigSchema.parse({}),
+                retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+                resumeStore:  new FakeResumeStore(),
+                buildOptions: () => ({}),
+                readRss:      () => 4096,
+            });
+            const perchOpening = deferredPromise<void>();
+            const perchOpened = deferredPromise<{ sessionId: string, resumed: boolean }>();
+            const perchConductor = makeFakeConductor({ open: mock(() => {
+                perchOpening.resolve();
+                return perchOpened.promise;
+            }) });
+            const notificationBridge = createNotificationBridge({ clock, timezone: 'UTC', timeHeader: () => 'test time', logger: mockLogger });
+            notificationBridge.attachConductor(conversationConductor);
+            const send = mock(async (_text: string) => ({ id: 'reply-id' }));
+            const client = Object.assign(makeMockClientForConductor(), { channels: { fetch: async () => ({ send }) } });
+            const discordCapability = new DiscordCapabilityImpl({ registry: makeHealthRegistry({ available: { discord: true } }), logger: mockLogger });
+            discordCapability.setClient(client);
+            let deliveredAtSendClose: number | undefined;
+            const closeSends = mock(() => {
+                deliveredAtSendClose = journal.byKind('response_delivered').length;
+                return [discordCapability.stop()];
+            });
+            const producerDrain = createProducerJoin(closeSends, 120_000, clock, mockLogger);
+            const channelId = createChannelId('fallback-channel');
+            const approval = deferredPromise<void>();
+            const handleButton = mock(() => approval.promise);
+            const options = {
+                ...conductorDeps(),
+                conversationConductor, ledgerStore, journal, perchConductor,
+                perchLedgerStore:       makeFakeLedgerStore('perch'),
+                perchJournal:           new FakeJournal(),
+                config:                 mockConfig,
+                channelRegistry:        { ...mockChannelRegistry, getWellKnownChannel: async () => ({ channelId }) } as unknown as ChannelRegistryManager,
+                contactApprovalHandler: { handleButton } as unknown as DiscordBotOptions['contactApprovalHandler'],
+                clock, producerDrain, discordCapability, notificationBridge,
+            };
+            // No explicitly provided client, so stopping also destroys the Discord client.
+            spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
+            const bot = createRealDiscordBot(options);
+            const attach = spyOn(bot, 'attachSessions');
+            const supervisor = supervisorFor(bot, options);
+            const startup = createStartupChain(signal => startSessions({ host: bot, supervisor, logger: mockLogger, signal }));
+            await fireReady(client, bot);
+            const starting = startup();
+            await flushMicrotasks();
+            instances[0].emit(frames.init('conversation'));
+            await perchOpening.promise;
+            expect(notificationBridge.notify({ source: 'health', key: 'wake', text: 'Wake up', wake: true })).toBe(true);
+            expect(conversationConductor.status().turn?.kind).toBe('notification');
+            const dispatch = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
+            const accepted = dispatch({ customId: 'contact-approve:1', isButton: () => true });
+            expect(handleButton).toHaveBeenCalledTimes(1);
+
+            const stopping = stopSessions({ startup, host: bot, supervisor });
+            perchOpened.resolve({ sessionId: 'perch', resumed: false });
+            await starting;
+            await flushMicrotasks(50);
+            const toolSend = await discordCapability.sendToChannel(channelId, 'mid-turn tool send');
+            instances[0].emit(frames.resultSuccess({ result: 'wake reply' }));
+            await flushMicrotasks(100);
+            const destroyedWhileApprovalPending = (client.destroy as ReturnType<typeof mock>).mock.calls.length;
+            const sendsClosedWhileApprovalPending = closeSends.mock.calls.length;
+            approval.resolve();
+            await Promise.all([accepted, stopping]);
+
+            expect(sendsClosedWhileApprovalPending).toBe(1);
+            expect(destroyedWhileApprovalPending).toBe(0);
+            expect(toolSend.status).toBe('sent');
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(journal.byKind('response_delivered').map(entry => entry.messageIds)).toEqual([['reply-id']]);
+            expect(journal.entries().slice(-4).map(entry => entry.type)).toEqual(['turn_completed', 'response_delivered', 'session_ended', 'shutdown']);
+            expect(attach).not.toHaveBeenCalled();
+            expect(perchConductor.shutdown).toHaveBeenCalledTimes(1);
+            expect(closeSends).toHaveBeenCalledTimes(1);
+            expect(deliveredAtSendClose).toBe(1);
+            expect(client.destroy).toHaveBeenCalledTimes(1);
+            await expect(discordCapability.sendToChannel(channelId, 'late')).resolves.toEqual({ status: 'unavailable' });
+        });
+
+        test('stop() stops the ingress gate, prefers the attached shutdown, then closes sends', async () => {
+            jest.useFakeTimers();
             const client = makeMockClientForConductor();
             stubCoordinator();
             const order: string[] = [];
@@ -3888,13 +3980,42 @@ describe('createDiscordBot', () => {
                 order.push('shutdown.run');
                 return { forced: false };
             }) };
-            const bot = createRealDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps() });
+            const fallback = { run: mock(async () => ({ forced: false })) };
+            const producerDrain = {
+                begin:  mock(),
+                finish: mock(async () => {
+                    order.push('sends.close');
+                }),
+            };
+            const bot = createRealDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps(), producerDrain });
             await fireReady(client, bot);
             await bot.attachSessions({ conversation: 'open', perch: 'absent' }, shutdown);
 
-            await bot.stop();
+            await bot.stop(fallback);
 
-            expect(order).toEqual(['gate.stop', 'shutdown.run']);
+            expect(order).toEqual(['gate.stop', 'shutdown.run', 'sends.close']);
+            expect(fallback.run).not.toHaveBeenCalled();
+        });
+
+        test('stop before Discord is ready closes sends without any session to wait for', async () => {
+            jest.useFakeTimers();
+            const clock = new FakeClock();
+            const closeSends = mock(() => []);
+            const producerDrain = createProducerJoin(closeSends, 120_000, clock, mockLogger);
+            const conversationConductor = makeFakeConductor();
+            const client = makeMockClientForConductor();
+            const options = { ...conductorDeps(), conversationConductor, clock, producerDrain, config: mockConfig, client, channelRegistry: mockChannelRegistry };
+            const bot = createRealDiscordBot(options);
+            const supervisor = supervisorFor(bot, options);
+            const startup = createStartupChain(signal => startSessions({ host: bot, supervisor, logger: mockLogger, signal }));
+            const starting = startup();
+
+            await stopSessions({ startup, host: bot, supervisor });
+            await starting;
+
+            expect(conversationConductor.open).not.toHaveBeenCalled();
+            expect(conversationConductor.shutdown).not.toHaveBeenCalled();
+            expect(closeSends).toHaveBeenCalledTimes(1);
         });
 
         test('stop() with no shutdown attached neither stops the gate nor runs a shutdown', async () => {

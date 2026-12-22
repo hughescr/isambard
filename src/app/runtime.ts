@@ -325,20 +325,19 @@ export async function startSessions(params: StartSessionsParams): Promise<void> 
 /** Dependencies for host-first session teardown, including sessions that never attached. */
 export interface StopSessionsParams {
     startup:    Pick<StartupChain, 'stop'>
-    host:       { stop(): Promise<void> }
+    host:       { stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void> }
     supervisor: Pick<SessionSupervisor, 'shutdown'>
 }
 
 /**
- * Abort/join startup before host teardown. The host stops its coordinator and timers before
- * running the shared session shutdown; only then run the idempotent fallback, even if host stop
- * failed. That fallback closes opened sessions that never attached, without reversing the
- * host's required timers-before-conductors shutdown order for normally attached sessions.
+ * Abort and join startup before host teardown. Hand the supervisor's shutdown to the host
+ * even if startup never reached attachment, so active turns drain before the host closes
+ * its outbound sends. Keep an idempotent safety net in case host stop fails.
  */
 export async function stopSessions({ startup, host, supervisor }: StopSessionsParams): Promise<void> {
     await startup.stop();
     try {
-        await host.stop();
+        await host.stop(supervisor.shutdown);
     } finally {
         await supervisor.shutdown?.run();
     }

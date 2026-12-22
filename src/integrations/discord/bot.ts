@@ -372,9 +372,10 @@ export interface DiscordBot {
     start(): Promise<void>
 
     /**
-     * Stops the bot by destroying the Discord client connection.
+     * Stops ingress and drains active session turns before closing outbound sends and the owned client.
+     * @param fallbackShutdown - The supervisor's shutdown when startup stopped before attachment.
      */
-    stop(): Promise<void>
+    stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void>
 
     /**
      * Trigger catch-up after a Discord reconnect.
@@ -1224,7 +1225,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             await client.login(config.botToken);
         },
 
-        async stop(): Promise<void> {
+        async stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void> {
             acceptingInteractions = false;
             let primaryError: Error | undefined;
             const recordFailure = (error: unknown, phase: string): void => {
@@ -1262,18 +1263,17 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 }
             };
             const work = Promise.allSettled([stopDriver(), ...interactions]);
+            // Register accepted host work before the supervisor's shutdown can call finish().
             options.producerDrain?.begin(work);
-            // coordinator.stop() -> perch driver/scheduler stop() -> gate.stop() ->
-            // sessionShutdown.run() (the session supervisor's cross-session
-            // wait/interrupt/flush/close sequence, covering every opened session under ONE shared
-            // config.session.shutdownTurnWaitMs/shutdownDeadlineMs budget — see src/app/runtime.ts)
-            // -> ledger/ring-buffer unsubscribes below. The call ORDER and warning formatting are
-            // covered by bot.test.ts's conductor-mode lifecycle assertions.
-            if(sessionShutdown) {
+            // Stop the coordinator, perch timers and ingress gate before running the supervisor's
+            // shutdown, whether attached or supplied at stop. It waits for all opened sessions under
+            // one shared turn-wait and shutdown budget, then joins producers before flushing journals.
+            const shutdown = sessionShutdown ?? fallbackShutdown;
+            if(shutdown) {
                 // Stryker disable next-line AwaitDrop: IngressGate.stop() is synchronous, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
                 await runBotStopStep('Ingress gate stop', () => ingressGate?.stop(), recordFailure);
                 try {
-                    await sessionShutdown.run();
+                    await shutdown.run();
                 } catch (err) {
                     try {
                         logger.warn({

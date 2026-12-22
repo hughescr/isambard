@@ -1219,9 +1219,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     };
 
     // One cancellable chain per lifecycle: stop aborts readiness and joins in-flight stages.
-    // stopSessions then lets the bot stop its coordinator/timers before session shutdown, with
-    // an idempotent fallback for opened sessions that never attached. A stop-then-start rebuild
-    // gets a fresh chain and supervisor.
+    // stopSessions supplies the supervisor's shutdown even when startup never attached, so the
+    // bot can drain turns before closing sends. A final idempotent call covers bot stop failure.
+    // A stop-then-start rebuild gets a fresh chain and supervisor.
     const sessionStartup = createStartupChain(signal => startSessions({ host: bot, supervisor: sessionSupervisor, logger, signal }));
 
     let isStopped = false;
