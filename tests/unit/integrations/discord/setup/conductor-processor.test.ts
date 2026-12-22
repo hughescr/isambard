@@ -949,6 +949,17 @@ describe('createConductorProcessor', () => {
                 .toContain(`[Calendar]\n+08:00–09:00 Team sync\n${agendaText}\n\n${HOME_NOTE}\n\n`);
         });
 
+        const UNPARSED_NOTE = "⚠️ 1 event couldn't be parsed and may be missing from this list, not cancelled.";
+
+        it('shows a new unparsed-events note, before the note of the unread calendars', async () => {
+            expect(await envelopeTextFor({ unparsed: { note: UNPARSED_NOTE, isNew: true, uids: ['a'] }, unread: { note: HOME_NOTE, isNew: false } }))
+                .toContain(`[Calendar]\n${UNPARSED_NOTE}\n\n${HOME_NOTE}\n\n`);
+        });
+
+        it('does not repeat an unparsed-events note that was already shown when nothing else changed', async () => {
+            expect(await envelopeTextFor({ events: [makeCalendarEvent()], unparsed: { note: UNPARSED_NOTE, isNew: false, uids: ['a'] } })).not.toContain('[Calendar]');
+        });
+
         it('shows the events of the server that was read and names the calendars of the server that failed (#243)', async () => {
             const event = makeCalendarEvent({ time: { kind: 'timed', start: new Date(0), end: new Date(3_600_000) } });
             const calendarService = {
@@ -998,8 +1009,8 @@ describe('createConductorProcessor', () => {
 
         describe('with the real calendar gate', () => {
             const event = (uid: string): CalendarEvent => makeCalendarEvent({ uid, summary: uid, time: { kind: 'timed', start: new Date(0), end: new Date(3_600_000) } });
-            const complete = (...uids: string[]) => ({ events: uids.map(uid => event(uid)), unread: [] });
-            const incomplete = (...uids: string[]) => ({ events: uids.map(uid => event(uid)), unread: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }] });
+            const complete = (...uids: string[]) => ({ events: uids.map(uid => event(uid)), failed: [], unread: [] });
+            const incomplete = (...uids: string[]) => ({ events: uids.map(uid => event(uid)), failed: [], unread: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }] });
 
             /** Installs a processor whose successive calendar polls run `reads`. */
             function installCalendar(...reads: ContextBuilder['loadCalendarAgenda'][]): void {
@@ -1061,6 +1072,24 @@ describe('createConductorProcessor', () => {
                 await withdrawOldest();
 
                 expect(await send('chan-c')).toContain('-16:00–17:00 home');
+            });
+
+            it('mentions an event that stops parsing once, without reporting it as removed, or as added when it parses again (#245)', async () => {
+                const failing = { ...complete('home'), failed: [{ uid: 'work', reason: 'bad time' }] };
+                installCalendar(async () => complete('work', 'home'), async () => failing, async () => failing, async () => complete('work', 'home'));
+                const sendAndSettle = async (): Promise<string> => {
+                    const text = await send('chan-a');
+                    await settleOldest();
+                    jest.advanceTimersByTime(3_600_000);
+                    return text;
+                };
+                await sendAndSettle();
+
+                const whenItFails = await sendAndSettle();
+                expect(whenItFails).toContain('[Calendar]\n## Calendar\n');
+                expect(whenItFails).toContain(`home [Work]\n\n${UNPARSED_NOTE}\n\n`);
+                expect(await sendAndSettle()).not.toContain('[Calendar]');
+                expect(await sendAndSettle()).not.toContain('[Calendar]');
             });
 
             it('does not mark the empty fallback of a failed calendarDelta, so the next poll is still the first', async () => {

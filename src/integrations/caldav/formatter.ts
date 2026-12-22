@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { dayOrderMs, displayDay, resolveToInstant } from './time-range';
-import type { CalendarEvent, CalendarTimeRange, UnreadCalendars } from './types';
+import type { CalendarEvent, CalendarTimeRange, FailedCalendarEvent, UnreadCalendars } from './types';
 
 /**
  * Format calendar events for context injection.
@@ -154,6 +154,21 @@ function formatEventLine(event: CalendarEvent, displayTimezone: string): string 
     }
 
     return line;
+}
+
+/**
+ * The one-line note that says how many events an agenda may leave out because they could not be
+ * expanded or decoded. It gives no reason, which is only diagnostic.
+ *
+ * @param failed - The events that could not be parsed
+ * @returns The note, or `undefined` when every event was parsed
+ */
+export function formatUnparsedEventsNote(failed: readonly FailedCalendarEvent[]): string | undefined {
+    if(failed.length === 0) {
+        return undefined;
+    }
+    const plural = failed.length === 1 ? 'event' : 'events';
+    return `⚠️ ${failed.length} ${plural} couldn't be parsed and may be missing from this list, not cancelled.`;
 }
 
 /**

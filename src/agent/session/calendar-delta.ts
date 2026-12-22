@@ -113,9 +113,9 @@ export function diffAgenda(
 }
 
 /**
- * The baseline after an incomplete read: `read`'s entries replace or join `baseline`'s by
- * {@link agendaKey}, and every other baseline entry is kept, because an entry that is missing from
- * an incomplete read may only be on a calendar that could not be read.
+ * The baseline after a read that may miss some of `baseline`'s entries: `read`'s entries replace or
+ * join them by {@link agendaKey}, and every other baseline entry is kept, because it may only be on
+ * a calendar that could not be read, or belong to an event that could not be parsed.
  */
 export function mergeAgenda(baseline: readonly AgendaEntry[] | undefined, read: readonly AgendaEntry[]): AgendaEntry[] {
     return [...new Map([...baseline ?? [], ...read].map(entry => [agendaKey(entry), entry])).values()];

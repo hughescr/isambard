@@ -379,12 +379,12 @@ type AgendaRead = Awaited<ReturnType<CalendarAgendaSource['loadCalendarAgenda']>
 
 /** A calendar read that covered every calendar. */
 function complete(events: CalendarEvent[]): AgendaRead {
-    return { events, unread: [] };
+    return { events, failed: [], unread: [] };
 }
 
 /** A calendar read that covered every calendar except the named ones. */
 function incomplete(events: CalendarEvent[], ...calendars: string[]): AgendaRead {
-    return { events, unread: calendars.map(calendar => ({ server: 'iCloud', calendar, reason: 'timed out' })) };
+    return { events, failed: [], unread: calendars.map(calendar => ({ server: 'iCloud', calendar, reason: 'timed out' })) };
 }
 
 describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
@@ -581,7 +581,7 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
 
 describe('createContextPolicy — incomplete calendar polls', () => {
     const MINUTE_MS = 60_000;
-    const TOTAL_FAILURE: AgendaRead = { events: [], unread: 'all' };
+    const TOTAL_FAILURE: AgendaRead = { events: [], failed: [], unread: 'all' };
     const HOME_NOTE = '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).';
 
     /** A policy whose successive polls return `reads`, on a clock that `poll` moves on by `afterMs` first. */
@@ -826,6 +826,153 @@ describe('createContextPolicy — incomplete calendar polls', () => {
         mark();
         const other = await policy.calendarDelta('u2', TZ);
         expect(other.unread?.isNew).toBe(true);
+    });
+
+    describe('with events that could not be parsed', () => {
+        const NOTE = "⚠️ 1 event couldn't be parsed and may be missing from this list, not cancelled.";
+
+        /** A read of every calendar in which the events with these uids could not be parsed. */
+        const unparsed = (events: CalendarEvent[], ...failedUids: string[]): AgendaRead => ({ ...complete(events), failed: failedUids.map(uid => ({ uid, reason: 'bad time' })) });
+
+        test('a poll that parsed every event carries no unparsed note', async () => {
+            const { poll } = setup([complete([work])]);
+            const result = await poll();
+            expect(result.unparsed).toBeUndefined();
+        });
+
+        test('an event that stops parsing is mentioned, not removed, while a genuine removal in the same poll is reported', async () => {
+            const { poll, mark } = setup([complete([work, home]), unparsed([], 'work')]);
+            await poll();
+            mark();
+
+            const result = await poll(HOUR_MS);
+
+            expect(uids(result.removed)).toEqual(['home']);
+            expect(result.unparsed).toEqual({ note: NOTE, isNew: true, uids: ['work'] });
+            expect(result.unread).toBeUndefined();
+        });
+
+        test('an event that parses again unchanged is not reported at all', async () => {
+            const { poll, mark } = setup([complete([work, home]), unparsed([home], 'work'), complete([work, home])]);
+            await poll();
+            mark();
+            await poll(HOUR_MS);
+            mark();
+
+            const result = await poll(HOUR_MS);
+
+            expect(result.polled).toBe(true);
+            expect(result.added).toEqual([]);
+            expect(result.changed).toEqual([]);
+            expect(result.removed).toEqual([]);
+            expect(result.unparsed).toBeUndefined();
+        });
+
+        test('an event that is deleted after it stopped parsing is reported as removed, and an earlier removal is not repeated', async () => {
+            const { poll, mark } = setup([complete([work, home]), unparsed([], 'work'), complete([])]);
+            await poll();
+            mark();
+            await poll(HOUR_MS);
+            mark();
+
+            const result = await poll(HOUR_MS);
+
+            expect(uids(result.removed)).toEqual(['work']);
+        });
+
+        test('an event that never parsed is added once it does', async () => {
+            const { poll, mark } = setup([unparsed([], 'work'), complete([work])]);
+            const first = await poll();
+            expect(first.isFirst).toBe(true);
+            mark();
+
+            const result = await poll(HOUR_MS);
+
+            expect(result.isFirst).toBe(false);
+            expect(uids(result.added)).toEqual(['work']);
+        });
+
+        test('the occurrences of a series that still parse replace their kept versions', async () => {
+            const occurrence = (recurrenceId: string, summary: string) => makeEvent(T0, { uid: 'series', recurrenceId, summary });
+            const { poll, mark } = setup([
+                complete([occurrence('a', 'A'), occurrence('b', 'B')]), unparsed([occurrence('a', 'A2')], 'series'), complete([occurrence('a', 'A2'), occurrence('b', 'B')]),
+            ]);
+            await poll();
+            mark();
+            const failing = await poll(HOUR_MS);
+            expect(failing.changed.map(entry => entry.summary)).toEqual(['A2']);
+            expect(failing.removed).toEqual([]);
+            mark();
+
+            const result = await poll(HOUR_MS);
+
+            expect(result.added).toEqual([]);
+            expect(result.changed).toEqual([]);
+            expect(result.removed).toEqual([]);
+        });
+
+        test('the note is new until it is marked, then only when another event stops parsing', async () => {
+            const { policy, poll, mark } = setup([
+                unparsed([], 'a'), unparsed([], 'a'), unparsed([], 'a', 'b'), unparsed([], 'b'), unparsed([], 'a'), complete([]), unparsed([], 'a'), unparsed([], 'a'),
+            ]);
+            const isNew = async (afterMs: number) => {
+                const { unparsed: result } = await poll(afterMs);
+                return result?.isNew;
+            };
+
+            expect(await isNew(0)).toBe(true);
+            // Not marked (a withdrawn turn): still new.
+            expect(await isNew(0)).toBe(true);
+            mark();
+            expect(await isNew(0)).toBe(false);
+            expect(await isNew(HOUR_MS)).toBe(false);
+            expect(await isNew(HOUR_MS)).toBe(true);
+            mark();
+            expect(await isNew(HOUR_MS)).toBe(false);
+            mark();
+            // The count is the same as in the last note, but the event is another one.
+            expect(await isNew(HOUR_MS)).toBe(true);
+            mark();
+            expect(await isNew(HOUR_MS)).toBeUndefined();
+            mark();
+            expect(await isNew(HOUR_MS)).toBe(true);
+            mark();
+            policy.resetAll();
+            expect(await isNew(0)).toBe(true);
+        });
+
+        test('one user\'s mark does not make the note old for another user', async () => {
+            const { policy, poll, mark } = setup([unparsed([], 'a'), unparsed([], 'a')]);
+            await poll();
+            mark();
+            const other = await policy.calendarDelta('u2', TZ);
+            expect(other.unparsed?.isNew).toBe(true);
+        });
+
+        test('a failing event does not shorten the poll interval', async () => {
+            const { poll, loadCalendarAgenda } = setup([unparsed([work], 'home'), complete([work])]);
+            await poll();
+            const reused = await poll(HOUR_MS - 1);
+
+            expect(reused.polled).toBe(false);
+            expect(reused.unparsed?.note).toBe(NOTE);
+            expect(loadCalendarAgenda).toHaveBeenCalledTimes(1);
+        });
+
+        test('a poll can miss both a calendar and an event', async () => {
+            const { poll, mark } = setup([complete([work, home]), { ...unparsed([], 'work'), unread: incomplete([], 'Home').unread }, complete([])]);
+            await poll();
+            mark();
+
+            const result = await poll(HOUR_MS);
+            expect(result.removed).toEqual([]);
+            expect(result.unread?.note).toBe(HOME_NOTE);
+            expect(result.unparsed?.note).toBe(NOTE);
+            mark();
+
+            const recovered = await poll(HOUR_MS);
+            expect(uids(recovered.removed)).toEqual(['home', 'work']);
+        });
     });
 });
 

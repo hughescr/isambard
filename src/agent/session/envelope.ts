@@ -133,8 +133,8 @@ export interface BuildDiscordEnvelopeParams {
     stateChanged?:     { added: string[], removed: string[], changed: string[] }
     /**
      * Calendar delta since the last mark (Q12): `agenda` is the full agenda text (already
-     * formatted, e.g. via `formatCalendarContext`, plus any note about calendars that could not be
-     * read); `added`/`removed`/`changed` are already
+     * formatted, e.g. via `formatCalendarContext`, plus any note about events that could not be
+     * parsed or calendars that could not be read); `added`/`removed`/`changed` are already
      * `HH:mm–HH:mm summary` lines this builder prefixes with `+`/`-`/`~`. Rendered as a
      * `[Calendar]` section — on `isFirst` just the full agenda text, otherwise the `+/-/~`
      * change list followed by the full agenda text; omitted entirely when `undefined`.

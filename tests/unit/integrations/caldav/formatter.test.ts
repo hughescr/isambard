@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { formatCalendarContext, formatUnreadCalendarsNote } from '@/integrations/caldav/formatter';
+import { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote } from '@/integrations/caldav/formatter';
 import { createLocalDate, createLocalDateTime, type CalendarEvent } from '@/integrations/caldav/types';
 
 const TZ = 'America/Los_Angeles';
@@ -619,6 +619,19 @@ describe('formatCalendarContext', () => {
         expect(result).toContain(
             '- All day: Complete Event [Personal] @ Room 1 (1 attendee) [tentative]'
         );
+    });
+});
+
+describe('formatUnparsedEventsNote', () => {
+    const failed = (uid: string) => ({ uid, reason: 'secret detail', rrule: 'FREQ=NOPE' });
+
+    it('is undefined when every event was parsed', () => {
+        expect(formatUnparsedEventsNote([])).toBeUndefined();
+    });
+
+    it('counts the events that could not be parsed, without their reasons', () => {
+        expect(formatUnparsedEventsNote([failed('a')])).toBe("⚠️ 1 event couldn't be parsed and may be missing from this list, not cancelled.");
+        expect(formatUnparsedEventsNote([failed('a'), failed('b')])).toBe("⚠️ 2 events couldn't be parsed and may be missing from this list, not cancelled.");
     });
 });
 

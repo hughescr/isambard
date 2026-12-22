@@ -78,7 +78,7 @@ function stateChangedOrUndefined(delta: StateTopSetDelta): StateTopSetDelta | un
 }
 
 /** The empty, non-first delta `calendarDelta()` resolves to when it rejects — collapses onto no `[Calendar]` section this turn (an unexpected calendar error costs one skipped calendar refresh, never a dropped turn; an ordinary CalDAV failure does not reject, it arrives as the delta's `unread` note). */
-// Stryker disable BooleanLiteral: equivalent given the empty agenda/events/added/removed/changed above -- calendarChangedOrUndefined's `delta.isFirst ? agendaText !== '' : hasChanges` finds nothing to show for either value of isFirst (agendaText is always '', hasChanges is always false and there is no unread note here), and `polled` is never read anywhere downstream of this constant in this file.
+// Stryker disable BooleanLiteral: equivalent given the empty agenda/events/added/removed/changed above -- calendarChangedOrUndefined's `delta.isFirst ? agendaText !== '' : hasChanges` finds nothing to show for either value of isFirst (agendaText is always '', hasChanges is always false and there is no note here), and `polled` is never read anywhere downstream of this constant in this file.
 const EMPTY_CALENDAR_DELTA: CalendarDelta = {
     agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false,
 };
@@ -102,21 +102,22 @@ function formatAgendaLine(entry: AgendaEntry, timezone: string): string {
 
 /**
  * `buildDiscordEnvelope`'s `calendarChanged` param from a `CalendarDelta`, or `undefined` when
- * there is nothing worth injecting: no new note about unread calendars, and either an unchanged
- * (non-first) delta or a first-ever poll whose agenda is empty (no calendar configured, or a
- * genuinely empty day). Otherwise the full agenda text (`agendaText`, built by the caller via
- * `formatCalendarContext`), followed by the note when calendars could not be read, plus the
- * `+/-/~` change list rendered via {@link formatAgendaLine}.
+ * there is nothing worth injecting: no new note about unparsed events or unread calendars, and
+ * either an unchanged (non-first) delta or a first-ever poll whose agenda is empty (no calendar
+ * configured, or a genuinely empty day). Otherwise the full agenda text (`agendaText`, built by the
+ * caller via `formatCalendarContext`), followed by the notes about events that could not be parsed
+ * and calendars that could not be read, plus the `+/-/~` change list rendered via
+ * {@link formatAgendaLine}.
  */
 function calendarChangedOrUndefined(delta: CalendarDelta, agendaText: string, timezone: string): BuildDiscordEnvelopeParams['calendarChanged'] {
     const hasChanges = delta.added.length > 0 || delta.removed.length > 0 || delta.changed.length > 0;
     // Stryker disable next-line llm: agendaText is always a string, for which length === 0, loose equality to '', and strict equality to '' coincide (covers 30144/30145).
     const hasContent = delta.isFirst ? agendaText !== '' : hasChanges;
-    if(!hasContent && !delta.unread?.isNew) {
+    if(!hasContent && !delta.unparsed?.isNew && !delta.unread?.isNew) {
         return undefined;
     }
     return {
-        agenda:  [agendaText, delta.unread?.note].filter(Boolean).join('\n\n'),
+        agenda:  [agendaText, delta.unparsed?.note, delta.unread?.note].filter(Boolean).join('\n\n'),
         added:   delta.added.map(entry => formatAgendaLine(entry, timezone)),
         removed: delta.removed.map(entry => formatAgendaLine(entry, timezone)),
         changed: delta.changed.map(entry => formatAgendaLine(entry, timezone)),

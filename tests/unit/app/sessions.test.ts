@@ -147,7 +147,7 @@ function fakeContextBuilder(overrides: Partial<ContextBuilder> = {}): Pick<Conte
         loadRecentEventsSince: jest.fn(() => Promise.resolve([])),
         loadStateTopSet:       jest.fn(() => Promise.resolve([])),
         buildPerchContext:     jest.fn(() => Promise.resolve('')),
-        loadCalendarAgenda:    jest.fn(() => Promise.resolve({ events: [], unread: [] })),
+        loadCalendarAgenda:    jest.fn(() => Promise.resolve({ events: [], failed: [], unread: [] })),
         ...overrides,
     };
 }

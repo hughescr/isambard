@@ -3,5 +3,5 @@ export { createLocalDate, createLocalDateTime, createCalendarTimeRange } from '.
 export { resolveToInstant, displayDay, dayOrderMs } from './time-range';
 export { CaldavAuthError, CaldavTimeoutError } from '@/errors';
 export { CalDAVClient } from './client';
-export { formatCalendarContext, formatUnreadCalendarsNote } from './formatter';
+export { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote } from './formatter';
 export * from './calendar-registry';

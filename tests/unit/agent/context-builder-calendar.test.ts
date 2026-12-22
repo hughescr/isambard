@@ -106,7 +106,7 @@ describe('createContextBuilder calendar context injection', () => {
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
             expect(result).toContain('Team meeting');
-            expect(result).toContain("1 recurring event couldn't be parsed");
+            expect(result).toContain("1 event couldn't be parsed");
         });
 
         test('shows recurrence failures when perch has no displayable calendar events', async () => {
@@ -122,7 +122,7 @@ describe('createContextBuilder calendar context injection', () => {
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
             expect(result).toContain('## Calendar\nNo calendar events could be displayed.');
-            expect(result).toContain("1 recurring event couldn't be parsed");
+            expect(result).toContain("1 event couldn't be parsed");
             expect(result).not.toContain('Team meeting');
         });
 
@@ -139,7 +139,7 @@ describe('createContextBuilder calendar context injection', () => {
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
             expect(result).toContain('Team meeting');
-            expect(result).toContain("1 recurring event couldn't be parsed and may be missing from the calendar above.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).");
+            expect(result).toContain("1 event couldn't be parsed and may be missing from this list, not cancelled.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).");
         });
 
         test('names the unread calendars when there are no events and no recurrence failures (perch)', async () => {
@@ -619,7 +619,7 @@ describe('createContextBuilder calendar context injection', () => {
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
             expect(result).toContain('## Calendar\nNo calendar events could be displayed.');
-            expect(result).toContain("1 recurring event couldn't be parsed");
+            expect(result).toContain("1 event couldn't be parsed");
             expect(result).not.toContain('Team meeting');
         });
 
@@ -635,7 +635,7 @@ describe('createContextBuilder calendar context injection', () => {
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
             expect(result).toContain('Team meeting');
-            expect(result).toContain("1 recurring event couldn't be parsed and may be missing from the calendar above.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).");
+            expect(result).toContain("1 event couldn't be parsed and may be missing from this list, not cancelled.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).");
         });
 
         test('names the unread calendars when there are no events and no recurrence failures (user)', async () => {
@@ -943,7 +943,7 @@ describe('createContextBuilder calendar context injection', () => {
 
             expect(result).toContain('## Calendar');
             expect(result).toContain('Team meeting');
-            expect(result).toContain("1 recurring event couldn't be parsed");
+            expect(result).toContain("1 event couldn't be parsed");
         });
 
         test('plural note when multiple expansions fail', async () => {
@@ -966,7 +966,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain("2 recurring events couldn't be parsed");
+            expect(result).toContain("2 events couldn't be parsed");
         });
 
         test('no failed note appended when all expansions succeed', async () => {

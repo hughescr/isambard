@@ -860,7 +860,7 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual({ events: [], unread: [] });
+            expect(result).toEqual({ events: [], failed: [], unread: [] });
             // Distinguishes the early-return guard from the fallthrough case: without a
             // calendarService, #fetchCalendarEvents would throw on `this.#calendarService!.registry`
             // and the catch block would log a warning en route to an empty result.
@@ -874,7 +874,7 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual({ events: [], unread: [] });
+            expect(result).toEqual({ events: [], failed: [], unread: [] });
             expect(mockCalDAVClient.getContextEvents).not.toHaveBeenCalled();
         });
 
@@ -885,7 +885,7 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', now);
 
-            expect(result).toEqual({ events: [fakeEvent], unread: [] });
+            expect(result).toEqual({ events: [fakeEvent], failed: [], unread: [] });
             expect(mockCalendarRegistry.getAllCalendars).toHaveBeenCalledWith('user123');
             expect(mockCalDAVClient.getContextEvents).toHaveBeenCalledWith([fakeServer], now);
         });
@@ -899,7 +899,7 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual({ events: [], unread: 'all' });
+            expect(result).toEqual({ events: [], failed: [], unread: 'all' });
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({ error: expect.any(Error), userId: 'user123' }),
                 'Failed to load calendar agenda'
@@ -915,21 +915,22 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual({ events: [], unread: 'all' });
+            expect(result).toEqual({ events: [], failed: [], unread: 'all' });
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({ error: expect.any(Error), userId: 'user123' }),
                 'Failed to load calendar agenda'
             );
         });
 
-        test('returns the events that were read together with the calendars that were not', async () => {
+        test('returns the events that were read together with the events and calendars that were not', async () => {
             const unread = [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }];
-            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [], unavailable: unread }));
+            const failed = [{ uid: 'bad-uid', reason: 'bad time' }];
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed, unavailable: unread }));
 
             const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual({ events: [fakeEvent], unread });
+            expect(result).toEqual({ events: [fakeEvent], failed, unread });
         });
 
         test('does not affect #buildCalendarSection: the failed-note behavior still renders after the refactor', async () => {
