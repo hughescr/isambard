@@ -185,6 +185,19 @@ describe('durable pending notices', () => {
         expect(notify.mock.calls[0][0]).toEqual(valid);
     });
 
+    test.each(['source', 'key', 'text'] as const)('replays a one-character %s but drops an empty one', (field) => {
+        const valid = { ...outcome, [field]: 'x', at: new Date(createdAt) };
+        const malformed = { ...valid, [field]: '' };
+        db.run('INSERT INTO pending_notices(notice) VALUES (?), (?)', [JSON.stringify(malformed), JSON.stringify(valid)]);
+
+        pending.start();
+
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify.mock.calls[0][0]).toEqual(valid);
+        expect(notices()).toEqual([[JSON.stringify(valid)]]);
+        expect(logger.warn).toHaveBeenCalledExactlyOnceWith({ id: 1 }, 'Dropping malformed pending notice');
+    });
+
     test('a failed startup read does not hold back new notices once storage recovers', async () => {
         await actions.create(action);
         db.run('ALTER TABLE pending_notices RENAME TO unavailable');

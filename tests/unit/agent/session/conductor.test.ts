@@ -661,6 +661,27 @@ describe('createConductor', () => {
             expect(consumed).toEqual(['quiet']);
         });
 
+        it('leaves a rejected quiet append pending for startup instead of replaying it on a warm resume', async () => {
+            const h = build();
+            await openWith(h);
+            const consumed = jest.fn();
+            h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'rejected notice' }), consumed);
+            h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'unacknowledged notice' }), consumed);
+            await flush();
+            const [rejected, unacknowledged] = turnPrompts(h.instances[0]);
+            h.instances[0].emitAck(rejected, { is_error: true });
+            await flush();
+            expect(consumed).not.toHaveBeenCalled();
+
+            h.conductor.requestReopen('an identity change');
+            await flush();
+            const replacement = h.instances[1];
+            replacement.emit(frames.init('sess-1'));
+            await flush();
+            expect(turnPrompts(replacement).map(prompt => prompt.message)).toEqual([unacknowledged.message]);
+            expect(consumed).not.toHaveBeenCalled();
+        });
+
         it('a requested resume keeps acknowledged notices but pushes unacknowledged ones again', async () => {
             const h = build();
             await openWith(h, 'sess-1');
@@ -945,9 +966,11 @@ describe('createConductor', () => {
         });
 
         it('an acknowledgement arriving during an adopted wake turn does not settle it; the wake\'s own un-echoed result still does', async () => {
-            const h = build();
+            const onWakeTurnSettled = jest.fn();
+            const h = build({ onWakeTurnSettled });
             await openWith(h);
-            h.conductor.appendWithoutTurn(notificationEnvelope());
+            const consumed = jest.fn();
+            h.conductor.appendWithoutTurn(notificationEnvelope(), consumed);
             await flush();
             const append = h.instances[0].consumedPrompts[1];
             h.conductor.adoptWakeTurn({ taskId: 'task-1', toolUseId: 'tool-1', summary: 'background work finished' });
@@ -963,6 +986,8 @@ describe('createConductor', () => {
             await flush();
             expect(h.conductor.status().turn).toBeNull();
             expect(h.journal.byKind('turn_completed')).toEqual([expect.objectContaining({ kind: 'task', responseText: 'wake done' })]);
+            expect(onWakeTurnSettled).toHaveBeenCalledTimes(1);
+            expect(consumed).not.toHaveBeenCalled();
         });
 
         it('ignores, with a warning, a result that answers a different message than the current turn; the turn\'s own result settles it', async () => {

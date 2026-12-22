@@ -1883,9 +1883,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         const echoed = echoedUserMessageUuids(frame);
-        for(const uuid of turn.quietBefore ?? []) {
-            if(quietReceipts.get(uuid)?.acknowledged) {
-                consumeQuiet(uuid);
+        // Only host-submitted queries have a snapshot of earlier quiet appends.
+        if(turn.quietBefore !== undefined) {
+            for(const uuid of turn.quietBefore) {
+                if(quietReceipts.get(uuid)?.acknowledged) {
+                    consumeQuiet(uuid);
+                }
             }
         }
         for(const uuid of echoed) {

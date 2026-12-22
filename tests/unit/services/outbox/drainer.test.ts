@@ -1213,6 +1213,43 @@ describe('createOutboxDrainer', () => {
             expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'card_target_gone');
         });
 
+        test('awaits deletion of a vanished approval card before counting its discard', async () => {
+            const item = makeItem();
+            const deletion = Promise.withResolvers<void>();
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('card_target_gone'));
+            outboxBackend.discard.mockReturnValueOnce(deletion.promise);
+
+            const active = reporting.drain(SERVICE);
+            try {
+                await flush();
+                expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'card_target_gone');
+                expect(await Promise.race([active, Promise.resolve('pending')])).toBe('pending');
+            } finally {
+                deletion.resolve();
+                await active;
+            }
+            expect(await active).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
+        });
+
+        test('a failed approval card discard is not counted and stops the full-batch continuation', async () => {
+            const vanished = makeItem();
+            const later = [
+                makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001', dedupeKey: 'later-1' }),
+                makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002', dedupeKey: 'later-2' }),
+            ];
+            const error = new Error('delete unavailable');
+            outboxBackend.dequeue.mockResolvedValueOnce([vanished, ...later]);
+            deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('card_target_gone'));
+            outboxBackend.discard.mockRejectedValueOnce(error);
+
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
+            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: vanished.id, reason: 'card_target_gone', error }, 'Failed to discard outbox item');
+            jest.advanceTimersByTime(100);
+            await flush();
+            expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
+        });
+
         test('keeps an exhausted row as a pending discard for thirty seconds while Izzy cannot be told', async () => {
             const item = makeItem({ progress: { attemptCount: 10, lastError: 'Missing Access' } });
             reportDiscard.mockImplementation((): boolean => false);
