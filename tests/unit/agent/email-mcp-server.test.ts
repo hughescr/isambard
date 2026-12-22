@@ -4148,7 +4148,7 @@ describe('createEmailMCPServer', () => {
         test('treats an old draft already gone (404) as deleted', async () => {
             mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
             mockDeleteMessageAmend.mockImplementation(async () => {
-                throw new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404 });
+                throw new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404, kind: 'http' });
             });
             const markSuperseded = mock(async (_oldUid: number, _newUid: number) => true);
             const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mockSendApprovalRequest, { markSuperseded }) });
@@ -4157,6 +4157,23 @@ describe('createEmailMCPServer', () => {
 
             expect(markSuperseded).not.toHaveBeenCalled();
             expect(getText(result)).toBe(`${PENDING}${NOTHING_CARRIED}`);
+        });
+
+        test.each([
+            ['marks the old draft superseded', true, ''],
+            ['warns when it cannot mark it either', false, OLD_UID_LEFT],
+        ])('does not take a 404 from logging in again for an old draft already gone: %s', async (_name, marked, warning) => {
+            mockUploadMessageAmend.mockImplementation(async () => ({ id: 55, previousDeleted: false }));
+            mockDeleteMessageAmend.mockImplementation(async () => {
+                throw new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404, kind: 'auth' });
+            });
+            const markSuperseded = mock(async (_oldUid: number, _newUid: number) => marked);
+            const server = createEmailMCPServer({ wildDuckClient: mockWildDuckAmend, approvalCards: cardPort(mockSendApprovalRequest, { markSuperseded }) });
+
+            const result = await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
+
+            expect(markSuperseded.mock.calls).toEqual([[42, 55]]);
+            expect(getText(result)).toBe(`${PENDING}${NOTHING_CARRIED}${warning}`);
         });
 
         test('marks the old draft superseded when it cannot be deleted', async () => {
@@ -6253,7 +6270,7 @@ describe('createEmailMCPServer', () => {
 
         describe('against a concurrent admin approval on the shared gate (#161)', () => {
             const CARD_REF = { channelId: 'admin-ch', messageId: 'card-1' };
-            const notFoundError = (): WildDuckError => new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404 });
+            const notFoundError = (): WildDuckError => new WildDuckError('WildDuck API error: 404 Not Found', undefined, { status: 404, kind: 'http' });
 
             let events: string[];
             let drafts: Map<number, WildDuckMessage>;

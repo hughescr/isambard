@@ -79,9 +79,12 @@ export function failureDetail(err: unknown): { status: number } | { error: strin
     return { error: err instanceof Error ? err.name : typeof err };
 }
 
-/** Whether a WildDuck call failed because the message does not exist. */
+/**
+ * Whether a WildDuck call failed because the message does not exist. A 404 from logging in again
+ * (kind `auth`) says nothing about the message, so it does not count.
+ */
 export function isNotFound(err: unknown): boolean {
-    return err instanceof WildDuckError && err.context?.status === 404;
+    return err instanceof WildDuckError && err.context?.kind === 'http' && err.context.status === 404;
 }
 
 /** A short random reference (eight hex digits) shared by a failure's tool text and its log line. */
