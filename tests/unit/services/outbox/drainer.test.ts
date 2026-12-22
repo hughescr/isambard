@@ -121,7 +121,7 @@ describe('createOutboxDrainer', () => {
         expect(jest.getTimerCount()).toBe(1);
     });
 
-    test('reports delivered-but-unacknowledged separately and does not reschedule', async () => {
+    test('reports delivered-but-unacknowledged separately and drains again only after the deferred delay', async () => {
         outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [makeItem(), makeItem(), makeItem()]);
         outboxBackend.acknowledgeDelivered.mockImplementationOnce(async (): Promise<void> => {
             throw new Error('delete unavailable');
@@ -130,10 +130,11 @@ describe('createOutboxDrainer', () => {
         expect(result.unacknowledged).toBe(1);
         expect(result.failed).toBe(0);
         expect(outboxBackend.markFailed).not.toHaveBeenCalled();
-        expect(jest.getTimerCount()).toBe(0);
-        jest.advanceTimersByTime(100);
-        await Promise.resolve();
+        expect(jest.getTimerCount()).toBe(1);
+        jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1);
+        expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
     });
 
     test('a full batch that cannot be recorded before sending is tried again only after the deferred delay', async () => {

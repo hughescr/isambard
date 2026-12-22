@@ -9,7 +9,7 @@ import { maxContentLengthForDeliveryCode } from '@/utils/delivery-code';
 
 const ITEM_ID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const HEAD = 'A queued Discord message to channel ch-1 was dropped and NOT delivered: ';
-const UNCONFIRMED_HEAD = 'A queued Discord message to channel ch-1 was dropped, but it may already have been posted: Discord never confirmed its delivery, and ';
+const UNCONFIRMED_HEAD = 'A queued Discord message to channel ch-1 was dropped, but it may already have been posted: the outbox has no record of its delivery, and ';
 
 function makeItem(overrides: Partial<OutboxItem> = {}): OutboxItem {
     return {
@@ -112,7 +112,7 @@ describe('describeDiscardedMessage', () => {
         expect(describeDiscardedMessage(makeItem({ payload: { text } }), 'expired').text).toEndWith(`Unconfirmed text:\n\n${'b'.repeat(DISCARD_NOTICE_TEXT_LIMIT)}… [1 more characters not shown]`);
     });
 
-    test('an expired message of unknown outcome says Discord never confirmed it, and keeps its partial delivery', () => {
+    test('an expired message of unknown outcome says it may have been posted, and keeps its partial delivery', () => {
         const item = makeItem({ payload: { text: textOfParts(2) }, progress: { attemptCount: 3, deliveryToken: 'budgettoken', deliveredParts: 1, outcome: 'unknown', lastError: 'socket hang up' } });
 
         expect(describeDiscardedMessage(item, 'expired').text).toBe(`${UNCONFIRMED_HEAD}it expired 24 hours after it was queued or last tried (last error: socket hang up). Check the channel before sending it again. The first 1 of 2 parts were already posted; only the rest is shown. Unconfirmed text:\n\na`);
@@ -128,7 +128,7 @@ describe('describeDiscardedMessage', () => {
             wake:   false,
             text:   `A queued Discord message (${kind}) to channel ch-1 was dropped: it expired 24 hours after it was queued or last tried. There is no record that it was posted, but it may have been. Check the channel before sending it again. Unconfirmed text:\n\nThe undelivered words`,
         });
-        expect(describeDiscardedMessage(makeItem({ type, progress: { attemptCount: 10, outcome: 'unknown' } }), 'permanent_error').text).toBe(`A queued Discord message (${kind}) to channel ch-1 was dropped, but it may already have been posted: Discord never confirmed its delivery, and it ran out of delivery attempts. Check the channel before sending it again. Unconfirmed text:\n\nThe undelivered words`);
+        expect(describeDiscardedMessage(makeItem({ type, progress: { attemptCount: 10, outcome: 'unknown' } }), 'permanent_error').text).toBe(`A queued Discord message (${kind}) to channel ch-1 was dropped, but it may already have been posted: the outbox has no record of its delivery, and it ran out of delivery attempts. Check the channel before sending it again. Unconfirmed text:\n\nThe undelivered words`);
     });
 });
 

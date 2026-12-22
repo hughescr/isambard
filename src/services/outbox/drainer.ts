@@ -27,7 +27,11 @@ export class OutboxDiscardRequestedError extends Error {
 /** Raised by the `beforeSend` a delivery function is given: the send was not recorded, so it must not start. */
 class SendNotRecordedError extends Error {}
 
-/** Delay before retrying a pending discard, or a send that could not be recorded and so never started. */
+/**
+ * Delay before the drainer wakes itself for a pending discard, a send that could not be recorded
+ * and so never started, or a sent row that could not be deleted. For the last two it is a fallback,
+ * not a deadline on the row: any earlier drain takes the row too.
+ */
 export const OUTBOX_DEFERRED_RETRY_DELAY_MS = 30_000;
 
 /**
@@ -267,8 +271,8 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 await deliverFn(item, async () => recordSend(item));
             } catch (err: unknown) {
                 if(err instanceof SendNotRecordedError) {
-                    // Nothing was sent, so no attempt is counted and the row stays as it was. Its
-                    // own deadline has passed, so only this timer spaces out the next try.
+                    // Nothing was sent, so no attempt is counted and the row stays as it was: still
+                    // ready, so any earlier wake tries it again. This is the fallback when none comes.
                     logger.error({ service, itemId: item.id, error: err.cause }, 'Outbox item not sent: could not record that it was about to be');
                     schedule(service, OUTBOX_DEFERRED_RETRY_DELAY_MS);
                     result.failed += 1;
@@ -353,14 +357,16 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 await outboxBackend.acknowledgeDelivered(item);
                 result.delivered += 1;
             } catch (error: unknown) {
-                // The row still says `unknown` from before the send, so the next drain looks for
-                // the message in history rather than posting it again.
+                // The row still says `unknown` from before the send, so the next drain looks for the
+                // message in history before it would post again. History is limited, so that drain
+                // must not wait for an unrelated wake; it also reaches ready rows beyond a full batch.
                 logger.error({ service, itemId: item.id, attemptCount: item.progress.attemptCount, error }, 'Outbox item delivered but unacknowledged');
+                schedule(service, OUTBOX_DEFERRED_RETRY_DELAY_MS);
                 result.unacknowledged += 1;
             }
         }
-        // No immediate retry of a failure or a failed acknowledgement: a full batch of them would
-        // otherwise exhaust attempts, or repeat history checks and failing writes, every interval.
+        // Not after a failure or a failed acknowledgement: a full batch of them would exhaust
+        // attempts, or repeat history checks and failing writes, every interval.
         // Dequeue caps the batch at batchSize; a full batch may have more work queued.
         const batchFull = items.length >= batchSize;
         if(batchFull && result.failed === 0 && result.unacknowledged === 0 && !dispositionError && registry.isAvailable(service)) {

@@ -51,7 +51,7 @@ export function describeDiscardedMessage(item: OutboxItem, reason: ReportedDisca
     const subject = `A queued Discord message${QUIET_OUTPUT_KIND[item.type] ?? ''} to channel ${item.destination}`;
     let text = `${subject} was dropped and NOT delivered: ${cause}.${partial} Undelivered text:\n\n${quoted}`;
     if(item.progress.outcome === 'unknown') {
-        text = `${subject} was dropped, but it may already have been posted: Discord never confirmed its delivery, and ${cause}. Check the channel before sending it again.${partial} Unconfirmed text:\n\n${quoted}`;
+        text = `${subject} was dropped, but it may already have been posted: the outbox has no record of its delivery, and ${cause}. Check the channel before sending it again.${partial} Unconfirmed text:\n\n${quoted}`;
     } else if(reason === 'expired') {
         text = `${subject} was dropped: ${cause}.${partial} There is no record that ${unrecorded} was posted, but it may have been. Check the channel before sending it again. Unconfirmed text:\n\n${quoted}`;
     }

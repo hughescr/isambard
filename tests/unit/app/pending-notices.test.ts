@@ -168,7 +168,7 @@ describe('durable pending notices', () => {
             source: 'discord-outbox',
             key:    id,
             wake:   true,
-            text:   'A queued Discord message to channel 123 was dropped, but it may already have been posted: Discord never confirmed its delivery, and it expired 24 hours after it was queued or last tried. Check the channel before sending it again. Unconfirmed text:\n\nthe message',
+            text:   'A queued Discord message to channel 123 was dropped, but it may already have been posted: the outbox has no record of its delivery, and it expired 24 hours after it was queued or last tried. Check the channel before sending it again. Unconfirmed text:\n\nthe message',
             at:     new Date(createdAt),
         }]);
     });

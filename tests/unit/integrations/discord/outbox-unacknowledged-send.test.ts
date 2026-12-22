@@ -108,12 +108,28 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
         return db.query<{ item: string }, []>('SELECT item FROM outbox ORDER BY seq').all().map(({ item }) => JSON.parse(item) as OutboxItem);
     }
 
-    function failNext(operation: 'DELETE' | 'UPDATE'): void {
-        db.run(`CREATE TEMP TRIGGER fail_once BEFORE ${operation} ON outbox BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+    /** Makes every such write fail until `repair()`: to any row, or only to the one with `dedupeKey`. */
+    function fail(operation: 'DELETE' | 'UPDATE', dedupeKey?: string): void {
+        const when = dedupeKey === undefined ? '' : `WHEN OLD.dedupe_key = '${dedupeKey}'`;
+        db.run(`CREATE TEMP TRIGGER fail_write BEFORE ${operation} ON outbox ${when} BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
     }
 
     function repair(): void {
-        db.run('DROP TRIGGER fail_once');
+        db.run('DROP TRIGGER fail_write');
+    }
+
+    /** Runs the clock to the drainer's one deferred retry, not a moment sooner, and waits for the batch it starts. */
+    async function deferredDrain(): Promise<void> {
+        const ended = Promise.withResolvers<undefined>();
+        const endBatch = backend.endBatch.bind(backend);
+        backend.endBatch = (items) => {
+            endBatch(items);
+            ended.resolve(undefined);
+        };
+        jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
+        expect(jest.getTimerCount()).toBe(1);
+        jest.advanceTimersByTime(1);
+        await ended.promise;
     }
 
     beforeEach(() => {
@@ -142,7 +158,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             const { channel, send, fetchHistory } = fakeChannel();
             await backend.enqueue(makeItem());
             const drainer = startProcess(channel);
-            failNext('DELETE');
+            fail('DELETE');
             jest.setSystemTime(new Date(LATER));
 
             expect(await drainer.drain('discord')).toEqual({ ...NOTHING, unacknowledged: 1 });
@@ -156,12 +172,65 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(notices).toEqual([]);
         });
 
+        test('with no other wake, the row is found in history and deleted 30 seconds later, without a second post', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            await backend.enqueue(makeItem());
+            fail('DELETE');
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, unacknowledged: 1 });
+            repair();
+
+            await deferredDrain();
+
+            expect(rows()).toEqual([]);
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(fetchHistory).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('a delete that keeps failing is retried every 30 seconds without another post', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            await backend.enqueue(makeItem());
+            fail('DELETE');
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, unacknowledged: 1 });
+
+            await deferredDrain();
+            await deferredDrain();
+
+            expect(fetchHistory).toHaveBeenCalledTimes(2);
+            expect(rows().map(({ progress }) => [progress.attemptCount, progress.outcome])).toEqual([[0, 'unknown']]);
+            expect(logger.error.mock.calls.map(([, message]) => message as string)).toEqual(Array.from({ length: 3 }, () => 'Outbox item delivered but unacknowledged'));
+            repair();
+            await deferredDrain();
+            expect(rows()).toEqual([]);
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('a ready row beyond the full batch is sent by the same retry', async () => {
+            const { channel, codes } = fakeChannel();
+            const items = Array.from({ length: 11 }, (_, index) => makeItem({
+                id:        `aaaaaaaa-1111-4222-8333-4444444444${10 + index}`,
+                dedupeKey: `row-${index}`,
+                progress:  { attemptCount: 0, deliveryToken: `token${index}` },
+            }));
+            await Promise.all(items.map(async item => backend.enqueue(item)));
+            fail('DELETE', 'row-0');
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, delivered: 9, unacknowledged: 1 });
+            repair();
+            expect(rows().map(({ dedupeKey }) => dedupeKey)).toEqual(['row-0', 'row-10']);
+
+            await deferredDrain();
+
+            expect(codes()).toEqual(items.map(item => deliveryTokenFor(item, 0)));
+            expect(rows()).toEqual([]);
+        });
+
         test('a rich payload is found by its own code', async () => {
             const { channel, codes } = fakeChannel();
             const item = makeItem({ payload: { text: 'Hello', embeds: [{ title: 'Rich' }] } });
             await backend.enqueue(item);
             const drainer = startProcess(channel);
-            failNext('DELETE');
+            fail('DELETE');
             expect(await drainer.drain('discord')).toEqual({ ...NOTHING, unacknowledged: 1 });
             repair();
 
@@ -172,25 +241,25 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
         test('it is described as possibly posted when it expires', async () => {
             await backend.enqueue(makeItem());
             const drainer = startProcess(fakeChannel().channel);
-            failNext('DELETE');
+            fail('DELETE');
             await drainer.drain('discord');
             repair();
 
             expect(backend.deleteExpired(createEpochSeconds((Date.parse(CREATED) / 1000) + 86_400))).toBe(1);
 
-            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: Discord never confirmed its delivery, and it expired 24 hours after it was queued or last tried. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
+            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it expired 24 hours after it was queued or last tried. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
         });
 
         test('it is described as possibly posted when it is discarded', async () => {
             await backend.enqueue(makeItem());
             const { channel } = fakeChannel();
-            failNext('DELETE');
+            fail('DELETE');
             await startProcess(channel).drain('discord');
             repair();
 
             expect(await startProcess(channel, { epoch: 0 }).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
 
-            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: Discord never confirmed its delivery, and it was queued under a Discord connection that no longer applies. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
+            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it was queued under a Discord connection that no longer applies. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
         });
     });
 
@@ -273,7 +342,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             const item = makeItem({ progress });
             await backend.enqueue(item);
             const drainer = startProcess(channel);
-            failNext('UPDATE');
+            fail('UPDATE');
 
             expect(await drainer.drain('discord')).toEqual({ ...NOTHING, failed: 1 });
 
@@ -284,16 +353,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
                 'Outbox item not sent: could not record that it was about to be',
             ]]);
             repair();
-            const settled = Promise.withResolvers<undefined>();
-            const remove = backend.acknowledgeDelivered.bind(backend);
-            backend.acknowledgeDelivered = async (sent) => {
-                await remove(sent);
-                settled.resolve(undefined);
-            };
-            jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
-            expect(jest.getTimerCount()).toBe(1);
-            jest.advanceTimersByTime(1);
-            await settled.promise;
+            await deferredDrain();
             expect(send).toHaveBeenCalledTimes(1);
             expect(rows()).toEqual([]);
         });
