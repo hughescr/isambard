@@ -20,6 +20,20 @@ interface MCPQuestionButtonBuilder {
 }
 
 /**
+ * Port for the sends that go straight to Discord and are never queued. Both methods retry a
+ * transient failure. When a failure leaves open whether Discord applied the request, they look for
+ * the result on Discord and resolve with it if it is there, as if the response had arrived. They
+ * reject with the request's own error otherwise, within a bounded time, and never send again
+ * because of what they found.
+ */
+interface MCPVerifiedSender {
+    /** Runs `send`, whose message carries the delivery code of `deliveryToken` and goes to `channel`. */
+    sendMessage(channel: GuildTextBasedChannel, deliveryToken: string, send: () => Promise<Message>): Promise<Message>
+    /** Starts a thread called `name` from `message`. */
+    startThread(message: Message, name: string): Promise<{ id: string }>
+}
+
+/**
  * Validates a tool-supplied requestingUserId against the person allowlist.
  *
  * Returns the validated UserId to use as currentUserId, or undefined to let the
@@ -116,17 +130,20 @@ async function fetchAndValidateChannel(
     return { channel: channel as TextChannel };
 }
 
+/** The ports a direct send needs: plain retries for reads, and the verified sender for the send itself. */
+type DirectSendPorts = Pick<DiscordMCPServerOptions, 'retryHelper' | 'verifiedSender'>;
+
 /**
  * Helper: Sends a message to a Discord channel, with optional reply and files. Every direct send
  * carries its own complete invisible delivery code and a matching Discord nonce (enforced), the
  * same tagging the outbox-backed path already applies to every chunk it sends.
- * Returns the sent message.
+ * Returns the sent message, which the verified sender may have found on Discord by that code.
  */
 async function sendMessage(
     channel: TextChannel,
     content: string,
     deliveryToken: string,
-    retryHelper: MCPRetryHelper,
+    { retryHelper, verifiedSender }: DirectSendPorts,
     replyToMessageId?: string,
     files?: string[]
 ): Promise<Message> {
@@ -145,14 +162,10 @@ async function sendMessage(
             // Stryker disable next-line llm: this branch establishes that replyToMessageId is truthy, making the empty-string fallback unreachable.
             () => channel.messages.fetch(replyToMessageId)
         );
-        return retryHelper.withRetry(
-            () => originalMessage.reply(messageOptions)
-        );
+        return verifiedSender.sendMessage(channel, deliveryToken, () => originalMessage.reply(messageOptions));
     }
 
-    return retryHelper.withRetry(
-        () => channel.send(messageOptions)
-    );
+    return verifiedSender.sendMessage(channel, deliveryToken, () => channel.send(messageOptions));
 }
 
 /**
@@ -166,7 +179,7 @@ async function sendAllChunks(
     channel: TextChannel,
     chunks: string[],
     deliveryBase: string,
-    retryHelper: MCPRetryHelper,
+    ports: DirectSendPorts,
     sentMessages: Message[],
     replyToMessageId?: string,
     files?: string[]
@@ -175,7 +188,7 @@ async function sendAllChunks(
     if(firstChunk === undefined) {
         throw new InvariantViolationError('sendAllChunks', 'splitMessage returned empty chunks array');
     }
-    const firstMessage = await sendMessage(channel, firstChunk, deliveryTokenForBase(deliveryBase, 0), retryHelper, replyToMessageId, files);
+    const firstMessage = await sendMessage(channel, firstChunk, deliveryTokenForBase(deliveryBase, 0), ports, replyToMessageId, files);
     // Stryker disable next-line ArrayMethodSwap,llm: the only caller passes a freshly created empty sentMessages, so unshift and push of this first element give the same array.
     sentMessages.push(firstMessage);
     for(let i = 1; i < chunks.length; i++) {
@@ -184,7 +197,7 @@ async function sendAllChunks(
             throw new InvariantViolationError('sendAllChunks', 'chunks[i] undefined despite i < chunks.length');
         }
         // eslint-disable-next-line no-await-in-loop -- send chunks in order and return sent messages in that same order
-        const msg = await sendMessage(channel, chunk, deliveryTokenForBase(deliveryBase, i), retryHelper);
+        const msg = await sendMessage(channel, chunk, deliveryTokenForBase(deliveryBase, i), ports);
         sentMessages.push(msg);
     }
 }
@@ -261,7 +274,7 @@ function formatOutboundResult(result: MCPOutboundSendResult): CallToolResult {
 async function createThreadIfRequested(
     channel: TextChannel,
     sentMessage: Message,
-    retryHelper: MCPRetryHelper,
+    verifiedSender: MCPVerifiedSender,
     createThread?: boolean,
     threadName?: string
 ): Promise<string | undefined> {
@@ -275,9 +288,7 @@ async function createThreadIfRequested(
 
     // Check if channel supports threads (not DM channels or thread-incapable channels)
     if('threads' in channel && channel.isTextBased() && !channel.isThread() && !channel.isDMBased()) {
-        const thread = await retryHelper.withRetry(
-            () => sentMessage.startThread({ name: threadName })
-        );
+        const thread = await verifiedSender.startThread(sentMessage, threadName);
         return thread.id;
     }
 
@@ -586,6 +597,8 @@ interface DiscordMCPServerOptions {
     buttonBuilder:     MCPQuestionButtonBuilder
     /** Retry helper for Discord API calls */
     retryHelper:       MCPRetryHelper
+    /** Sender for messages and threads that are never queued; it checks an ambiguous result on Discord */
+    verifiedSender:    MCPVerifiedSender
     /** Server timezone for localTimestamp enrichment. The MCP server is a
      *  shared, session-level resource created at startup. Per-user timezone
      *  would require threading user context into each tool call. The agent's
@@ -657,7 +670,7 @@ async function sendDirect(args: SendDiscordMessageArgs, validatedFiles: string[]
     // Stryker disable next-line llm: MCP validation requires a string, and every accepted string satisfies s || '' === s.
     const chunks = options.messageSplitter.splitMessage(args.content, budget);
     try {
-        await sendAllChunks(channelResult.channel, chunks, deliveryBase, options.retryHelper, sentMessages, args.replyToMessageId, validatedFiles);
+        await sendAllChunks(channelResult.channel, chunks, deliveryBase, options, sentMessages, args.replyToMessageId, validatedFiles);
     } catch (error: unknown) {
         return directSendFailure(error, sentMessages, chunks.length);
     }
@@ -666,7 +679,7 @@ async function sendDirect(args: SendDiscordMessageArgs, validatedFiles: string[]
     let threadId: string | undefined;
     try {
         // sendAllChunks throws before returning when the splitter yields no first chunk.
-        threadId = await createThreadIfRequested(channelResult.channel, sentMessages[0]!, options.retryHelper, args.createThread, args.threadName);
+        threadId = await createThreadIfRequested(channelResult.channel, sentMessages[0]!, options.verifiedSender, args.createThread, args.threadName);
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         return toolError(`Error: the message was sent (messageIds: ${messageIds.join(', ')}) but the thread could not be created: ${message}. Do not send the message again.`);
@@ -967,12 +980,11 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                         );
 
                         // 6. Send question. Questions are never queued: a failure returns a clear error
-                        // instead, and never claims nothing was posted (a lost response may hide a post).
+                        // instead, and never claims nothing was posted: a lost response may hide a post
+                        // that the verified sender could not find where the question was sent.
                         let sentMessage: Message;
                         try {
-                            sentMessage = await retryHelper.withRetry(
-                                () => targetChannel.send(messageOptions)
-                            );
+                            sentMessage = await options.verifiedSender.sendMessage(targetChannel, deliveryToken, () => targetChannel.send(messageOptions));
                         } catch (error: unknown) {
                             const message = error instanceof Error ? error.message : String(error);
                             return toolError(`Error: the question's delivery could not be confirmed (questions are never queued): ${message}. Check the channel; if the question is not there, ask again when Discord is available.`);

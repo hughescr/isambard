@@ -119,6 +119,10 @@ export { DiscordHistoryProvider } from './history-provider';
 export { DiscordCapabilityImpl } from './capability';
 export type { DiscordCapability, TextSendResult } from './capability';
 
+// Direct (never queued) sends, checked on Discord when their result is ambiguous
+export { createVerifiedSender } from './direct-send';
+export type { VerifiedSender } from './direct-send';
+
 // Outbox replay
 export { createOutboxReplayDeliverFn } from './outbox-replay';
 export { createOutboxDiscardReporter } from './outbox-discard-notice';

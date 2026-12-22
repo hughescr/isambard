@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, mock, afterEach, jest } from 'bun:test';
 import path from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { Client, MessageCreateOptions } from 'discord.js';
+import type { Client, Message, MessageCreateOptions } from 'discord.js';
 import { createDiscordMCPServer } from '../../../src/agent/discord-mcp-server';
 import type { DiscordMcpChannelRegistry, MCPMessageSearchService } from '../../../src/agent/discord-ports';
 import type { QuestionRegistry } from '../../../src/agent/question-registry';
@@ -54,6 +54,10 @@ interface MockButtonBuilder {
 }
 interface MockRetryHelper {
     withRetry: ReturnType<typeof mock>
+}
+interface MockVerifiedSender {
+    sendMessage: ReturnType<typeof mock>
+    startThread: ReturnType<typeof mock>
 }
 interface MockPersonAllowlist {
     isAllowed: ReturnType<typeof mock>
@@ -112,6 +116,7 @@ describe('createDiscordMCPServer', () => {
     let mockMessageSplitter: MockMessageSplitter;
     let mockButtonBuilder: MockButtonBuilder;
     let mockRetryHelper: MockRetryHelper;
+    let mockVerifiedSender: MockVerifiedSender;
     let mockOutboundSender: MockOutboundSender;
 
     beforeEach(() => {
@@ -180,6 +185,12 @@ describe('createDiscordMCPServer', () => {
             withRetry: mock((fn: () => Promise<unknown>) => fn()),
         };
 
+        // Verified sender (default: every request settles as Discord answered it)
+        mockVerifiedSender = {
+            sendMessage: mock((_channel: unknown, _deliveryToken: string, send: () => Promise<unknown>) => send()),
+            startThread: mock((message: Message, name: string) => message.startThread({ name })),
+        };
+
         // Outbox-backed sender (default: Discord ready, one message sent)
         mockOutboundSender = {
             isReady:  mock(() => true),
@@ -197,6 +208,7 @@ describe('createDiscordMCPServer', () => {
         messageSplitter:  mockMessageSplitter,
         buttonBuilder:    mockButtonBuilder,
         retryHelper:      mockRetryHelper,
+        verifiedSender:   mockVerifiedSender,
         outboundSender:   mockOutboundSender,
         healthRegistry:   healthRegistry as unknown as Parameters<typeof createDiscordMCPServer>[0]['healthRegistry'],
         timezone,
@@ -1607,6 +1619,41 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             });
         });
 
+        test('carries on from a chunk that the verified sender found on Discord, as if its response had arrived', async () => {
+            const lost = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+            const startThread = mock(async () => ({ id: 'thread-of-found' }));
+            const send = mock(async (): Promise<{ id: string }> => ({ id: 'm2' })).mockImplementationOnce(async () => {
+                throw lost;
+            });
+            const channel = { id: '123456789012345678', isTextBased: () => true, isThread: () => false, isDMBased: () => false, threads: {}, send };
+            mockClient.channels.fetch = mock(async () => channel);
+            mockMessageSplitter.splitMessage = mock(() => ['one', 'two']);
+            mockVerifiedSender.sendMessage.mockImplementationOnce(async (_channel: unknown, _token: string, request: () => Promise<unknown>) => {
+                await expect(request()).rejects.toBe(lost);
+                return { id: 'found', startThread };
+            });
+
+            const result = await getToolHandler(createServer(), 'sendDiscordMessage')({ channelId: '123456789012345678', content: 'one two', ...DIRECT_SEND });
+
+            expect(result.isError).toBeUndefined();
+            expect(JSON.parse(textContent(result.content[0]))).toEqual({ success: true, messageIds: ['found', 'm2'], chunksCount: 2, threadId: 'thread-of-found' });
+            expect(send).toHaveBeenCalledTimes(2);
+            // Each chunk is looked for in the channel it went to, by the token that its payload carries.
+            const payloads = send.mock.calls.map(call => (call as unknown as [MessageCreateOptions])[0]);
+            expect(mockVerifiedSender.sendMessage.mock.calls.map(call => [call[0], call[1]])).toEqual(payloads.map(payload => [channel, payload.nonce]));
+            expect(mockVerifiedSender.startThread.mock.calls).toEqual([[{ id: 'found', startThread }, DIRECT_SEND.threadName]]);
+        });
+
+        test('sends a direct reply through the verified sender', async () => {
+            const reply = mock(async (_options: MessageCreateOptions) => ({ id: 'reply-1' }));
+            const channel = { isTextBased: () => true, messages: { fetch: mock(async () => ({ reply })) } };
+            mockClient.channels.fetch = mock(async () => channel);
+
+            await getToolHandler(createServer(), 'sendDiscordMessage')({ channelId: '123456789012345678', content: 'answer', replyToMessageId: 'orig-1', ...DIRECT_SEND });
+
+            expect(mockVerifiedSender.sendMessage.mock.calls).toEqual([[channel, reply.mock.calls[0][0].nonce, expect.any(Function)]]);
+        });
+
         test('should list the confirmed chunks when a later direct chunk fails', async () => {
             let sends = 0;
             mockClient.channels.fetch = mock(async () => ({
@@ -2902,6 +2949,35 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             expect(mockQuestionRegistry.register).not.toHaveBeenCalled();
         });
 
+        test('waits for the answer to a question that the verified sender found in the thread created for it', async () => {
+            const thread = {
+                id:   'qa-thread',
+                send: mock(async (_options: MessageCreateOptions) => {
+                    throw new Error('Connection reset');
+                }),
+            };
+            const channel = { id: '123456789012345678', isTextBased: () => true, isThread: () => false, isDMBased: () => false, threads: { create: mock(async () => thread) } };
+            mockClient.channels.fetch = mock(async () => channel);
+            mockVerifiedSender.sendMessage.mockImplementationOnce(async (_channel: unknown, _token: string, request: () => Promise<unknown>) => {
+                await expect(request()).rejects.toThrow('Connection reset');
+                return { id: 'found-question' };
+            });
+            mockQuestionRegistry.register = mock(async (question: { questionId: string }) => ({
+                questionId: question.questionId,
+                state:      'answered',
+                answer:     { content: 'yes', responderId: 'user-1' },
+                channelId:  '123456789012345678',
+                threadId:   'qa-thread',
+            }));
+
+            const result = await getToolHandler(createServer(), 'askUserQuestion')({ channelId: '123456789012345678', question: 'Proceed?', createThread: true });
+
+            expect(JSON.parse(textContent(result.content[0]))).toMatchObject({ state: 'answered', answer: 'yes', threadId: 'qa-thread' });
+            expect(mockQuestionRegistry.register).toHaveBeenCalledWith(expect.objectContaining({ originMessageId: 'found-question', channelId: '123456789012345678', threadId: 'qa-thread' }));
+            // The question is looked for where it was sent, by the token that its payload carries.
+            expect(mockVerifiedSender.sendMessage.mock.calls).toEqual([[thread, thread.send.mock.calls[0][0].nonce, expect.any(Function)]]);
+        });
+
         test('should return error when askUserQuestion encounters non-Error exception', async () => {
             const mockChannel = {
                 id:          '123456789012345678',
@@ -3440,6 +3516,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 messageSplitter:  mockMessageSplitter,
                 buttonBuilder:    mockButtonBuilder,
                 retryHelper:      mockRetryHelper,
+                verifiedSender:   mockVerifiedSender,
                 outboundSender:   mockOutboundSender,
             });
             const handler = getToolHandler(server, 'askUserQuestion');
@@ -3617,6 +3694,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 messageSplitter:  mockMessageSplitter,
                 buttonBuilder:    mockButtonBuilder,
                 retryHelper:      mockRetryHelper,
+                verifiedSender:   mockVerifiedSender,
                 outboundSender:   mockOutboundSender,
             });
             const handler = getToolHandler(server, 'listChannels');
@@ -3679,6 +3757,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 messageSplitter:  mockMessageSplitter,
                 buttonBuilder:    mockButtonBuilder,
                 retryHelper:      mockRetryHelper,
+                verifiedSender:   mockVerifiedSender,
                 outboundSender:   mockOutboundSender,
             });
             const handler = getToolHandler(server, 'listChannels');
@@ -3743,6 +3822,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 messageSplitter:  mockMessageSplitter,
                 buttonBuilder:    mockButtonBuilder,
                 retryHelper:      mockRetryHelper,
+                verifiedSender:   mockVerifiedSender,
                 outboundSender:   mockOutboundSender,
             });
             const handler = getToolHandler(server, 'listChannels');
@@ -3776,6 +3856,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 messageSplitter:  mockMessageSplitter,
                 buttonBuilder:    mockButtonBuilder,
                 retryHelper:      mockRetryHelper,
+                verifiedSender:   mockVerifiedSender,
                 outboundSender:   mockOutboundSender,
             });
             const handler = getToolHandler(server, 'listChannels');
@@ -4122,6 +4203,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 messageSplitter:  mockMessageSplitter,
                 buttonBuilder:    mockButtonBuilder,
                 retryHelper:      mockRetryHelper,
+                verifiedSender:   mockVerifiedSender,
                 outboundSender:   mockOutboundSender,
             });
             const handler = getToolHandler(server, 'listChannels');

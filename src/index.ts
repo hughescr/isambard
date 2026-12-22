@@ -20,7 +20,7 @@ import {
     type BskyReplyInput
 } from '@/integrations/bsky';
 import { CalDAVClient, CalendarRegistryBackend } from '@/integrations/caldav';
-import { createDiscordBot, setupEmail, setupBsky, CalendarCommandHandler, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
+import { createDiscordBot, setupEmail, setupBsky, CalendarCommandHandler, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, checkEmailSendDelivery, createBoundedRunner, startDraftPreview, submitApprovedDraft } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
@@ -271,6 +271,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             wakeOutboxDrainer();
         },
     });
+
+    // The Discord sends that are never queued (files, new threads, questions)
+    const verifiedSender = createVerifiedSender();
 
     // Activity logger (always available — uses memoryBackend)
     const activityLogger = createActivityLogger(storage.memoryBackend);
@@ -825,6 +828,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             messageSearchService:      discordInfra.messageSearchService,
             discordClient:             discordInfra.discordClient,
             discordCapability,
+            verifiedSender,
             questionRegistry,
             channelRegistry:           discordInfra.channelRegistry,
             inboxManager:              discordInfra.inboxManager,
@@ -1068,7 +1072,10 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // Polls, interactions and slots drain alongside the conductors. Only when the turns
     // have finished may the shared join close outbound sends and await outbox fallback.
     let dmTicks = Promise.resolve();
-    const producerDrain = createProducerJoin(() => [dmTicks, discordCapability.stop()], config.session.shutdownDeadlineMs, systemClock, logger);
+    const producerDrain = createProducerJoin(() => {
+        verifiedSender.stop();
+        return [dmTicks, discordCapability.stop()];
+    }, config.session.shutdownDeadlineMs, systemClock, logger);
 
     // Create Discord bot
     logger.info('Creating Discord bot...');

@@ -1,6 +1,6 @@
 import { logger } from '@hughescr/logger';
 import { RESTJSONErrorCodes } from 'discord-api-types/v10';
-import type { Message, MessageCreateOptions, TextChannel } from 'discord.js';
+import type { GuildTextBasedChannel, Message, MessageCreateOptions, TextChannel } from 'discord.js';
 import type { NotifyFn, NotifyParams } from '@/agent';
 import type { ChannelId } from '@/config';
 import { ChannelNotFoundByIdError } from '@/errors';
@@ -113,16 +113,22 @@ interface ResumePoint {
 }
 
 /**
- * The bot's own messages in `history`. Only these can prove a delivery: any other author could
- * have posted a copy of a code. A client with no user id cannot say which are its own, so the
- * history cannot be trusted either way.
+ * The bot's own messages among the newest 100 in `channel`. Only these can prove a delivery: any
+ * other author could have posted a copy of a code. Rejects when the history cannot be read, or
+ * when the client has no user id and so cannot say which messages are its own.
  */
-function ownMessagesOf(channel: TextChannel, history: Iterable<Message>): Message[] {
+export async function fetchOwnMessages(channel: GuildTextBasedChannel): Promise<Message[]> {
+    const history = await channel.messages.fetch({ limit: 100 });
     const botId = (channel.client as { user: { id: string } | null }).user?.id;
     if(botId === undefined) {
         throw new OutboxVerificationPendingError();
     }
-    return [...history].filter(message => message.author.id === botId);
+    return [...history.values()].filter(message => message.author.id === botId);
+}
+
+/** The first message in `own` whose delivery code is `token`. */
+export function findByDeliveryCode(own: readonly Message[], token: string): Message | undefined {
+    return own.find(message => decodeDeliveryCode(message.content) === token);
 }
 
 /**
@@ -132,7 +138,7 @@ function ownMessagesOf(channel: TextChannel, history: Iterable<Message>): Messag
  */
 function findDeliveredCard(channel: TextChannel, item: OutboxItem, parts: number, completion: OutboxCompletion, own: readonly Message[]): DeliveredCard | undefined {
     const finalToken = deliveryTokenFor(item, parts - 1);
-    const tagged = own.find(message => decodeDeliveryCode(message.content) === finalToken);
+    const tagged = findByDeliveryCode(own, finalToken);
     const card = tagged ?? own.find(message => currentCardDraftUid(message) === completion.draftUid);
     return card === undefined ? undefined : { channelId: channel.id, messageId: card.id };
 }
@@ -149,13 +155,12 @@ async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, part
     if(item.progress.outcome !== 'unknown') {
         return { part: start };
     }
-    let history: Awaited<ReturnType<TextChannel['messages']['fetch']>>;
+    let own: Message[];
     try {
-        history = await channel.messages.fetch({ limit: 100 });
+        own = await fetchOwnMessages(channel);
     } catch{
         throw new OutboxVerificationPendingError();
     }
-    const own = ownMessagesOf(channel, history.values());
     const codes = new Set(own.map(message => decodeDeliveryCode(message.content)));
     let resume = start;
     for(let part = start; part < parts; part++) {

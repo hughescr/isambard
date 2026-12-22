@@ -4,7 +4,7 @@ import type { Client } from 'discord.js';
 import { createMemoryMCPServer, createDiscordMCPServer, createDiscordInboxMCPServer, createBskyMCPServer, createBrowserMCPServer, createCaldavMCPServer, createWikipediaMCPServer, createContactsMCPServer, createPersonContextMCPServer, createMediaMCPServer, createHealthMCPServer, createZoteroMCPServer, type BrowserAdapter, type BrowserHostPolicy, type QuestionRegistry, type PersonHistoryCoordinator, type SessionRole, type MemorySearchVectors, type MemoryKeywordSearch, type MemoryRevisionPorts } from '@/agent';
 import { BskyCheckpointManager, type BlueskyClient, type BskyRejectionBackend, type BskyReplyInput } from '@/integrations/bsky';
 import type { CalDAVClient, CalendarRegistryBackend } from '@/integrations/caldav';
-import { DMTracker, resolveChannelId, splitMessage, withDiscordRetry, buildQuestionButtons, type DiscordCapability, type MessageSearchService, type ChannelRegistryManager, type InboxManager } from '@/integrations/discord';
+import { DMTracker, resolveChannelId, splitMessage, withDiscordRetry, buildQuestionButtons, type DiscordCapability, type VerifiedSender, type MessageSearchService, type ChannelRegistryManager, type InboxManager } from '@/integrations/discord';
 import type { ZoteroDeps } from '@/integrations/zotero';
 import type { ServiceHealthRegistry, ReconnectionLoop, TokenBucketRateLimiter } from '@/services';
 import type { MemoryToolBackend, MemoryPath, ContactBackend, ContactChangeRequest, PersonAllowlist, EmbedderLike, OperationalStateStore } from '@/storage';
@@ -50,6 +50,12 @@ export interface MCPServersOptions {
      * goes through its `sendText`, so a message is queued (not lost) while Discord is unavailable.
      */
     discordCapability: Pick<DiscordCapability, 'isReady' | 'sendText'>
+
+    /**
+     * Sender for the Discord messages, threads and questions that are never queued. Shared by
+     * every session's servers, so that shutdown can stop them all at once.
+     */
+    verifiedSender: Pick<VerifiedSender, 'sendMessage' | 'startThread'>
 
     /**
      * Question registry for interactive questions.
@@ -418,6 +424,10 @@ export function createMcpServerInstances(shared: McpSharedDeps, params: CreateMc
         },
         retryHelper: {
             withRetry: fn => withDiscordRetry(fn),
+        },
+        verifiedSender: {
+            sendMessage: (channel, deliveryToken, send) => options.verifiedSender.sendMessage(channel, deliveryToken, send),
+            startThread: (message, name) => options.verifiedSender.startThread(message, name),
         },
         timezone:         options.timezone,
         healthRegistry:   options.healthRegistry,

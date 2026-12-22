@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
-import type { Client } from 'discord.js';
+import type { Client, Message, TextChannel } from 'discord.js';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
 import { noRevisions } from '../../helpers/no-revisions';
 import { mockLogger } from '../../setup';
@@ -71,6 +71,7 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
             messageSearchService:  {} as unknown as MessageSearchService,
             discordClient:         {} as unknown as Client,
             discordCapability:     { isReady: mock(() => true), sendText: mock(async () => ({ status: 'sent' as const, messageIds: [], chunkCount: 0 })) },
+            verifiedSender:        { sendMessage: mock(async () => ({}) as Message), startThread: mock(async () => ({ id: 'thread' })) },
             questionRegistry:      {} as unknown as QuestionRegistry,
             channelRegistry:       {} as unknown as ChannelRegistryManager,
             inboxManager:          {} as unknown as InboxManager,
@@ -261,6 +262,26 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
 
         const { messageSplitter } = createDiscordMcpServerSpy.mock.calls[0][0];
         expect(messageSplitter.splitMessage('a'.repeat(3000), 100)).toEqual(splitMessage('a'.repeat(3000), 100));
+    });
+
+    test('hands every session\'s Discord server the shared verified sender', async () => {
+        const createDiscordMcpServerSpy = spyOn(discordMcpModule, 'createDiscordMCPServer').mockReturnValue({} as unknown as McpServerInstance);
+        spies.push(
+            spyOn(memoryMcpModule, 'createMemoryMCPServer').mockReturnValue({} as unknown as McpServerInstance),
+            createDiscordMcpServerSpy,
+            spyOn(discordInboxMcpModule, 'createDiscordInboxMCPServer').mockReturnValue({} as unknown as McpServerInstance)
+        );
+        const sent = { id: 'sent' } as Message;
+        const shared = { sendMessage: mock(async () => sent), startThread: mock(async () => ({ id: 'thread-1' })) };
+        buildConversationServers({ ...mockOptions, verifiedSender: shared });
+        const { verifiedSender } = createDiscordMcpServerSpy.mock.calls[0][0];
+        const channel = { id: 'ch-1' } as TextChannel;
+        const send = async (): Promise<Message> => sent;
+
+        await expect(verifiedSender.sendMessage(channel, 'iztoken', send)).resolves.toBe(sent);
+        await expect(verifiedSender.startThread(sent, 'Plans')).resolves.toEqual({ id: 'thread-1' });
+        expect(shared.sendMessage.mock.calls as unknown[]).toEqual([[channel, 'iztoken', send]]);
+        expect(shared.startThread.mock.calls as unknown[]).toEqual([[sent, 'Plans']]);
     });
 
     test('adapts the Discord capability into the outbound sender with reply priority and type', async () => {
@@ -627,6 +648,7 @@ describe('createMcpSharedDeps / createMcpServerInstances', () => {
             messageSearchService:  {} as unknown as MessageSearchService,
             discordClient:         {} as unknown as Client,
             discordCapability:     { isReady: mock(() => true), sendText: mock(async () => ({ status: 'sent' as const, messageIds: [], chunkCount: 0 })) },
+            verifiedSender:        { sendMessage: mock(async () => ({}) as Message), startThread: mock(async () => ({ id: 'thread' })) },
             questionRegistry:      {} as unknown as QuestionRegistry,
             channelRegistry:       {} as unknown as ChannelRegistryManager,
             inboxManager:          {} as unknown as InboxManager,

@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock, jest } from 'bun:test';
+import type { Message, TextChannel } from 'discord.js';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger } from '../setup';
 // Static (file-scope) imports used throughout this file's tests instead of per-test
@@ -1661,6 +1662,8 @@ describe('createApp', () => {
             const tick = Promise.withResolvers<void>();
             const send = Promise.withResolvers<void>();
             const interaction = Promise.withResolvers<void>();
+            const mcpSharedDeps = spyOn(staticMcpServersModule, 'createMcpSharedDeps');
+            spies.push(mcpSharedDeps);
             const stoppingSends = spyOn(DiscordCapabilityImpl.prototype, 'stop').mockReturnValue(send.promise);
             const supervisor = spyOn(staticRuntimeModule, 'createSessionSupervisor');
             spies.push(stoppingSends, supervisor);
@@ -1687,6 +1690,15 @@ describe('createApp', () => {
                 options.producerDrain?.begin(interaction.promise);
                 await options.producerDrain?.finish();
             });
+            // A turn that shutdown still waits for can send directly until the producer join.
+            const { verifiedSender } = mcpSharedDeps.mock.calls[0][0];
+            const sent = { id: 'sent' } as Message;
+            const sendDirectly = async (): Promise<Message> => verifiedSender.sendMessage({} as TextChannel, 'iztoken', async () => sent);
+            const stopHost = host.stop;
+            host.stop = mock(async () => {
+                await expect(sendDirectly()).resolves.toBe(sent);
+                await stopHost();
+            });
             const stopping = app.stop();
             async function settle(): Promise<void> {
                 for(let turn = 0; turn < 100; turn++) {
@@ -1700,6 +1712,7 @@ describe('createApp', () => {
                 expect(options.producerDrain).toBeDefined();
                 expect(options.producerDrain?.finish).toBe(supervisor.mock.calls[0][0].joinProducers);
                 expect(stoppingSends).toHaveBeenCalledTimes(1);
+                await expect(sendDirectly()).rejects.toThrow('shutting down');
                 expect(close).not.toHaveBeenCalled();
                 interaction.resolve();
                 send.resolve();
