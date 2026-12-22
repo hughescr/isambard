@@ -70,6 +70,9 @@ export const mockQuery = mock(defaultMockQueryImpl);
 // This must be done BEFORE mock.module() to get the real implementations
 import * as realAgentSdk from '@anthropic-ai/claude-agent-sdk';
 
+// Snapshot the real function before mock.module replaces the live binding.
+export const originalAgentQuery = realAgentSdk.query;
+
 void mock.module('@anthropic-ai/claude-agent-sdk', () => ({
     // Pass through real SDK functions and constants that aren't mocked
     createSdkMcpServer:             realAgentSdk.createSdkMcpServer,
