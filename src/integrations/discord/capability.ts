@@ -61,12 +61,15 @@ export type TextSendResult
       | { status: 'unavailable', sentMessageIds: string[], chunkCount: number };
 
 /**
- * Message payload accepted by sendToChannel.
- * Either a plain string or a structured embed/component payload.
+ * Message payload accepted by sendToChannel: text (a plain string, or `content`), or embeds and
+ * components, but not both. An immediate send posts its payload as one message, while a replay posts
+ * text and a rich payload as separate messages, so a replay that found the text of a combined message
+ * would post the embeds a second time. Replay still delivers stored rows that hold both.
  */
 export type ChannelContent
     = | string
-      | { content?: string, embeds?: EmbedBuilder[], components?: ActionRowBuilder[] };
+      | { content: string, embeds?: never, components?: never }
+      | { content?: never, embeds?: EmbedBuilder[], components?: ActionRowBuilder[] };
 
 /**
  * Facade for Discord send operations.

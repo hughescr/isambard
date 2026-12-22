@@ -2,7 +2,7 @@ import { afterEach, describe, test, expect, expectTypeOf, jest, mock, spyOn } fr
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
 import { ChannelNotFoundByIdError } from '../../../../src/errors';
-import { DiscordCapabilityImpl, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
+import { DiscordCapabilityImpl, type ChannelContent, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
@@ -230,10 +230,29 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         const { cap } = makeCapability(true);
         cap.setClient(client);
 
-        const content = { content: 'text', embeds: [], components: [] };
+        const content = { embeds: [], components: [] };
         const result  = await cap.sendToChannel(createChannelId('channel-1'), content);
         expect(result).toEqual({ status: 'sent', message: sentMessage });
         expect(channel.send).toHaveBeenCalledWith(content);
+    });
+
+    test('accepts text, or embeds and components, but never both in one payload', async () => {
+        expectTypeOf<{ content: string, embeds: EmbedBuilder[] }>().not.toExtend<ChannelContent>();
+        expectTypeOf<{ content: string, components: ActionRowBuilder[] }>().not.toExtend<ChannelContent>();
+        expectTypeOf<{ embeds: EmbedBuilder[], components: ActionRowBuilder[] }>().toExtend<ChannelContent>();
+        const outbox  = makeOutboxBackend();
+        const channel = makeChannel();
+        const { cap } = makeCapability(true, outbox);
+        cap.setClient(makeClient(channel));
+
+        await cap.sendToChannel(createChannelId('ch-1'), { content: 'text' });
+        await cap.sendToChannel(createChannelId('ch-1'), { embeds: [], components: [] });
+
+        const sent = (channel.send as ReturnType<typeof mock>).mock.calls.map(([payload]) => payload as { content: string, nonce: string, enforceNonce: boolean, embeds?: unknown[], components?: unknown[] });
+        expect(sent).toEqual([
+            { content: appendDeliveryCode('text', sent[0].nonce), nonce: expect.any(String), enforceNonce: true },
+            { embeds: [], components: [], content: appendDeliveryCode('', sent[1].nonce), nonce: expect.any(String), enforceNonce: true },
+        ]);
     });
 
     test('copies a completion onto the queued item and omits it when none is given', async () => {
@@ -586,21 +605,6 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         await cap.sendToChannel(createChannelId('ch-1'), 'my text content');
         const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
         expect(item.payload.text).toBe('my text content');
-    });
-
-    test('object content maps payload fields', async () => {
-        const outbox  = makeOutboxBackend();
-        const { cap } = makeCapability(false, outbox);
-        const embed = new EmbedBuilder().setTitle('Approval needed');
-        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder().setCustomId('approve').setLabel('Approve').setStyle(ButtonStyle.Success)
-        );
-
-        await cap.sendToChannel(createChannelId('ch-1'), { content: 'object text', embeds: [embed], components: [row] });
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.payload.text).toBe('object text');
-        expect(item.payload.embeds).toEqual([embed.toJSON()]);
-        expect(item.payload.components).toEqual([row.toJSON()]);
     });
 
     test('queues object content without embeds or components', async () => {
