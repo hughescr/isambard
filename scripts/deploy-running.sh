@@ -33,18 +33,22 @@ find_panes() {
             | "\(.id) \(.is_held)"'
 }
 
-# Process ids of Izzy's application running from running/ (a development copy elsewhere is ignored).
+cwd_of() { lsof -a -p $1 -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' }
+
+# Process ids of Izzy's application started from running/ (a development copy elsewhere is ignored).
+# The application itself moves to scratch/ at startup, so it is its parent's folder that tells.
 app_pids() {
     local pid
     for pid in $(pgrep -f -x -- $app_command || true); do
-        if [[ "$(lsof -a -p $pid -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" == $running ]]; then
+        if [[ "$(cwd_of $(ps -o ppid= -p $pid))" == $running ]]; then
             print -r -- $pid
         fi
     done
 }
 
 is_held() { [[ "$(find_panes)" == "$pane true" ]] }
-is_stopped() { is_held && [[ -z "$(app_pids)" ]] }
+# The old processes are remembered by id: one that outlived its parent could no longer be found by folder.
+is_stopped() { is_held && { (( $#old_pids == 0 )) || ! ps -p ${(j:,:)old_pids} >/dev/null } }
 is_started() { ! is_held && [[ -n "$(app_pids)" ]] }
 
 # wait_until SECONDS CONDITION
@@ -58,7 +62,7 @@ wait_until() {
 
 send_byte() { zellij --session $session action write --pane-id terminal_$pane $1 }
 
-for tool in zellij jq git bun pgrep lsof; do
+for tool in zellij jq git bun pgrep ps lsof; do
     (( $+commands[$tool] )) || die "$tool is not on PATH"
 done
 
@@ -70,6 +74,7 @@ panes=(${(f)"$(find_panes)"})
 (( $#panes == 1 )) || die "expected one pane running '$start_command' in $running in zellij session $session, found $#panes; nothing was changed"
 readonly pane=${panes[1]%% *}
 
+old_pids=(${(f)"$(app_pids)"})
 if is_held; then
     say "Izzy is already stopped in pane $pane"
 else
