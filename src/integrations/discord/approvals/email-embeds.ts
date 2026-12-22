@@ -1,4 +1,5 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { fitText } from './fit-text';
 import type { EmailFolder } from '@/config';
 import { cardExcerpt, type EmailMetadata, type ClassifierVerdict } from '@/integrations/email';
 import { encodeCustomId } from '@/utils';
@@ -31,14 +32,6 @@ const CODE_FENCE = '```';
 const BACKTICK_RUN = /`{3,}/gu;
 
 /**
- * `value` cut to at most `max` UTF-16 units, ending in "…" when it was cut. A surrogate pair the
- * cut would split becomes U+FFFD instead of a lone half.
- */
-function cut(value: string, max: number): string {
-    return value.length <= max ? value : `${value.slice(0, max - 1).toWellFormed()}…`;
-}
-
-/**
  * Format the "from" display value as "Name <address>" or just "address" if no name; a sender with
  * neither shows "(no sender)" (Discord rejects an empty field value). The sender controls both parts.
  */
@@ -46,12 +39,12 @@ function formatFromValue(email: EmailMetadata): string {
     const value = email.from.name
         ? `${email.from.name} <${email.from.address}>`
         : email.from.address;
-    return cut(value || '(no sender)', FIELD_VALUE_MAX);
+    return fitText(value || '(no sender)', FIELD_VALUE_MAX);
 }
 
 /** The subject as a field value: "(no subject)" when empty, cut to Discord's field limit. */
 function formatSubjectValue(email: EmailMetadata): string {
-    return cut(email.subject || '(no subject)', FIELD_VALUE_MAX);
+    return fitText(email.subject || '(no subject)', FIELD_VALUE_MAX);
 }
 
 /** `value` with every backtick of a run of three or more replaced by `'`, so it can neither close nor open a code fence. */
@@ -99,7 +92,7 @@ function buildInboxActionRow(uid: number, folder: string, previewUrl?: string): 
 
 /** The findings line of a card description, as its own line. */
 function findingsLine(extras: InboundCardExtras): string {
-    return `**Findings:** ${cut(extras.findingsLine, FINDINGS_MAX)}`;
+    return `**Findings:** ${fitText(extras.findingsLine, FINDINGS_MAX)}`;
 }
 
 /**
@@ -129,7 +122,7 @@ export function buildReviewEmbed(email: EmailMetadata, folder: EmailFolder, extr
  * in a code block, and 4 action buttons (plus "Open full preview" when `extras.previewUrl` is set).
  */
 export function buildUnsafeAlert(email: EmailMetadata, verdict: ClassifierVerdict, folder: EmailFolder, extras: InboundCardExtras): ReviewEmbedResult {
-    const description = `**Reason:** ${cut(withoutFences(verdict.reason), REASON_MAX)}\n${findingsLine(extras)}\n\n${excerptBlock(email.bodyText)}`;
+    const description = `**Reason:** ${fitText(withoutFences(verdict.reason), REASON_MAX)}\n${findingsLine(extras)}\n\n${excerptBlock(email.bodyText)}`;
 
     const embed = new EmbedBuilder()
         .setTitle('Unsafe Email Detected')

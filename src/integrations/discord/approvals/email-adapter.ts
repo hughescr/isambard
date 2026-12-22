@@ -1,8 +1,8 @@
 import { logger } from '@hughescr/logger';
 import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectMenuInteraction, ActionRowBuilder, MessageFlags, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } from 'discord.js';
-import { truncate } from 'lodash-es';
 import type { ApprovalCardEditGate } from './card-edit-gate';
 import { buildDraftGoneEmbed, currentCardDraftUid } from './email-approval-card';
+import { fitText } from './fit-text';
 import { DiscordOutboundApprovalInteractionHandler } from './interaction-handler';
 import { EMAIL_ALLOWLIST_SELECT_PREFIX } from '@/config';
 import type { AllowlistApprovalStarter } from '@/integrations/discord/allowlist-interaction-handler';
@@ -354,7 +354,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
     /** An ephemeral follow-up only the admin sees; a failure is only logged. */
     private async replyPrivately(interaction: EmailInteraction, content: string): Promise<void> {
         try {
-            await interaction.followUp({ content: truncate(content, { length: CONTENT_MAX }), flags: MessageFlags.Ephemeral });
+            await interaction.followUp({ content: fitText(content, CONTENT_MAX), flags: MessageFlags.Ephemeral });
         } catch (err: unknown) {
             logger.warn({ err, msg: 'Failed to send a private reply to an email approval click' });
         }

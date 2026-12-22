@@ -109,7 +109,7 @@ describe('buildEmailApprovalCard — pending', () => {
     test('cuts a subject longer than a field allows', () => {
         const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ subject: 's'.repeat(2000) }) }));
 
-        expect(fieldValue(embed, 'Subject')).toBe(`${'s'.repeat(1021)}...`);
+        expect(fieldValue(embed, 'Subject')).toBe(`${'s'.repeat(1023)}…`);
     });
 
     test('marks an edited card in its title', () => {
@@ -233,7 +233,42 @@ describe('buildEmailApprovalCard — pending', () => {
     test('cuts a From longer than a field allows', () => {
         const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ from: { address: 'a@example.com', name: 'n'.repeat(2000) } }) }));
 
-        expect(fieldValue(embed, 'From')).toBe(`${'n'.repeat(1021)}...`);
+        expect(fieldValue(embed, 'From')).toBe(`${'n'.repeat(1023)}…`);
+    });
+
+    describe('fitting astral characters, which Discord counts as two units each', () => {
+        const embedFor = (overrides: Partial<DraftSummary>): APIEmbed => embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary(overrides) }));
+
+        test('keeps a subject of exactly 1024 units, and cuts one a character longer without splitting a pair', () => {
+            expect(fieldValue(embedFor({ subject: '😀'.repeat(512) }), 'Subject')).toBe('😀'.repeat(512));
+            expect(fieldValue(embedFor({ subject: '😀'.repeat(513) }), 'Subject')).toBe(`${'😀'.repeat(511)}…`);
+        });
+
+        test('cuts a From name the same way', () => {
+            expect(fieldValue(embedFor({ from: { address: 'a@example.com', name: '😀'.repeat(513) } }), 'From')).toBe(`${'😀'.repeat(511)}…`);
+        });
+
+        test('escapes a subject before cutting it, and never leaves a dangling escape', () => {
+            // 1022 units, then "\\*" at units 1023 and 1024: the cut to 1023 units would keep only the backslash.
+            expect(fieldValue(embedFor({ subject: `${'😀'.repeat(511)}*x` }), 'Subject')).toBe(`${'😀'.repeat(511)}…`);
+            expect(fieldValue(embedFor({ subject: '*x'.repeat(400) }), 'Subject')).toBe(`${String.raw`\*x`.repeat(341)}…`);
+        });
+
+        test('keeps a snippet of exactly 4096 units, and cuts one a character longer', () => {
+            expect(embedFor({ snippet: '😀'.repeat(2048) }).description).toBe('😀'.repeat(2048));
+            expect(embedFor({ snippet: '😀'.repeat(2049) }).description).toBe(`${'😀'.repeat(2047)}…`);
+        });
+
+        test('keeps the snippet while the whole card is at most 6000 units, and drops it one unit later', () => {
+            const to = addresses(131);
+            const room = 6000 - embedLength(embedFor({ to, snippet: 'x' })) + 1;
+            const exact = `${'x'.repeat(room % 2)}${'😀'.repeat(Math.floor(room / 2))}`;
+
+            const fits = embedFor({ to, snippet: exact });
+            expect(fits.description).toBe(exact);
+            expect(embedLength(fits)).toBe(6000);
+            expect(embedFor({ to, snippet: `${exact}x` }).description).toBe('(body omitted to fit)');
+        });
     });
 
     test('shows a single address that exactly fills a field', () => {

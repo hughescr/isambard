@@ -1,6 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown } from 'discord.js';
-import { truncate } from 'lodash-es';
 import { BLUE } from '../colors';
+import { fitText } from './fit-text';
 import { EMAIL_ALLOWLIST_SELECT_PREFIX } from '@/config';
 import { formatAttachmentSize, type DraftSummary } from '@/integrations/email';
 import { encodeCustomId, parseCustomId } from '@/utils';
@@ -14,8 +14,9 @@ const GONE_TITLE = 'Draft no longer exists — nothing was sent';
 const SUPERSEDED_TITLE = 'Superseded by a newer card';
 const SUPERSEDED_TEXT = 'This draft was amended. Use the newer approval card below; nothing on this one acts any more.';
 
-/** Discord's limits: one field value, and the whole embed. (The 25-field cap never binds first: 20 full recipient fields already exceed 6000 characters.) */
+/** Discord's limits, in UTF-16 units: one field value, the description, and the whole embed. (The 25-field cap never binds first: 20 full recipient fields already exceed 6000 characters.) */
 const FIELD_VALUE_MAX = 1024;
+const DESCRIPTION_MAX = 4096;
 const EMBED_TOTAL_MAX = 6000;
 
 const TOO_MANY = '(too many to display)';
@@ -191,9 +192,9 @@ export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 
     const recipientLists: [string, Address[], boolean][] = [['To', summary.to, true], ['Cc', summary.cc, false], ['Bcc', summary.bcc, false]];
 
     const fieldsWith = (recipients: Field[], attachments: string): Field[] => [
-        { name: 'From', value: summary.from === undefined ? '(unknown)' : truncate(formatAddress(summary.from), { length: FIELD_VALUE_MAX }) },
+        { name: 'From', value: summary.from === undefined ? '(unknown)' : fitText(formatAddress(summary.from), FIELD_VALUE_MAX) },
         ...recipients,
-        { name: 'Subject', value: summary.subject === '' ? '(no subject)' : truncate(escapeMarkdown(summary.subject), { length: FIELD_VALUE_MAX }) },
+        { name: 'Subject', value: summary.subject === '' ? '(no subject)' : fitText(escapeMarkdown(summary.subject), FIELD_VALUE_MAX) },
         ...htmlFields(summary, previewUrl),
         ...(attachmentCount > 0 ? [{ name: `Attachments (${attachmentCount})`, value: attachments }] : []),
         { name: 'Draft', value: `Drafts:${uid}` },
@@ -204,7 +205,7 @@ export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 
     const candidates: { description: string, fields: Field[] }[] = recipients === undefined
         ? []
         : [
-            { description: summary.snippet === '' ? '(empty body)' : escapeMarkdown(summary.snippet), fields: fieldsWith(recipients, attachmentLines(summary, omissions)) },
+            { description: summary.snippet === '' ? '(empty body)' : fitText(escapeMarkdown(summary.snippet), DESCRIPTION_MAX), fields: fieldsWith(recipients, attachmentLines(summary, omissions)) },
             { description: omissions.bodyOmitted, fields: fieldsWith(recipients, omissions.omitted) },
         ];
     // Stryker disable next-line LlmArgument: embedLength sums title.length + description.length (plus the fields), so swapping the title and description arguments gives the same total.

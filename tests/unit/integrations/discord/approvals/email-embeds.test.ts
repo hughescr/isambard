@@ -524,9 +524,7 @@ describe('buildUnsafeAlert', () => {
         const data  = buildUnsafeAlert(makeEmail({ subject: `${'a'.repeat(1022)}😀😀` }), makeVerdict(), 'Quarantine', EXTRAS).embed.toJSON();
         const value = (data.fields ?? []).find(f => f.name === 'Subject')?.value ?? '';
 
-        expect(value).toHaveLength(1024);
-        expect(value).toBe(`${'a'.repeat(1022)}�…`);
-        expect(value.isWellFormed()).toBe(true);
+        expect(value).toBe(`${'a'.repeat(1022)}…`);
     });
 });
 

@@ -1,5 +1,5 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { truncate } from 'lodash-es';
+import { fitText } from './fit-text';
 import type { BskyReplyInput } from '@/integrations/bsky';
 import { encodeCustomId } from '@/utils';
 
@@ -87,7 +87,7 @@ export function buildBskyApprovalEmbed(params: BskyApprovalEmbedParams): BskyApp
 
     if(params.parentText) {
         embed.addFields(
-            { name: 'Parent Post', value: truncate(params.parentText, { length: PARENT_TEXT_TRUNCATE_LENGTH }), inline: false }
+            { name: 'Parent Post', value: fitText(params.parentText, PARENT_TEXT_TRUNCATE_LENGTH), inline: false }
         );
     }
 

@@ -146,7 +146,15 @@ describe('buildBskyApprovalEmbed', () => {
                 const result   = buildBskyApprovalEmbed(params);
                 const field    = result.embed.toJSON().fields?.find(f => f.name === 'Parent Post');
                 expect(field?.value.length).toBe(280);
-                expect(field?.value).toEndWith('...');
+                expect(field?.value).toEndWith('…');
+            });
+
+            test('cuts parentText by UTF-16 units, so long emoji sequences cannot overflow the field', () => {
+                // 120 graphemes, but 1320 units: over Discord's 1024-unit field limit.
+                const embed = buildBskyApprovalEmbed(makeParams({ parentText: '👨‍👩‍👧‍👦'.repeat(120) })).embed.toJSON();
+                const value = embed.fields?.find(f => f.name === 'Parent Post')?.value;
+
+                expect(value).toBe(`${'👨‍👩‍👧‍👦'.repeat(25)}👨‍…`);
             });
 
             test('omits Parent Post field when parentText is not provided', () => {
