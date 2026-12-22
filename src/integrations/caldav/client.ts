@@ -91,6 +91,23 @@ function compareRawEvents(a: CalendarEvent, b: CalendarEvent): number {
     return calendarSortKey(a.time).localeCompare(calendarSortKey(b.time));
 }
 
+/**
+ * The text of a calendar object with a marker property before each RRULE. node-ical drops a rule
+ * that it cannot read and then parses the event as a single one; the marker, which it keeps on the
+ * component that holds it, tells such an event from a one-off event (a VTIMEZONE has rules too).
+ * Lines are unfolded first, as node-ical does, since a fold can split the property name.
+ */
+function markRepeatRules(data: string): string {
+    return data.replaceAll(/\r?\n[ \t]/g, '').replaceAll(/\nRRULE(?=[:;])/gi, '\nX-ISAMBARD-RRULE:1$&');
+}
+
+/** Whether node-ical ignored this event's own repeat rule; see {@link markRepeatRules}. */
+function isRepeatRuleIgnored(vevent: ical.VEvent): boolean {
+    // node-ical stores an unknown X- property without the prefix; its .d.ts cannot name this one.
+    // An empty rule in lower case leaves '' in `rrule`, not undefined.
+    return !vevent.rrule && 'ISAMBARD-RRULE' in vevent;
+}
+
 /** The events parsed out of calendar objects, and the VEVENTs that could not be represented. */
 type ParsedEvents = Pick<CalendarEventsResult, 'events' | 'failed'>;
 
@@ -254,9 +271,9 @@ export class CalDAVClient {
      * Groups by server to minimize connections.
      *
      * Returns `{ events, failed, unavailable }` — nothing is silently dropped: each calendar
-     * object that could not be read and each event that could not be expanded (e.g. malformed
-     * RRULE) or decoded appears in `failed` with its identity, reason string, and the rrule
-     * string if available; each registered calendar
+     * object that could not be read or holds no complete event, and each event whose repeat rule
+     * could not be read or expanded or whose time could not be decoded, appears in `failed` with
+     * its identity, reason string, and the rrule string if available; each registered calendar
      * the read could not cover (its server failed, or the server does not list it) appears
      * in `unavailable` with the reason.
      */
@@ -306,10 +323,11 @@ export class CalDAVClient {
     }
 
     /**
-     * Convenience: fetch events for context injection (past 24h + next 3 days).
+     * Convenience: fetch events for context injection (past 25 hours + next 3 days). The local day
+     * on which daylight saving time ends has 25 hours, so this always covers all of today.
      */
     async getContextEvents(servers: CalendarServerEntry[], now = new Date()): Promise<CalendarEventsResult> {
-        const start = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const start = new Date(now.getTime() - 25 * 60 * 60 * 1000);
         const end   = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
         return this.getEvents(servers, start, end);
     }
@@ -393,9 +411,6 @@ export class CalDAVClient {
         for(const [index, calObjects] of fetched.entries()) {
             const calEntry = matchingCalendars[index]!.calEntry;
             for(const obj of calObjects) {
-                if(!obj.data) {
-                    continue;
-                }
                 const path = calendarPathKey(obj.url, server.serverUrl) ?? obj.url;
                 // Hashed: a path alone is not unique across accounts, and it can contain the account's name.
                 const objectId = createHash('sha256').update(JSON.stringify([server.serverUrl, server.username, path])).digest('hex');
@@ -447,7 +462,7 @@ export class CalDAVClient {
     /** The events of one calendar object, or — when it cannot be read — one `failed[]` entry for all of it, so one bad object never costs the others on its server. */
     #readObject(data: string, path: string, origin: EventOrigin, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         try {
-            return this.#extractEvents(this.#dependencies.parseICS(data), origin, rangeStart, rangeEnd);
+            return this.#extractEvents(this.#dependencies.parseICS(markRepeatRules(data)), origin, rangeStart, rangeEnd);
         } catch (error) {
             logger.warn({ error, path }, 'Failed to read calendar object; it will appear in failed[] for caller visibility');
             return { events: [], failed: [{ ...this.#identify(undefined, origin), reason: String(error) }] };
@@ -464,19 +479,23 @@ export class CalDAVClient {
         const events: CalendarEvent[]       = [];
         const failed: FailedCalendarEvent[] = [];
 
-        const withoutUid = Object.values(parsed).filter(component => component?.type === 'VEVENT' && !this.#extractParameterValue(component.uid));
-        if(withoutUid.length > 1) {
+        const vevents = Object.values(parsed).filter(component => component?.type === 'VEVENT');
+        if(vevents.length === 0) {
+            // The server was asked for objects with events, so this one is damaged or not a calendar object at all.
+            throw new CaldavError('calendar object holds no complete event');
+        }
+        if(vevents.filter(vevent => !this.#extractParameterValue(vevent.uid)).length > 1) {
             // They could not be told apart from one read to the next.
             throw new CaldavError('calendar object holds more than one event without a UID');
         }
 
-        for(const [, component] of Object.entries(parsed)) {
-            if(component?.type !== 'VEVENT') {
+        for(const vevent of vevents) {
+            if(isRepeatRuleIgnored(vevent)) {
+                const reason = 'the repeat rule (RRULE) of the event could not be read';
+                logger.warn({ uid: vevent.uid, reason }, 'Failed to read recurring event; it will appear in failed[] for caller visibility');
+                failed.push({ ...this.#identify(vevent, origin), reason });
                 continue;
             }
-
-            // We've confirmed type === 'VEVENT' above
-            const vevent = component;
 
             if(vevent.rrule || vevent.recurrences) {
                 const result = this.#expandRecurringVEvent(vevent, origin, rangeStart, rangeEnd);

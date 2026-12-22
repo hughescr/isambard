@@ -2,6 +2,7 @@ import { type Database, SQLiteError } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
+import { StorageError } from '@/errors';
 import { openCalendarRegistry, type CalendarRegistryOutcome } from '@/integrations/caldav/calendar-registry/open';
 import { ColumnCipher } from '@/storage';
 
@@ -162,7 +163,7 @@ describe('openCalendarRegistry', () => {
 
     test('when the rewrite fails, calendars work and the next start tries it again', () => {
         insertPlain('alice', 0, SERVER_A, 'first-password');
-        const failure = new RangeError('database is locked');
+        const failure = new StorageError('another connection still uses the database');
         vacuum.mockImplementationOnce(() => {
             throw failure;
         });
@@ -171,7 +172,7 @@ describe('openCalendarRegistry', () => {
         expect(decrypted()).toEqual(['first-password']);
         expect(progress()).toEqual(progressRow(REMAINS_LEFT));
         expect(mockLogger.warn.mock.calls).toEqual([[{
-            error: failure,
+            error: { code: 'STORAGE_ERROR', message: 'StorageError: another connection still uses the database' },
             msg:   'Could not rewrite the database file; old plain-text calendar passwords can remain in it until a later start succeeds',
         }]]);
 

@@ -122,9 +122,10 @@ export interface CalendarEvent {
 }
 
 /**
- * Something a read could not represent: a calendar object that could not be read at all, a
- * repeating event that could not be expanded (e.g. malformed RRULE, with `rrule` set), or an event
- * or one edited occurrence whose time could not be decoded.
+ * Something a read could not represent: a calendar object that could not be read at all or in which
+ * no complete event was found, a repeating event whose RRULE could not be read, one that could not
+ * be expanded (with `rrule` set if it has one), or an event or one edited occurrence whose time
+ * could not be decoded.
  */
 export interface FailedCalendarEvent {
     /** The event's UID. When that is unknown (the event has none, or the whole object could not be read), the {@link CalendarEvent.objectId}. */

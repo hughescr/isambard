@@ -274,7 +274,7 @@ Izzy checks the key at start, by decrypting every stored password. When the key 
 | `DATABASE_ENCRYPTION_KEY is not set` | Put the key in the 1Password field and restart Izzy. |
 | `DATABASE_ENCRYPTION_KEY is not 32 bytes in base64` | Correct the field: 44 characters, no space or line break around them. Restart Izzy. |
 | `a stored calendar password cannot be decrypted with DATABASE_ENCRYPTION_KEY (nothing was changed)` | The field holds another key than the one that encrypted the values, or a value is damaged. Put the right key back (1Password keeps earlier values of a field) and restart Izzy. If the key is lost, follow the next section. |
-| `a database error stopped the check of the stored calendar passwords` | The log line holds the error. For `database is locked`, close the program that writes to the file (a `sqlite3` shell, for example) and restart Izzy. For any other error, follow "Checking a database". |
+| `a database error stopped the check of the stored calendar passwords` | After its time and level, the log line gives the error's code and message, for example `{"error":{"code":"SQLITE_BUSY","message":"SQLiteError: database is locked"},…`. For `database is locked`, close the program that writes to the file (a `sqlite3` shell, for example) and restart Izzy. For any other error, follow "Checking a database". |
 
 ### Recover from a lost key
 
@@ -295,7 +295,7 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 
 ### What happens to the old plain text
 
-SQLite leaves deleted text in the file and in the `-wal` file. So once passwords were encrypted at start, Izzy rewrites the whole file (`VACUUM`) and empties the `-wal` file. The start waits for this (about half a second for a 128 MB file), and it needs free disk space of up to twice the size of the file. If it fails, for example because another program has the file open, Izzy logs `Could not rewrite the database file; …`, calendars work, and the next start tries again.
+SQLite leaves deleted text in the file and in the `-wal` file. So once passwords were encrypted at start, Izzy rewrites the whole file (`VACUUM`) and empties the `-wal` file. The start waits for this (about half a second for a 128 MB file), and it needs free disk space of up to twice the size of the file. If it fails, for example because another program has the file open, Izzy logs `Could not rewrite the database file; …`, calendars work, and the next start tries again. The same log line holds the reason in `error.message`: `StorageError: The WAL could not be emptied: another connection still uses the database` or `SQLiteError: database is locked` means that another program has the file open; close it before the next start.
 
 This cannot remove the plain text from:
 
@@ -306,7 +306,9 @@ To make those copies worthless, change the passwords at the calendar provider (a
 
 ### Going back to a build without encryption
 
-The schema version is the same, so such a build opens the file and runs. It reads the encrypted text as if it were the password, so every calendar read fails with an authentication error at the calendar server; repeated failures can lock an account there. Everything else works. To use calendars with that build, remove and add each server again with `/calendar`; it stores those passwords in plain text. Other `/calendar` edits copy the encrypted values unchanged. When a build with encryption starts again with the same key, it reads the encrypted values, encrypts the plain-text ones and rewrites the file. Two limits:
+This section applies only to a build that knows schema version 3. Any older build, including the one that was deployed before this change, refuses the file with `schema-too-new` (see "When Izzy refuses to start") and changes nothing. To go back to such a build, follow "Restore the whole file" with a backup made before the upgrade.
+
+A build that knows schema version 3 but not encryption opens the file and runs. It reads the encrypted text as if it were the password, so every calendar read fails with an authentication error at the calendar server; repeated failures can lock an account there. Everything else works. To use calendars with that build, remove and add each server again with `/calendar`; it stores those passwords in plain text. Other `/calendar` edits copy the encrypted values unchanged. When a build with encryption starts again with the same key, it reads the encrypted values, encrypts the plain-text ones and rewrites the file. Two limits:
 
 - A password that was added and removed again while the build without encryption ran leaves no plain-text value to encrypt, so the file is not rewritten and its text can remain. Stop Izzy and run `"$S" "$DB" "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"` (success: `0|0|0`).
 - A password that begins with `enc:v` and a number and was added with that build is taken for an encrypted one, so calendars are off. Remove that server with the build that added it.

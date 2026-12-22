@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import type { CalendarService } from '@/agent';
 import { TransactionRollbackFailedError } from '@/errors';
-import { CalDAVClient, openCalendarRegistry, type CalendarRegistryOutcome } from '@/integrations/caldav';
+import { CalDAVClient, databaseErrorForLog, openCalendarRegistry, type CalendarRegistryOutcome } from '@/integrations/caldav';
 import { CalendarCommandHandler, UnavailableCalendarCommandHandler } from '@/integrations/discord';
 import type { ServiceHealthRegistry } from '@/services';
 
@@ -15,7 +15,7 @@ export interface CalendarIntegration {
 }
 
 /** The feature switched off, with one error log line. `reason` is shown to users; `details` only go to the log. */
-function calendarsOff(reason: string, details: { error?: unknown } = {}): CalendarIntegration {
+function calendarsOff(reason: string, details: { error?: ReturnType<typeof databaseErrorForLog> } = {}): CalendarIntegration {
     logger.error({ ...details, msg: `Calendars are off: ${reason}. See "The database encryption key" in docs/storage-operations.md` });
     return { calendarService: undefined, calendarHandler: new UnavailableCalendarCommandHandler(reason) };
 }
@@ -36,7 +36,7 @@ export function createCalendarIntegration(db: Database, encryptionKey: string | 
         if(error instanceof TransactionRollbackFailedError) {
             throw error;
         }
-        return calendarsOff('a database error stopped the check of the stored calendar passwords', { error });
+        return calendarsOff('a database error stopped the check of the stored calendar passwords', { error: databaseErrorForLog(error) });
     }
     if(outcome.registry === undefined) {
         return calendarsOff(outcome.unavailable);

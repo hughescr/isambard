@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import * as ical from 'node-ical';
 import type { DAVCalendarObject } from 'tsdav';
 import { mockLogger } from '../../../setup';
@@ -116,6 +116,23 @@ describe('calendarDelta over real ICS text', () => {
 
             expect(await poll(HOUR_MS)).toEqual(['+ new', '- home', NOTE]);
             expect(await poll(HOUR_MS)).toEqual([]);
+        });
+
+        test('an event whose object now reads as no event at all is mentioned, not removed', async () => {
+            const poll = setup([{ 'a.ics': meeting('work') }, { 'a.ics': '' }, { 'a.ics': meeting('work') }]);
+            await poll();
+
+            expect(await poll(HOUR_MS)).toEqual([NOTE]);
+            expect(await poll(HOUR_MS)).toEqual([]);
+        });
+
+        test('the occurrences of an event whose repeat rule became unreadable are mentioned, not removed', async () => {
+            const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+            const poll = setup([{ 'sleep.ics': nightly('23', '07') }, { 'sleep.ics': nightly('23', '07').replace('FREQ=DAILY', 'FREQ=DAILY;BYDAY=ZZ') }]);
+            await poll();
+
+            expect(await poll(HOUR_MS)).toEqual([NOTE]);
+            warn.mockRestore();
         });
 
         test('an object that never parses hides no removal and is mentioned once', async () => {

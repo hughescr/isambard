@@ -66,7 +66,7 @@ describe('createCalendarIntegration', () => {
     });
 
     test('a database error turns calendars off with a fixed reason and does not escape', async () => {
-        const failure = new RangeError('database is locked');
+        const failure = Object.assign(new RangeError('database is locked'), { code: 'SQLITE_BUSY' });
         const run = db.run.bind(db);
         spyOn(db, 'run').mockImplementation((sql: string) => {
             if(sql === 'BEGIN IMMEDIATE') {
@@ -85,7 +85,7 @@ describe('createCalendarIntegration', () => {
             flags:   MessageFlags.Ephemeral,
         }]]);
         expect(mockLogger.error.mock.calls).toEqual([[{
-            error: failure,
+            error: { code: 'SQLITE_BUSY', message: 'RangeError: database is locked' },
             msg:   'Calendars are off: a database error stopped the check of the stored calendar passwords. See "The database encryption key" in docs/storage-operations.md',
         }]]);
         expect(sendEvent).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
+import { describe, test, expect, mock, beforeEach, afterEach, jest, spyOn } from 'bun:test';
 import { DateTime } from 'luxon';
 import * as ical from 'node-ical';
 import { mockLogger } from '../../../setup';
@@ -611,22 +611,6 @@ describe('CalDAVClient.getEvents', () => {
         expect(result.events.map(event => event.uid)).toEqual(expect.arrayContaining(['first', 'second']));
     });
 
-    test('skips calendar objects with no data', async () => {
-        mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
-        mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
-            makeDAVCalendar(),
-        ]);
-        mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
-            { url: '/calendars/testuser/default/event1.ics' }, // no data
-        ]);
-
-        const client = createClient();
-        const { events } = await client.getEvents([makeServer()], BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
-
-        expect(events).toHaveLength(0);
-        expect(mockParseICS).not.toHaveBeenCalled();
-    });
-
     describe('calendar objects that cannot be read', () => {
         const ics = (...lines: string[]): string => ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', ...lines, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
         const at = (name: string, data: string) => ({ url: `https://caldav.example.com/calendars/testuser/default/${name}.ics`, data });
@@ -658,6 +642,92 @@ describe('CalDAVClient.getEvents', () => {
             expect(result.unavailable).toEqual([]);
             expect(mockLogger.warn).toHaveBeenCalledTimes(1);
             expect(mockLogger.warn).toHaveBeenCalledWith({ error: expect.any(Error), path: '/calendars/testuser/default/bad.ics' }, 'Failed to read calendar object; it will appear in failed[] for caller visibility');
+        });
+
+        const NO_EVENT = 'CaldavError: calendar object holds no complete event';
+
+        test.each<[string, string | undefined, string]>([
+            ['with no body', undefined, expect.stringContaining('TypeError')],
+            ['with an empty body', '', NO_EVENT],
+            ['that is a web page', '<!DOCTYPE html>\n<html><body>Service unavailable</body></html>', NO_EVENT],
+            ['that is an empty calendar', 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR', NO_EVENT],
+            ['that is cut off before the end of its event', readable('cut').split('\r\nEND:VEVENT')[0], NO_EVENT],
+            ['with only a to-do', readable('todo').replaceAll('VEVENT', 'VTODO'), NO_EVENT],
+        ])('an object %s fails under its own token instead of reading as empty', async (_name, data, reason) => {
+            const before = await read(at('one', readable('one')));
+            const after = await read({ ...at('one', ''), data }, at('two', readable('two')));
+
+            expect(after.events.map(event => event.uid)).toEqual(['two']);
+            expect(after.failed).toEqual([{ uid: before.events[0].objectId!, calendarLabel: 'Personal', reason }]);
+        });
+
+        describe('because of the repeat rule', () => {
+            const REASON = 'the repeat rule (RRULE) of the event could not be read';
+            const start = 'DTSTART:20250615T140000Z';
+            const ZONE = ['BEGIN:VTIMEZONE', 'TZID:Zone', 'BEGIN:STANDARD', 'DTSTART:19701101T020000', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'TZOFFSETFROM:-0700', 'TZOFFSETTO:-0800', 'END:STANDARD', 'END:VTIMEZONE'].join('\r\n');
+            /** The object with a time zone, which has a repeat rule of its own, before its event. */
+            const inZone = (data: string): string => data.replace('BEGIN:VEVENT', `${ZONE}\r\nBEGIN:VEVENT`);
+
+            beforeEach(() => {
+                // node-ical prints a line for each rule that it ignores.
+                spyOn(console, 'warn').mockImplementation(() => undefined);
+                mockExpandRecurringEvent.mockImplementation(ical.expandRecurringEvent as unknown as typeof mockExpandRecurringEvent);
+            });
+
+            afterEach(() => {
+                jest.restoreAllMocks();
+            });
+
+            test.each([
+                ['an unknown day', 'RRULE:FREQ=DAILY;BYDAY=ZZ'],
+                ['no frequency, in lower case', 'rrule:garbage'],
+                ['no value', 'RRULE:'],
+                ['no value, in lower case', 'rrule:'],
+                ['a parameter', 'RRULE;X-A=1:FREQ=DAILY;BYDAY=ZZ'],
+                ['a folded name', 'RR\r\n ULE:FREQ=DAILY;BYDAY=ZZ'],
+                ['a name folded with LF and a tab', 'RR\n\tULE:FREQ=DAILY;BYDAY=ZZ'],
+            ])('an event whose rule node-ical ignored fails, not only its other occurrences: %s', async (_name, rule) => {
+                mockLogger.warn.mockClear();
+
+                const result = await read(at('bad', ics('UID:bad', start, rule)), at('two', readable('two')));
+
+                expect(result.events.map(event => event.uid)).toEqual(['two']);
+                expect(result.failed).toEqual([{ uid: 'bad', reason: REASON }]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 'bad', reason: REASON }, 'Failed to read recurring event; it will appear in failed[] for caller visibility']]);
+            });
+
+            test('an ignored rule is found after a rule of the time zone and an earlier folded line', async () => {
+                const data = inZone(ics('UID:bad', start, 'DESCRIPTION:Long\r\n er', 'RR\r\n ULE:garbage'));
+                const { events, failed } = await read(at('bad', data));
+                expect(events).toEqual([]);
+                expect(failed).toEqual([{ uid: 'bad', reason: REASON }]);
+            });
+
+            test('two events of one object whose rules node-ical ignored are both named, in their order', async () => {
+                const { failed } = await read(at('bad', ics('UID:first', start, 'RRULE:garbage', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:second', start, 'RRULE:garbage')));
+                expect(failed.map(({ uid }) => uid)).toEqual(['first', 'second']);
+            });
+
+            test('an event without a UID whose rule node-ical ignored is named by its object and calendar', async () => {
+                const { failed } = await read(at('bad', ics(start, 'RRULE:garbage')));
+                expect(failed).toEqual([{ uid: expect.stringMatching(/^[0-9a-f]{64}$/), calendarLabel: 'Personal', reason: REASON }]);
+            });
+
+            test.each([
+                ['of its time zone', inZone(readable('one'))],
+                ['quoted in its description', ics('UID:one', start, 'DESCRIPTION:The old rule:\r\n RRULE:garbage')],
+                ['named by another property', ics('UID:one', start, 'RRULE-NOTE:garbage')],
+            ])('a one-off event does not fail because of a rule %s', async (_name, data) => {
+                const result = await read(at('one', data));
+                expect(result.events.map(event => event.uid)).toEqual(['one']);
+                expect(result.failed).toEqual([]);
+            });
+
+            test('a readable series is expanded, and is no failure when it has no occurrence in the window', async () => {
+                const result = await read(at('daily', ics('UID:daily', start, 'RRULE:FREQ=DAILY;COUNT=2')), at('past', ics('UID:past', 'DTSTART:20240615T140000Z', 'RRULE:FREQ=DAILY;COUNT=2')));
+                expect(result.events.map(event => event.uid)).toEqual(['daily', 'daily']);
+                expect(result.failed).toEqual([]);
+            });
         });
 
         test('an event carries the token of its object, which also stands in for a missing UID', async () => {
@@ -1417,7 +1487,7 @@ describe('CalDAVClient.getContextEvents', () => {
         mockLogger.warn.mockClear();
     });
 
-    test('fetches events from 24h ago to 3 days in the future', async () => {
+    test('fetches events from 25 hours ago, the length of the longest local day, to 3 days in the future', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
             makeDAVCalendar(),
@@ -1428,7 +1498,7 @@ describe('CalDAVClient.getContextEvents', () => {
         const client = createClient();
         await client.getContextEvents([makeServer()], now);
 
-        const expectedStart = new Date('2025-06-14T12:00:00.000Z');
+        const expectedStart = new Date('2025-06-14T11:00:00.000Z');
         const expectedEnd   = new Date('2025-06-18T12:00:00.000Z');
 
         expect(mockFetchCalendarObjects).toHaveBeenCalledWith({
@@ -1457,9 +1527,9 @@ describe('CalDAVClient.getContextEvents', () => {
         const startTime = new Date(callArgs.timeRange.start).getTime();
         const endTime   = new Date(callArgs.timeRange.end).getTime();
 
-        // start should be ~24h before now
-        expect(startTime).toBeGreaterThanOrEqual(before - 24 * 60 * 60 * 1000 - 100);
-        expect(startTime).toBeLessThanOrEqual(after - 24 * 60 * 60 * 1000 + 100);
+        // start should be ~25h before now
+        expect(startTime).toBeGreaterThanOrEqual(before - 25 * 60 * 60 * 1000 - 100);
+        expect(startTime).toBeLessThanOrEqual(after - 25 * 60 * 60 * 1000 + 100);
 
         // end should be ~3 days after now
         expect(endTime).toBeGreaterThanOrEqual(before + 3 * 24 * 60 * 60 * 1000 - 100);
