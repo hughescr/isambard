@@ -160,8 +160,8 @@ function recordStateAccess(recordAccess: ContentSearchDeps['recordAccess'], path
 interface ContentSearchArgs {
     query:  string
     layer?: string
-    limit?: number
-    mode?:  ContentSearchMode
+    limit:  number
+    mode:   ContentSearchMode
 }
 
 interface CandidateLists {
@@ -202,8 +202,7 @@ function mergeCandidates({ keywordHits, vectorHits }: CandidateLists): Map<Memor
  */
 async function searchContent(deps: ContentSearchDeps, args: ContentSearchArgs): Promise<CallToolResult> {
     try {
-        const limit = args.limit ?? DEFAULT_LIMIT;
-        const mode = args.mode ?? 'hybrid';
+        const { limit, mode } = args;
         const embedding = mode === 'keyword' ? undefined : await embedQuery(deps, args.query);
         const vectorQuery = typeof embedding === 'object' ? embedding : undefined;
         const unavailable = typeof embedding === 'string' ? embedding : undefined;
@@ -238,9 +237,8 @@ export function createContentSearchTool(deps: ContentSearchDeps): McpToolDefinit
         {
             query: z.string().describe('Words, "quoted phrases" and term* prefixes to look for; for meaning, a statement a matching memory would make'),
             layer: z.enum(SEARCHABLE_NAMESPACE_VALUES).optional().describe(SEARCH_LAYER_FILTER_DESCRIPTION),
-            // `.optional()`, not `.default()`: the SDK's bundled zod rejects defaulted fields, so the handler applies the defaults.
-            limit: z.number().int().positive().max(MAX_LIMIT).optional().describe(`Maximum number of results to return (default ${DEFAULT_LIMIT}, at most ${MAX_LIMIT})`),
-            mode:  z.enum(MODES).optional().describe('hybrid (default): words and meaning combined; keyword: words only; semantic: meaning only'),
+            limit: z.number().int().positive().max(MAX_LIMIT).default(DEFAULT_LIMIT).describe(`Maximum number of results to return (default ${DEFAULT_LIMIT}, at most ${MAX_LIMIT})`),
+            mode:  z.enum(MODES).default('hybrid').describe('hybrid (default): words and meaning combined; keyword: words only; semantic: meaning only'),
         },
         async (args): Promise<CallToolResult> => searchContent(deps, args),
         { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false } }

@@ -3,11 +3,10 @@
  * client, so tool arguments pass through the server's own `tools/call` request handler — the
  * handler the SDK forwards the CLI's `mcp_message` control requests into.
  *
- * Calling a registered tool's `handler` directly skips that handler's input validator, which is
- * also what applies a field's zod `.default()` before the handler runs. That validator wraps each
- * tool's raw zod shape in the object schema of the zod copy bundled inside the SDK, and the SDK's
- * exact version decides how that copy treats optional, defaulted and record fields. Tests that must
- * see what the model sees go through here instead.
+ * Calling a registered tool's `handler` directly bypasses validation and does not apply schema
+ * defaults. Use this helper to exercise the installed SDK's Zod integration: `tools/call` parses
+ * raw arguments (including applying `.default()`), and `tools/list` supplies the JSON schema the
+ * model sees.
  */
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 // eslint-disable-next-line import-x-js/no-extraneous-dependencies -- test-only helper; the MCP client is a devDependency by design

@@ -448,7 +448,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                             lastName:    z.string().optional(),
                             name:        z.string().optional().describe('A single-field name, for organisations; use it instead of firstName and lastName'),
                         })).optional().describe('In order'),
-                        fields: z.object({}).catchall(z.string()).optional().describe('Other fields valid for the item type, e.g. {"institution": "...", "abstractNote": "..."}; an invalid name is reported with the valid ones'),
+                        fields: z.record(z.string(), z.string()).optional().describe('Other fields valid for the item type, e.g. {"institution": "...", "abstractNote": "..."}; an invalid name is reported with the valid ones'),
                     })).min(1).max(50).describe('Up to 50 items'),
                     collectionKeys: z.array(zoteroKey).min(1).optional().describe('Put new items in these collections'),
                     tags:           z.array(tagName).min(1).optional().describe('Tag new items with these tags'),

@@ -5,14 +5,11 @@
  * The Claude Agent SDK's `createSdkMcpServer()` hands each tool's raw zod shape to its bundled MCP
  * server, which wraps it in the object schema of the zod copy bundled inside the SDK. That object
  * schema is what `tools/call` validates arguments against, while `tools/list` advertises a JSON
- * schema generated from the same shape. The zod the SDK bundles can differ from the project's, and
- * a new SDK release can change which one it bundles. If the two disagree about a field's optionality or a schema type,
- * the model is told one thing and rejected for another: a `.default()` field is advertised as
- * optional yet fails with "expected nonoptional, received undefined" when omitted, or `tools/list`
- * itself fails on a `z.record` field. Handler-level unit tests call the handler directly and never
- * see that, so this guard checks every registered tool of every server through the SDK's own
- * registered schemas: an SDK upgrade that bundles an incompatible zod fails here, loudly, before it
- * reaches a live tool call.
+ * schema generated from the same shape. The installed SDK supports `.default()` and `z.record()`
+ * with the project's zod, but a future SDK upgrade can reintroduce version skew: older bundles
+ * rejected omitted defaulted fields during `tools/call` or failed to list record fields.
+ * Handler-level tests bypass both paths, so this guard lists each server's tools through the real
+ * SDK server and parses arguments with the same registered schemas used by `tools/call`.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
@@ -65,6 +62,9 @@ const defaultedFields = [
     { factory: 'createEmailMCPServer',   tool: 'sendEmail',             field: 'senderProfile',      value: 'formal',       args: { to: 'a@example.com', subject: 's', body: 'b' } },
     { factory: 'createEmailMCPServer',   tool: 'replyToEmail',          field: 'senderProfile',      value: 'formal',       args: { message: 'CleanInbox:42', body: 'b', mode: 'reply' } },
     { factory: 'createEmailMCPServer',   tool: 'amendAndResubmitDraft', field: 'senderProfile',      value: 'formal',       args: { message: 'Drafts:42' } },
+    { factory: 'createMemoryMCPServer',  tool: 'search_content',        field: 'limit',              value: 5,              args: { query: 'q' } },
+    { factory: 'createMemoryMCPServer',  tool: 'search_content',        field: 'mode',               value: 'hybrid',       args: { query: 'q' } },
+    { factory: 'createMemoryMCPServer',  tool: 'listRevisions',         field: 'limit',              value: 20,             args: {} },
     { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'inTrash',            value: false,          args: {} },
     { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'limit',              value: 25,             args: {} },
     { factory: 'createZoteroMCPServer',  tool: 'searchLibrary',         field: 'start',              value: 0,              args: {} },
@@ -103,7 +103,7 @@ describe('SDK MCP tool input schema guard', () => {
         expect(names).not.toContain('semantic_search');
     });
 
-    test('search_content advertises only its query as required and no default, accepts the omitted limit and mode, and caps limit at 50', async () => {
+    test('search_content requires only its query, defaults limit and mode, and validates supplied values', async () => {
         const searchContent = advertised.get('createMemoryMCPServer')!.find(tool => tool.name === 'search_content')!;
         const schema = registeredTools(built.get('createMemoryMCPServer')!).search_content.inputSchema;
 
@@ -115,7 +115,7 @@ describe('SDK MCP tool input schema guard', () => {
         ]);
 
         expect(searchContent.inputSchema.required).toEqual(['query']);
-        expect(minimal.success && minimal.data).toEqual({ query: 'q' });
+        expect(minimal.success && minimal.data).toEqual({ query: 'q', limit: 5, mode: 'hybrid' });
         expect(atCap.success && atCap.data).toEqual({ query: 'q', limit: 50, mode: 'semantic' });
         expect(overCap.success).toBe(false);
         expect(badMode.success).toBe(false);
@@ -141,7 +141,7 @@ describe('SDK MCP tool input schema guard', () => {
         expect(requiredOf('listRevisions')).toBeUndefined();
         expect(requiredOf('viewRevision')).toEqual(['revision']);
         expect(requiredOf('restoreRevision')).toEqual(['revision']);
-        expect(listEmpty.success && listEmpty.data).toEqual({});
+        expect(listEmpty.success && listEmpty.data).toEqual({ limit: 20 });
         expect(listAll.success && listAll.data).toEqual({ path: '/state/a', query: 'q', limit: 1 });
         expect(atCap.success).toBe(true);
         expect(overCap.success).toBe(false);
@@ -233,7 +233,12 @@ describe('SDK MCP tool input schema guard', () => {
         expect(rejected.success).toBe(false);
         const addItems = advertised.get('createZoteroMCPServer')!.find(tool => tool.name === 'addItems')!;
         const items = addItems.inputSchema.properties!.items as { items: { properties: Record<string, unknown> } };
-        expect(items.items.properties.fields).toMatchObject({ type: 'object', additionalProperties: { type: 'string' } });
+        expect(items.items.properties.fields).toEqual({
+            description:          'Other fields valid for the item type, e.g. {"institution": "...", "abstractNote": "..."}; an invalid name is reported with the valid ones',
+            type:                 'object',
+            propertyNames:        { type: 'string' },
+            additionalProperties: { type: 'string' },
+        });
     });
 
     test('tools/list advertises the zotero updateItems fields map as an object whose values are strings', () => {

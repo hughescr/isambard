@@ -60,12 +60,6 @@ function formatRevision({ id, path, cause, supersededAt, sourceUpdatedAt, create
     ].join('\n');
 }
 
-interface ListArgs {
-    path?:  string
-    query?: string
-    limit?: number
-}
-
 function listRevisionsTool(ports: MemoryRevisionPorts): McpToolDefinition {
     return tool(
         'listRevisions',
@@ -73,13 +67,11 @@ function listRevisionsTool(ports: MemoryRevisionPorts): McpToolDefinition {
         {
             path:  z.string().optional().describe('Memory path (e.g., /state/current-goals): list only that memory\'s earlier versions'),
             query: z.string().optional().describe('Words, "quoted phrases" and term* prefixes to look for in earlier versions\' paths and text'),
-            // `.optional()`, not `.default()`: the SDK's bundled zod rejects defaulted fields, so the handler applies the default.
-            limit: z.number().int().positive().max(MAX_LIMIT).optional().describe(`Maximum number of revisions to return (default ${DEFAULT_LIMIT}, at most ${MAX_LIMIT})`),
+            limit: z.number().int().positive().max(MAX_LIMIT).default(DEFAULT_LIMIT).describe(`Maximum number of revisions to return (default ${DEFAULT_LIMIT}, at most ${MAX_LIMIT})`),
         },
-        async (args: ListArgs): Promise<CallToolResult> => {
+        async (args): Promise<CallToolResult> => {
             try {
-                // Stryker disable next-line LlmNullish: the limit schema is z.number().int().positive(), which rejects 0 before the handler runs, so `args.limit || DEFAULT_LIMIT` and `args.limit ?? DEFAULT_LIMIT` pick the same value for every reachable input.
-                const revisions = ports.listRevisions({ path: args.path, query: args.query, limit: args.limit ?? DEFAULT_LIMIT, nowSeconds: Math.floor(Date.now() / 1000) });
+                const revisions = ports.listRevisions({ path: args.path, query: args.query, limit: args.limit, nowSeconds: Math.floor(Date.now() / 1000) });
                 return mcpTextResult(revisions.length === 0 ? 'No revisions found' : revisions.map(revision => formatSummary(revision)).join('\n\n'));
             } catch (error) {
                 return errorResult(`Error listing revisions: ${messageOf(error)}`);

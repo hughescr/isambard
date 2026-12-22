@@ -8,7 +8,7 @@ import { callSdkTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import * as storage from '@/storage';
 
-interface SearchArgs { query: string, layer?: string, limit?: number, mode?: string }
+interface SearchArgs { query: string, layer?: string, limit: number, mode: string }
 interface RegisteredTool {
     handler:     (args: SearchArgs) => Promise<CallToolResult>
     description: string
@@ -29,7 +29,7 @@ const nowSeconds = 1_773_835_200;
 const activeModel = 'current-model';
 const query = new Uint8Array(128);
 query[0] = 3;
-const args = { query: 'The project uses SQLite' };
+const args = { query: 'The project uses SQLite', limit: 5, mode: 'hybrid' };
 const NOTICE = 'Semantic ranking was unavailable; these results are keyword matches only.';
 
 /** Lets every microtask already queued, and those they queue in turn, run. */
@@ -178,7 +178,8 @@ describe('search_content MCP tool', () => {
             keywordSearch.mockReturnValue([keywordHit('/state/kw', 'kw words')]);
             vectorSearch.mockReturnValue([vectorHit('/state/vec', 5, { content: 'vec text' })]);
 
-            expect(await toolWith().handler({ ...args, mode: 'hybrid' })).toEqual(await toolWith().handler(args));
+            const server = createMemoryMCPServer(backend, { keywordSearch, vectors, embedder });
+            expect(await callSdkTool(server, 'search_content', { query: args.query })).toEqual(await toolWith().handler(args));
             expect(keywordSearch).toHaveBeenCalledTimes(2);
             expect(vectorSearch).toHaveBeenCalledTimes(2);
         });

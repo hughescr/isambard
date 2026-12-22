@@ -162,8 +162,8 @@ describe('revision history MCP tools', () => {
     });
 
     describe('listRevisions', () => {
-        test('makes one port call with the default limit of 20 and the current time as whole epoch seconds', async () => {
-            await tool('listRevisions').handler({});
+        test('makes one port call with the parsed limit and the current time as whole epoch seconds', async () => {
+            await tool('listRevisions').handler({ limit: 20 });
 
             expect(ports.listRevisions).toHaveBeenCalledTimes(1);
             expect(ports.listRevisions).toHaveBeenCalledWith({ path: undefined, query: undefined, limit: 20, nowSeconds });
@@ -181,43 +181,43 @@ describe('revision history MCP tools', () => {
                 summary(9, '/identity/values', { cause: 'delete', liveExists: false, supersededAt: '2026-03-10T00:00:00.000Z', preview: 'first line\nsecond line' }),
             ]);
 
-            expect(await tool('listRevisions').handler({})).toEqual(textResult([
+            expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(textResult([
                 'revision 12  /state/goals  [replaced at 2026-03-17T10:00:00.000Z; memory exists now]\npreview of /state/goals',
                 'revision 9  /identity/values  [deleted at 2026-03-10T00:00:00.000Z; memory does not exist now]\nfirst line\nsecond line',
             ].join('\n\n')));
         });
 
         test('says so when there are no revisions', async () => {
-            expect(await tool('listRevisions').handler({})).toEqual(textResult('No revisions found'));
+            expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(textResult('No revisions found'));
         });
 
         test('returns a failure from the port as an error result', async () => {
             ports.listRevisions.mockImplementation(() => {
                 throw new Error('database is locked');
             });
-            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions: database is locked'));
+            expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(errorResult('Error listing revisions: database is locked'));
 
             ports.listRevisions.mockImplementation(() => {
                 throw 'plain failure';
             });
-            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions: plain failure'));
+            expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(errorResult('Error listing revisions: plain failure'));
         });
 
         test('reports a failure message exactly as thrown, whitespace and non-string values included', async () => {
             ports.listRevisions.mockImplementation(() => {
                 throw new Error('  spaced out \n');
             });
-            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions:   spaced out \n'));
+            expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(errorResult('Error listing revisions:   spaced out \n'));
 
             ports.listRevisions.mockImplementation(() => {
                 throw '  padded failure ';
             });
-            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions:   padded failure '));
+            expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(errorResult('Error listing revisions:   padded failure '));
 
             ports.listRevisions.mockImplementation(() => {
                 throw Symbol('odd failure');
             });
-            expect(await tool('listRevisions').handler({})).toEqual(errorResult('Error listing revisions: Symbol(odd failure)'));
+            expect(await tool('listRevisions').handler({ limit: 20 })).toEqual(errorResult('Error listing revisions: Symbol(odd failure)'));
         });
     });
 
