@@ -387,7 +387,7 @@ export class ZoteroClient {
 
     /**
      * A transient, complete read of every top-level item (trash included) for duplicate checks. If
-     * the library version moves during the scan it is repeated once; a second move throws. Nothing is
+     * the library changes during the scan it is repeated once; a second change throws. Nothing is
      * retained after the call.
      */
     async scanTopItems(): Promise<{ items: ZoteroItem[], libraryVersion: number }> {
@@ -638,7 +638,10 @@ export class ZoteroClient {
         }
     }
 
-    /** One pass of the top-level scan; undefined when the library version moved during it. */
+    /**
+     * One pass of the top-level scan; undefined when the library version or the item total moved
+     * during it. It is complete only if the distinct keys number exactly Zotero's reported total.
+     */
     async #scanOnce(): Promise<{ items: ZoteroItem[], libraryVersion: number } | undefined> {
         const path = '/items/top';
         const page = async (start: number) => this.#get(path, { includeTrashed: 1, sort: 'dateAdded', direction: 'asc', limit: PAGE_SIZE, start }, zoteroItemListSchema);
@@ -660,7 +663,16 @@ export class ZoteroClient {
         if(rest.some(response => response.libraryVersion !== libraryVersion)) {
             return undefined;
         }
-        return { items: [first, ...rest].flatMap(response => response.body), libraryVersion };
+        // Zotero reads the version before it runs the query, so a write in between shows only in the total.
+        if(rest.some(response => totalResultsOf(response, path) !== total)) {
+            return undefined;
+        }
+        const items = [first, ...rest].flatMap(response => response.body);
+        const distinctCount = new Set(items.map(item => item.key)).size;
+        if(distinctCount !== total) {
+            throw new ZoteroError(`incomplete duplicate check scan: got ${distinctCount} distinct top-level items, expected ${total}`, undefined, { path });
+        }
+        return { items, libraryVersion };
     }
 
     async #create<T>(path: string, objects: unknown[]): Promise<ZoteroWriteResult<T>> {

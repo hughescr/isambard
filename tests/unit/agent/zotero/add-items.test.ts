@@ -384,6 +384,24 @@ describe('addItems', () => {
             ]);
             expect(creates(server)).toEqual([]);
         });
+
+        test('adds nothing when the library scan returns a short page', async () => {
+            const { server, deps } = setup((s) => {
+                s.override = call => (pathOf(call) === '/items/top'
+                    ? json([], { headers: { 'Total-Results': '1', 'Last-Modified-Version': '1' } })
+                    : undefined);
+            });
+
+            const results = await addItems(deps, [report('R')], {});
+
+            expect(results).toEqual([{
+                status:   'failed',
+                title:    'R',
+                itemType: 'report',
+                error:    'duplicate check unavailable: incomplete duplicate check scan: got 0 distinct top-level items, expected 1; nothing was added',
+            }]);
+            expect(creates(server)).toEqual([]);
+        });
     });
 
     describe('Zotero\'s answer to the write', () => {

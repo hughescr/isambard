@@ -371,7 +371,7 @@ describe('ZoteroClient reads', () => {
 
         const result = await client.scanTopItems();
 
-        expect(result.items).toHaveLength(250);
+        expect(result.items.map(item => item.key)).toEqual(Array.from({ length: 250 }, (_, i) => fakeKey(i)));
         expect(result.libraryVersion).toBe(42);
         expect(server.calls).toHaveLength(3);
         for(const call of server.calls) {
@@ -391,14 +391,58 @@ describe('ZoteroClient reads', () => {
         expect(server.calls).toHaveLength(1);
     });
 
-    test('scanTopItems rescans once when the library changes mid-scan', async () => {
-        let bumped = false;
+    test('scanTopItems rejects a repeated page item even when the row count matches Total-Results', async () => {
+        const { server, client } = setup((s) => {
+            addItems(s, 101);
+            s.override = call => (params(call).get('start') === '100'
+                ? json([s.items.get(fakeKey(0))], { headers: { 'Total-Results': '101', 'Last-Modified-Version': '1' } })
+                : undefined);
+        });
+
+        const error = await caught(client.scanTopItems()) as ZoteroError;
+
+        expect(error.message).toBe('incomplete duplicate check scan: got 100 distinct top-level items, expected 101');
+        expect(error.context).toEqual({ path: '/items/top' });
+        expect(server.calls.map(call => params(call).get('start'))).toEqual(['0', '100']);
+    });
+
+    test('scanTopItems rejects more items than Total-Results', async () => {
+        const { client } = setup((s) => {
+            const item = s.addItem({ key: fakeKey(0) });
+            s.override = () => json([item], { headers: { 'Total-Results': '0', 'Last-Modified-Version': '1' } });
+        });
+
+        const error = await caught(client.scanTopItems()) as ZoteroError;
+
+        expect(error.message).toBe('incomplete duplicate check scan: got 1 distinct top-level items, expected 0');
+    });
+
+    test.each([
+        ['missing', { 'Last-Modified-Version': '1' }],
+        ['unreadable', { 'Last-Modified-Version': '1', 'Total-Results': '101a' }],
+    ])('scanTopItems rejects later pages when Total-Results is %s', async (_label, headers) => {
+        const { client } = setup((s) => {
+            addItems(s, 101);
+            s.override = call => (params(call).get('start') === '100' ? json([s.items.get(fakeKey(100))], { headers }) : undefined);
+        });
+
+        const error = await caught(client.scanTopItems()) as ZoteroError;
+
+        expect(error.message).toBe('Zotero did not report Total-Results for /items/top');
+    });
+
+    test.each([
+        ['its version and item total', 1],
+        ['only its item total', 0],
+    ])('scanTopItems rescans once when the library changes %s mid-scan', async (_label, versionStep) => {
+        let changed = false;
         const { server, client } = setup((s) => {
             addItems(s, 150);
             s.override = (call) => {
-                if(params(call).get('start') === '100' && !bumped) {
-                    bumped = true;
-                    s.libraryVersion++;
+                if(params(call).get('start') === '100' && !changed) {
+                    changed = true;
+                    s.addItem({ key: fakeKey(150) });
+                    s.libraryVersion = 1 + versionStep;
                 }
                 return undefined;
             };
@@ -406,8 +450,8 @@ describe('ZoteroClient reads', () => {
 
         const result = await client.scanTopItems();
 
-        expect(result.items).toHaveLength(150);
-        expect(result.libraryVersion).toBe(2);
+        expect(result.items).toHaveLength(151);
+        expect(result.libraryVersion).toBe(1 + versionStep);
         expect(server.calls).toHaveLength(4);
     });
 
@@ -440,14 +484,14 @@ describe('ZoteroClient reads', () => {
         expect(server.calls).toHaveLength(1);
     });
 
-    test('scanTopItems reads a library of exactly 20,000 items in 200 pages', async () => {
+    test('scanTopItems requests all 200 pages at the exact size bound before checking completeness', async () => {
         const { server, client } = setup((s) => {
             s.override = () => json([], { headers: { 'Total-Results': '20000', 'Last-Modified-Version': '3' } });
         });
 
-        const result = await client.scanTopItems();
+        const error = await caught(client.scanTopItems()) as ZoteroError;
 
-        expect(result).toEqual({ items: [], libraryVersion: 3 });
+        expect(error.message).toBe('incomplete duplicate check scan: got 0 distinct top-level items, expected 20000');
         expect(server.calls).toHaveLength(200);
         expect(params(server.calls.at(-1)!).get('start')).toBe('19900');
     });

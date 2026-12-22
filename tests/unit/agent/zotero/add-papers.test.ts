@@ -7,7 +7,7 @@ import type { MappedItem } from '../../../../src/integrations/zotero';
 import journalTemplate from '../../../fixtures/zotero/template-journalArticle.json';
 import preprintTemplate from '../../../fixtures/zotero/template-preprint.json';
 import webpageTemplate from '../../../fixtures/zotero/template-webpage.json';
-import { FakeZoteroServer, clientFor, status, type RecordedCall } from '../../../helpers/zotero-fake';
+import { FakeZoteroServer, clientFor, json, status, type RecordedCall } from '../../../helpers/zotero-fake';
 
 const PDF = new TextEncoder().encode('%PDF-1.7 paper');
 const DOCUMENT_TEMPLATE = { itemType: 'document', title: '', creators: [{ creatorType: 'author', firstName: '', lastName: '' }], url: '', accessDate: '', extra: '', tags: [], collections: [], relations: {} };
@@ -223,6 +223,28 @@ describe('addPapers', () => {
 
             expect(results[0]).toMatchObject({ status: 'failed', title: 'A', error: expect.stringMatching(/^duplicate check unavailable: .*; nothing was added$/) });
             expect(results[1]).toEqual({ input: { doi: '10.1000/missing' }, status: 'not_found' });
+            expect(creates(server)).toEqual([]);
+        });
+
+        test('creates nothing when the duplicate check scan returns a short page', async () => {
+            const { server, deps } = setup({
+                dois:      { '10.1000/a': journal('10.1000/a', 'A') },
+                configure: (s) => {
+                    s.override = call => (pathOf(call) === '/items/top'
+                        ? json([], { headers: { 'Total-Results': '1', 'Last-Modified-Version': '1' } })
+                        : undefined);
+                },
+            });
+
+            const results = await addPapers(deps, [{ doi: '10.1000/a' }], NO_PDF);
+
+            expect(results).toEqual([{
+                input:    { doi: '10.1000/a' },
+                status:   'failed',
+                title:    'A',
+                itemType: 'journalArticle',
+                error:    'duplicate check unavailable: incomplete duplicate check scan: got 0 distinct top-level items, expected 1; nothing was added',
+            }]);
             expect(creates(server)).toEqual([]);
         });
     });
