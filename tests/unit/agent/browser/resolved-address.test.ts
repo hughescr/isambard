@@ -39,6 +39,18 @@ describe('checkResolvedAddress', () => {
         expect(checkResolvedAddress('::ffff:127.0.0.1')).toEqual({ ok: false, reason: 'IP address ::ffff:7f00:1 is in a blocked range (loopback/private/link-local)' });
     });
 
+    test.each([
+        ['0:0:0:0:0:0:10.0.0.1', '::a00:1'],
+        ['0:0:0:0:ffff:0:127.0.0.1', '::ffff:0:7f00:1'],
+        ['64:FF9B:0:0:0:0:169.254.169.254', '64:ff9b::a9fe:a9fe'],
+        ['64:FF9B:1::8.8.8.8', '64:ff9b:1::808:808'],
+    ])('rejects the resolver answer %s with its canonical address', (raw, canonical) => {
+        expect(checkResolvedAddress(raw)).toEqual({
+            ok:     false,
+            reason: `IP address ${canonical} is in a blocked range (loopback/private/link-local)`,
+        });
+    });
+
     test('returns the canonical form of an IPv6 answer', () => {
         expect(checkResolvedAddress('::ffff:8.8.8.8')).toEqual({ ok: true, address: '::ffff:808:808', family: 6 });
         expect(checkResolvedAddress('2606:4700:4700:0:0:0:0:1111')).toEqual({ ok: true, address: '2606:4700:4700::1111', family: 6 });

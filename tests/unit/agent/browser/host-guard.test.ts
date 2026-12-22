@@ -423,8 +423,58 @@ describe('validateUrl — IPv4-mapped IPv6 (::ffff:0:0/96)', () => {
     });
 
     test('does not decode suffixes of longer IPv6 addresses as mapped IPv4', () => {
-        expectOk('http://[::ffff:0:7f00:1]/');
         expectOk('http://[::ffff:7f00:1:2]/');
+    });
+});
+
+describe('validateUrl — embedded IPv4 range policy', () => {
+    test.each([
+        ['::ffff:127.0.0.1', '::ffff:7f00:1'],
+        ['::ffff:a00:1', '::ffff:a00:1'],
+        ['::ffff:169.254.169.254', '::ffff:a9fe:a9fe'],
+        ['::127.0.0.1', '::7f00:1'],
+        ['::a00:1', '::a00:1'],
+        ['::169.254.169.254', '::a9fe:a9fe'],
+        ['::ffff:0:127.0.0.1', '::ffff:0:7f00:1'],
+        ['::ffff:0:a00:1', '::ffff:0:a00:1'],
+        ['::ffff:0:169.254.169.254', '::ffff:0:a9fe:a9fe'],
+        ['64:ff9b::127.0.0.1', '64:ff9b::7f00:1'],
+        ['64:ff9b::a00:1', '64:ff9b::a00:1'],
+        ['64:ff9b::169.254.169.254', '64:ff9b::a9fe:a9fe'],
+        ['64:ff9b::0.0.0.0', '64:ff9b::'],
+        ['::ffff:0:0.0.0.0', '::ffff:0:0:0'],
+        ['64:ff9b:1::', '64:ff9b:1::'],
+        ['64:ff9b:1:ffff:ffff:ffff:ffff:ffff', '64:ff9b:1:ffff:ffff:ffff:ffff:ffff'],
+        ['64:ff9b:1::8.8.8.8', '64:ff9b:1::808:808'],
+        ['::', '::'],
+        ['::1', '::1'],
+    ])('blocks %s and reports its canonical address', (raw, canonical) => {
+        expect(validateUrl(`http://[${raw}]/`, noPolicy)).toEqual({
+            ok:     false,
+            reason: `IP address ${canonical} is in a blocked range (loopback/private/link-local)`,
+        });
+    });
+
+    test.each([
+        ['::ffff:8.8.8.8', '::ffff:808:808'],
+        ['::8.8.8.8', '::808:808'],
+        ['::ffff:0:8.8.8.8', '::ffff:0:808:808'],
+        ['64:ff9b::8.8.8.8', '64:ff9b::808:808'],
+        ['::0.0.0.2', '::2'],
+        ['::ffff:0:0.0.0.1', '::ffff:0:0:1'],
+        ['64:ff9b::0.0.0.1', '64:ff9b::1'],
+        ['::fffe:7f00:1', '::fffe:7f00:1'], // Outside mapped /96
+        ['::1:7f00:1', '::1:7f00:1'], // Outside compatible /96
+        ['::ffff:1:7f00:1', '::ffff:1:7f00:1'], // Outside SIIT /96
+        ['64:ff9b::1:7f00:1', '64:ff9b::1:7f00:1'], // Outside well-known NAT64 /96
+        ['64:ff9b:2::7f00:1', '64:ff9b:2::7f00:1'], // Outside local NAT64 /48
+        ['64:ff9b:10::7f00:1', '64:ff9b:10::7f00:1'], // Local NAT64 must match a whole word
+        ['2001:db8:64:ff9b:1::1', '2001:db8:64:ff9b:1::1'], // Local NAT64 words that are not the prefix
+    ])('allows %s and preserves its canonical IPv6 host', (raw, canonical) => {
+        expect(validateUrl(`http://[${raw}]/`, noPolicy)).toEqual({
+            ok:  true,
+            url: new URL(`http://[${canonical}]/`),
+        });
     });
 });
 

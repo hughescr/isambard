@@ -61,53 +61,44 @@ function isBlockedIPv4Parts(a: number, b: number, tailIsZero: boolean): boolean 
     return a === 192 && b === 168;
 }
 
-/** Returns true if the IPv6 address (brackets already stripped) is in a blocked range. */
+/** Returns true if the canonical IPv6 address (brackets already stripped) is in a blocked range. */
 function isBlockedIPv6(addr: string): boolean {
-    // Stryker disable next-line MethodExpression: toLowerCase/toUpperCase are equivalent here since all regexes use /i flag; URL.hostname already lowercases the host
-    const lower = addr.toLowerCase();
-
     // Loopback: ::1
-    if(lower === '::1') {
+    if(addr === '::1') {
         return true;
     }
     // Zero address: ::
-    if(lower === '::') {
+    if(addr === '::') {
         return true;
     }
     // Link-local: fe80::/10 — first byte 0xfe, second byte high 2 bits = 10 → 0x80..0xbf
     // i.e. the address starts with fe8, fe9, fea, feb
-    if(/^fe[89ab]/i.test(lower)) {
+    if(/^fe[89ab]/i.test(addr)) {
         return true;
     }
     // IPv6 ULA: fc00::/7 — first byte is 0xfc (11111100) or 0xfd (11111101)
-    if(/^f[cd]/i.test(lower)) {
+    if(/^f[cd]/i.test(addr)) {
+        return true;
+    }
+    // Local-use NAT64: the network decides where it embeds IPv4 within this /48.
+    if(addr.startsWith('64:ff9b:1:')) {
+        return true;
+    }
+    // URL canonicalisation compresses both IPv4 words of NAT64's 0.0.0.0.
+    if(addr === '64:ff9b::') {
         return true;
     }
 
-    // IPv4-mapped IPv6: ::ffff:0:0/96
-    // URL parsing normalizes dotted-quad input to two hex groups (for example
-    // ::ffff:127.0.0.1 becomes ::ffff:7f00:1). Decode and re-check the IPv4 range.
-    // Stryker disable next-line Regex: case-insensitive prefix check — equivalent mutant
-    const mappedPrefix = /^::ffff:/i;
-    if(mappedPrefix.test(lower) && isBlockedMappedV4(addr.slice(7))) { // skip '::ffff:'
-        return true;
-    }
-
-    return false;
+    // URL canonicalisation already converts dotted input to hex words. Match exactly
+    // the mapped, SIIT, compatible, or well-known NAT64 /96 followed by two words.
+    // If compression leaves only one IPv4 word, the high word is zero and the
+    // low word is nonzero, so IPv4 policy allows it (except ::1, handled above).
+    const embedded = /^(?:::ffff:|::ffff:0:|::|64:ff9b::)([^:]+:[^:]+)$/.exec(addr)?.[1];
+    return embedded !== undefined && isBlockedEmbeddedIPv4(embedded);
 }
 
-/**
- * Check the two 16-bit words in a URL-normalized mapped IPv4 address.
- * Lower-word octets matter only to the zero-address check, so there is no
- * need to construct a dotted address and then parse those octets again.
- */
-
-function isBlockedMappedV4(rest: string): boolean {
-    // Two groups of 1-4 hex chars separated by a colon
-    // e.g. 7f00:1 → 127.0.0.1; a9fe:a9fe → 169.254.169.254
-    if(!/^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(rest)) {
-        return false;
-    }
+/** Check the two hex words of a canonical embedded IPv4 suffix. */
+function isBlockedEmbeddedIPv4(rest: string): boolean {
     // Stryker disable next-line MethodExpression: complete-match regex guarantees exactly one colon, so indexOf and lastIndexOf agree
     const separator = rest.indexOf(':'); // guaranteed by the complete-match regex
     const hi = Number.parseInt(rest, 16);
