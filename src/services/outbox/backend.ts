@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { logger as defaultLogger } from '@hughescr/logger';
 import { z } from 'zod';
 import type { ServiceLogger } from '../types';
-import { outboxItemSchema, type DrainerDiscardReason, type OutboxDiscardReason, type OutboxItem, type OutboxPriority, type OutboxService } from './types';
+import { outboxItemSchema, type DrainerDiscardReason, type OutboxDiscardReason, type OutboxDiscardReporter, type OutboxItem, type OutboxPriority, type OutboxService } from './types';
 import { expiresAt, immediateTransaction, type DeleteExpiredOutbox } from '@/storage';
 
 const TTL_HOURS = 24;
@@ -11,6 +11,7 @@ const PRIORITY: Record<OutboxPriority, number> = { high: 0, medium: 1, low: 2 };
 type ItemKey = Pick<OutboxItem, 'service' | 'priority' | 'dedupeKey'>;
 
 interface StoredItem {
+    seq:        number
     service:    string
     priority:   number
     dedupe_key: string
@@ -18,7 +19,6 @@ interface StoredItem {
 }
 
 interface QueuedItem extends StoredItem {
-    seq:             number
     next_attempt_at: string | null
 }
 
@@ -47,6 +47,10 @@ function parseItem(item: string) {
 export class OutboxBackend {
     /** The shared expiry utility, as a static for callers that compute an outbox row's expiry. */
     static readonly expiresAt = expiresAt;
+
+    /** Ids of dequeued items whose batch has not ended: being sent, or about to be. */
+    private readonly inBatch = new Set<string>();
+    private reportExpired: OutboxDiscardReporter | undefined;
 
     constructor(
         private readonly db: Database,
@@ -83,7 +87,10 @@ export class OutboxBackend {
         });
     }
 
-    /** Report each scanned future deadline after commit so the drainer can rearm its timer. */
+    /**
+     * Report each scanned future deadline after commit so the drainer can rearm its timer. The
+     * returned items cannot expire until the caller passes them to {@link endBatch}.
+     */
     async dequeue(service: OutboxService, limit = 10, onDeferred?: (nextAttemptAt: string) => void): Promise<OutboxItem[]> {
         const valid: OutboxItem[] = [];
         const deferred: string[] = [];
@@ -126,7 +133,19 @@ export class OutboxBackend {
         for(const nextAttemptAt of deferred) {
             onDeferred?.(nextAttemptAt);
         }
+        // Last, so a throw above holds nothing back; still in the same turn as the read, so no
+        // expiry pass can run in between.
+        for(const { id } of valid) {
+            this.inBatch.add(id);
+        }
         return valid;
+    }
+
+    /** The batch from {@link dequeue} is over, however it ended; rows still queued may expire again. */
+    endBatch(items: readonly OutboxItem[]): void {
+        for(const { id } of items) {
+            this.inBatch.delete(id);
+        }
     }
 
     private cleanupMalformed(row: QueuedItem, parseError: unknown) {
@@ -255,25 +274,62 @@ export class OutboxBackend {
         });
     }
 
-    /** Hourly expiry hook. Expired items remain visible until this deletes them. */
+    /** Sets who is told about each expired item. Without a reporter, expiry is only logged. */
+    reportExpiredTo(report: OutboxDiscardReporter): void {
+        this.reportExpired = report;
+    }
+
+    /**
+     * Hourly expiry hook. Expired items remain visible until this deletes them. An item in the
+     * drainer's current batch is left for a later pass: it may be on its way to Discord, and a
+     * retry would write its row back. The reporter deletes each item it reports, one transaction
+     * per item, and keeps one it cannot report yet. The rest, malformed rows included, go together
+     * with only a log line.
+     */
     deleteExpired(nowSeconds: Parameters<DeleteExpiredOutbox>[0]): ReturnType<DeleteExpiredOutbox> {
-        const deleted = immediateTransaction(this.db, () => this.db.query<StoredItem, { nowSeconds: number }>(`
-            DELETE FROM outbox WHERE expires_at <= $nowSeconds RETURNING service, priority, dedupe_key, item
-        `).all({ nowSeconds }));
-        for(const row of deleted) {
-            const decoded = decodeItem(row.item);
-            const identity = expiryIdentitySchema.safeParse(decoded.success ? decoded.data : undefined).data;
-            const itemId = outboxItemSchema.shape.id.safeParse(identity?.id).data;
-            const itemType = outboxItemSchema.shape.type.safeParse(identity?.type).data;
-            this.logger.warn({
-                service:   row.service,
-                priority:  row.priority,
-                dedupeKey: row.dedupe_key,
-                itemId,
-                itemType,
-                reason:    'expired',
-            }, 'Expired outbox item');
+        const expired = this.db.query<StoredItem, { nowSeconds: number }>(`
+            SELECT seq, service, priority, dedupe_key, item FROM outbox WHERE expires_at <= $nowSeconds ORDER BY seq
+        `).all({ nowSeconds });
+        const unreported: StoredItem[] = [];
+        let reported = 0;
+        for(const row of expired) {
+            const parsed = parseItem(row.item);
+            if(parsed.success) {
+                if(this.inBatch.has(parsed.data.id)) {
+                    continue;
+                }
+                const outcome = this.reportExpired?.(parsed.data, 'expired');
+                if(outcome === false) {
+                    continue;
+                }
+                if(outcome === 'discarded') {
+                    reported += 1;
+                    continue;
+                }
+            }
+            unreported.push(row);
         }
-        return deleted.length;
+        immediateTransaction(this.db, () => {
+            this.db.query('DELETE FROM outbox WHERE seq IN (SELECT value FROM json_each($seqs))').run({ seqs: JSON.stringify(unreported.map(row => row.seq)) });
+        });
+        for(const row of unreported) {
+            this.logExpired(row);
+        }
+        return reported + unreported.length;
+    }
+
+    private logExpired(row: StoredItem): void {
+        const decoded = decodeItem(row.item);
+        const identity = expiryIdentitySchema.safeParse(decoded.success ? decoded.data : undefined).data;
+        const itemId = outboxItemSchema.shape.id.safeParse(identity?.id).data;
+        const itemType = outboxItemSchema.shape.type.safeParse(identity?.type).data;
+        this.logger.warn({
+            service:   row.service,
+            priority:  row.priority,
+            dedupeKey: row.dedupe_key,
+            itemId,
+            itemType,
+            reason:    'expired',
+        }, 'Expired outbox item');
     }
 }

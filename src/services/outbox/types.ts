@@ -28,6 +28,8 @@ export type OutboxDiscardReason = z.infer<typeof outboxDiscardReasonSchema>;
 /** Discards the drainer can report. A vanished approval card is settled entirely by replay. */
 export const drainerDiscardReasonSchema = outboxDiscardReasonSchema.exclude(['card_target_gone']);
 export type DrainerDiscardReason = z.infer<typeof drainerDiscardReasonSchema>;
+/** Discards a reporter is told about: the drainer's, and `expired` from the expiry job, which a row never records as pending. */
+export type ReportedDiscardReason = DrainerDiscardReason | 'expired';
 
 const outboxProgressSchema = z.object({
     attemptCount:   z.number().int().min(0).default(0),
@@ -104,3 +106,14 @@ export const outboxItemSchema = z.object({
     completion:  outboxCompletionSchema.optional(),
 });
 export type OutboxItem = z.infer<typeof outboxItemSchema>;
+
+/**
+ * Called before a message is discarded, including when replay found its reply target deleted and
+ * when the expiry job is about to delete it. A vanished approval card needs no notice.
+ * - `'discarded'`: the reporter already deleted the source atomically with its notice.
+ * - `true`: there is nothing to report; the caller deletes the row.
+ * - `false`: the loss cannot be reported yet, so the row must stay. The drainer keeps it as a
+ *   pending discard, never resends it, and reports it again after `OUTBOX_DEFERRED_RETRY_DELAY_MS`;
+ *   the expiry job leaves it for its next pass.
+ */
+export type OutboxDiscardReporter = (item: OutboxItem, reason: ReportedDiscardReason) => boolean | 'discarded';

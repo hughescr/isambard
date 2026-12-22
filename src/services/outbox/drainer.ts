@@ -2,7 +2,7 @@ import type { ServiceHealthRegistry } from '../health-registry';
 import type { ServiceLogger } from '../types';
 import type { OutboxBackend } from './backend';
 import { OUTBOX_FAILURE_FALLBACK, type OutboxFailureClassifier } from './failure-classifier';
-import type { DrainerDiscardReason, OutboxItem, OutboxService, OutboxDiscardReason } from './types';
+import type { DrainerDiscardReason, OutboxDiscardReporter, OutboxItem, OutboxService, OutboxDiscardReason } from './types';
 
 /** Raised by the replay adapter when an unknown result could not be verified safely. */
 export class OutboxVerificationPendingError extends Error {
@@ -26,15 +26,6 @@ export class OutboxDiscardRequestedError extends Error {
 
 /** Delay before retrying a pending discard without resending its message. */
 export const OUTBOX_DEFERRED_RETRY_DELAY_MS = 30_000;
-
-/**
- * A 'discarded' result means the reporter already deleted the source atomically with its notice.
- * Called before discarding a message, including when replay found its reply target deleted.
- * A vanished approval card needs no notice. A `false` return means the
- * loss cannot be reported yet: the drainer keeps the row as a pending discard, never resends it,
- * and reports it again after {@link OUTBOX_DEFERRED_RETRY_DELAY_MS}.
- */
-export type OutboxDiscardReporter = (item: OutboxItem, reason: DrainerDiscardReason) => boolean | 'discarded';
 
 export interface OutboxDrainerDeps {
     outboxBackend:      OutboxBackend
@@ -204,11 +195,9 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         return run;
     }
 
-    // eslint-disable-next-line complexity -- sequential send, retry, discard and acknowledgement have distinct failure contracts
     async function drainBatch(service: OutboxService): Promise<DrainResult> {
-        const result: DrainResult = { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         if(!registry.isAvailable(service)) {
-            return result;
+            return { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         }
         const currentEpoch = registry.getEntry(service).epoch;
         // schedule() keeps only its earliest timer, so a shorter continuation can displace a
@@ -216,6 +205,17 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         const items = await outboxBackend.dequeue(service, batchSize, (nextAttemptAt) => {
             scheduleAt(service, nextAttemptAt);
         });
+        try {
+            return await deliverBatch(service, items, currentEpoch);
+        } finally {
+            // Whatever happened, a row that is still queued may expire again.
+            outboxBackend.endBatch(items);
+        }
+    }
+
+    // eslint-disable-next-line complexity -- sequential send, retry, discard and acknowledgement have distinct failure contracts
+    async function deliverBatch(service: OutboxService, items: OutboxItem[], currentEpoch: number): Promise<DrainResult> {
+        const result: DrainResult = { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         let dispositionError = false;
         for(const item of items) {
             // stop() waits for this drain: finish the item in hand, start no other.

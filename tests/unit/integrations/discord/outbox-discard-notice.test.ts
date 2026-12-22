@@ -89,6 +89,35 @@ describe('describeDiscardedMessage', () => {
     test('does not wake Izzy for a reply to a notification turn', () => {
         expect(describeDiscardedMessage(makeItem({ origin: 'notification' }), 'classified_abandon').wake).toBe(false);
     });
+
+    test('says an expired message waited 24 hours without being processed', () => {
+        expect(describeDiscardedMessage(makeItem({ progress: { attemptCount: 0 } }), 'expired')).toStrictEqual({
+            source: 'discord-outbox',
+            key:    ITEM_ID,
+            wake:   true,
+            text:   `${HEAD}it expired after 24 hours in the queue without being processed. Undelivered text:\n\nThe undelivered words`,
+        });
+        expect(describeDiscardedMessage(makeItem({ origin: 'notification' }), 'expired').wake).toBe(false);
+    });
+
+    test('an expired message of unknown outcome may already have been posted, and keeps its partial delivery', () => {
+        const item = makeItem({ payload: { text: textOfParts(2) }, progress: { attemptCount: 3, deliveryToken: 'budgettoken', deliveredParts: 1, outcome: 'unknown', lastError: 'socket hang up' } });
+
+        expect(describeDiscardedMessage(item, 'expired').text).toBe(`${UNCONFIRMED_HEAD}it expired after 24 hours in the queue without being processed (last error: socket hang up). Check the channel before sending it again. The first 1 of 2 parts were already posted; only the rest is shown. Unconfirmed text:\n\na`);
+    });
+
+    test.each([
+        ['perch_output', 'perch output'],
+        ['catch_up_output', 'catch-up output'],
+    ] as const)('names a discarded %s and never wakes Izzy for it', (type, kind) => {
+        expect(describeDiscardedMessage(makeItem({ type, progress: { attemptCount: 0 } }), 'expired')).toStrictEqual({
+            source: 'discord-outbox',
+            key:    ITEM_ID,
+            wake:   false,
+            text:   `A queued Discord message (${kind}) to channel ch-1 was dropped and NOT delivered: it expired after 24 hours in the queue without being processed. Undelivered text:\n\nThe undelivered words`,
+        });
+        expect(describeDiscardedMessage(makeItem({ type, progress: { attemptCount: 10, outcome: 'unknown' } }), 'permanent_error').text).toBe(`A queued Discord message (${kind}) to channel ch-1 was dropped, but it may already have been posted: Discord never confirmed its delivery, and it ran out of delivery attempts. Check the channel before sending it again. Unconfirmed text:\n\nThe undelivered words`);
+    });
 });
 
 describe('createOutboxDiscardReporter', () => {
@@ -104,7 +133,7 @@ describe('createOutboxDiscardReporter', () => {
         expect(notify).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch');
     });
 
-    test.each(['agent_response', 'email_notification'] as const)('records the original waking dropped-reply notice with its target for %s', (type) => {
+    test.each(['agent_response', 'perch_output', 'catch_up_output', 'email_notification'] as const)('records the original waking dropped-reply notice with its target for %s', (type) => {
         const discard = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): 'discarded' => 'discarded');
         const item = makeItem({ type, origin: type === 'agent_response' ? 'notification' : undefined, payload: { text: 'Queued words', replyToMessageId: '1400000000000000001' } });
         expect(createOutboxDiscardReporter(discard)(item, 'reply_target_deleted')).toBe('discarded');
@@ -116,12 +145,24 @@ describe('createOutboxDiscardReporter', () => {
         }, 'reply_target_deleted']]);
     });
 
-    test('other discard reasons skip non-agent outbox types', () => {
+    test.each(['perch_output', 'catch_up_output'] as const)('records the discard of a %s for every reason', (type) => {
+        const discard = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): 'discarded' => 'discarded');
+        const report = createOutboxDiscardReporter(discard);
+        const item = makeItem({ type });
+
+        for(const reason of ['permanent_error', 'classified_abandon', 'stale_epoch', 'expired'] as const) {
+            expect(report(item, reason)).toBe('discarded');
+            expect(discard).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, reason), reason);
+        }
+    });
+
+    test('other discard reasons skip outbox types that are not Izzy\'s own words', () => {
         const notify = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): false | 'discarded' => false);
         const report = createOutboxDiscardReporter(notify);
 
-        for(const type of ['perch_output', 'catch_up_output', 'email_notification', 'email_approval', 'bsky_approval', 'contact_approval'] as const) {
+        for(const type of ['email_notification', 'email_approval', 'bsky_approval', 'contact_approval'] as const) {
             expect(report(makeItem({ type }), 'classified_abandon')).toBe(true);
+            expect(report(makeItem({ type }), 'expired')).toBe(true);
         }
         expect(notify).not.toHaveBeenCalled();
     });

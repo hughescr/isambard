@@ -1,25 +1,33 @@
 /**
  * Notices telling Izzy that the outbox discarded one of their queued Discord messages undelivered
- * (#141), including a queued reply whose target was deleted.
+ * (#141), including a queued reply whose target was deleted and a message that expired in the queue.
  */
 import type { NotifyParams } from '@/agent';
 import { boundNoticeText, describeDroppedReply, messageChunksFor } from '@/integrations/discord/outbox-replay';
-import type { DrainerDiscardReason, OutboxDiscardReporter, OutboxItem } from '@/services';
+import type { OutboxDiscardReporter, OutboxItem, OutboxItemType, ReportedDiscardReason } from '@/services';
 
-const DISCARD_REASON_TEXT: Record<Exclude<DrainerDiscardReason, 'reply_target_deleted'>, string> = {
+const DISCARD_REASON_TEXT: Record<Exclude<ReportedDiscardReason, 'reply_target_deleted'>, string> = {
     permanent_error:    'it ran out of delivery attempts',
     classified_abandon: 'Discord rejected it with an error judged permanent',
     stale_epoch:        'it was queued under a Discord connection that no longer applies',
+    expired:            'it expired after 24 hours in the queue without being processed',
+};
+
+/** Izzy's output other than a reply or a tool send: reported by name, and never worth waking for. */
+const QUIET_OUTPUT_KIND: Partial<Record<OutboxItemType, string>> = {
+    perch_output:    ' (perch output)',
+    catch_up_output: ' (catch-up output)',
 };
 
 /**
- * The notification Izzy receives when the drainer discards a queued message. An item whose last
+ * The notification Izzy receives when a queued message is discarded or expires. An item whose last
  * outcome is `unknown` may already have been posted, so the notice says so rather than claiming
  * it was not delivered. After a partial delivery only the parts not yet posted are quoted. A
- * deleted reply target retains its own waking notice. For other reasons a message sent during
- * a notification turn is reported without waking Izzy, to avoid a notification loop.
+ * deleted reply target retains its own waking notice. For other reasons perch and catch-up output
+ * is reported without waking Izzy, and so is a message sent during a notification turn, to avoid
+ * a notification loop.
  */
-export function describeDiscardedMessage(item: OutboxItem, reason: DrainerDiscardReason): NotifyParams {
+export function describeDiscardedMessage(item: OutboxItem, reason: ReportedDiscardReason): NotifyParams {
     if(reason === 'reply_target_deleted') {
         // Replay requests this disposition only after checking the reply target on this payload.
         return describeDroppedReply(item, item.payload.replyToMessageId!);
@@ -36,19 +44,22 @@ export function describeDiscardedMessage(item: OutboxItem, reason: DrainerDiscar
         remainder = chunks.slice(posted).join('\n\n');
     }
     const quoted = boundNoticeText(remainder);
+    const subject = `A queued Discord message${QUIET_OUTPUT_KIND[item.type] ?? ''} to channel ${item.destination}`;
     const text = item.progress.outcome === 'unknown'
-        ? `A queued Discord message to channel ${item.destination} was dropped, but it may already have been posted: Discord never confirmed its delivery, and ${cause}. Check the channel before sending it again.${partial} Unconfirmed text:\n\n${quoted}`
-        : `A queued Discord message to channel ${item.destination} was dropped and NOT delivered: ${cause}.${partial} Undelivered text:\n\n${quoted}`;
-    return { source: 'discord-outbox', key: item.id, wake: item.origin !== 'notification', text };
+        ? `${subject} was dropped, but it may already have been posted: Discord never confirmed its delivery, and ${cause}. Check the channel before sending it again.${partial} Unconfirmed text:\n\n${quoted}`
+        : `${subject} was dropped and NOT delivered: ${cause}.${partial} Undelivered text:\n\n${quoted}`;
+    return { source: 'discord-outbox', key: item.id, wake: item.type === 'agent_response' && item.origin !== 'notification', text };
 }
 
 /**
  * A deleted reply target is reported regardless of the queued message's type. Other discards
- * report only Izzy's own words. The notice and deletion commit together.
+ * report only Izzy's own words: replies and tool sends, perch output and catch-up output. The
+ * notice and deletion commit together.
  */
-export function createOutboxDiscardReporter(discard: (item: OutboxItem, notice: NotifyParams, reason: DrainerDiscardReason) => 'discarded' | false): OutboxDiscardReporter {
+export function createOutboxDiscardReporter(discard: (item: OutboxItem, notice: NotifyParams, reason: ReportedDiscardReason) => 'discarded' | false): OutboxDiscardReporter {
     return (item, reason) => {
-        if(reason !== 'reply_target_deleted' && item.type !== 'agent_response') {
+        const ownWords = item.type === 'agent_response' || QUIET_OUTPUT_KIND[item.type] !== undefined;
+        if(reason !== 'reply_target_deleted' && !ownWords) {
             return true;
         }
         return discard(item, describeDiscardedMessage(item, reason), reason);

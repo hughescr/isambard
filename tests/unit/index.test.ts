@@ -1749,8 +1749,9 @@ describe('createApp', () => {
             });
             const supervisor = spyOn(staticRuntimeModule, 'createSessionSupervisor');
             const discardReporter = spyOn(staticDiscordIndexModule, 'createOutboxDiscardReporter');
+            const createDrainer = spyOn(staticServicesModule, 'createOutboxDrainer');
             const outcomeDelivery = spyOn(staticDiscordIndexModule, 'createApprovedActionOutcomeDelivery');
-            spies.push(createBridgeSpy, createConversationConductorSpy, createBotSpy, supervisor, discardReporter, outcomeDelivery);
+            spies.push(createBridgeSpy, createConversationConductorSpy, createBotSpy, supervisor, discardReporter, createDrainer, outcomeDelivery);
 
             const { createApp } = staticIndexModule;
             await createApp();
@@ -1801,6 +1802,13 @@ describe('createApp', () => {
             const { queueOutcome } = outcomeDelivery.mock.calls[0][0];
             discard(item, { source: 'discord-outbox', key: id, text: 'saved notice', wake: true }, 'permanent_error');
             expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices").values()).toEqual([['saved notice']]);
+            // Expiry reports through the same store, and the backend the drainer's batches are held in.
+            const { outboxBackend } = createDrainer.mock.calls[0][0];
+            const expired = { ...item, ttl: staticStorageModule.createEpochSeconds(1) };
+            await outboxBackend.enqueue(expired);
+            expect(outboxBackend.deleteExpired(staticStorageModule.createEpochSeconds(1))).toBe(1);
+            expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices ORDER BY id DESC LIMIT 1").values()).toEqual([[expect.stringContaining('it expired after 24 hours in the queue')]]);
+            db.run('DELETE FROM pending_notices WHERE id = (SELECT max(id) FROM pending_notices)');
             queueOutcome(action, { source: 'email-approval', key: id, text: 'saved outcome', wake: true });
             expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices ORDER BY id").values()).toEqual([['saved notice'], ['saved outcome']]);
             jest.setSystemTime(new Date('2026-10-25T01:00:00Z'));

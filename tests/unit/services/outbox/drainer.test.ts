@@ -6,8 +6,9 @@ import { ChannelNotFoundByIdError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { OutboxBackend } from '@/services/outbox/backend';
 import { createOutboxDrainer, OutboxDiscardRequestedError, OutboxVerificationPendingError, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainerDeps, type OutboxDrainer } from '@/services/outbox/drainer';
-import type { OutboxItem } from '@/services/outbox/types';
+import type { OutboxDiscardReporter, OutboxItem } from '@/services/outbox/types';
 import type { ServiceName } from '@/services/types';
+import { createEpochSeconds } from '@/storage';
 
 const SERVICE: ServiceName = 'discord';
 const ITEM_ID = 'aaaaaaaa-1111-4222-8333-444444444444';
@@ -49,6 +50,7 @@ describe('createOutboxDrainer', () => {
     let deps: OutboxDrainerDeps;
     let outboxBackend: {
         dequeue:              ReturnType<typeof mock>
+        endBatch:             ReturnType<typeof mock>
         acknowledgeDelivered: ReturnType<typeof mock>
         discard:              ReturnType<typeof mock>
         markFailed:           ReturnType<typeof mock>
@@ -72,6 +74,7 @@ describe('createOutboxDrainer', () => {
         jest.useFakeTimers();
         outboxBackend = {
             dequeue:              mock(async (): Promise<OutboxItem[]> => []),
+            endBatch:             mock((): void => undefined),
             acknowledgeDelivered: mock(async (): Promise<void> => undefined),
             discard:              mock(async (): Promise<void> => undefined),
             markFailed:           mock(async (): Promise<void> => undefined),
@@ -1524,7 +1527,9 @@ describe('createOutboxDrainer', () => {
         describe('against the real SQLite outbox', () => {
             const FIRST_ID = 'aaaaaaaa-0000-4000-8000-0000000000a1';
             const SECOND_ID = 'aaaaaaaa-0000-4000-8000-0000000000a2';
+            const DAY_MS = 86_400_000;
             let db: Database;
+            let backend: OutboxBackend;
             let real: OutboxDrainer;
 
             function queued(): { dedupe_key: string, item: string }[] {
@@ -1534,7 +1539,7 @@ describe('createOutboxDrainer', () => {
             beforeEach(async () => {
                 jest.setSystemTime(new Date(CREATED));
                 db = createTestDatabase();
-                const backend = new OutboxBackend(db, logger, Date.now);
+                backend = new OutboxBackend(db, logger, Date.now);
                 await backend.enqueue(makeItem({ id: FIRST_ID, dedupeKey: 'first' }));
                 await backend.enqueue(makeItem({ id: SECOND_ID, dedupeKey: 'second' }));
                 real = createOutboxDrainer({ ...deps, outboxBackend: backend });
@@ -1573,6 +1578,79 @@ describe('createOutboxDrainer', () => {
                 expect(deliverFn).toHaveBeenCalledTimes(1);
                 expect(await draining).toEqual({ delivered: 1, failed: 0, discarded: 0, unacknowledged: 0 });
                 expect(jest.getTimerCount()).toBe(0);
+            });
+
+            describe('when the expiry job runs during a drain', () => {
+                let reported: string[];
+
+                /** One pass of the expiry job, now; returns how many rows it deleted. */
+                function expire(): number {
+                    return backend.deleteExpired(createEpochSeconds(Math.floor(Date.now() / 1000)));
+                }
+
+                /** Both rows are past their 24 hours, still queued, and the first is being sent. */
+                const holdFirstDelivery = async (): Promise<{ draining: Promise<unknown>, delivery: PromiseWithResolvers<undefined> }> => {
+                    const delivering = Promise.withResolvers<undefined>();
+                    const delivery = Promise.withResolvers<undefined>();
+                    deliverFn.mockImplementationOnce(async (): Promise<void> => {
+                        delivering.resolve(undefined);
+                        await delivery.promise;
+                    });
+                    jest.setSystemTime(new Date(Date.parse(CREATED) + DAY_MS));
+                    const draining = real.drain(SERVICE);
+                    await delivering.promise;
+                    return { draining, delivery };
+                };
+
+                beforeEach(() => {
+                    reported = [];
+                    const report: OutboxDiscardReporter = (item, reason) => {
+                        reported.push(`${item.dedupeKey} ${reason}`);
+                        return true;
+                    };
+                    backend.reportExpiredTo(report);
+                });
+
+                test('the row being sent and the row next in the batch are delivered, not reported as expired', async () => {
+                    const { draining, delivery } = await holdFirstDelivery();
+
+                    expect(expire()).toBe(0);
+                    expect(queued()).toHaveLength(2);
+                    delivery.resolve(undefined);
+
+                    expect(await draining).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
+                    expect(queued()).toEqual([]);
+                    expect(expire()).toBe(0);
+                    expect(reported).toEqual([]);
+                });
+
+                test('a failed send is retried for another 24 hours and a row never reached expires at the next pass', async () => {
+                    const { draining, delivery } = await holdFirstDelivery();
+                    expect(expire()).toBe(0);
+                    registry.isAvailable.mockImplementation(() => false);
+                    delivery.reject(new Error('socket hang up'));
+                    expect(await draining).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
+
+                    expect(expire()).toBe(1);
+                    expect(reported).toEqual(['second expired']);
+                    expect(queued().map(row => row.dedupe_key)).toEqual(['first']);
+                    jest.setSystemTime(new Date(Date.parse(CREATED) + 2 * DAY_MS));
+                    expect(expire()).toBe(1);
+                    expect(reported).toEqual(['second expired', 'first expired']);
+                    expect(queued()).toEqual([]);
+                });
+
+                test('a drain that fails partway leaves its rows to the next pass', async () => {
+                    const { draining, delivery } = await holdFirstDelivery();
+                    registry.isAvailable.mockImplementation(() => {
+                        throw new Error('registry broken');
+                    });
+                    delivery.reject(new OutboxVerificationPendingError());
+                    await expect(draining).rejects.toThrow('registry broken');
+
+                    expect(expire()).toBe(1);
+                    expect(reported).toEqual(['second expired']);
+                });
             });
         });
     });

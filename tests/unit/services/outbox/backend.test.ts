@@ -4,7 +4,7 @@ import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { channelIdSchema } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import { OutboxBackend } from '@/services/outbox/backend';
-import { outboxItemSchema, type OutboxItem } from '@/services/outbox/types';
+import { outboxItemSchema, type OutboxDiscardReporter, type OutboxItem } from '@/services/outbox/types';
 import { createEpochSeconds, type DeleteExpiredOutbox } from '@/storage';
 
 const NOW_ISO = '2026-03-30T12:00:00.000Z';
@@ -572,6 +572,65 @@ describe('OutboxBackend', () => {
         expect(() => backend.deleteExpired(NOW_SECONDS)).toThrow('expiry refused');
         expect(rows().map(row => row.dedupe_key)).toEqual(['first', 'second']);
         expect(logger.warn.mock.calls).toEqual([]);
+    });
+
+    test('deleteExpired offers each expired item to the reporter, whose answer decides the row', async () => {
+        const own = item({ dedupeKey: 'own', ttl: NOW_SECONDS });
+        const refused = item({ dedupeKey: 'refused', id: OTHER_ITEM_ID, ttl: NOW_SECONDS });
+        const silent = item({ dedupeKey: 'silent', type: 'email_approval', ttl: NOW_SECONDS });
+        const unexpired = item({ dedupeKey: 'unexpired', ttl: createEpochSeconds(NOW_SECONDS + 1) });
+        await backend.enqueue(refused);
+        seedRaw('malformed', JSON.stringify({ id: ITEM_ID, type: 'agent_response' }), { expiresAt: NOW_SECONDS });
+        await backend.enqueue(own);
+        await backend.enqueue(silent);
+        await backend.enqueue(unexpired);
+        const report = mock<OutboxDiscardReporter>((offered) => {
+            expect(db.inTransaction).toBe(false);
+            if(offered.dedupeKey === 'own') {
+                db.run("DELETE FROM outbox WHERE dedupe_key = 'own'");
+                return 'discarded';
+            }
+            return offered.dedupeKey !== 'refused';
+        });
+        backend.reportExpiredTo(report);
+
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(3);
+
+        expect(report.mock.calls).toEqual([[refused, 'expired'], [own, 'expired'], [silent, 'expired']]);
+        expect(rows().map(row => row.dedupe_key)).toEqual(['refused', 'unexpired']);
+        expect(logger.warn.mock.calls).toEqual([
+            [{ service: 'discord', priority: 1, dedupeKey: 'malformed', itemId: ITEM_ID, itemType: 'agent_response', reason: 'expired' }, 'Expired outbox item'],
+            [{ service: 'discord', priority: 1, dedupeKey: 'silent', itemId: ITEM_ID, itemType: 'email_approval', reason: 'expired' }, 'Expired outbox item'],
+        ]);
+    });
+
+    test('deleteExpired leaves a dequeued batch alone until it ends, whatever its type', async () => {
+        const batch = [item({ dedupeKey: 'own', ttl: NOW_SECONDS }), item({ dedupeKey: 'card', id: OTHER_ITEM_ID, type: 'email_approval', ttl: NOW_SECONDS })];
+        await backend.enqueue(batch[0]);
+        await backend.enqueue(batch[1]);
+        const report = mock<OutboxDiscardReporter>(() => true);
+        backend.reportExpiredTo(report);
+        expect(await backend.dequeue('discord')).toEqual(batch);
+
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(0);
+        expect(report).not.toHaveBeenCalled();
+        backend.endBatch([batch[0]]);
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
+        expect(rows().map(row => row.dedupe_key)).toEqual(['card']);
+        backend.endBatch(batch);
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
+        expect(rows()).toEqual([]);
+    });
+
+    test('a dequeue that fails holds nothing back from expiry', async () => {
+        await backend.enqueue(item({ dedupeKey: 'deferred', progress: { attemptCount: 1, nextAttemptAt: FUTURE } }));
+        await backend.enqueue(item({ ttl: NOW_SECONDS }));
+        const refusal = new Error('cannot arm');
+        await expect(backend.dequeue('discord', 10, () => {
+            throw refusal;
+        })).rejects.toBe(refusal);
+
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
     });
 
     test('deleteExpired still logs row identity if item fields are unavailable', () => {

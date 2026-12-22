@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { z } from 'zod';
 import type { NotifyFn, NotifyParams } from '@/agent';
-import type { ApprovedOutboundAction, DrainerDiscardReason, OutboxItem } from '@/services';
+import type { ApprovedOutboundAction, OutboxItem, ReportedDiscardReason } from '@/services';
 import { immediateTransaction } from '@/storage';
 
 const noticeSchema = z.object({ source: z.string().min(1), key: z.string().min(1), text: z.string().min(1), wake: z.boolean(), at: z.coerce.date() });
@@ -31,7 +31,7 @@ export class PendingNotices {
     }
 
     /** Never let a delayed disposition delete the replacement at the same outbox key. */
-    readonly discard = (item: OutboxItem, notice: NotifyParams, reason: DrainerDiscardReason): 'discarded' | false => {
+    readonly discard = (item: OutboxItem, notice: NotifyParams, reason: ReportedDiscardReason): 'discarded' | false => {
         try {
             const changed = this.record(notice, () => this.db.query("DELETE FROM outbox WHERE json_extract(item, '$.id') = ?").run(item.id).changes);
             if(changed) {

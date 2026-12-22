@@ -7,6 +7,7 @@ import { PendingNotices } from '@/app/pending-notices';
 import { createApprovedActionOutcomeDelivery } from '@/integrations/discord/approvals/outcome-delivery';
 import { createOutboxDiscardReporter, describeDiscardedMessage } from '@/integrations/discord/outbox-discard-notice';
 import { ApprovedOutboundActionBackend, OutboxBackend, type ApprovedOutboundAction, type OutboxItem } from '@/services';
+import { createEpochSeconds } from '@/storage';
 
 const id = 'aaaaaaaa-1111-4222-8333-444444444444';
 const createdAt = '2026-09-25T12:00:00.000Z';
@@ -114,6 +115,49 @@ describe('durable pending notices', () => {
         expect(notify.mock.calls.map(([params]) => params)).toEqual([notice, notice].map(params => ({ ...params, at: new Date(createdAt) })));
         notify.mock.calls[1][1]!();
         expect(notices()).toEqual([]);
+    });
+
+    test('expiry deletes each reported row with its notice, and a row whose notice fails waits for the next pass', async () => {
+        const expiredAt = createEpochSeconds(Date.parse(createdAt) / 1000);
+        const perch = { ...item, id: 'aaaaaaaa-1111-4222-8333-444444444445', type: 'perch_output' as const, dedupeKey: 'perch', ttl: expiredAt };
+        const own = { ...item, ttl: expiredAt };
+        await outbox.enqueue(own);
+        await outbox.enqueue(perch);
+        outbox.reportExpiredTo(createOutboxDiscardReporter(pending.discard));
+        db.run(`CREATE TRIGGER reject_notice BEFORE INSERT ON pending_notices WHEN json_extract(NEW.notice, '$.key') = '${id}' BEGIN SELECT raise(ABORT, 'disk full'); END`);
+
+        expect(outbox.deleteExpired(expiredAt)).toBe(1);
+
+        const perchNotice = { ...describeDiscardedMessage(perch, 'expired'), at: new Date(createdAt) };
+        const ownNotice = { ...describeDiscardedMessage(own, 'expired'), at: new Date(createdAt) };
+        expect(notices()).toEqual([[JSON.stringify(perchNotice)]]);
+        expect(await outbox.dequeue('discord')).toEqual([own]);
+        outbox.endBatch([own]);
+        expect(logger.error).toHaveBeenCalledExactlyOnceWith({ itemId: id, error: expect.objectContaining({ message: 'disk full' }) }, 'Failed to persist outbox discard notice');
+        expect(logger.warn.mock.calls).toEqual([[{ itemId: perch.id, service: 'discord', reason: 'expired', attemptCount: 10 }, 'Discarded outbox item']]);
+
+        db.run('DROP TRIGGER reject_notice');
+        expect(outbox.deleteExpired(expiredAt)).toBe(1);
+        expect(outbox.deleteExpired(expiredAt)).toBe(0);
+        expect(notify).not.toHaveBeenCalled();
+        pending.start();
+        expect(notify.mock.calls.map(([notice]) => notice)).toEqual([perchNotice, ownNotice]);
+        expect(await outbox.dequeue('discord')).toEqual([]);
+    });
+
+    test('an expired row whose delete fails leaves no notice', async () => {
+        const expiredAt = createEpochSeconds(Date.parse(createdAt) / 1000);
+        const own = { ...item, ttl: expiredAt };
+        await outbox.enqueue(own);
+        pending.start();
+        outbox.reportExpiredTo(createOutboxDiscardReporter(pending.discard));
+        db.run("CREATE TRIGGER reject_delete BEFORE DELETE ON outbox BEGIN SELECT raise(ABORT, 'failed delete'); END");
+
+        expect(outbox.deleteExpired(expiredAt)).toBe(0);
+
+        expect(notices()).toEqual([]);
+        expect(notify).not.toHaveBeenCalled();
+        expect(await outbox.dequeue('discord')).toEqual([own]);
     });
 
     test('a replacement of the same logical outbox item survives a stale discard', async () => {

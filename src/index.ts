@@ -343,6 +343,10 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         logger,
     });
     const pendingNotices = new PendingNotices(storage.db, notificationBridge.notify, logger);
+    // Tells Izzy about a queued message of theirs that is discarded (#141) or expires (#147). The
+    // first expiry pass runs before the handshake; its notices wait in the database until then.
+    const reportDiscard = createOutboxDiscardReporter(pendingNotices.discard);
+    outboxBackend.reportExpiredTo(reportDiscard);
     registerCleanup({ name: 'notification bridge', run: () => notificationBridge.detach() });
 
     // Set up email integration if email config is present (conditional — non-fatal)
@@ -624,8 +628,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         // Jev classifies known Discord send rejections as retry/abandon when TYPESAFE_API_KEY
         // is configured; an absent/empty key leaves the classifier on the deterministic retry fallback.
         failureClassifier: createJevOutboxFailureClassifier({ apiKey: config.typesafe?.apiKey }),
-        // Tells Izzy about the discard of one of their queued messages (#141).
-        reportDiscard:     createOutboxDiscardReporter(pendingNotices.discard),
+        reportDiscard,
         logger,
     });
     registerCleanup({ name: 'outbox drainer', run: () => outboxDrainer.stop() });
@@ -1233,8 +1236,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
             // Delete expired rows now and hourly. The first pass runs synchronously here, before
             // anything below can drain the outbox or send an approved action (a Discord online
-            // transition, the session chain, the executor and reporter loops), so nothing expired
-            // is ever delivered at start. Each pass ends by waking the embedding worker, so this
+            // transition, the session chain, the executor and reporter loops), so nothing it
+            // deletes is ever delivered at start. Each pass ends by waking the embedding worker, so this
             // first pass also starts embedding whatever is pending.
             storage.expiryJob.start();
             logger.info('Expiry job started');
