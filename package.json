@@ -15,7 +15,7 @@
     "clones": "jscpd src/",
     "dead-code": "knip",
     "dead-code:fix": "knip --fix",
-    "deploy:running": "cd running && git merge --ff-only develop && bun install && bunx node-llama-cpp source clear",
+    "deploy:running": "scripts/deploy-running.sh",
     "lint": "node node_modules/oxlint/bin/oxlint --deny-warnings --format unix && bun node_modules/eslint/bin/eslint.js -c eslint.package-json.config.mjs package.json && bun run check:ast-grep && bun tools/stryker-directive-check.ts",
     "lint:fix": "node node_modules/oxlint/bin/oxlint --fix && bun node_modules/eslint/bin/eslint.js -c eslint.package-json.config.mjs --fix package.json",
     "lint:overview": "node node_modules/oxlint/bin/oxlint --deny-warnings && bun node_modules/eslint/bin/eslint.js -c eslint.package-json.config.mjs package.json && bun run check:ast-grep && bun tools/stryker-directive-check.ts",

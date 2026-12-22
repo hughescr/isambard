@@ -163,7 +163,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 | Command | Description |
 |---------|-------------|
-| `bun run deploy:running` | Fast-forward the running worktree to local develop, install, and clear any stale llama.cpp source build (not a rollback command) |
+| `bun run deploy:running` | Stop Izzy in their zellij pane, fast-forward the running worktree to local develop, install, clear any stale llama.cpp source build, and start Izzy again (not a rollback command) |
 | `bun run start` | Start Izzy through `scripts/start.sh` under `op run` (secrets from the 1Password item `Isambard` in the vault `Agent Services`, plain settings from `isambard.local.env`) with hot reload |
 | `bun test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
@@ -221,7 +221,15 @@ bun run deploy:running
 ```
 
 `running/` is a git worktree of this same repo, on its own local `running` branch;
-there is no `running` branch on GitHub. `deploy:running` fast-forwards `running/`'s
+there is no `running` branch on GitHub. `deploy:running` runs
+[scripts/deploy-running.sh](scripts/deploy-running.sh). It expects Izzy in a zellij command
+pane that runs `bun run start` in `running/`, in the session `Isambard`
+(`ISAMBARD_ZELLIJ_SESSION` overrides the name). It checks that the merge can fast-forward,
+sends one Ctrl-C, waits for Izzy to exit, deploys, then sends Space to run the pane's command
+again. If the deploy fails after Izzy has stopped, they stay stopped: fix the cause and run it
+again. Do not press Ctrl-C in a held pane, because zellij then closes it.
+
+The deploy itself fast-forwards `running/`'s
 local branch to local `develop` (`git merge --ff-only develop`), runs `bun install`,
 then `bunx node-llama-cpp source clear`. The `--ff-only` merge refuses instead of
 merging or rewriting history if `running` has diverged from `develop` (e.g. commits
