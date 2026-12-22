@@ -284,7 +284,8 @@ export class OutboxBackend {
      * drainer's current batch is left for a later pass: it may be on its way to Discord, and a
      * retry would write its row back. The reporter deletes each item it reports, one transaction
      * per item, and keeps one it cannot report yet. The rest, malformed rows included, go together
-     * with only a log line.
+     * in a last transaction with only a log line; if that fails, this throws with the reported
+     * items already gone.
      */
     deleteExpired(nowSeconds: Parameters<DeleteExpiredOutbox>[0]): ReturnType<DeleteExpiredOutbox> {
         const expired = this.db.query<StoredItem, { nowSeconds: number }>(`
@@ -298,7 +299,7 @@ export class OutboxBackend {
                 if(this.inBatch.has(parsed.data.id)) {
                     continue;
                 }
-                const outcome = this.reportExpired?.(parsed.data, 'expired');
+                const outcome = this.reportExpiry(parsed.data);
                 if(outcome === false) {
                     continue;
                 }
@@ -316,6 +317,16 @@ export class OutboxBackend {
             this.logExpired(row);
         }
         return reported + unreported.length;
+    }
+
+    /** Reports a discard the drainer had already decided on with its own reason. A reporter that throws has not reported. */
+    private reportExpiry(item: OutboxItem): ReturnType<OutboxDiscardReporter> | undefined {
+        try {
+            return this.reportExpired?.(item, item.progress.pendingDiscard ?? 'expired');
+        } catch (error: unknown) {
+            this.logger.error({ service: item.service, itemId: item.id, error }, 'Failed to report expired outbox item; keeping it for the next pass');
+            return false;
+        }
     }
 
     private logExpired(row: StoredItem): void {

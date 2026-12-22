@@ -54,8 +54,8 @@ const outboxProgressSchema = z.object({
     deliveredParts: z.number().int().min(0).optional(),
     /**
      * A terminal disposition the drainer already decided but could not finish (Izzy could not be
-     * told yet, or the delete failed after they were). Such a row is never resent: a later pass
-     * reports it and discards it with this reason.
+     * told yet, or the delete failed after they were). Such a row is never resent: a later pass,
+     * or the expiry job, reports it and discards it with this reason.
      */
     pendingDiscard: drainerDiscardReasonSchema.optional(),
 });

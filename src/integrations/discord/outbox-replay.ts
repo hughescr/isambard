@@ -88,12 +88,13 @@ export function boundNoticeText(text: string): string {
 }
 
 /** The notification Izzy receives when a queued reply is dropped because its target was deleted. */
-export function describeDroppedReply(item: OutboxItem, replyToMessageId: string): NotifyParams {
+export function describeDroppedReply(item: OutboxItem, replyToMessageId: string | undefined): NotifyParams {
+    const target = replyToMessageId === undefined ? '' : ` (${replyToMessageId})`;
     return {
         source: 'discord-outbox',
         key:    item.id,
         wake:   true,
-        text:   `A queued Discord reply was dropped and NOT posted: the message it replied to (${replyToMessageId}) in channel ${item.destination} was deleted before the reply could be delivered. Undelivered text:\n\n${boundNoticeText(item.payload.text ?? '')}`,
+        text:   `A queued Discord reply was dropped and NOT posted: the message it replied to${target} in channel ${item.destination} was deleted before the reply could be delivered. Undelivered text:\n\n${boundNoticeText(item.payload.text ?? '')}`,
     };
 }
 

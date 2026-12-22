@@ -1807,7 +1807,7 @@ describe('createApp', () => {
             const expired = { ...item, ttl: staticStorageModule.createEpochSeconds(1) };
             await outboxBackend.enqueue(expired);
             expect(outboxBackend.deleteExpired(staticStorageModule.createEpochSeconds(1))).toBe(1);
-            expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices ORDER BY id DESC LIMIT 1").values()).toEqual([[expect.stringContaining('it expired after 24 hours in the queue')]]);
+            expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices ORDER BY id DESC LIMIT 1").values()).toEqual([[expect.stringContaining('it expired 24 hours after it was queued or last tried')]]);
             db.run('DELETE FROM pending_notices WHERE id = (SELECT max(id) FROM pending_notices)');
             queueOutcome(action, { source: 'email-approval', key: id, text: 'saved outcome', wake: true });
             expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices ORDER BY id").values()).toEqual([['saved notice'], ['saved outcome']]);

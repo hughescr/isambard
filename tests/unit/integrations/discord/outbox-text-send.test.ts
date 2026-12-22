@@ -101,6 +101,12 @@ describe('textPartPayload', () => {
 });
 
 describe('describeDroppedReply', () => {
+    test('leaves out a target id the item does not have', () => {
+        const item = makeItem({ payload: { text: 'words' } });
+
+        expect(describeDroppedReply(item, undefined).text).toBe('A queued Discord reply was dropped and NOT posted: the message it replied to in channel ch-1 was deleted before the reply could be delivered. Undelivered text:\n\nwords');
+    });
+
     test('tells Izzy which reply was dropped, where, and what it said', () => {
         const item = makeItem({ payload: { text: 'The undelivered words', replyToMessageId: REPLY_ID } });
 

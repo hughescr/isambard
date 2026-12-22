@@ -6,7 +6,7 @@ import { createChannelId } from '@/agent/types';
 import { PendingNotices } from '@/app/pending-notices';
 import { createApprovedActionOutcomeDelivery } from '@/integrations/discord/approvals/outcome-delivery';
 import { createOutboxDiscardReporter, describeDiscardedMessage } from '@/integrations/discord/outbox-discard-notice';
-import { ApprovedOutboundActionBackend, OutboxBackend, type ApprovedOutboundAction, type OutboxItem } from '@/services';
+import { ApprovedOutboundActionBackend, createOutboxDrainer, OutboxBackend, type ApprovedOutboundAction, type OutboxItem, type ServiceHealthRegistry } from '@/services';
 import { createEpochSeconds } from '@/storage';
 
 const id = 'aaaaaaaa-1111-4222-8333-444444444444';
@@ -143,6 +143,57 @@ describe('durable pending notices', () => {
         pending.start();
         expect(notify.mock.calls.map(([notice]) => notice)).toEqual([perchNotice, ownNotice]);
         expect(await outbox.dequeue('discord')).toEqual([]);
+    });
+
+    test('a message that Discord accepted but could not be acknowledged expires as possibly posted, not as undelivered', async () => {
+        await outbox.enqueue({ ...item, progress: { attemptCount: 0 } });
+        outbox.reportExpiredTo(createOutboxDiscardReporter(pending.discard));
+        pending.start();
+        const deliverFn = mock(async () => undefined);
+        const drainer = createOutboxDrainer({
+            outboxBackend: outbox,
+            registry:      { isAvailable: () => true, getEntry: () => ({ epoch: 1 }) } as unknown as ServiceHealthRegistry,
+            deliverFn,
+            logger:        { ...logger, debug: () => undefined, info: () => undefined },
+        });
+        db.run("CREATE TRIGGER reject_delete BEFORE DELETE ON outbox BEGIN SELECT raise(ABORT, 'database is locked'); END");
+        expect(await drainer.drain('discord')).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 1 });
+        await drainer.stop();
+        expect(deliverFn).toHaveBeenCalledTimes(1);
+        db.run('DROP TRIGGER reject_delete');
+
+        expect(outbox.deleteExpired(createEpochSeconds((Date.parse(createdAt) / 1000) + 86_400))).toBe(1);
+
+        expect(notify.mock.calls.map(([notice]) => notice)).toEqual([{
+            source: 'discord-outbox',
+            key:    id,
+            wake:   true,
+            text:   'A queued Discord message to channel 123 was dropped: it expired 24 hours after it was queued or last tried. There is no record that it was posted, but it may have been. Check the channel before sending it again. Unconfirmed text:\n\nthe message',
+            at:     new Date(createdAt),
+        }]);
+    });
+
+    test('an expired row whose discard was already decided is reported with that reason, whatever its type', async () => {
+        const expiredAt = createEpochSeconds(Date.parse(createdAt) / 1000);
+        const own = { ...item, ttl: expiredAt, progress: { attemptCount: 1, pendingDiscard: 'classified_abandon' as const } };
+        const card = { ...item, id: 'aaaaaaaa-1111-4222-8333-444444444445', type: 'email_approval' as const, dedupeKey: 'card', ttl: expiredAt, payload: { text: 'the card', replyToMessageId: '1400000000000000001' }, progress: { attemptCount: 1, pendingDiscard: 'reply_target_deleted' as const } };
+        const targetless = { ...card, id: 'aaaaaaaa-1111-4222-8333-444444444446', dedupeKey: 'targetless', payload: { text: 'no target' } };
+        const quiet = { ...card, id: 'aaaaaaaa-1111-4222-8333-444444444447', dedupeKey: 'quiet', progress: { attemptCount: 1, pendingDiscard: 'stale_epoch' as const } };
+        await outbox.enqueue(targetless);
+        await outbox.enqueue(own);
+        await outbox.enqueue(card);
+        await outbox.enqueue(quiet);
+        outbox.reportExpiredTo(createOutboxDiscardReporter(pending.discard));
+        pending.start();
+
+        expect(outbox.deleteExpired(expiredAt)).toBe(4);
+
+        expect(notify.mock.calls.map(([{ key, wake, text }]) => ({ key, wake, text }))).toEqual([
+            { key: targetless.id, wake: true, text: 'A queued Discord reply was dropped and NOT posted: the message it replied to in channel 123 was deleted before the reply could be delivered. Undelivered text:\n\nno target' },
+            { key: id, wake: true, text: 'A queued Discord message to channel 123 was dropped and NOT delivered: Discord rejected it with an error judged permanent. Undelivered text:\n\nthe message' },
+            { key: card.id, wake: true, text: 'A queued Discord reply was dropped and NOT posted: the message it replied to (1400000000000000001) in channel 123 was deleted before the reply could be delivered. Undelivered text:\n\nthe card' },
+        ]);
+        expect(logger.warn).toHaveBeenCalledWith({ itemId: card.id, service: 'discord', reason: 'reply_target_deleted', attemptCount: 1 }, 'Discarded outbox item');
     });
 
     test('an expired row whose delete fails leaves no notice', async () => {

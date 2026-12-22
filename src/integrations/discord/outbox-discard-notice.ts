@@ -10,7 +10,7 @@ const DISCARD_REASON_TEXT: Record<Exclude<ReportedDiscardReason, 'reply_target_d
     permanent_error:    'it ran out of delivery attempts',
     classified_abandon: 'Discord rejected it with an error judged permanent',
     stale_epoch:        'it was queued under a Discord connection that no longer applies',
-    expired:            'it expired after 24 hours in the queue without being processed',
+    expired:            'it expired 24 hours after it was queued or last tried',
 };
 
 /** Izzy's output other than a reply or a tool send: reported by name, and never worth waking for. */
@@ -22,32 +22,38 @@ const QUIET_OUTPUT_KIND: Partial<Record<OutboxItemType, string>> = {
 /**
  * The notification Izzy receives when a queued message is discarded or expires. An item whose last
  * outcome is `unknown` may already have been posted, so the notice says so rather than claiming
- * it was not delivered. After a partial delivery only the parts not yet posted are quoted. A
+ * it was not delivered. Nor does an expired item prove non-delivery: a message Discord accepted stays
+ * queued unmarked when its acknowledgement could not be written, so that notice only says there is
+ * no record of a post. After a partial delivery only the parts not yet posted are quoted. A
  * deleted reply target retains its own waking notice. For other reasons perch and catch-up output
  * is reported without waking Izzy, and so is a message sent during a notification turn, to avoid
  * a notification loop.
  */
 export function describeDiscardedMessage(item: OutboxItem, reason: ReportedDiscardReason): NotifyParams {
     if(reason === 'reply_target_deleted') {
-        // Replay requests this disposition only after checking the reply target on this payload.
-        return describeDroppedReply(item, item.payload.replyToMessageId!);
+        return describeDroppedReply(item, item.payload.replyToMessageId);
     }
     const lastError = item.progress.lastError === undefined ? '' : ` (last error: ${item.progress.lastError})`;
     const cause = `${DISCARD_REASON_TEXT[reason]}${lastError}`;
     const posted = item.progress.deliveredParts;
     let partial = '';
+    let unrecorded = 'it';
     let remainder = item.payload.text ?? '';
     // deliveredParts is validated as a nonnegative integer; absent and zero both mean none posted.
     if(posted) {
         const chunks = messageChunksFor(item);
         partial = ` The first ${posted} of ${chunks.length} parts were already posted; only the rest is shown.`;
+        unrecorded = 'the rest';
         remainder = chunks.slice(posted).join('\n\n');
     }
     const quoted = boundNoticeText(remainder);
     const subject = `A queued Discord message${QUIET_OUTPUT_KIND[item.type] ?? ''} to channel ${item.destination}`;
-    const text = item.progress.outcome === 'unknown'
-        ? `${subject} was dropped, but it may already have been posted: Discord never confirmed its delivery, and ${cause}. Check the channel before sending it again.${partial} Unconfirmed text:\n\n${quoted}`
-        : `${subject} was dropped and NOT delivered: ${cause}.${partial} Undelivered text:\n\n${quoted}`;
+    let text = `${subject} was dropped and NOT delivered: ${cause}.${partial} Undelivered text:\n\n${quoted}`;
+    if(item.progress.outcome === 'unknown') {
+        text = `${subject} was dropped, but it may already have been posted: Discord never confirmed its delivery, and ${cause}. Check the channel before sending it again.${partial} Unconfirmed text:\n\n${quoted}`;
+    } else if(reason === 'expired') {
+        text = `${subject} was dropped: ${cause}.${partial} There is no record that ${unrecorded} was posted, but it may have been. Check the channel before sending it again. Unconfirmed text:\n\n${quoted}`;
+    }
     return { source: 'discord-outbox', key: item.id, wake: item.type === 'agent_response' && item.origin !== 'notification', text };
 }
 

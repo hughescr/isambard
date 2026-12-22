@@ -604,6 +604,35 @@ describe('OutboxBackend', () => {
         ]);
     });
 
+    test('deleteExpired reports a discard already decided on with its own reason', async () => {
+        const pending = item({ type: 'email_approval', ttl: NOW_SECONDS, progress: { attemptCount: 1, pendingDiscard: 'reply_target_deleted' } });
+        await backend.enqueue(pending);
+        const report = mock<OutboxDiscardReporter>(() => false);
+        backend.reportExpiredTo(report);
+
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(0);
+
+        expect(report.mock.calls).toEqual([[pending, 'reply_target_deleted']]);
+    });
+
+    test('a reporter that throws keeps its row and does not stop the pass', async () => {
+        await backend.enqueue(item({ dedupeKey: 'throws', ttl: NOW_SECONDS }));
+        await backend.enqueue(item({ dedupeKey: 'next', id: OTHER_ITEM_ID, ttl: NOW_SECONDS }));
+        const error = new Error('cannot describe');
+        backend.reportExpiredTo(({ dedupeKey }) => {
+            if(dedupeKey === 'throws') {
+                throw error;
+            }
+            return true;
+        });
+
+        expect(backend.deleteExpired(NOW_SECONDS)).toBe(1);
+
+        expect(rows().map(row => row.dedupe_key)).toEqual(['throws']);
+        expect(logger.error.mock.calls).toEqual([[{ service: 'discord', itemId: ITEM_ID, error }, 'Failed to report expired outbox item; keeping it for the next pass']]);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
+
     test('deleteExpired leaves a dequeued batch alone until it ends, whatever its type', async () => {
         const batch = [item({ dedupeKey: 'own', ttl: NOW_SECONDS }), item({ dedupeKey: 'card', id: OTHER_ITEM_ID, type: 'email_approval', ttl: NOW_SECONDS })];
         await backend.enqueue(batch[0]);
