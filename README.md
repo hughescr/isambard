@@ -19,7 +19,7 @@ A core goal of Isambard is to use available model capacity economically. Izzy ca
 - **Email Integration** - Inbox reading and outbound email via WildDuck HTTP API with SSE push notifications and admin approval workflow
 - **Bluesky Integration** - AT Protocol client for feeds, posts, DMs, and social graph with Discord-based approval workflow
 - **Calendar Integration** - Read-only CalDAV access with personal/shared calendar registry via Discord slash commands. Calendar MCP event responses carry a discriminated `time` object: `all_day` local dates (`endExclusive`), `floating` zone-less local date-times, or `timed` ISO instants and optional source timezone; no top-level instant pair is synthesized for date-only or floating events.
-- **Zotero Library** - Optional access to the shared "Izzy-Craig Collab" Zotero group: search and read items (notes and reader annotations included), add papers by DOI, arXiv id or URL, attach and download PDFs, edit fields, tags, notes and collections. Deleting means the group Trash only (see [docs/zotero.md](docs/zotero.md))
+- **Zotero Library** - Optional access to the shared "Izzy-Craig Collab" Zotero group: search and read items (notes and reader annotations included), add papers by DOI, arXiv id or URL, add other items from supplied metadata, attach and download PDFs, edit fields, tags, notes and collections. Deleting means the group Trash only (see [docs/zotero.md](docs/zotero.md))
 - **Contacts System** - Cross-platform address book with identity resolution for unified person references
 - **Media Processing** - Video analysis with scene detection, transcription, and spectrogram generation
 - **Wikipedia Lookup** - Article retrieval for knowledge context
@@ -325,7 +325,7 @@ src/
 │   ├── browser-mcp-server.ts           # MCP server: browser automation (conversation role only, when configured)
 │   ├── caldav-mcp-server.ts            # MCP server: CalDAV calendar operations
 │   ├── zotero-mcp-server.ts            # MCP server: the shared Zotero group library (when ZOTERO_API_KEY is set)
-│   ├── zotero/                         # Zotero tool helpers: pinned URL fetch, addPapers, file upload/download, output shaping
+│   ├── zotero/                         # Zotero tool helpers: pinned URL fetch, addPapers, addItems, file upload/download, output shaping
 │   ├── claude-retry.ts                 # Retry logic for Claude API calls
 │   ├── contacts-mcp-server.ts          # MCP server: contacts/address book operations
 │   ├── discord-mcp-server.ts           # MCP server: Discord message history

@@ -23,7 +23,7 @@ import {
     ZoteroFileError,
     ZoteroServerError
 } from '@/errors';
-import { ZoteroClient } from '@/integrations/zotero/client';
+import { ZOTERO_KEY_PATTERN, ZoteroClient, newZoteroKey } from '@/integrations/zotero/client';
 
 function setup(configure?: (server: FakeZoteroServer) => void, readConcurrency?: number) {
     const server = new FakeZoteroServer();
@@ -80,6 +80,15 @@ function rejectingBody(reason: string): ReadableStream<Uint8Array> {
         },
     });
 }
+
+test('newZoteroKey draws valid keys from the whole Zotero alphabet', () => {
+    const keys = Array.from({ length: 200 }, () => newZoteroKey());
+
+    expect(keys.filter(key => !ZOTERO_KEY_PATTERN.test(key))).toEqual([]);
+    expect(new Set(keys).size).toBe(200);
+    // 1,600 draws miss one of 33 characters with a probability of about 1e-20.
+    expect(new Set(keys.join('')).size).toBe(33);
+});
 
 const PDF = new TextEncoder().encode('%PDF-1.7 test');
 const file = { bytes: PDF, filename: 'paper.pdf', contentType: 'application/pdf' as const, mtimeMs: 1_700_000_000_123 };

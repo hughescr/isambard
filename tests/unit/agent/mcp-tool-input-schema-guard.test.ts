@@ -210,6 +210,32 @@ describe('SDK MCP tool input schema guard', () => {
         expect(parsed.success && parsed.data).toEqual({ updates: [{ key: 'ITEM2345', version: 4, fields: {} }] });
     });
 
+    test('zotero addItems takes 1 to 50 items', async () => {
+        const inputSchema = registeredTools(built.get('createZoteroMCPServer')!).addItems.inputSchema;
+
+        const parsed = await Promise.all([0, 1, 50, 51].map(async count => inputSchema.safeParseAsync({
+            items: Array.from({ length: count }, () => ({ itemType: 'report', title: 'T' })),
+        })));
+
+        expect(parsed.map(result => result.success)).toEqual([false, true, true, false]);
+    });
+
+    test('the zotero addItems fields map takes string values only and is advertised that way', async () => {
+        const inputSchema = registeredTools(built.get('createZoteroMCPServer')!).addItems.inputSchema;
+        const item = { itemType: 'report', title: 'T' };
+
+        const [accepted, rejected] = await Promise.all([
+            inputSchema.safeParseAsync({ items: [{ ...item, fields: { institution: 'I' } }, item] }),
+            inputSchema.safeParseAsync({ items: [{ ...item, fields: { institution: 7 } }] }),
+        ]);
+
+        expect(accepted.success && accepted.data).toEqual({ items: [{ ...item, fields: { institution: 'I' } }, item] });
+        expect(rejected.success).toBe(false);
+        const addItems = advertised.get('createZoteroMCPServer')!.find(tool => tool.name === 'addItems')!;
+        const items = addItems.inputSchema.properties!.items as { items: { properties: Record<string, unknown> } };
+        expect(items.items.properties.fields).toMatchObject({ type: 'object', additionalProperties: { type: 'string' } });
+    });
+
     test('tools/list advertises the zotero updateItems fields map as an object whose values are strings', () => {
         const updateItems = advertised.get('createZoteroMCPServer')!.find(tool => tool.name === 'updateItems')!;
         const updates = updateItems.inputSchema.properties!.updates as { items: { properties: Record<string, unknown> } };

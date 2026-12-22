@@ -27,7 +27,7 @@ export interface ZoteroDeps {
     maxStoredFileBytes: number
     /** Izzy's own Zotero user id, to label authorship. */
     izzyUserId:         number
-    /** Serialises addPapers across both sessions so a duplicate check and its create cannot interleave. */
+    /** Serialises addPapers and addItems across both sessions so a duplicate check and its create cannot interleave. */
     addPapersLock:      LimitFunction
 }
 

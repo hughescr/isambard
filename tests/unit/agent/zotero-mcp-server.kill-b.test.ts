@@ -264,12 +264,13 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
                 ['getItems', { keys: ['ITEM2345'] }],
                 ['listCollections', {}],
                 ['addPapers', { papers: [{ doi: '10.1000/a' }] }],
+                ['addItems', { items: [{ itemType: 'report', title: 'R' }] }],
                 ['attachPdfs', { attachments: [{ parentKey: 'ITEM2345', source: { url: 'https://x.test/a.pdf' } }] }],
                 ['downloadAttachments', { keys: ['ITEM2345'] }],
             ];
             for(const [name, args] of cases) {
                 mockLogger.warn.mockClear();
-                // eslint-disable-next-line no-await-in-loop -- five sequential, independent diagnostic-identity checks; not a hot path
+                // eslint-disable-next-line no-await-in-loop -- six sequential, independent diagnostic-identity checks; not a hot path
                 const result = await rawHandler(mcp, name)(args);
                 expect(result.isError).toBe(true);
                 expect(mockLogger.warn).toHaveBeenCalledWith({ tool: name, error: 'backend failed' }, 'MCP tool error');

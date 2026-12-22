@@ -1,5 +1,5 @@
 /**
- * The `zotero` MCP server (#157, design §8): ten tools over the shared Zotero group library
+ * The `zotero` MCP server (#157, design §8): eleven tools over the shared Zotero group library
  * "Izzy-Craig Collab". The client can reach only that group, has no DELETE verb, writes in batches,
  * and checks versions on every overwrite, so a stale edit is reported as a conflict rather than
  * overwriting Craig's change. Deleting means moving to the group Trash, which Craig can restore from.
@@ -16,6 +16,7 @@ import { mcpErrorResult, mcpJsonResult, withToolErrorHandling } from './mcp-help
 import {
     UNTRUSTED_NOTICE,
     ZOTERO_MAX_PAGE_BYTES,
+    addItems,
     addPapers,
     attachPdfs,
     clip,
@@ -431,6 +432,31 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     return mcpJsonResult({ results });
                 }),
                 { annotations: { title: 'Add Papers to Zotero', readOnlyHint: false, idempotentHint: false } }
+            ),
+
+            tool(
+                'addItems',
+                'Create items in the shared Zotero group from metadata you supply. Use it only for a document with no DOI, arXiv id or web page to resolve, such as a local report, a scanned chapter or an unpublished manuscript; when there is one, use addPapers, which looks the metadata up. No file is attached: next, call attachPdfs with the key of each "added" item as parentKey, or of an "exists" item that is not in the Trash and has no PDF yet (check with getItems). Do not attach to an "unconfirmed" key: the tool could not tell whether Zotero saved the item, so look for that key with getItems before adding the item again. Checks the whole library (Trash included) first and reports "exists" for the same DOI, arXiv id or URL, or for the same itemType, title, date and creators when either item has none of those identifiers. Results are per item, in input order: a bad item is "failed" with the reason and does not stop the others.',
+                {
+                    items: z.array(z.object({
+                        itemType: z.string().describe('Zotero item type, e.g. report, bookSection, manuscript, thesis, document (not note or attachment)'),
+                        title:    z.string().describe('The title (stored as the case name, act name or subject for types that use those)'),
+                        date:     z.string().optional().describe('Publication date, e.g. 2024-05-31 or 2024'),
+                        creators: z.array(z.object({
+                            creatorType: z.string().describe('e.g. author, editor, contributor'),
+                            firstName:   z.string().optional(),
+                            lastName:    z.string().optional(),
+                            name:        z.string().optional().describe('A single-field name, for organisations; use it instead of firstName and lastName'),
+                        })).optional().describe('In order'),
+                        fields: z.object({}).catchall(z.string()).optional().describe('Other fields valid for the item type, e.g. {"institution": "...", "abstractNote": "..."}; an invalid name is reported with the valid ones'),
+                    })).min(1).max(50).describe('Up to 50 items'),
+                    collectionKeys: z.array(zoteroKey).min(1).optional().describe('Put new items in these collections'),
+                    tags:           z.array(tagName).min(1).optional().describe('Tag new items with these tags'),
+                },
+                withToolErrorHandling('addItems', async args => mcpJsonResult({
+                    results: await addItems({ client: deps.client, lock: deps.addPapersLock }, args.items, { collectionKeys: args.collectionKeys, tags: args.tags }),
+                })),
+                { annotations: { title: 'Add Items to Zotero', readOnlyHint: false, idempotentHint: false } }
             ),
 
             tool(

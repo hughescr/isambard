@@ -32,6 +32,7 @@ import {
     type NewItemData,
     type ZoteroClient,
     type ZoteroItem,
+    type ZoteroItemData,
     type ZoteroMetadataLookup
 } from '@/integrations/zotero';
 
@@ -83,9 +84,9 @@ interface ResolvedPaper {
 }
 type Resolution = ResolvedPaper | { status: 'not_found' | 'failed', error?: string };
 
-const UNAVAILABLE = 'duplicate check unavailable';
+export const UNAVAILABLE = 'duplicate check unavailable';
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
@@ -307,11 +308,12 @@ function groupDuplicates(resolutions: Resolution[]): { root: number[], keysOf: M
     return { root, keysOf };
 }
 
-function libraryIndex(items: ZoteroItem[]): Map<string, ZoteroItem> {
-    // Stryker disable next-line llm: libraryIndex's result is only ever read with .get(key) for identity keys (`doi:`, `arxiv:` or `url:` prefixed, never the empty string), so an extra '' entry is never looked up.
+/** The first library item with each key that `keysOf` gives it. */
+export function libraryIndex(items: ZoteroItem[], keysOf: (data: ZoteroItemData) => Iterable<string>): Map<string, ZoteroItem> {
+    // Stryker disable next-line llm: libraryIndex's result is only ever read with .get(key) for identity keys (`doi:`, `arxiv:`, `url:` or `metadata:` prefixed, never the empty string), so an extra '' entry is never looked up.
     const index = new Map<string, ZoteroItem>();
     for(const item of items) {
-        for(const key of identityKeys(item.data as IdentitySource)) {
+        for(const key of keysOf(item.data)) {
             if(!index.has(key)) {
                 index.set(key, item);
             }
@@ -324,15 +326,20 @@ function isDeleted(data: Record<string, unknown>): boolean {
     return data.deleted === true || data.deleted === 1;
 }
 
-async function buildItems(client: ZoteroClient, entries: { index: number, mapped: MappedItem }[], options: AddPapersOptions): Promise<({ item: NewItemData } | { error: string })[]> {
-    const types = [...new Set(entries.map(entry => entry.mapped.itemType))];
-    const templates = new Map(await Promise.all(types.map(async (type): Promise<[string, Record<string, unknown> | Error]> => {
+/** The template of each distinct item type, or why Zotero did not give one. */
+export async function loadTemplates(client: ZoteroClient, itemTypes: string[]): Promise<Map<string, Record<string, unknown> | Error>> {
+    const types = [...new Set(itemTypes)];
+    return new Map(await Promise.all(types.map(async (type): Promise<[string, Record<string, unknown> | Error]> => {
         try {
             return [type, await client.getItemTemplate(type)];
         } catch (error) {
             return [type, error instanceof Error ? error : new Error(String(error))];
         }
     })));
+}
+
+async function buildItems(client: ZoteroClient, entries: { index: number, mapped: MappedItem }[], options: AddPapersOptions): Promise<({ item: NewItemData } | { error: string })[]> {
+    const templates = await loadTemplates(client, entries.map(entry => entry.mapped.itemType));
     return entries.map((entry) => {
         const template = templates.get(entry.mapped.itemType)!;
         if(template instanceof Error) {
@@ -419,7 +426,7 @@ type ToCreate = { index: number, resolution: ResolvedPaper }[];
 /** Fills each input's result from its resolution, duplicates and the library scan; returns the inputs to create. */
 function triage(resolutions: Resolution[], scan: Scan, results: PaperResult[]): ToCreate {
     const { root, keysOf } = groupDuplicates(resolutions);
-    const library = 'items' in scan ? libraryIndex(scan.items) : undefined;
+    const library = 'items' in scan ? libraryIndex(scan.items, data => identityKeys(data as IdentitySource)) : undefined;
     const toCreate: ToCreate = [];
     for(const [index, resolution] of resolutions.entries()) {
         const result = results[index]!;
@@ -441,7 +448,7 @@ function triage(resolutions: Resolution[], scan: Scan, results: PaperResult[]): 
 }
 
 /** Marks `result` as `exists` when any of its keys is in the library; returns whether it did. */
-function markExisting(result: PaperResult, keys: Set<string>, library: Map<string, ZoteroItem>): boolean {
+export function markExisting(result: object, keys: Set<string>, library: Map<string, ZoteroItem>): boolean {
     const existing = [...keys].map(key => library.get(key)).find(item => item !== undefined);
     if(existing === undefined) {
         return false;

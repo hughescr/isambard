@@ -28,8 +28,8 @@ export interface MappedItem {
 /** A new item's JSON as `POST /items` takes it. */
 export type NewItemData = Record<string, unknown> & { itemType: string };
 
-/** Template keys that are never set from mapped metadata. */
-const STRUCTURAL_FIELDS = new Set(['itemType', 'creators', 'tags', 'collections', 'relations']);
+/** Template keys that are never set as plain metadata fields. */
+export const STRUCTURAL_FIELDS: ReadonlySet<string> = new Set(['itemType', 'creators', 'tags', 'collections', 'relations']);
 
 function shapeCreator(creator: MappedCreator): Record<string, string> {
     // Stryker disable next-line llm: MappedCreator.name is string | undefined and every producer omits it rather than setting null, so == null and === undefined test the same values
@@ -44,7 +44,7 @@ function shapeCreator(creator: MappedCreator): Record<string, string> {
  * has creators, and `tags`/`collections` come from the caller.
  */
 export function fitToTemplate(
-    mapped: MappedItem,
+    mapped: Omit<MappedItem, 'pdfCandidates'>,
     template: Record<string, unknown>,
     options: { tags?: string[], collections?: string[] } = {}
 ): NewItemData {

@@ -19,7 +19,7 @@
  *   downloads follow the storage redirect by hand so the API key never reaches the storage host.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import pLimit from 'p-limit';
 import type { z } from 'zod';
 import type { NewItemData } from './item-fields';
@@ -46,6 +46,16 @@ import {
 
 /** Zotero object keys: 8 characters from Zotero's alphabet (no 0, 1 or O). */
 export const ZOTERO_KEY_PATTERN = /^[2-9A-NP-Z]{8}$/;
+
+const KEY_ALPHABET = '23456789ABCDEFGHIJKLMNPQRSTUVWXYZ';
+
+/**
+ * A random object key for an item we are about to create. Sent with `version: 0`, which tells Zotero
+ * the object must not exist yet, it lets a write whose answer was lost be checked by key.
+ */
+export function newZoteroKey(): string {
+    return Array.from({ length: 8 }, () => KEY_ALPHABET[randomInt(KEY_ALPHABET.length)]).join('');
+}
 
 const KEYED_CHUNK = 50;
 const WRITE_CHUNK = 50;

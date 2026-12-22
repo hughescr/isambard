@@ -373,7 +373,8 @@ export class FakeZoteroServer {
     #writeOne(object: Record<string, unknown>, store: Map<string, FakeObject>, isItems: boolean, newVersion: number): FakeWriteResult {
         const key = typeof object.key === 'string' ? object.key : undefined;
         const existing = key === undefined ? undefined : store.get(key);
-        if(key !== undefined && !existing) {
+        // Like Zotero, version 0 with an unused key creates the object under that key.
+        if(key !== undefined && !existing && object.version !== 0) {
             return { kind: 'failed', key, value: { key, code: 404, message: 'Not found' } };
         }
         if(existing) {
@@ -396,14 +397,18 @@ export class FakeZoteroServer {
             return { kind: 'successful', key: existing.key, value: { key: existing.key, version: newVersion, data: existing.data } };
         }
         this.#created++;
-        const newKey = fakeKey(isItems ? 20_000 + this.#created : 30_000 + this.#created);
+        const newKey = key ?? fakeKey(isItems ? 20_000 + this.#created : 30_000 + this.#created);
         const created = { key: newKey, version: newVersion, meta: {}, data: { ...object, key: newKey, version: newVersion } };
         store.set(newKey, created);
         return { kind: 'successful', key: newKey, value: { key: newKey, version: newVersion, data: created.data } };
     }
 
     #write(call: RecordedCall, store: Map<string, FakeObject>, isItems: boolean): Response {
-        this.writeTokens.push(call.headers.get('Zotero-Write-Token') ?? '');
+        const token = call.headers.get('Zotero-Write-Token') ?? '';
+        if(token !== '' && this.writeTokens.includes(token)) {
+            return status(412, 'Write token already used');
+        }
+        this.writeTokens.push(token);
         const objects = JSON.parse(call.bodyText ?? '[]') as Record<string, unknown>[];
         const newVersion = this.libraryVersion + 1;
         const successful: Record<string, unknown> = {};

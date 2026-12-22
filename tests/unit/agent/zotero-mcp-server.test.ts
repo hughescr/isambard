@@ -80,14 +80,14 @@ async function callHandlerJson(mcp: ZoteroMcp, name: string, args: Record<string
 }
 
 describe('createZoteroMCPServer', () => {
-    test('registers exactly the ten Zotero tools with their hints', async () => {
+    test('registers exactly the eleven Zotero tools with their hints', async () => {
         const { mcp } = setup();
 
         const tools = await listSdkTools(mcp);
 
         expect(mcp.name).toBe('zotero');
         expect(tools.map(entry => entry.name).toSorted((a, b) => a.localeCompare(b))).toEqual([
-            'addPapers', 'attachPdfs', 'downloadAttachments', 'getItems', 'listCollections', 'manageCollections', 'searchLibrary', 'trashOrRestore', 'updateItems', 'writeNotes',
+            'addItems', 'addPapers', 'attachPdfs', 'downloadAttachments', 'getItems', 'listCollections', 'manageCollections', 'searchLibrary', 'trashOrRestore', 'updateItems', 'writeNotes',
         ]);
         const hints = Object.fromEntries(tools.map(entry => [entry.name, [entry.annotations?.readOnlyHint, entry.annotations?.idempotentHint]]));
         expect(hints).toEqual({
@@ -96,6 +96,7 @@ describe('createZoteroMCPServer', () => {
             listCollections:     [true, true],
             downloadAttachments: [true, true],
             addPapers:           [false, false],
+            addItems:            [false, false],
             attachPdfs:          [false, false],
             updateItems:         [false, false],
             writeNotes:          [false, false],
@@ -260,6 +261,77 @@ describe('createZoteroMCPServer', () => {
             expect((live.collections as { path: string }[]).map(row => row.path)).toEqual(['Root', 'Root / Kid']);
             expect((all.collections as unknown[])).toHaveLength(3);
             expect(new URL(server.calls[0].url).searchParams.has('includeTrashed')).toBe(false);
+        });
+    });
+
+    describe('addItems', () => {
+        const DOCUMENT_TEMPLATE = { itemType: 'document', title: '', creators: [], date: '', publisher: '', extra: '', tags: [], collections: [], relations: {} };
+
+        test('creates an item with its metadata, tags and collections, under a key attachPdfs accepts', async () => {
+            const { server, mcp } = setup(s => s.templates.set('document', DOCUMENT_TEMPLATE));
+
+            const added = await callJson(mcp, 'addItems', {
+                items:          [{ itemType: 'document', title: 'Scan', date: '1970', creators: [{ creatorType: 'author', name: 'Acme' }], fields: { publisher: 'P' } }],
+                tags:           ['new'],
+                collectionKeys: ['CLLN2345'],
+            });
+
+            const [{ key }] = added.results as { key: string }[];
+            expect(added).toEqual({ results: [{ status: 'added', key, title: 'Scan', itemType: 'document' }] });
+            expect(server.items.get(key)!.data).toMatchObject({
+                title: 'Scan', date: '1970', publisher: 'P', creators: [{ creatorType: 'author', name: 'Acme' }], tags: [{ tag: 'new' }], collections: ['CLLN2345'],
+            });
+
+            const attached = await callHandlerJson(mcp, 'attachPdfs', { attachments: [{ parentKey: key, source: { url: 'https://papers.test/a.pdf' } }] });
+            expect(attached.results).toEqual([{ parentKey: key, pdf: 'attached', attachmentKey: expect.any(String) }]);
+        });
+
+        test('says when to use it, that attachPdfs comes next, and what unconfirmed means', async () => {
+            const { mcp } = setup();
+
+            const tools = await listSdkTools(mcp);
+            const { description } = tools.find(entry => entry.name === 'addItems')!;
+
+            expect(description).toContain('Use it only for a document with no DOI, arXiv id or web page to resolve');
+            expect(description).toContain('when there is one, use addPapers');
+            expect(description).toContain('next, call attachPdfs with the key of each "added" item as parentKey, or of an "exists" item that is not in the Trash and has no PDF yet (check with getItems). Do not attach to an "unconfirmed" key');
+            expect(description).toContain('the tool could not tell whether Zotero saved the item, so look for that key with getItems before adding the item again');
+        });
+
+        test('describes every input and its limits', async () => {
+            const { mcp } = setup();
+
+            const tools = await listSdkTools(mcp);
+            const { inputSchema, annotations } = tools.find(entry => entry.name === 'addItems')!;
+
+            expect(annotations?.title).toBe('Add Items to Zotero');
+            expect(inputSchema.properties).toMatchObject({
+                items: {
+                    minItems:    1,
+                    maxItems:    50,
+                    description: 'Up to 50 items',
+                    items:       {
+                        properties: {
+                            itemType: { description: 'Zotero item type, e.g. report, bookSection, manuscript, thesis, document (not note or attachment)' },
+                            title:    { description: 'The title (stored as the case name, act name or subject for types that use those)' },
+                            date:     { description: 'Publication date, e.g. 2024-05-31 or 2024' },
+                            creators: {
+                                description: 'In order',
+                                items:       {
+                                    properties: {
+                                        creatorType: { description: 'e.g. author, editor, contributor' },
+                                        name:        { description: 'A single-field name, for organisations; use it instead of firstName and lastName' },
+                                    },
+                                },
+                            },
+                            fields: { description: 'Other fields valid for the item type, e.g. {"institution": "...", "abstractNote": "..."}; an invalid name is reported with the valid ones' },
+                        },
+                    },
+                },
+                collectionKeys: { minItems: 1, description: 'Put new items in these collections' },
+                tags:           { minItems: 1, description: 'Tag new items with these tags' },
+            });
+            expect(inputSchema.properties!.collectionKeys).not.toHaveProperty('maxItems');
         });
     });
 
