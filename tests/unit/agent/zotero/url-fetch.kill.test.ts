@@ -100,6 +100,41 @@ function transportSequence(responses: http.IncomingMessage[]): NonNullable<UrlFe
     return { http: request, https: request };
 }
 
+function controlledBody(): {
+    response: http.IncomingMessage
+    reads:    { started: PromiseWithResolvers<void>, result: PromiseWithResolvers<IteratorResult<Buffer>> }[]
+} {
+    const reads = Array.from({ length: 12 }, () => ({
+        started: Promise.withResolvers<void>(),
+        result:  Promise.withResolvers<IteratorResult<Buffer>>(),
+    }));
+    let index = 0;
+    const response = {
+        statusCode:             200,
+        headers:                { 'content-type': 'application/pdf' },
+        destroy:                jest.fn(),
+        [Symbol.asyncIterator]: () => ({
+            next: async () => {
+                const read = reads[index++];
+                read.started.resolve();
+                return read.result.promise;
+            },
+        }),
+    } as unknown as http.IncomingMessage;
+    return { response, reads };
+}
+
+/** A bounded microtask budget: a stalled fake must not turn a failed assertion into a test timeout. */
+async function deadlineResult(pending: Promise<unknown>): Promise<unknown> {
+    return Promise.race([pending, (async () => {
+        for(let tick = 0; tick < 30; tick++) {
+            // eslint-disable-next-line no-await-in-loop -- let the promise continuations drain in order
+            await Promise.resolve();
+        }
+        return 'no timeout reported';
+    })()]);
+}
+
 const PDF = '%PDF-1.7 body';
 const PDF_MAGIC = '%PDF-';
 
@@ -283,41 +318,134 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
     });
 
     describe('default timeout', () => {
-        /** Starts a fetch whose request is never answered; resolves with the signal handed to the transport. */
-        async function signalOfHeldRequest(overrides: Partial<UrlFetchOptions>): Promise<AbortSignal> {
-            const sent = Promise.withResolvers<AbortSignal>();
-            const hold = ((_url: URL, options: CapturedRequest['options']) => {
-                sent.resolve(options.signal);
-                return { on: () => undefined, end: () => undefined, destroy: () => undefined };
-            }) as unknown as typeof http.request;
-            const pending = fetchUnderHostPolicy('http://a.test/x', baseOptions({ resolve, request: { http: hold, https: hold }, ...overrides }));
-            pending.catch(() => undefined);
-            return sent.promise;
-        }
-
-        test('aborts the request signal at exactly 30 seconds when timeoutMs is not given', async () => {
+        test.each([{ timeoutMs: undefined, wait: 30_000 }, { timeoutMs: 1234, wait: 1234 }])('aborts a waiting request after $wait ms and destroys late headers', async ({ timeoutMs, wait }) => {
             jest.useFakeTimers();
-            const signal = await signalOfHeldRequest({});
+            const { response } = controlledBody();
+            const sent = Promise.withResolvers<{ signal: AbortSignal, answer: () => void }>();
+            const hold = ((_url: URL, options: CapturedRequest['options'], onResponse: (message: http.IncomingMessage) => void) => {
+                sent.resolve({ signal: options.signal!, answer: () => {
+                    onResponse(response);
+                } });
+                return { on: () => undefined, end: () => undefined };
+            }) as unknown as typeof http.request;
+            const pending = fetchError('http://a.test/x', baseOptions({ resolve, request: { http: hold, https: hold }, timeoutMs }));
+            const { signal, answer } = await sent.promise;
 
-            expect(signal.aborted).toBe(false);
-            jest.advanceTimersByTime(29_999);
+            jest.advanceTimersByTime(wait - 1);
             expect(signal.aborted).toBe(false);
             jest.advanceTimersByTime(1);
             expect(signal.aborted).toBe(true);
+            const result = await deadlineResult(pending);
+            answer();
+
+            expect(result).toMatchObject({ context: { reason: `no response within ${wait / 1000} s` } });
+            expect(response.destroy).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+    });
+
+    describe('download timeouts (#178)', () => {
+        test('bounds DNS before it can start a request, even if lookup completes late', async () => {
+            jest.useFakeTimers();
+            const dns = Promise.withResolvers<{ address: string, family: number }[]>();
+            const { request, calls } = fakeTransport(() => ({ status: 200, headers: { 'Content-Type': 'application/pdf' }, chunks: [PDF] }));
+            const result = fetchError('https://a.test/x', baseOptions({ resolve: async () => dns.promise, request }));
+
+            jest.advanceTimersByTime(30_000);
+            const outcome = await deadlineResult(result);
+            dns.resolve([{ address: '8.8.8.8', family: 4 }]);
+
+            expect(outcome).toMatchObject({ context: { url: 'https://a.test/x', reason: 'no response within 30 s' } });
+            expect(calls).toHaveLength(0);
+            expect(jest.getTimerCount()).toBe(0);
         });
 
-        test('aborts the request signal at a custom timeoutMs', async () => {
+        test('keeps a progressing body alive past the headers deadline', async () => {
             jest.useFakeTimers();
-            const signal = await signalOfHeldRequest({ timeoutMs: 1234 });
+            const { response, reads } = controlledBody();
+            const pending = fetchUnderHostPolicy('https://a.test/x', baseOptions({ resolve, request: transportReturning(response) }));
+            await reads[0].started.promise;
+            jest.advanceTimersByTime(29_999);
+            reads[0].result.resolve({ done: false, value: Buffer.from(PDF) });
+            await reads[1].started.promise;
 
-            jest.advanceTimersByTime(1233);
-            expect(signal.aborted).toBe(false);
+            jest.advanceTimersByTime(29_999);
+            reads[1].result.resolve({ done: true, value: undefined });
+
+            const result = await pending;
+            expect(result.bytes).toEqual(Buffer.from(PDF));
+            expect(response.destroy).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('times a stalled body out at 30 seconds, not sooner, and cancels it', async () => {
+            jest.useFakeTimers();
+            const { response, reads } = controlledBody();
+            const pending = fetchError('https://a.test/x', baseOptions({ resolve, request: transportReturning(response) }));
+            await reads[0].started.promise;
+            jest.advanceTimersByTime(29_999);
+            expect(response.destroy).not.toHaveBeenCalled();
+
             jest.advanceTimersByTime(1);
-            expect(signal.aborted).toBe(true);
+            reads[0].result.reject(new Error('fixture released the stalled read'));
+
+            expect(await pending).toMatchObject({ context: { reason: 'stalled: no data for 30 s' } });
+            expect(response.destroy).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('caps a body that keeps sending bytes five minutes after the first request', async () => {
+            jest.useFakeTimers();
+            const { response, reads } = controlledBody();
+            const redirect = makeResponse({ status: 302, headers: { Location: '/pdf' } });
+            const firstRequest = Promise.withResolvers<() => void>();
+            const transport = ((_url: URL, _options: unknown, onResponse: (message: http.IncomingMessage) => void) => ({
+                on:  () => undefined,
+                end: () => {
+                    if(_url.pathname === '/pdf') {
+                        onResponse(response);
+                    } else {
+                        firstRequest.resolve(() => {
+                            onResponse(redirect);
+                        });
+                    }
+                },
+            })) as unknown as typeof http.request;
+            const pending = fetchError('https://a.test/x', baseOptions({ resolve, request: { http: transport, https: transport } }));
+            const answer = await firstRequest.promise;
+            jest.advanceTimersByTime(15_000);
+            answer();
+            for(const [i, read] of reads.slice(0, 9).entries()) {
+                // eslint-disable-next-line no-await-in-loop -- each read starts only once the previous chunk arrived
+                await read.started.promise;
+                jest.advanceTimersByTime(29_999);
+                read.result.resolve({ done: false, value: Buffer.from(i === 0 ? PDF : 'x') });
+            }
+            const final = reads[9];
+            await final.started.promise;
+            jest.advanceTimersByTime(15_008);
+            expect(response.destroy).not.toHaveBeenCalled();
+
+            jest.advanceTimersByTime(1);
+            final.result.reject(new Error('fixture released the trickling read'));
+
+            expect(await pending).toMatchObject({ context: { url: 'https://a.test/pdf', reason: 'still downloading after 5 minutes' } });
+            expect(response.destroy).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(0);
         });
     });
 
     describe('deadline cleanup', () => {
+        test('removes the request abort listener when headers arrive', async () => {
+            const removeListener = spyOn(AbortSignal.prototype, 'removeEventListener');
+            const { request, calls } = fakeTransport(() => ({ status: 200, headers: { 'Content-Type': 'application/pdf' }, chunks: [PDF] }));
+
+            await fetchUnderHostPolicy('https://a.test/x', baseOptions({ resolve, request }));
+
+            expect(calls).toHaveLength(1);
+            expect(removeListener.mock.calls.filter(([event]) => event === 'abort')).toHaveLength(3); // DNS, headers and body
+        });
+
         test('leaves no deadline timer armed after a fetched PDF', async () => {
             jest.useFakeTimers();
             const { request } = fakeTransport(() => ({ status: 200, headers: { 'Content-Type': 'application/pdf' }, chunks: [PDF] }));
@@ -356,31 +484,14 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
 
         test('keeps the deadline armed while the final body is still being read, then stands it down', async () => {
             jest.useFakeTimers();
-            const gate = Promise.withResolvers<void>();
-            const slowBody = ((_url: URL, _options: CapturedRequest['options'], onResponse: (response: http.IncomingMessage) => void) => ({
-                on:  () => undefined,
-                end: () => {
-                    onResponse({
-                        statusCode: 200,
-                        headers:    { 'content-type': 'application/pdf' },
-                        destroy:    () => undefined,
-                        async* [Symbol.asyncIterator](): AsyncGenerator<Buffer> {
-                            await gate.promise;
-                            yield Buffer.from(PDF);
-                        },
-                    } as unknown as http.IncomingMessage);
-                },
-                destroy: () => undefined,
-            })) as unknown as typeof http.request;
+            const { response, reads } = controlledBody();
+            const pending = fetchUnderHostPolicy('https://a.test/x', baseOptions({ resolve, request: transportReturning(response) }));
+            await reads[0].started.promise;
+            expect(response.destroy).not.toHaveBeenCalled();
+            expect(jest.getTimerCount()).toBe(2); // body idle plus overall; headers have stood down
 
-            const pending = fetchUnderHostPolicy('https://a.test/x', baseOptions({ resolve, request: { http: slowBody, https: slowBody } }));
-            for(let tick = 0; tick < 5; tick++) {
-                // eslint-disable-next-line no-await-in-loop -- deliberate sequential microtask draining so the fetch reaches the body read
-                await Promise.resolve();
-            }
-            expect(jest.getTimerCount()).toBe(1);
-
-            gate.resolve();
+            reads[0].result.resolve({ done: false, value: Buffer.from(PDF) });
+            reads[1].result.resolve({ done: true, value: undefined });
             await pending;
 
             expect(jest.getTimerCount()).toBe(0);

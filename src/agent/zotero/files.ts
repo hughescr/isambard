@@ -4,7 +4,7 @@
  * - `storePdfs` is the one path that puts PDFs into the group: one batched create of the attachment
  *   items, the per-file three-step upload (Zotero's protocol is per file), then one cleanup call for
  *   the uploads that failed, which trashes only placeholders that are unchanged and still empty.
- * - `attachPdfs` gets the bytes from a URL (browser host policy and caps) or from a local file under
+ * - `attachPdfs` gets the bytes from a URL (browser host policy and Zotero's file-size cap) or from a local file under
  *   Izzy's working directory (contained, no-follow read), then calls `storePdfs`.
  * - `downloadAttachments` writes stored files to `<root>/zotero-files/<key>/<name>` with a
  *   contained atomic write, reusing an existing copy whose md5 still matches.

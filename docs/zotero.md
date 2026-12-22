@@ -21,7 +21,7 @@ The key never appears in logs, error messages or tool output, and it is only eve
 | `ZOTERO_MAX_STORED_FILE_BYTES` | `52428800` (50 MiB) | Largest file downloaded from Zotero storage, uploaded from a local file, or fetched by URL as a PDF. |
 | `ZOTERO_CROSSREF_MAILTO` | unset | An email address sent to Crossref in the User-Agent, for its "polite" pool. |
 
-An empty override counts as unset. URL fetches use the browser host allowlist, but Zotero's own byte caps: a URL PDF is capped by `ZOTERO_MAX_STORED_FILE_BYTES` (50 MiB by default, with exactly-at-cap files accepted), and HTML is read up to 1 MiB. The Zotero server does not require browser byte caps. The existing 30 s per-request timeout covers connection, headers and body, but not the preceding DNS lookup; a large PDF from a slow host may time out before reaching the file-size cap.
+An empty override counts as unset. URL fetches use the browser host allowlist, but Zotero's own byte caps: a URL PDF is capped by `ZOTERO_MAX_STORED_FILE_BYTES` (50 MiB by default, with exactly-at-cap files accepted), and HTML is read up to 1 MiB. The Zotero server does not require browser byte caps. Each URL hop has 30 seconds for DNS, connection and response headers. The body can take longer as long as bytes keep arriving: it times out after 30 seconds without progress. The entire fetch, including DNS and redirects, has a five-minute ceiling.
 
 A URL fetch connects only to the host's checked DNS answers, but it is given all of them, so a host whose IPv6 address is unreachable from here is still fetched over IPv4.
 

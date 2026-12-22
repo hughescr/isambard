@@ -211,5 +211,7 @@ describe('timeoutMs', () => {
         jest.advanceTimersByTime(1);
 
         expect(signal.aborted).toBe(true);
+        await expect(pending).rejects.toThrow('no response within 0 s');
+        expect(jest.getTimerCount()).toBe(0);
     });
 });

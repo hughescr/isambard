@@ -516,7 +516,7 @@ describe('fetchUnderHostPolicy', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'timed out' });
+            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'no response within 30 s' });
         });
 
         test('reports a body that fails mid-stream', async () => {

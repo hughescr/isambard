@@ -38,6 +38,7 @@ export interface UrlFetchOptions {
     request?:      { http: typeof http.request, https: typeof https.request }
     /** Test seam: the per-answer address check. */
     checkAddress?: typeof checkResolvedAddress
+    /** Test seam: per-hop DNS/connect/headers limit. */
     timeoutMs?:    number
 }
 
@@ -58,6 +59,9 @@ export interface UrlFetchResult {
 }
 
 const MAX_REDIRECTS = 5;
+const HEADERS_TIMEOUT_MS = 30_000;
+const BODY_IDLE_TIMEOUT_MS = 30_000;
+const TOTAL_TIMEOUT_MS = 300_000;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const PDF_MAGIC = '%PDF-';
 const HTML_TYPES = new Set(['text/html', 'application/xhtml+xml']);
@@ -92,6 +96,20 @@ function failed(url: string, reason: string, status?: number): ZoteroUrlFetchErr
     return new ZoteroUrlFetchError(`Fetching ${url} failed: ${reason}`, { url, reason, ...status === undefined ? {} : { status } });
 }
 
+/** Bound operations such as DNS lookup that cannot honour an AbortSignal themselves. */
+async function beforeAbort<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+        aborted.reject(signal.reason);
+    };
+    signal.addEventListener('abort', onAbort);
+    try {
+        return await Promise.race([aborted.promise, operation()]);
+    } finally {
+        signal.removeEventListener('abort', onAbort);
+    }
+}
+
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
@@ -109,7 +127,7 @@ function connectReason(error: Error): string {
 }
 
 /** A socket, timeout or stream failure as a fetch error; our own typed errors pass through. */
-function transportFailure(url: string, error: unknown): ZoteroError {
+function transportFailure(url: string, error: unknown, timeoutReason: string): ZoteroError {
     if(error instanceof ZoteroError) {
         return error;
     }
@@ -117,7 +135,7 @@ function transportFailure(url: string, error: unknown): ZoteroError {
         return failed(url, String(error));
     }
     const timedOut = error.name === 'AbortError' || error.name === 'TimeoutError';
-    return failed(url, timedOut ? 'timed out' : connectReason(error));
+    return failed(url, timedOut ? timeoutReason : connectReason(error));
 }
 
 /**
@@ -185,11 +203,17 @@ async function send(url: URL, pinned: PinnedAnswers, options: UrlFetchOptions, s
         headers: { Accept: ACCEPT[options.accept], 'Accept-Encoding': 'identity', 'User-Agent': USER_AGENT },
         ...url.protocol === 'https:' && isIP(host) === 0 ? { servername: host } : {},
     };
-    return new Promise((resolve, reject) => {
-        const request = transport(url, requestOptions, resolve);
+    return beforeAbort(signal, async () => new Promise((resolve, reject) => {
+        const request = transport(url, requestOptions, (response) => {
+            if(signal.aborted) {
+                response.destroy();
+            } else {
+                resolve(response);
+            }
+        });
         request.on('error', reject);
         request.end();
-    });
+    }));
 }
 
 function mediaType(header: string | undefined): string | undefined {
@@ -219,21 +243,29 @@ function tooLarge(url: string, limit: number): ZoteroFileError {
     return new ZoteroFileError(`The PDF at ${url} is larger than the ${limit}-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)`, { reason: 'too_large', limit });
 }
 
-async function readBody(response: http.IncomingMessage, url: string, options: UrlFetchOptions): Promise<UrlFetchResult> {
+async function readBody(response: http.IncomingMessage, url: string, options: UrlFetchOptions, overall: AbortSignal): Promise<UrlFetchResult> {
     const contentType = mediaType(response.headers['content-type']);
     const declared = Number(response.headers['content-length']);
     if(contentType === 'application/pdf' && declared > options.maxPdfBytes) {
-        response.destroy();
         throw tooLarge(url, options.maxPdfBytes);
     }
 
+    const idle = new AbortController();
+    const signal = AbortSignal.any([overall, idle.signal]);
+    const timer = setTimeout(() => {
+        idle.abort(failed(url, `stalled: no data for ${BODY_IDLE_TIMEOUT_MS / 1000} s`));
+    }, BODY_IDLE_TIMEOUT_MS);
+    // An IncomingMessage iterator yields nonempty chunks; destroying it stops further reads.
+    const progress = (): void => {
+        timer.refresh();
+    };
     let streamed: Streamed;
     try {
-        streamed = await streamCapped(response, url, contentType, options);
+        streamed = await beforeAbort(signal, async () => streamCapped(response, url, contentType, options, progress));
     } catch (error) {
-        throw transportFailure(url, error);
+        throw transportFailure(url, error, `still downloading after ${TOTAL_TIMEOUT_MS / 60_000} minutes`);
     } finally {
-        response.destroy();
+        clearTimeout(timer);
     }
 
     const { bytes } = streamed;
@@ -249,11 +281,12 @@ async function readBody(response: http.IncomingMessage, url: string, options: Ur
  * Reads the body, deciding its kind as soon as the magic bytes are in: HTML stops one byte past
  * its cap (so truncation is known), and a PDF past its cap is an error.
  */
-async function streamCapped(response: http.IncomingMessage, url: string, contentType: string | undefined, options: UrlFetchOptions): Promise<Streamed> {
+async function streamCapped(response: http.IncomingMessage, url: string, contentType: string | undefined, options: UrlFetchOptions, progress: () => void): Promise<Streamed> {
     const chunks: Buffer[] = [];
     let total = 0;
     let kind: FetchedKind | undefined;
     for await (const chunk of response as AsyncIterable<Buffer>) {
+        progress();
         chunks.push(chunk);
         total += chunk.length;
         if(total >= PDF_MAGIC.length) {
@@ -273,12 +306,21 @@ async function streamCapped(response: http.IncomingMessage, url: string, content
     return { bytes: Buffer.concat(chunks), kind };
 }
 
-/**
- * Fetches `url` under the browser host policy, following at most five redirects, each validated,
- * resolved once and pinned. Throws `ZoteroUrlFetchError` (refused or failed) or `ZoteroFileError`
- * (`too_large`, `not_pdf`).
- */
-export async function fetchUnderHostPolicy(url: string, options: UrlFetchOptions): Promise<UrlFetchResult> {
+async function requestHeaders(url: URL, current: string, options: UrlFetchOptions): Promise<http.IncomingMessage> {
+    const timeoutMs = options.timeoutMs ?? HEADERS_TIMEOUT_MS;
+    const deadline = createDeadline(timeoutMs);
+    const { signal } = deadline;
+    try {
+        const pinned = await beforeAbort(signal, async () => pinHost(url, options));
+        return await send(url, pinned, options, signal);
+    } catch (error) {
+        throw transportFailure(current, error, `no response within ${timeoutMs / 1000} s`);
+    } finally {
+        deadline.clear();
+    }
+}
+
+async function followRedirects(url: string, options: UrlFetchOptions, overall: AbortSignal): Promise<UrlFetchResult> {
     let current = url;
     for(let hop = 0; hop <= MAX_REDIRECTS; hop++) {
         const validated = validateUrl(current, options.policy);
@@ -286,22 +328,11 @@ export async function fetchUnderHostPolicy(url: string, options: UrlFetchOptions
             throw refused(current, validated.reason);
         }
         // eslint-disable-next-line no-await-in-loop -- sequential: each hop depends on the previous redirect
-        const pinned = await pinHost(validated.url, options);
-        // Each hop has its own deadline, covering the connect, the headers and (for the final hop) the body
-        const deadline = createDeadline(options.timeoutMs ?? 30_000);
+        const response = await requestHeaders(validated.url, current, options);
         try {
-            let response: http.IncomingMessage;
-            try {
-                // eslint-disable-next-line no-await-in-loop -- sequential: each hop depends on the previous redirect
-                response = await send(validated.url, pinned, options, deadline.signal);
-            } catch (error) {
-                throw transportFailure(current, error);
-            }
-
             const status = response.statusCode ?? 0;
             if(REDIRECTS.has(status)) {
                 const location = response.headers.location;
-                response.destroy();
                 if(location === undefined) {
                     throw failed(current, 'redirect without a Location', status);
                 }
@@ -309,14 +340,28 @@ export async function fetchUnderHostPolicy(url: string, options: UrlFetchOptions
                 continue;
             }
             if(status < 200 || status > 299) {
-                response.destroy();
                 throw failed(current, `HTTP ${status}`, status);
             }
-            // eslint-disable-next-line no-await-in-loop -- the final hop: nothing follows this return, and the deadline must outlive the body read
-            return await readBody(response, current, options);
+            // eslint-disable-next-line no-await-in-loop -- final hop: the body must finish before the finally destroys it
+            return await readBody(response, current, options, overall);
         } finally {
-            deadline.clear();
+            response.destroy();
         }
     }
     throw failed(url, 'too many redirects');
+}
+
+/**
+ * Fetches `url` under the browser host policy, following at most five redirects, each validated,
+ * resolved once and pinned. Throws `ZoteroUrlFetchError` (refused or failed) or `ZoteroFileError`
+ * (`too_large`, `not_pdf`). The overall deadline includes DNS, redirects and body.
+ */
+export async function fetchUnderHostPolicy(url: string, options: UrlFetchOptions): Promise<UrlFetchResult> {
+    // Even if every hop uses its entire header budget, production reaches the body before this deadline.
+    const overall = createDeadline(TOTAL_TIMEOUT_MS);
+    try {
+        return await followRedirects(url, options, overall.signal);
+    } finally {
+        overall.clear();
+    }
 }
