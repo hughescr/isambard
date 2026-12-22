@@ -1037,19 +1037,25 @@ describe('EmailOutboundApprovals', () => {
 });
 
 describe('emailSendParamsSchema', () => {
-    test('parses a uid alone (rows approved before #108) and a uid with its fingerprint', () => {
-        expect(emailSendParamsSchema.parse({ uid: 7 })).toEqual({ uid: 7 });
-        const withFingerprint = { uid: 7, messageId: '<a@b>', draftDate: '2026-09-23T11:59:00.000Z' };
-        expect(emailSendParamsSchema.parse(withFingerprint)).toEqual(withFingerprint);
+    const fingerprint = { messageId: '<a@b>', draftDate: '2026-09-23T11:59:00.000Z' };
+
+    test('parses a uid with its fingerprint', () => {
+        const params = { uid: 7, ...fingerprint };
+        expect(emailSendParamsSchema.parse(params)).toEqual(params);
     });
 
     test('rejects a missing or fractional uid', () => {
-        expect(emailSendParamsSchema.safeParse({ messageId: '<a@b>' }).success).toBe(false);
-        expect(emailSendParamsSchema.safeParse({ uid: 7.5 }).success).toBe(false);
+        expect(emailSendParamsSchema.safeParse(fingerprint).success).toBe(false);
+        expect(emailSendParamsSchema.safeParse({ uid: 7.5, ...fingerprint }).success).toBe(false);
+    });
+
+    test('requires both fingerprint fields', () => {
+        expect(emailSendParamsSchema.safeParse({ uid: 7, messageId: fingerprint.messageId }).success).toBe(false);
+        expect(emailSendParamsSchema.safeParse({ uid: 7, draftDate: fingerprint.draftDate }).success).toBe(false);
     });
 
     test('rejects a non-string fingerprint field', () => {
-        expect(emailSendParamsSchema.safeParse({ uid: 7, messageId: 1 }).success).toBe(false);
-        expect(emailSendParamsSchema.safeParse({ uid: 7, draftDate: 1 }).success).toBe(false);
+        expect(emailSendParamsSchema.safeParse({ uid: 7, ...fingerprint, messageId: 1 }).success).toBe(false);
+        expect(emailSendParamsSchema.safeParse({ uid: 7, ...fingerprint, draftDate: 1 }).success).toBe(false);
     });
 });

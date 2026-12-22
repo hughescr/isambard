@@ -30,20 +30,6 @@ describe('checkEmailSendDelivery', () => {
         jest.restoreAllMocks();
     });
 
-    test('a row with no recorded Message-ID is undetermined, without any lookup', async () => {
-        expect(await check({ uid: UID, draftDate: DRAFT_DATE })).toEqual({ verdict: 'undetermined', reason: 'no Message-ID and Date were recorded at approval to look for' });
-        expect(findMessageByMessageId).not.toHaveBeenCalled();
-        expect(getMessage).not.toHaveBeenCalled();
-    });
-
-    test('a row with no recorded Date is undetermined', async () => {
-        expect(await check({ uid: UID, messageId: MESSAGE_ID })).toEqual({ verdict: 'undetermined', reason: 'no Message-ID and Date were recorded at approval to look for' });
-    });
-
-    test('a row approved before #108, with a uid alone, is undetermined', async () => {
-        expect(await check({ uid: UID })).toEqual({ verdict: 'undetermined', reason: 'no Message-ID and Date were recorded at approval to look for' });
-    });
-
     test('the Message-ID in Sent Mail is delivered, without reading the draft', async () => {
         findMessageByMessageId.mockImplementation(async () => true);
 
@@ -92,7 +78,9 @@ describe('checkEmailSendDelivery', () => {
         await expect(check()).rejects.toThrow('WildDuck API error: 503');
     });
 
-    test('unreadable params throw', async () => {
-        await expect(check({ uid: 'x' })).rejects.toBeInstanceOf(ZodError);
+    test('unreadable params throw before any lookup', async () => {
+        await expect(check({ uid: UID })).rejects.toBeInstanceOf(ZodError);
+        expect(findMessageByMessageId).not.toHaveBeenCalled();
+        expect(getMessage).not.toHaveBeenCalled();
     });
 });

@@ -332,9 +332,12 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
      * uncertain outcome gets ({@link checkEmailSendDelivery}), under
      * {@link SEND_OUTCOME_CHECK_DEADLINE_MS}: `delivered` (its Message-ID is in Sent Mail),
      * `not-delivered` (the same draft is untouched in Drafts) or `undetermined` (that cannot be
-     * told); undefined when the check fails (logged by status or error name).
+     * told); undefined when the fingerprint is missing or the check fails (logged by status or error name).
      */
     async function failedSendOutcome(uid: number, fingerprint: { messageId?: string, draftDate?: string }): Promise<DeliveryCheck['verdict'] | undefined> {
+        if(fingerprint.messageId === undefined || fingerprint.draftDate === undefined) {
+            return undefined;
+        }
         const deadline = createDeadline(SEND_OUTCOME_CHECK_DEADLINE_MS);
         try {
             // Stryker disable next-line LlmArgument: checkEmailSendDelivery looks a Message-ID up in Sent Mail at any time and never reads input.since or input.until, so the placeholder window's instant is unobservable.

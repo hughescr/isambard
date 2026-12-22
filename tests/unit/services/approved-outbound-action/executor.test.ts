@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { z } from 'zod';
 import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, WildDuckAuthError, WildDuckError } from '@/errors';
+import { submitApprovedDraft } from '@/integrations/email/approved-send';
 import {
     DEFAULT_CLAIM_LEASE_MS,
     DEFAULT_SEND_TIMEOUT_MS,
@@ -72,7 +73,8 @@ function claimedOf(action: ApprovedOutboundAction): ClaimedApprovedOutboundActio
 
 const BSKY = makeAction();
 const BSKY_2 = makeAction({ id: BSKY_ID_2, params: { text: 'second' } });
-const EMAIL = makeAction({ id: EMAIL_ID, type: 'email_send', params: { uid: 42 } });
+const EMAIL_PARAMS = { uid: 42, messageId: '<draft-42@example.com>', draftDate: '2026-03-30T09:59:00.000Z' };
+const EMAIL = makeAction({ id: EMAIL_ID, type: 'email_send', params: EMAIL_PARAMS });
 const STALE: ClaimedApprovedOutboundAction = {
     ...makeAction({ id: STALE_ID, type: 'bsky_dm', params: { convoId: 'c1', text: 'hi' } }),
     state:     'sending',
@@ -190,6 +192,33 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(claim.mock.invocationCallOrder[0]).toBeLessThan(executors.bsky_reply.mock.invocationCallOrder[0]);
             expect(executors.bsky_reply.mock.invocationCallOrder[0]).toBeLessThan(settleClaim.mock.invocationCallOrder[0]);
             expect(logger.info).toHaveBeenCalledWith({ actionId: BSKY_ID, type: 'bsky_reply' }, 'Approved outbound action executed successfully');
+        });
+
+        test('logs an old email row as a permanent failure without sending it, then sends the next email', async () => {
+            const oldRow = makeAction({ id: STALE_ID, type: 'email_send', params: { uid: 41 } });
+            const client = {
+                getMessage: mock(async () => ({
+                    id:        EMAIL_PARAMS.uid,
+                    draft:     true,
+                    messageId: EMAIL_PARAMS.messageId,
+                    date:      EMAIL_PARAMS.draftDate,
+                    metaData:  { approval: { actionId: EMAIL_ID, at: CLAIMED_AT } },
+                })),
+                submitMessage: mock(async (): Promise<void> => undefined),
+            };
+            listed = [oldRow, EMAIL];
+            executors.email_send.mockImplementation(async (params, signal, attempt) => submitApprovedDraft(client, params, attempt, signal));
+
+            expect(await build().executeOnce()).toEqual({ executed: 1, failed: 1, unverified: 0 });
+
+            expect(logger.error).toHaveBeenCalledWith({
+                actionId:    oldRow.id,
+                type:        'email_send',
+                error:       expect.stringContaining('"messageId"'),
+                failureKind: 'permanent',
+            }, 'Approved outbound action execution failed');
+            expect(client.getMessage).toHaveBeenCalledExactlyOnceWith('Drafts', EMAIL_PARAMS.uid, expect.any(AbortSignal));
+            expect(client.submitMessage).toHaveBeenCalledExactlyOnceWith('Drafts', EMAIL_PARAMS.uid, expect.any(AbortSignal));
         });
 
         test('tells a send its action id, and that it is the first send of a row never claimed before', async () => {
@@ -497,7 +526,7 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             await expect(build().executeOnce()).rejects.toThrow('bsky write failed');
 
-            expect(executors.email_send.mock.calls[0]?.[0]).toEqual({ uid: 42 });
+            expect(executors.email_send.mock.calls[0]?.[0]).toEqual(EMAIL_PARAMS);
             expect(executors.email_send.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
             expect(settleClaim).toHaveBeenCalledWith(claimedOf(EMAIL), { state: 'executed' });
             expect(onOutcomeRecorded).toHaveBeenCalledTimes(1);
@@ -1083,7 +1112,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             expect(await build().executeOnce()).toEqual({ executed: 2, failed: 0, unverified: 0 });
             expect(checks.bsky_reply).toHaveBeenCalledTimes(1);
             expect(checks.email_send).toHaveBeenCalledTimes(1);
-            expect(checks.email_send.mock.calls[0]?.[0].params).toEqual({ uid: 42 });
+            expect(checks.email_send.mock.calls[0]?.[0].params).toEqual(EMAIL_PARAMS);
         });
 
         test('checks unverified rows before sending approved ones', async () => {
@@ -1149,7 +1178,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(0);
             await flush();
 
-            expect(executors.email_send.mock.calls[0]?.[0]).toEqual({ uid: 42 });
+            expect(executors.email_send.mock.calls[0]?.[0]).toEqual(EMAIL_PARAMS);
             expect(executors.email_send.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
             expect(settleClaim.mock.calls).toEqual([[claimedOf(EMAIL), { state: 'executed' }]]);
             expect(executors.bsky_reply).toHaveBeenCalledTimes(1);
@@ -1233,7 +1262,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.advanceTimersByTime(0);
             await flush();
             expect(listOpen).toHaveBeenCalledTimes(4);
-            expect(executors.email_send.mock.calls[0]?.[0]).toEqual({ uid: 42 });
+            expect(executors.email_send.mock.calls[0]?.[0]).toEqual(EMAIL_PARAMS);
             expect(executors.email_send.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
             void executor.stop();
         });

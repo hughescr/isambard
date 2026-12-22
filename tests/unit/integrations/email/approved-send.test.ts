@@ -147,21 +147,6 @@ describe('submitApprovedDraft', () => {
         });
 
         test.each([
-            ['no Message-ID', { uid: 42, draftDate: DRAFT_DATE }],
-            ['no Date', { uid: 42, messageId: MESSAGE_ID }],
-            ['neither', { uid: 42 }],
-        ])('refuses, for good and before any read, a row with %s recorded at approval', async (_label, params) => {
-            for(const attempt of [FIRST, RESEND]) {
-                // eslint-disable-next-line no-await-in-loop -- each attempt is checked on its own
-                const error = await failure(attempt, params);
-                expect(error).toBeInstanceOf(ApprovedDraftChangedError);
-                expect((error as Error).message).toBe('the draft no longer matches what was approved (no Message-ID and Date were recorded when it was approved), so it was not sent');
-            }
-            expect(client.getMessage).not.toHaveBeenCalled();
-            expect(client.submitMessage).not.toHaveBeenCalled();
-        });
-
-        test.each([
             ['is gone from Drafts (an earlier submit may have moved it to Sent Mail)', null, 'it is no longer in Drafts'],
             ['is no longer a draft', { ...DRAFT, draft: false }, 'it is no longer a draft'],
             ['has another Message-ID', { ...DRAFT, messageId: '<other@example.com>' }, 'its Message-ID differs'],

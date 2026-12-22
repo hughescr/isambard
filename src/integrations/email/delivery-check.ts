@@ -13,7 +13,6 @@ function undetermined(reason: string): DeliveryCheck {
  *
  * WildDuck's submit rewrites the draft's Date to the send time before it queues anything, then
  * moves the draft into Sent Mail with its Message-ID unchanged. So, in order:
- * - no fingerprint recorded (an older row, or the approval-time read failed): undetermined;
  * - the Message-ID is in Sent Mail: delivered;
  * - the draft is gone from Drafts with no Sent copy found: undetermined — never absent, since a
  *   resend of a vanished draft could only fail the same way;
@@ -31,9 +30,6 @@ export async function checkEmailSendDelivery(
     input: DeliveryCheckInput
 ): Promise<DeliveryCheck> {
     const { uid, messageId, draftDate } = emailSendParamsSchema.parse(input.params);
-    if(messageId === undefined || draftDate === undefined) {
-        return undetermined('no Message-ID and Date were recorded at approval to look for');
-    }
     if(await client.findMessageByMessageId(EmailFolder.Sent, messageId, input.signal)) {
         return { verdict: 'delivered' };
     }

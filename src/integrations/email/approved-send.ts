@@ -121,9 +121,6 @@ function changed(detail: string): ApprovedDraftChangedError {
  */
 export async function submitApprovedDraft(client: Pick<WildDuckClient, 'getMessage' | 'submitMessage'>, params: Record<string, unknown>, attempt: SendAttempt, signal: AbortSignal): Promise<void> {
     const { uid, messageId, draftDate } = emailSendParamsSchema.parse(params);
-    if(messageId === undefined || draftDate === undefined) {
-        throw changed('no Message-ID and Date were recorded when it was approved');
-    }
     const binding: ApprovalBinding = { actionId: attempt.actionId, messageId, draftDate };
     const deadline = createDeadline(APPROVED_SEND_CHECK_TIMEOUT_MS);
     let draft: WildDuckMessage | null;

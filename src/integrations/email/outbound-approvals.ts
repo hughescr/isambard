@@ -15,12 +15,12 @@ export type EmailApprovalRoute = 'direct' | 'allowlist';
 /**
  * The stored params of an approved `email_send` action: the draft's uid, and its Message-ID and
  * Date header at approval, the fingerprint a delivery check looks for once the draft has left
- * Drafts (#108). Every row approved since #158 carries both; older rows may carry the uid only.
+ * Drafts (#108). Both fields are required.
  */
 export const emailSendParamsSchema = z.object({
     uid:       z.number().int(),
-    messageId: z.string().optional(),
-    draftDate: z.string().optional(),
+    messageId: z.string(),
+    draftDate: z.string(),
 });
 
 /** How long a decision (or a card-link or supersede write) waits to read the draft before giving up (10 seconds). */
