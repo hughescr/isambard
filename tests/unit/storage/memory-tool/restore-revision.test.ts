@@ -398,6 +398,27 @@ describe('MemoryToolBackend.restoreRevision', () => {
     });
 
     describe('validation', () => {
+        test('refuses to recreate a memory at a legacy path containing a newline', async () => {
+            const path = '/state/first\nsecond';
+            db.run("INSERT INTO memory_revisions (path, content, content_type, metadata, tags, created_at, source_updated_at, superseded_at, cause) VALUES (?, 'x', 'text/plain', '{}', '[]', 'a', 'b', 'c', 'delete')", [path]);
+
+            await expect(backend.restoreRevision(1))
+                .rejects.toThrow('Path cannot contain control characters or Unicode line or paragraph separators');
+            expect(raw(path)).toBeNull();
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
+        });
+
+        test('can restore content in place without rewriting an existing legacy path', async () => {
+            const path = createMemoryPath('/state/first\nsecond');
+            db.run("INSERT INTO memories (path, content, content_type, content_hash, created_at, updated_at) VALUES (?, 'live', 'text/plain', 'hash', ?, ?)", [path, T0, T0]);
+            db.run("INSERT INTO memory_revisions (path, content, content_type, metadata, tags, created_at, source_updated_at, superseded_at, cause) VALUES (?, 'older', 'text/plain', '{}', '[]', 'a', 'b', 'c', 'update')", [path]);
+
+            const restored = await backend.restoreRevision(1);
+            expect(restored.outcome).toBe('replaced');
+            expect(restored.item.path).toBe(path);
+            expect(raw(path)?.content).toBe('older');
+        });
+
         test('never stores the two access keys a revision\'s metadata might carry', async () => {
             db.run("INSERT INTO memory_revisions (path, content, content_type, metadata, tags, created_at, source_updated_at, superseded_at, cause) VALUES ('/state/focus', 'x', 'text/plain', '{\"accessCount\":9,\"lastAccessed\":\"t\",\"keep\":1}', '[]', 'a', 'b', 'c', 'delete')");
 

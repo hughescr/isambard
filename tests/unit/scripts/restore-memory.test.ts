@@ -98,6 +98,14 @@ describe('restore-memory run', () => {
     });
 
     describe('arguments', () => {
+        it.each([0, 10])('refuses to copy a memory with code point %i in its path before opening either database', (codePoint) => {
+            const path = `/events/first${String.fromCodePoint(codePoint)}second`;
+
+            expect(run([BACKUP_FILE, path], deps)).toBe(2);
+            expect(lines).toStrictEqual([`Invalid memory path ${JSON.stringify(path)}: Path cannot contain control characters or Unicode line or paragraph separators`]);
+            expect(calls).toStrictEqual([]);
+        });
+
         it.each([
             [[]],
             [[BACKUP_FILE]],

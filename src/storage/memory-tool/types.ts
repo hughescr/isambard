@@ -32,6 +32,13 @@ export const memoryPathSchema = z
 
 export type MemoryPath = z.infer<typeof memoryPathSchema>;
 
+/** A write-only rule: paths already stored with these characters must still decode. */
+export function memoryPathControlError(path: string): string | undefined {
+    return /[\p{Cc}\u2028\u2029]/u.test(path)
+        ? 'Path cannot contain control characters or Unicode line or paragraph separators'
+        : undefined;
+}
+
 /** Host-owned access stats; persisted as metadata.accessCount and metadata.lastAccessed. */
 export const memoryAccessStatsSchema = z.object({
     accessCount:    z.number().int().nonnegative(),

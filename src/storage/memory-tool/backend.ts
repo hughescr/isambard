@@ -35,6 +35,7 @@ import {
 import { generateContentPreview, normalizeTags } from './tags';
 import {
     classifyMemoryPath,
+    memoryPathControlError,
     memoryToolItemSchema,
     type CreateMemoryToolItemInput,
     type DirectoryListing,
@@ -249,6 +250,10 @@ function replaceTags(db: Database, path: MemoryPath, tags: Set<string>): void {
  * counters. Returns the item as a later read finds it.
  */
 function writeFresh(db: Database, data: MemoryToolItemData, metadataText: string, tags: Set<string>, expiresAt: number | null): MemoryToolItemData {
+    const pathError = memoryPathControlError(data.path);
+    if(pathError !== undefined) {
+        throw new ValidationError([{ path: ['path'], message: pathError }]);
+    }
     db.query(`
         INSERT INTO memories (path, content, content_type, content_hash, metadata, access_count, last_accessed_at, created_at, updated_at, expires_at)
         VALUES ($path, $content, $contentType, $contentHash, $metadata, 0, NULL, $createdAt, $updatedAt, $expiresAt)

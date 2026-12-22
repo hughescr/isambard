@@ -2,6 +2,7 @@
 export {
     createMemoryPath,
     isMemoryPath,
+    memoryPathControlError,
     createLayerName,
     createContentType,
     createIndexLayer,

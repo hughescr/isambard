@@ -148,7 +148,51 @@ describe('MemoryToolBackend', () => {
         db.close();
     });
 
+    test('can update content and tags on an existing path with a control character', async () => {
+        const path = createMemoryPath('/state/first\tsecond');
+        insertRaw(path);
+
+        const updated = await backend.update(path, { content: 'new content' });
+        expect(updated.path).toBe(path);
+        const tags = await backend.updateTags(path, { addTags: ['legacy'] });
+        expect(tags?.after).toEqual(new Set(['legacy']));
+        const saved = await backend.get(path);
+        expect(saved?.content).toBe('new content');
+        expect(saved?.tags).toEqual(new Set(['legacy']));
+    });
+
     describe('create', () => {
+        test.each([0x01, 0x09, 0x0A, 0x1F, 0x7F, 0x80, 0x9F, 0x20_28, 0x20_29])('refuses a path containing code point %i without writing', async (codePoint) => {
+            const path = createMemoryPath(`/state/a${String.fromCodePoint(codePoint)}b`);
+
+            await expect(backend.create({ path, content: 'hello', contentType: TEXT }))
+                .rejects.toHaveProperty('context', {
+                    issues: [{ path: ['path'], message: 'Path cannot contain control characters or Unicode line or paragraph separators' }],
+                });
+            expect(raw(path)).toBeNull();
+            expect(wakeEmbeddingWorker).not.toHaveBeenCalled();
+        });
+
+        test('allows printable neighbors of the forbidden code points', async () => {
+            const path = createMemoryPath('/state/a \u007E\u00A0\u2027\u202Ab');
+
+            const item = await backend.create({ path, content: 'hello', contentType: TEXT });
+            expect(item.path).toBe(path);
+        });
+
+        test('can still read, list and delete an existing path with a newline', async () => {
+            const path = createMemoryPath('/state/first\nsecond');
+            insertRaw(path);
+
+            const memory = await backend.get(path);
+            expect(memory?.content).toBe('raw content');
+            const listing = await backend.list('/state');
+            expect(listing.items.map(item => item.path)).toEqual([path]);
+            const deleted = await backend.delete(path);
+            expect(deleted?.path).toBe(path);
+            expect(raw(path)).toBeNull();
+        });
+
         test('writes every column and returns the domain item without tags or access stats', async () => {
             const item = await backend.create({ path: STATE, content: 'hello', contentType: TEXT });
 

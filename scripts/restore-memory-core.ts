@@ -14,7 +14,7 @@
  */
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
-import { immediateTransaction, isMemoryPath, MEMORY_DATABASE_PATH, readUserVersion } from '../src/storage';
+import { immediateTransaction, isMemoryPath, MEMORY_DATABASE_PATH, memoryPathControlError, readUserVersion } from '../src/storage';
 import { DatabaseOpenRefusedError } from '@/errors';
 
 /** The machine bindings the script needs. */
@@ -75,6 +75,10 @@ function parseRequest(argv: readonly string[]): Request | string {
     // SQLite opens ':memory:' in memory and reads a 'file:' name as a URI, so neither names the backup copy the operator means.
     if(backupFile === MEMORY_DATABASE_PATH || backupFile.toLowerCase().startsWith('file:')) {
         return `The backup must be a plain filesystem path, not ':memory:' or a file: URI: ${backupFile}`;
+    }
+    const pathError = memoryPathControlError(memoryPath);
+    if(pathError !== undefined) {
+        return `Invalid memory path ${JSON.stringify(memoryPath)}: ${pathError}`;
     }
     if(!isMemoryPath(memoryPath)) {
         return `Invalid memory path ${JSON.stringify(memoryPath)}: it must start with /, must not be / alone, must not end with / and must not contain //`;

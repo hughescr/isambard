@@ -276,7 +276,7 @@ Unlike the two derived indexes, the revisions are data, not a cache: they are ke
 - A live memory is there with the same content and content type (`unchanged-content`): only the tags are set to the revision's tags (and `updatedAt` is stamped). No revision is recorded, and there is nothing to undo but the tags.
 - No live memory is there (`recreated`; absent, or expired and not yet pruned): a fresh memory is created with the revision's content, content type, tags and metadata, as `create` would. Undoing it means deleting the memory. (An expired row that the pass has not yet removed is overwritten, and its old text is recorded as an `update` like any overwrite.)
 
-The `restoreRevision` tool tells Izzy which of the three happened.
+The `restoreRevision` tool tells Izzy which of the three happened. Creating a memory, recreating one from a revision, or copying one from a backup with `restore-memory.ts` rejects paths with control characters (C0, DEL, and C1) or Unicode line or paragraph separators. This check applies to `create` even when it would replace an existing memory. Legacy paths that were readable can still be read, listed, deleted, updated in place, or have a revision restored in place.
 
 A keyword index over the revisions, `memory_revisions_fts(path, content)` with its trigger `memory_revisions_fts_ai`, serves search of the history. It is derived data like the keyword index above (an external-content FTS5 table over `memory_revisions`, same tokenizer, outside the schema version), and it follows the same rules: at every start `createStorageLayer` creates or rebuilds it when any of its two objects is missing or is not what it should be, and logs `Revision keyword index built`; a failure fails the start.
 
