@@ -609,6 +609,169 @@ describe('TaskBoardManager', () => {
             expect(embedOf(sendPayloadToChannel.mock.calls, 1).data.fields?.[0].name).toContain('second');
         });
 
+        describe('when Discord may have posted the board', () => {
+            const LOST_RESPONSE = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+
+            /** Makes successive sends fail with `failures`, then succeed. */
+            function failSendsWith(...failures: Error[]): void {
+                const remaining = [...failures];
+                sendPayloadToChannel = mock(async () => {
+                    const failure = remaining.shift();
+                    if(failure !== undefined) {
+                        throw failure;
+                    }
+                    return sentMessage;
+                });
+            }
+
+            /** Lets the next `withDiscordRetry` really retry, without waiting. */
+            function retryNextSendForReal(): void {
+                mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
+            }
+
+            function payloads(): { embeds: EmbedBuilder[], nonce: string, enforceNonce: boolean }[] {
+                return sendPayloadToChannel.mock.calls.map(call => (call as unknown[])[1] as { embeds: EmbedBuilder[], nonce: string, enforceNonce: boolean });
+            }
+
+            test('every try of one board carries the same enforced nonce', async () => {
+                retryNextSendForReal();
+                failSendsWith(LOST_RESPONSE);
+                const manager = makeManager();
+
+                manager.applyViews([distinct('first')]);
+                await settle();
+
+                const [first, second] = payloads();
+                expect(first.nonce).toMatch(/^iz[0-9a-f]{17}000000$/);
+                expect(first.enforceNonce).toBe(true);
+                expect(second).toEqual(first);
+            });
+
+            test('two boards carry different nonces', async () => {
+                const manager = makeManager();
+
+                manager.applyViews([boardView(), boardView({ key: 'chan-2:turn-9', channelId: 'chan-2', turnId: 'turn-9' })]);
+                await settle();
+
+                const [first, second] = payloads();
+                expect(second.nonce).not.toBe(first.nonce);
+            });
+
+            test('the next update repeats the same message, then edits it to the newest view', async () => {
+                failSendsWith(LOST_RESPONSE);
+                const manager = makeManager();
+
+                manager.applyViews([distinct('first')]);
+                await settle();
+                expect(logger.warn.mock.calls).toEqual([[{
+                    boardKey:  'chan-1:turn-1',
+                    channelId: 'chan-1',
+                    error:     LOST_RESPONSE,
+                    msg:       'Task board send failed but may have been posted; will repeat the same message on the next update',
+                }]]);
+
+                clockMs += 5000;
+                manager.applyViews([distinct('second')]);
+                await settle();
+
+                const [first, second] = payloads();
+                expect(second).toEqual(first);
+                expect(editMessage).toHaveBeenCalledTimes(1);
+                expect(editMessage.mock.calls[0][0]).toBe(sentMessage);
+                const edited = embedOf(editMessage.mock.calls, 0).data;
+                expect(edited.fields?.[0].name).toBe('🔬 second');
+                expect(edited.footer?.text).toBe('Updates every few seconds · Last update 8:36:48 PM');
+            });
+
+            test('a try with an unclear result counts even when a later try is refused', async () => {
+                retryNextSendForReal();
+                const refusal = new Error('Missing Permissions');
+                failSendsWith(LOST_RESPONSE, refusal);
+                const manager = makeManager();
+
+                manager.applyViews([distinct('first')]);
+                await settle();
+
+                expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
+                expect(logger.warn.mock.calls).toEqual([[{
+                    boardKey:  'chan-1:turn-1',
+                    channelId: 'chan-1',
+                    error:     refusal,
+                    msg:       'Task board send failed but may have been posted; will repeat the same message on the next update',
+                }]]);
+            });
+
+            test('abandoning the board says that it may be on screen, even when the last try was refused', async () => {
+                const refusal = new Error('Missing Permissions');
+                failSendsWith(LOST_RESPONSE, refusal);
+                const manager = makeManager();
+
+                manager.applyViews([distinct('first')]);
+                await settle();
+                manager.applyViews([distinct('second')]);
+                await settle();
+                manager.applyViews([distinct('third')]);
+                await settle();
+
+                expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
+                expect(logger.warn).toHaveBeenCalledTimes(2);
+                expect(logger.warn.mock.calls[1]).toEqual([{
+                    boardKey:  'chan-1:turn-1',
+                    channelId: 'chan-1',
+                    error:     refusal,
+                    msg:       'Task board send failed twice but may have been posted; abandoning this board, which would then stay on screen without updates',
+                }]);
+            });
+        });
+
+        describe('when a newer view arrives while the first send is in flight', () => {
+            /** Applies a running view, then a finished one before the first send rejects with `failure`. */
+            async function finishDuringFailedSend(failure: Error, secondSend: () => Promise<Message>): Promise<void> {
+                const first = Promise.withResolvers<Message>();
+                let sends = 0;
+                sendPayloadToChannel = mock(async () => {
+                    sends += 1;
+                    return sends === 1 ? first.promise : secondSend();
+                });
+                const manager = makeManager();
+                manager.applyViews([distinct('first')]);
+                await settle();
+                manager.applyViews([settled('finished', new Date(clockMs))]);
+                expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
+                first.reject(failure);
+                await settle();
+            }
+
+            test('an unclear failure repeats the first message at once and edits in the newer view', async () => {
+                await finishDuringFailedSend(Object.assign(new Error('Service Unavailable'), { status: 503 }), async () => sentMessage);
+
+                expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
+                expect(sendPayloadToChannel.mock.calls[1]).toEqual(sendPayloadToChannel.mock.calls[0]);
+                expect(editMessage).toHaveBeenCalledTimes(1);
+                expect(embedOf(editMessage.mock.calls, 0).data.fields?.[0].name).toContain('finished');
+            });
+
+            test('a refusal sends the newer view at once', async () => {
+                await finishDuringFailedSend(new Error('refused'), async () => sentMessage);
+
+                expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
+                expect(embedOf(sendPayloadToChannel.mock.calls, 1).data.fields?.[0].name).toContain('finished');
+                expect(editMessage).not.toHaveBeenCalled();
+            });
+
+            test('the immediate retry is the only one', async () => {
+                await finishDuringFailedSend(new Error('refused'), async () => {
+                    throw new Error('refused again');
+                });
+
+                expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
+                expect((logger.warn.mock.calls as [Record<string, unknown>][]).map(call => call[0].msg)).toEqual([
+                    'Task board send failed; will retry on the next update',
+                    'Task board send failed twice; abandoning this board',
+                ]);
+            });
+        });
+
         test('a non-text channel never sends and warns instead', async () => {
             fetchChannel = mock(async () => ({ id: 'chan-1', isTextBased: () => false }));
             const manager = makeManager();

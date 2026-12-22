@@ -21,8 +21,13 @@
  *   view is by then; a second failure warns and gives up, leaving the entry for the next view.
  *   The retry has to be the manager's own timer: the setup layer's refresh interval stops as soon
  *   as nothing is running, so nothing else would come back to a settled board;
- * - a send failure → retried once on the next apply, then the key is abandoned with a warn (the
- *   entry is kept so the board is never re-sent);
+ * - a send failure → retried once on the next apply, or at once when a newer view arrived while the
+ *   send was in flight, then the key is abandoned with a warn (the entry is kept so the board is
+ *   never re-sent). Every try to post one board carries the same
+ *   nonce, and when a try may have worked although its response was lost, the retry repeats that
+ *   same message before the newest view is edited in: for a few minutes Discord then answers with
+ *   the message it already posted. A board abandoned after such a try may still be on screen, and
+ *   its embed holds nothing that would identify it, so only the warning says so;
  * - an edit failure on a running board → warn only; the next change is edited normally;
  * - a key that vanishes from `applyViews` (a ledger reset at boot, or the board ageing out) →
  *   forgotten, with its pending timer cancelled and no final edit, so a genuinely new board with
@@ -37,11 +42,13 @@
  * @module integrations/discord/task-board/manager
  */
 import { EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
+import { isIndeterminateDiscordError } from '../outbox-replay';
 import type { DiscordRateLimiter } from '../rate-limiter';
 import { withDiscordRetry } from '../retry';
 import { renderTaskBoardEmbed } from './render.js';
 import type { RenderedEmbed, TaskBoardView } from './types.js';
 import { ChannelNotAccessibleError } from '@/errors';
+import { singlePostNonce, type SinglePostNonce } from '@/utils';
 
 /** The logging surface the manager needs; satisfied by the app logger. */
 export interface TaskBoardLogger {
@@ -112,6 +119,10 @@ type _BoardPhaseKindsHandled = AssertNever<Exclude<BoardPhase['kind'],
 /** Everything the manager remembers about one board key. */
 interface BoardEntry {
     readonly key:      string
+    /** Sent with every try to post this board, so that a repeated try does not post a second one. */
+    readonly nonce:    SinglePostNonce
+    /** What a try whose result is unclear sent: Discord may be showing it. */
+    unclearPost?:      { readonly view: TaskBoardView, readonly rendered: RenderedEmbed }
     /** The most recent view seen for this board — what an owed edit will render. */
     latest:            TaskBoardView
     /** The prior terminal view, retained only to discard late repeats after running resumes. */
@@ -218,7 +229,7 @@ export class TaskBoardManager {
         const entry = this.boards.get(view.key);
         if(entry === undefined) {
             const sending: SendingPhase = { kind: 'sending', attempt: 1 };
-            const created: BoardEntry = { key: view.key, latest: view, phase: sending };
+            const created: BoardEntry = { key: view.key, nonce: singlePostNonce(), latest: view, phase: sending };
             this.boards.set(view.key, created);
             void this.send(created, sending);
             return;
@@ -257,26 +268,44 @@ export class TaskBoardManager {
         this.applyToPosted(entry);
     }
 
-    /** Posts `entry.latest` as a new message, or records the failure of this `sending` attempt. */
+    /**
+     * Posts `entry.latest` as a new message, or records the failure of this `sending` attempt.
+     * After an unclear attempt it repeats that same message instead: Discord answers a repeated
+     * nonce with the first message, so this is what is on screen either way, and `onSent` then
+     * edits it to the newest view.
+     */
     private async send(entry: BoardEntry, sending: SendingPhase): Promise<void> {
-        const view = entry.latest;
+        const view = entry.unclearPost?.view ?? entry.latest;
         try {
-            const posted = await this.postBoard(view);
+            const posted = await this.postBoard(entry, view);
             this.onSent(entry, view, posted.message, posted.rendered);
         } catch (error) {
             this.onSendFailed(entry, view, error, sending.attempt);
         }
     }
 
-    /** Resolves the board's channel and posts the rendered embed to it. */
-    private async postBoard(view: TaskBoardView): Promise<{ message: Message, rendered: RenderedEmbed }> {
+    /**
+     * Resolves the board's channel and posts the rendered embed to it. Every try carries the
+     * board's nonce, and one that may have worked is noted in `entry.unclearPost`, even when a
+     * later try is refused.
+     */
+    private async postBoard(entry: BoardEntry, view: TaskBoardView): Promise<{ message: Message, rendered: RenderedEmbed }> {
         const channel = await this.deps.client.channels.fetch(view.channelId);
         if(!channel?.isTextBased()) {
             throw new ChannelNotAccessibleError(view.channelId);
         }
 
-        const rendered = renderTaskBoardEmbed(view, this.deps.now(), { timeZone: this.deps.timeZone });
-        const message = await withDiscordRetry(() => this.deps.rateLimiter.sendPayloadToChannel(channel as TextChannel, { embeds: [toEmbed(rendered)] }));
+        const rendered = entry.unclearPost?.rendered ?? renderTaskBoardEmbed(view, this.deps.now(), { timeZone: this.deps.timeZone });
+        const message = await withDiscordRetry(async () => {
+            try {
+                return await this.deps.rateLimiter.sendPayloadToChannel(channel as TextChannel, { embeds: [toEmbed(rendered)], ...entry.nonce });
+            } catch (error: unknown) {
+                if(isIndeterminateDiscordError(error)) {
+                    entry.unclearPost = { view, rendered };
+                }
+                throw error;
+            }
+        });
 
         return { message, rendered };
     }
@@ -297,7 +326,8 @@ export class TaskBoardManager {
         });
 
         if(entry.latest !== view) {
-            // A newer view arrived while the send was in flight; it has not been applied yet.
+            // A newer view arrived while the send was in flight, or before an unclear post was
+            // repeated; it has not been applied yet.
             this.applyView(entry.latest);
         }
     }
@@ -314,7 +344,9 @@ export class TaskBoardManager {
                 boardKey:  entry.key,
                 channelId: view.channelId,
                 error,
-                msg:       'Task board send failed twice; abandoning this board',
+                msg:       entry.unclearPost === undefined
+                    ? 'Task board send failed twice; abandoning this board'
+                    : 'Task board send failed twice but may have been posted; abandoning this board, which would then stay on screen without updates',
             });
             return;
         }
@@ -324,8 +356,15 @@ export class TaskBoardManager {
             boardKey:  entry.key,
             channelId: view.channelId,
             error,
-            msg:       'Task board send failed; will retry on the next update',
+            msg:       entry.unclearPost === undefined
+                ? 'Task board send failed; will retry on the next update'
+                : 'Task board send failed but may have been posted; will repeat the same message on the next update',
         });
+        if(entry.latest !== view) {
+            // The next update already came while the send was in flight, and there may be no other:
+            // the setup layer's refresh interval stops as soon as nothing is running.
+            this.applyView(entry.latest);
+        }
     }
 
     /** Decides what an already-posted board does with its latest view. */

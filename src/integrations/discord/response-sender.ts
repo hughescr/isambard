@@ -9,6 +9,7 @@ import { type ChannelId } from './types';
 import type { EnvelopeKind } from '@/agent';
 import { ChannelNotAccessibleError, InvariantViolationError } from '@/errors';
 import type { OutboxItemType } from '@/services';
+import { singlePostNonce } from '@/utils';
 
 /**
  * Maps an envelope kind to the outbox item type used when queuing through a
@@ -49,7 +50,8 @@ async function sendViaCapability(
 /**
  * Chunk-sending branch of {@link sendEnvelopeResponse} when no {@link DiscordCapability} is
  * available: sends directly via the rate limiter, with no outbox to fall back to on failure, so a
- * failed send resolves to the tagged `unavailable` result. Split out purely to keep
+ * failed send resolves to the tagged `unavailable` result. Every try of a chunk carries the same
+ * nonce, so a retry after a lost response does not post it twice. Split out purely to keep
  * `sendEnvelopeResponse` under the project's complexity threshold — no behavioural difference
  * from being inlined.
  */
@@ -68,8 +70,9 @@ async function sendChunksViaClient(
         }
         const messageIds: string[] = [];
         for(const [i, chunk] of chunks.entries()) {
+            const payload = { content: chunk, ...singlePostNonce() };
             // eslint-disable-next-line no-await-in-loop -- sequential: rate-limited Discord API, message ordering
-            const message = await withDiscordRetry(() => rateLimiter.sendToChannel(targetChannel as TextChannel, chunk));
+            const message = await withDiscordRetry(() => rateLimiter.sendPayloadToChannel(targetChannel as TextChannel, payload));
             messageIds.push(message.id);
             logger.info({ envelopeId, kind, chunkIndex: i, totalChunks: chunks.length, msg: 'Envelope response chunk sent successfully' });
         }

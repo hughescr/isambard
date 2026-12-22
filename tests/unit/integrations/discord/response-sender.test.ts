@@ -13,7 +13,7 @@
 
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import type { Client, TextChannel } from 'discord.js';
-import { mockLogger } from '../../../setup';
+import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import { InvariantViolationError } from '@/errors';
 import { WellKnownChannelNotFoundError } from '@/errors/discord';
 import { DiscordCapabilityImpl, type DiscordCapability } from '@/integrations/discord/capability';
@@ -30,7 +30,7 @@ describe('sendEnvelopeResponse', () => {
     let mockResponseRouter: ResponseRouter;
     let mockResolveEnvelopeTarget: ReturnType<typeof mock>;
     let mockRateLimiter: DiscordRateLimiter;
-    let mockSendToChannel: ReturnType<typeof mock>;
+    let mockSendPayload: ReturnType<typeof mock>;
     let mockReplyToMessage: ReturnType<typeof mock>;
     let mockClient: Client;
     let mockTargetChannel: TextChannel;
@@ -45,10 +45,10 @@ describe('sendEnvelopeResponse', () => {
         } as unknown as ResponseRouter;
 
         mockReplyToMessage = mock(async () => ({ id: 'reply-123' }));
-        mockSendToChannel = mock(async () => ({ id: 'msg-123' }));
+        mockSendPayload = mock(async () => ({ id: 'msg-123' }));
         mockRateLimiter = {
-            replyToMessage: mockReplyToMessage,
-            sendToChannel:  mockSendToChannel,
+            replyToMessage:       mockReplyToMessage,
+            sendPayloadToChannel: mockSendPayload,
         } as unknown as DiscordRateLimiter;
 
         mockTargetChannel = {
@@ -88,7 +88,7 @@ describe('sendEnvelopeResponse', () => {
         });
         expect(result).toEqual({ status: 'sent', channelId: 'target-channel-456' as ChannelId, messageIds: ['msg-123'] });
         expect(getWellKnownChannel).not.toHaveBeenCalled();
-        expect(mockSendToChannel).toHaveBeenCalledTimes(1);
+        expect(mockSendPayload).toHaveBeenCalledTimes(1);
     });
 
     test('sends chunks to the resolved channel', async () => {
@@ -109,7 +109,11 @@ describe('sendEnvelopeResponse', () => {
 
         expect(mockResolveEnvelopeTarget).toHaveBeenCalledWith('catchup', 'Digest text', undefined);
         expect(mockClient.channels.fetch).toHaveBeenCalledWith('target-channel-456');
-        expect(mockSendToChannel).toHaveBeenCalledWith(mockTargetChannel, 'Digest text');
+        expect(mockSendPayload).toHaveBeenCalledWith(mockTargetChannel, {
+            content:      'Digest text',
+            nonce:        expect.stringMatching(/^iz[0-9a-f]{17}000000$/),
+            enforceNonce: true,
+        });
         expect(result).toEqual({ status: 'sent', channelId: 'target-channel-456' as ChannelId, messageIds: ['msg-123'] });
         expect(mockLogger.info).toHaveBeenCalledTimes(1);
         expect(mockLogger.info).toHaveBeenCalledWith({
@@ -125,7 +129,7 @@ describe('sendEnvelopeResponse', () => {
             shouldSend:      true,
             content:         longContent,
         });
-        mockSendToChannel
+        mockSendPayload
             .mockResolvedValueOnce({ id: 'message-1' })
             .mockResolvedValueOnce({ id: 'message-2' });
 
@@ -140,7 +144,7 @@ describe('sendEnvelopeResponse', () => {
         });
 
         expect(mockClient.channels.fetch).toHaveBeenCalledWith('target-channel-456');
-        expect(mockSendToChannel).toHaveBeenCalledTimes(2);
+        expect(mockSendPayload).toHaveBeenCalledTimes(2);
         expect(result).toEqual({ status: 'sent', channelId: 'target-channel-456' as ChannelId, messageIds: ['message-1', 'message-2'] });
     });
 
@@ -160,7 +164,31 @@ describe('sendEnvelopeResponse', () => {
             rateLimiter:    mockRateLimiter,
         });
 
-        expect(mockSendToChannel).toHaveBeenCalledWith(mockTargetChannel, 'Sanitized response');
+        expect(mockSendPayload.mock.calls[0]).toEqual([mockTargetChannel, expect.objectContaining({ content: 'Sanitized response' })]);
+    });
+
+    test('without a discordCapability, a chunk repeated after a lost response keeps its nonce, and the next chunk has its own', async () => {
+        mockResolveEnvelopeTarget.mockResolvedValue({
+            targetChannelId: 'target-channel-456' as ChannelId,
+            shouldSend:      true,
+            content:         'x'.repeat(2500),
+        });
+        mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
+        mockSendPayload.mockRejectedValueOnce(Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }));
+
+        await sendEnvelopeResponse({
+            envelopeId:     'env-lost-response',
+            kind:           'catchup',
+            text:           'Source response',
+            responseRouter: mockResponseRouter,
+            client:         mockClient,
+            rateLimiter:    mockRateLimiter,
+        });
+
+        const payloads = mockSendPayload.mock.calls.map(call => (call as unknown[])[1] as { nonce: string });
+        expect(payloads).toHaveLength(3);
+        expect(payloads[1]).toEqual(payloads[0]);
+        expect(payloads[2].nonce).not.toBe(payloads[0].nonce);
     });
 
     test('passes channelId through to resolveEnvelopeTarget as the originChannelId', async () => {
@@ -224,7 +252,7 @@ describe('sendEnvelopeResponse', () => {
         });
 
         expect(result).toEqual({ status: 'skipped', reason: expect.stringContaining('catch-up') });
-        expect(mockSendToChannel).not.toHaveBeenCalled();
+        expect(mockSendPayload).not.toHaveBeenCalled();
         expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
             envelopeId:  'env-5', kind:        'catchup', channelType: 'catch-up',
             msg:         'Cannot route envelope response: well-known channel #catch-up not configured. Response skipped.',
@@ -301,7 +329,7 @@ describe('sendEnvelopeResponse', () => {
             shouldSend:      true,
             content:         'Digest text',
         });
-        mockSendToChannel.mockRejectedValue(new Error('network down'));
+        mockSendPayload.mockRejectedValue(new Error('network down'));
 
         const result = await sendEnvelopeResponse({
             envelopeId:     'env-9',
@@ -322,7 +350,7 @@ describe('sendEnvelopeResponse', () => {
             shouldSend:      true,
             content:         'Digest text',
         });
-        mockSendToChannel.mockRejectedValue('network down');
+        mockSendPayload.mockRejectedValue('network down');
 
         const result = await sendEnvelopeResponse({
             envelopeId:     'env-non-error',
@@ -349,7 +377,7 @@ describe('sendEnvelopeResponse', () => {
             content:         'Digest text',
         });
         const failure = new Error('plain failure');
-        mockSendToChannel.mockRejectedValue(failure);
+        mockSendPayload.mockRejectedValue(failure);
 
         const result = await sendEnvelopeResponse({
             envelopeId:     'env-error-instance',
@@ -474,7 +502,7 @@ describe('sendEnvelopeResponse', () => {
             rateLimiter:    mockRateLimiter,
         });
 
-        expect(mockSendToChannel).toHaveBeenCalledTimes(2);
+        expect(mockSendPayload).toHaveBeenCalledTimes(2);
     });
 
     test('with a discordCapability, a discord-kind envelope queues under the agent_response outbox type', async () => {

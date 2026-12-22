@@ -139,8 +139,13 @@ Pure functions, no I/O, no LLM:
   the board, and a late repeat of the prior finished view cannot replace new running work. That
   retry has to be the manager's own timer, because `setup.ts`'s refresh interval stops as soon as
   nothing is running. Views for keys
-  whose message send failed are retried once on the next apply, then abandoned with a warn log
-  (the entry is kept so the board is never re-sent). Every fire-and-forget completion re-checks
+  whose message send failed are retried once on the next apply (at once when a newer view arrived
+  while the send was in flight, since no other may follow), then abandoned with a warn log
+  (the entry is kept so the board is never re-sent). Every try to post one board carries the same
+  enforced nonce. When a try may have worked although its response was lost, the retry repeats that
+  same message and then edits in the newest view, so Discord's few minutes of nonce matching stop a
+  second board; the warnings say that the board may be on screen. An embed holds nothing that would
+  identify a lost board later, so one abandoned after such a try can stay up without updates. Every fire-and-forget completion re-checks
   that its entry is still the live one for its key before editing Discord or arming a timer, so a
   send or edit that lands after the board was dropped (or after `stop()`) is discarded with a
   debug log. Uses `withDiscordRetry`; add an `editMessage` method to `DiscordRateLimiter` next to

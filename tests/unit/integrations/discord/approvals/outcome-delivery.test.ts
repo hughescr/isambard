@@ -1,11 +1,11 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import type { Channel } from 'discord.js';
-import { mockLogger } from '../../../../setup';
+import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import type { ChannelId } from '@/config';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { createApprovedActionOutcomeDelivery } from '@/integrations/discord/approvals/outcome-delivery';
-import type { ApprovedOutboundAction, ApprovedOutboundActionBackend } from '@/services';
+import { OutboxVerificationPendingError, type ApprovedOutboundAction, type ApprovedOutboundActionBackend } from '@/services';
 import { createApprovedActionOutcomeReporter } from '@/services/approved-outbound-action/outcome-reporter';
 import type { AdminPing, ApprovalCardRef } from '@/services/approved-outbound-action/types';
 import type { ServiceLogger } from '@/services/types';
@@ -30,6 +30,7 @@ function row(overrides: Partial<ApprovedOutboundAction> = {}): ApprovedOutboundA
 
 const ADMIN_CHANNEL = 'admin-review' as ChannelId;
 const ADMIN_USER = '1234567890';
+const BOT_USER = 'bot-user';
 const CARD_URL = 'https://discord.com/channels/guild/admin-ch/card-msg';
 
 /** What Discord answers for a sent ping: the ping message, in the admin channel's snowflake id. */
@@ -41,6 +42,9 @@ interface Harness {
     fetchChannel:        ReturnType<typeof mock<(channelId: ChannelId) => Promise<Channel | null>>>
     edit:                ReturnType<typeof mock<(messageId: string, options: unknown) => Promise<unknown>>>
     send:                ReturnType<typeof mock<(options: unknown) => Promise<unknown>>>
+    fetchHistory:        ReturnType<typeof mock<(options: unknown) => Promise<Map<string, unknown>>>>
+    /** The Discord client behind the channel; its user is null until it has logged in. */
+    client:              { user: { id: string } | null }
     ready:               { value: boolean }
     cardEdits:           ApprovalCardEditGate
     markOutcomeNotified: ReturnType<typeof mock<(action: ApprovedOutboundAction) => boolean>>
@@ -52,7 +56,12 @@ interface Harness {
 function makeHarness(): Harness {
     const edit = mock(async (_messageId: string, _options: unknown): Promise<unknown> => ({ url: CARD_URL }));
     const send = mock(async (_options: unknown): Promise<unknown> => ({ channelId: PING.channelId, id: PING.messageId }));
-    const channel = { isTextBased: () => true, isSendable: () => true, messages: { edit }, send } as unknown as Channel;
+    const fetchHistory = mock(async (_options: unknown): Promise<Map<string, unknown>> => new Map());
+    const client: Harness['client'] = { user: { id: BOT_USER } };
+    const channel = {
+        isTextBased: () => true, isSendable:  () => true, messages:    { edit, fetch: fetchHistory }, send,
+        client, guildId:     'guild',
+    } as unknown as Channel;
     const fetchChannel = mock(async (_channelId: ChannelId): Promise<Channel | null> => channel);
     const notify = mock((_params: NotifyParams): boolean => true);
     const ready = { value: true };
@@ -70,7 +79,7 @@ function makeHarness(): Harness {
         adminChannelId: ADMIN_CHANNEL,
         adminUserId:    ADMIN_USER,
     });
-    return { deliver, notify, fetchChannel, edit, send, ready, cardEdits, markOutcomeNotified, markAdminNotified, getAdminPing, get };
+    return { deliver, notify, fetchChannel, edit, send, fetchHistory, client, ready, cardEdits, markOutcomeNotified, markAdminNotified, getAdminPing, get };
 }
 
 function editedEmbeds(h: Harness): unknown[] {
@@ -490,7 +499,8 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(editedEmbeds(h)).toEqual([{ title: 'Outcome still unknown after 24 h — still checking Sent Mail; Mark sent or Resend below', description: 'fetch failed', color: 0xFF_AA_00 }]);
             expect(componentsJson(h.edit.mock.calls[0]?.[1])).toEqual(CONTROLS);
             expect(h.edit.mock.calls[0]?.[1]).not.toHaveProperty('content');
-            expect(h.get.mock.calls).toEqual([[ID]]);
+            // Once before the card is redrawn and once more before the ping goes out.
+            expect(h.get.mock.calls).toEqual([[ID], [ID]]);
             expect(h.getAdminPing.mock.calls).toEqual([[ID]]);
         });
 
@@ -599,6 +609,8 @@ describe('createApprovedActionOutcomeDelivery', () => {
                 content:         `<@${ADMIN_USER}> ${ALERT}\n${CARD_URL}`,
                 allowedMentions: { users: [ADMIN_USER] },
                 components:      [],
+                nonce:           'izaaaaaaaa111142228000001',
+                enforceNonce:    true,
             }]]);
             expect(h.markAdminNotified.mock.calls).toEqual([[ESCALATED, undefined]]);
             expect(h.notify).not.toHaveBeenCalled();
@@ -638,7 +650,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(await h.deliver(ESCALATED)).toBe(true);
 
             const options = h.send.mock.calls[0]?.[0] as { content: string };
-            expect(options.content).toBe(`<@${ADMIN_USER}> ${ALERT}`);
+            expect(options).toMatchObject({ content: `<@${ADMIN_USER}> ${ALERT}`, nonce: 'izaaaaaaaa111142228000000', enforceNonce: true });
             expect(componentsJson(options)).toEqual(CONTROLS);
             expect(h.markAdminNotified.mock.calls).toEqual([[ESCALATED, PING]]);
         });
@@ -666,17 +678,197 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(h.markAdminNotified).not.toHaveBeenCalled();
         });
 
-        test('a transient ping failure is retried later and the ping is not recorded', async () => {
-            const h = escalatedHarness();
-            const failure = Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
-            h.send.mockImplementation(async () => {
-                throw failure;
+        describe('a ping whose result is unclear', () => {
+            const LOST_RESPONSE = Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+            const SERVER_ERROR = Object.assign(new Error('Internal Server Error'), { status: 500 });
+            const MAY_BE_POSTED = 'Admin ping about an outcome still unknown may already be posted — the next pass looks for it before sending again';
+            const LINKED = `<@${ADMIN_USER}> ${ALERT}\n${CARD_URL}`;
+
+            /** One message of the admin channel, as discord.js reads it back. */
+            function posted(id: string, content: string, customIds: string[] = [], authorId = BOT_USER): [string, unknown] {
+                return [id, { id, channelId: PING.channelId, author: { id: authorId }, content, components: [{ components: customIds.map(customId => ({ customId })) }] }];
+            }
+
+            function history(h: Harness, ...messages: [string, unknown][]): void {
+                h.fetchHistory.mockImplementation(async () => new Map(messages));
+            }
+
+            /** Makes the row's card uneditable, so that its ping carries the controls. */
+            function loseCard(h: Harness): void {
+                h.edit.mockImplementation(async () => {
+                    throw new Error('Unknown Message');
+                });
+            }
+
+            const CONTROL_IDS = [`approved-action-mark-sent:${ID}:${REVISION}`, `approved-action-resend:${ID}:${REVISION}`];
+
+            test.each([
+                ['a lost response', LOST_RESPONSE],
+                ['a server error', SERVER_ERROR],
+            ])('is not recorded and is left for a later pass after %s', async (_label, failure) => {
+                const h = escalatedHarness();
+                h.send.mockImplementation(async () => {
+                    throw failure;
+                });
+
+                expect(await h.deliver(ESCALATED)).toBe(false);
+                expect(h.markAdminNotified).not.toHaveBeenCalled();
+                expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, actionId: ID, msg: MAY_BE_POSTED }]]);
             });
 
-            expect(await h.deliver(ESCALATED)).toBe(false);
-            expect(h.markAdminNotified).not.toHaveBeenCalled();
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-            expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, actionId: ID, msg: 'Failed to ping the admin about an outcome still unknown — will retry' });
+            test('is not given up when a later try is refused, and every try has the same nonce', async () => {
+                const h = escalatedHarness();
+                const refusal = new Error('Missing Access');
+                mockWithDiscordRetry.mockImplementationOnce(async operation => operation());
+                mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
+                h.send.mockRejectedValueOnce(LOST_RESPONSE).mockRejectedValueOnce(refusal);
+
+                expect(await h.deliver(ESCALATED)).toBe(false);
+                expect(h.send).toHaveBeenCalledTimes(2);
+                expect(h.send.mock.calls[1]).toEqual(h.send.mock.calls[0]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ err: refusal, actionId: ID, msg: MAY_BE_POSTED }]]);
+            });
+
+            /** Messages that are no ping about this episode, including the card with its own controls. */
+            const OTHER_MESSAGES = [
+                posted('other-author', LINKED, CONTROL_IDS, 'someone-else'),
+                posted('other-link', `${LINKED}9`),
+                posted('other-words', `<@${ADMIN_USER}> please ignore this old card\n${CARD_URL}`),
+                posted('no-link', `<@${ADMIN_USER}> ${ALERT}`),
+                posted('earlier-episode', `<@${ADMIN_USER}> ${ALERT}`, [`approved-action-mark-sent:${ID}:2026-09-20T12:00:00.000Z`]),
+                posted(CARD.messageId, '', CONTROL_IDS),
+            ];
+
+            test('is found on the next pass by its exact words and card link and recorded, without a second ping', async () => {
+                const h = escalatedHarness();
+                history(h, ...OTHER_MESSAGES, posted(PING.messageId, LINKED));
+
+                expect(await h.deliver(ESCALATED)).toBe(true);
+                expect(h.fetchHistory.mock.calls).toEqual([[{ limit: 100 }]]);
+                expect(h.send).not.toHaveBeenCalled();
+                expect(h.markAdminNotified.mock.calls).toEqual([[ESCALATED, undefined]]);
+            });
+
+            test('that is found but cannot be recorded rejects the delivery, leaving the report to retry', async () => {
+                const h = escalatedHarness();
+                history(h, posted(PING.messageId, LINKED));
+                h.markAdminNotified.mockImplementation(async () => {
+                    throw new Error('database is locked');
+                });
+
+                await expect(h.deliver(ESCALATED)).rejects.toThrow('database is locked');
+                expect(h.send).not.toHaveBeenCalled();
+            });
+
+            test.each([
+                ['the card still cannot be edited', false],
+                ['the card can be edited by now', true],
+            ])('with controls is found on the next pass and recorded as the message that carries them when %s', async (_label, cardEditable) => {
+                const h = escalatedHarness();
+                if(!cardEditable) {
+                    loseCard(h);
+                }
+                history(h, ...OTHER_MESSAGES, posted(PING.messageId, `<@${ADMIN_USER}> ${ALERT}`, CONTROL_IDS));
+
+                expect(await h.deliver(ESCALATED)).toBe(true);
+                expect(h.send).not.toHaveBeenCalled();
+                expect(h.markAdminNotified.mock.calls).toEqual([[ESCALATED, PING]]);
+            });
+
+            test('that links a card which can no longer be edited gets the controls itself on the following pass', async () => {
+                const h = escalatedHarness();
+                loseCard(h);
+                history(h, ...OTHER_MESSAGES, posted(PING.messageId, LINKED));
+
+                expect(await h.deliver(ESCALATED)).toBe(false);
+                expect(h.markAdminNotified.mock.calls).toEqual([[ESCALATED, PING]]);
+
+                h.getAdminPing.mockImplementation(async () => ({ message: PING }));
+                h.edit.mockClear();
+                h.edit.mockImplementation(async () => ({ url: CARD_URL }));
+                expect(await h.deliver(ESCALATED)).toBe(true);
+                expect(h.edit.mock.calls.map(([messageId]) => messageId)).toEqual([PING.messageId]);
+                expect(componentsJson(h.edit.mock.calls[0][1])).toEqual(CONTROLS);
+                expect(h.send).not.toHaveBeenCalled();
+            });
+
+            test.each([
+                ['the card can be edited', true, undefined],
+                ['the card cannot be edited', false, PING],
+            ])('is sent again when only other messages are in the channel and %s', async (_label, cardEditable, recorded) => {
+                const h = escalatedHarness();
+                if(!cardEditable) {
+                    loseCard(h);
+                }
+                history(h, ...OTHER_MESSAGES);
+
+                expect(await h.deliver(ESCALATED)).toBe(true);
+                expect(h.send).toHaveBeenCalledTimes(1);
+                expect(h.markAdminNotified.mock.calls).toEqual([[ESCALATED, recorded]]);
+            });
+
+            test('is not sent when the row moves on while the channel history is read', async () => {
+                const h = escalatedHarness();
+                h.fetchHistory.mockImplementation(async () => {
+                    h.get.mockImplementation(async () => ({ ...ESCALATED, state: 'executed' }));
+                    return new Map();
+                });
+
+                expect(await h.deliver(ESCALATED)).toBe(false);
+                expect(h.send).not.toHaveBeenCalled();
+                expect(h.markAdminNotified).not.toHaveBeenCalled();
+            });
+
+            test('is left for a later pass, not given up, when the row cannot be read again before the send', async () => {
+                const h = escalatedHarness();
+                h.fetchHistory.mockImplementation(async () => {
+                    h.get.mockImplementation(async () => {
+                        throw new Error('database is locked');
+                    });
+                    return new Map();
+                });
+
+                await expect(h.deliver(ESCALATED)).rejects.toThrow('database is locked');
+                expect(h.send).not.toHaveBeenCalled();
+            });
+
+            test('is not sent while the client does not know its own user id', async () => {
+                const h = escalatedHarness();
+                h.client.user = null;
+
+                expect(await h.deliver(ESCALATED)).toBe(false);
+                expect(h.send).not.toHaveBeenCalled();
+                expect(h.markAdminNotified).not.toHaveBeenCalled();
+                expect(mockLogger.warn.mock.calls).toEqual([[{ err: new OutboxVerificationPendingError(), actionId: ID, msg: MAY_BE_POSTED }]]);
+            });
+
+            test.each([
+                ['a lost response', LOST_RESPONSE],
+                ['a server error', SERVER_ERROR],
+            ])('sends nothing while the channel history cannot be read because of %s', async (_label, failure) => {
+                const h = escalatedHarness();
+                h.fetchHistory.mockImplementation(async () => {
+                    throw failure;
+                });
+
+                expect(await h.deliver(ESCALATED)).toBe(false);
+                expect(h.send).not.toHaveBeenCalled();
+                expect(h.markAdminNotified).not.toHaveBeenCalled();
+                expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, actionId: ID, msg: 'Failed to ping the admin about an outcome still unknown — will retry' }]]);
+            });
+
+            test('pings anyway when Discord refuses to show the channel history', async () => {
+                const h = escalatedHarness();
+                const refusal = new Error('Missing Permissions');
+                h.fetchHistory.mockImplementation(async () => {
+                    throw refusal;
+                });
+
+                expect(await h.deliver(ESCALATED)).toBe(true);
+                expect(h.send).toHaveBeenCalledTimes(1);
+                expect(h.markAdminNotified).toHaveBeenCalledTimes(1);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ err: refusal, actionId: ID, msg: 'Cannot look for an earlier admin ping — pinging anyway, which may repeat it' }]]);
+            });
         });
 
         test('a permanent ping failure is logged and given up without recording a ping', async () => {

@@ -28,7 +28,9 @@ export {
     maxContentLengthForDeliveryCode,
     decodeDeliveryCode,
     deliveryTokenForBase,
-    DELIVERY_TOKEN_MAX_LENGTH
+    singlePostNonce,
+    DELIVERY_TOKEN_MAX_LENGTH,
+    type SinglePostNonce
 } from './delivery-code';
 
 export {

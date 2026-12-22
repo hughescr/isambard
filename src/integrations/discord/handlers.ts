@@ -13,7 +13,7 @@ import { withDiscordRetry } from './retry';
 import { type DiscordMessageContext, type UserId, type ChannelId, type ExchangeSpeaker, createChannelId, createUserId, isDmScope, scopeOf  } from './types';
 import { buildDiscordEnvelope, formatTimeHeader, type QuestionRegistry, type AnswerClassifier, type Conductor, type ContextBuilder, type TimeHeaderProvider } from '@/agent';
 import { ResponseUnavailableError } from '@/errors';
-import { resolveTimezone } from '@/utils';
+import { resolveTimezone, singlePostNonce } from '@/utils';
 
 /** Type guard: check if a channel supports typing indicators (has sendTyping). */
 function isTypingChannel(channel: unknown): channel is { sendTyping(): Promise<void> } {
@@ -422,10 +422,13 @@ async function handlePendingQuestion(
         questionId: pendingQuestion.questionId,
         msg:        'Message classified as unrelated, question still pending',
     });
+    // One nonce for every try, so that a retry after a lost response does not post it twice.
+    const nonce = singlePostNonce();
     await withDiscordRetry(
         async () => {
             await message.reply({
                 content: "I'm not sure if this message is for me. If you'd like my help, please @mention me!",
+                ...nonce,
             });
         }
     );

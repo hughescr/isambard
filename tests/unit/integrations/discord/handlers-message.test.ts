@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
 import type { Message, User, Guild, TextChannel, DMChannel, Client } from 'discord.js';
-import { mockLogger, mockWithDiscordRetry } from '../../../setup';
+import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import type { SendOutcome, TurnResult } from '@/agent';
 import type { AnswerClassifier } from '@/agent/answer-classifier/classifier';
 import type { ClassificationResult, MessageToClassify } from '@/agent/answer-classifier/types';
@@ -916,11 +916,38 @@ describe('Discord Event Handlers', () => {
 
                 // Should send polite reply asking for @mention
                 expect(mockMessage.reply).toHaveBeenCalledWith({
-                    content: "I'm not sure if this message is for me. If you'd like my help, please @mention me!",
+                    content:      "I'm not sure if this message is for me. If you'd like my help, please @mention me!",
+                    nonce:        expect.stringMatching(/^iz[0-9a-f]{17}000000$/),
+                    enforceNonce: true,
                 });
 
                 // Should NOT continue normal processing (early return after polite reply)
                 expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
+            });
+
+            it('should repeat the polite reply under the same nonce when its first try is lost', async () => {
+                (mockAnswerClassifier.classify as ReturnType<typeof mock>).mockImplementation(
+                    async () => 'unrelated' as ClassificationResult
+                );
+                mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
+                const reply = mockMessage.reply as unknown as ReturnType<typeof mock>;
+                reply.mockImplementationOnce(async () => {
+                    throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+                });
+
+                const handler = createMessageHandler({
+                    ingressGate:      createPassingIngressGate(),
+                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    botUserId:        '999999999999999999' as UserId,
+                    coordinator:      createMockCoordinator(),
+                    questionRegistry: mockQuestionRegistry,
+                    answerClassifier: mockAnswerClassifier,
+                });
+
+                await handler(mockMessage);
+
+                expect(reply).toHaveBeenCalledTimes(2);
+                expect(reply.mock.calls[1]).toEqual(reply.mock.calls[0]);
             });
 
             it('should propagate a withDiscordRetry rejection for the unrelated-message reply out of the handler', async () => {

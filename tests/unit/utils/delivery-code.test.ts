@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { ErrorCode } from '@/errors/codes';
 import { InvalidDeliveryTokenError } from '@/errors/discord';
 import { DISCORD_MAX_LENGTH } from '@/integrations/discord/messages';
-import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, deliveryTokenForBase, maxContentLengthForDeliveryCode, DELIVERY_TOKEN_MAX_LENGTH } from '@/utils/delivery-code';
+import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, deliveryTokenForBase, maxContentLengthForDeliveryCode, singlePostNonce, DELIVERY_TOKEN_MAX_LENGTH } from '@/utils/delivery-code';
 
 const zeroWidth = (...codePoints: string[]): string => String.fromCodePoint(...codePoints.map(codePoint => Number.parseInt(codePoint, 16)));
 
@@ -116,5 +116,15 @@ describe('deliveryTokenForBase', () => {
         expect(DELIVERY_TOKEN_MAX_LENGTH).toBe(25);
         expect(deliveryTokenForBase('ab', 0).length).toBeLessThanOrEqual(DELIVERY_TOKEN_MAX_LENGTH);
         expect(deliveryTokenForBase('0'.repeat(17), 35)).toHaveLength(DELIVERY_TOKEN_MAX_LENGTH);
+    });
+});
+
+describe('singlePostNonce', () => {
+    test('enforces a full-length nonce that is new on every call', () => {
+        const first = singlePostNonce();
+        const second = singlePostNonce();
+
+        expect(first).toStrictEqual({ nonce: expect.stringMatching(/^iz[0-9a-f]{17}000000$/), enforceNonce: true });
+        expect(second.nonce).not.toBe(first.nonce);
     });
 });

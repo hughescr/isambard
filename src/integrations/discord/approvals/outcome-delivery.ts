@@ -1,13 +1,16 @@
 import { logger } from '@hughescr/logger';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Channel, type MessageEditOptions } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, messageLink, type Channel, type GuildTextBasedChannel, type Message, type MessageEditOptions, type TextChannel } from 'discord.js';
 import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gate';
+import { customIdsOf } from './email-approval-card';
 import { APPROVAL_AMBER, APPROVAL_GREEN, APPROVAL_RED } from './interaction-handler';
 import type { NotifyParams } from '@/agent';
 import { APPROVED_ACTION_MARK_SENT_PREFIX, APPROVED_ACTION_RESEND_PREFIX, type ChannelId } from '@/config';
+import { fetchOwnMessages, isIndeterminateDiscordError, sendWithOutcomeVerification } from '@/integrations/discord/outbox-replay';
 import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
 import { createChannelId } from '@/integrations/discord/types';
 import {
     describeApprovedActionOutcome,
+    OutboxVerificationPendingError,
     type ApprovalCardRef,
     type ApprovedActionOutcomeDelivery,
     type ApprovedActionOutcomeReport,
@@ -15,7 +18,7 @@ import {
     type ApprovedOutboundAction,
     type ApprovedOutboundActionBackend
 } from '@/services';
-import { encodeCustomId } from '@/utils';
+import { deliveryTokenForBase, encodeCustomId } from '@/utils';
 
 export interface ApprovedActionOutcomeDeliveryDeps {
     /**
@@ -53,6 +56,11 @@ export function outcomeEmbed(card: ApprovedActionOutcomeReport['card']): EmbedBu
     return card.detail === undefined ? embed : embed.setDescription(card.detail);
 }
 
+/** The "Mark sent" control's id: it names the row and the revision of its unknown episode. */
+function markSentCustomId(action: ApprovedOutboundAction): string {
+    return encodeCustomId({ prefix: APPROVED_ACTION_MARK_SENT_PREFIX, id: action.id, value: action.updatedAt });
+}
+
 /**
  * The admin's controls for an escalated unknown outcome (#125): "Mark sent" and "Resend", each
  * bound to the row and to the `updatedAt` revision of its unknown episode, so a click on a card
@@ -61,7 +69,7 @@ export function outcomeEmbed(card: ApprovedActionOutcomeReport['card']): EmbedBu
 function escalationControls(action: ApprovedOutboundAction): ActionRowBuilder<ButtonBuilder> {
     return new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-            .setCustomId(encodeCustomId({ prefix: APPROVED_ACTION_MARK_SENT_PREFIX, id: action.id, value: action.updatedAt }))
+            .setCustomId(markSentCustomId(action))
             .setLabel('Mark sent')
             .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
@@ -80,6 +88,34 @@ interface ShownCard {
 }
 
 const NO_CARD: ShownCard = {};
+
+/** Whether `message` carries the controls of the unknown episode that `action` is in. */
+function carriesControls(message: Message, action: ApprovedOutboundAction): boolean {
+    return [...customIdsOf(message.components)].includes(markSentCustomId(action));
+}
+
+/** The whole content of a ping that links the row's card. */
+function linkedPing(words: string, cardUrl: string): string {
+    return `${words}\n${cardUrl}`;
+}
+
+function refOf(message: Message): ApprovalCardRef {
+    return { channelId: message.channelId, messageId: message.id };
+}
+
+/** Logs why the admin ping was not confirmed; true when it can never be sent, false to retry later. */
+function givesUpPing(err: unknown, actionId: string): boolean {
+    if(err instanceof OutboxVerificationPendingError) {
+        logger.warn({ err: err.cause ?? err, actionId, msg: 'Admin ping about an outcome still unknown may already be posted — the next pass looks for it before sending again' });
+        return false;
+    }
+    if(isIndeterminateDiscordError(err)) {
+        logger.warn({ err, actionId, msg: 'Failed to ping the admin about an outcome still unknown — will retry' });
+        return false;
+    }
+    logger.warn({ err, actionId, msg: 'Admin cannot be pinged about an outcome still unknown — giving up on the ping' });
+    return true;
+}
 
 /**
  * Deliver one approved action's outcome through Discord: tell Izzy through the shared
@@ -105,8 +141,15 @@ const NO_CARD: ShownCard = {};
  * row has no admin-ping record, and recorded (in its own item, see the backend) once Discord
  * accepted it, so it goes out once per row: a later unknown episode only regains the controls,
  * and a ping that carried them stands in for the card in every later outcome of the row (an
- * ordinary one removes its buttons and its alert). A ping refused transiently is retried on a
- * later pass; a crash before its separate database write can duplicate it.
+ * ordinary one removes its buttons and its alert). A ping whose result is unclear (any of its
+ * tries timed out or met a network or server error, even if a later one was refused) is neither
+ * recorded nor given up: a later pass looks for it among the bot's own messages in the newest 100
+ * of the admin channel before sending, and records it if it is there. The same look finds a ping
+ * whose separate database write a crash prevented. Such a ping can still be sent twice when it has
+ * scrolled past those 100 messages by then, when Discord refuses to show the history, or when it
+ * carried the controls of an earlier unknown episode. The look happens only while the row is
+ * escalated: if the row leaves the unknown state first, a ping without a record is not found
+ * again, and it keeps its alert and its buttons, which then do nothing.
  *
  * Every card edit holds the card exclusively on the {@link ApprovalCardEditGate}, as the admin's
  * escalation buttons do, and an escalated card is redrawn only if a consistent re-read, taken
@@ -173,37 +216,90 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
     }
 
     /**
+     * The ping about `action` that is already in the admin channel although no record says so: its
+     * response was lost, or a crash came before the record. The earlier pass may have found the
+     * card in another state, so both forms count: the bot's own message, other than the card, that
+     * carries this episode's controls, or one that is exactly the alert with the card's link. A
+     * history that cannot be read for now, or a client that does not know its own user id yet,
+     * rejects, so nothing is sent meanwhile; a history that Discord refuses to show counts as
+     * holding no ping, since a repeated ping is better than none.
+     */
+    async function findPostedPing(channel: GuildTextBasedChannel, action: ApprovedOutboundAction, alert: string): Promise<Message | undefined> {
+        let own: Message[];
+        try {
+            own = await fetchOwnMessages(channel);
+        } catch (err: unknown) {
+            if(err instanceof OutboxVerificationPendingError || isIndeterminateDiscordError(err)) {
+                throw err;
+            }
+            logger.warn({ err, actionId: action.id, msg: 'Cannot look for an earlier admin ping — pinging anyway, which may repeat it' });
+            return undefined;
+        }
+        const card = action.approvalCard;
+        const linked = linkedPing(alertWords(alert).content, messageLink(card.channelId, card.messageId, channel.guildId));
+        return own.find(message => message.content === linked || (message.id !== card.messageId && carriesControls(message, action)));
+    }
+
+    /**
+     * Send the ping. Its nonce is the same for every try and every pass, so for a few minutes
+     * Discord answers a repeat with the ping it already posted. The two forms have different
+     * nonces, so that a ping with controls is never answered with one that only links the card.
+     */
+    async function sendPing(channel: TextChannel, action: ApprovedOutboundAction, alert: string, cardUrl: string | undefined): Promise<Message> {
+        const words = alertWords(alert);
+        const linked = cardUrl !== undefined;
+        return sendWithOutcomeVerification(channel, {
+            ...words,
+            content:      linked ? linkedPing(words.content, cardUrl) : words.content,
+            components:   linked ? [] : [escalationControls(action)],
+            nonce:        deliveryTokenForBase(action.id.replaceAll('-', ''), linked ? 1 : 0),
+            enforceNonce: true,
+        });
+    }
+
+    /**
      * Ping the admin once about an escalated row, carrying the controls when no card shows them;
-     * true once the ping is recorded or can never be sent.
+     * true once the ping is recorded or can never be sent. A ping that is already in the channel
+     * is recorded instead of being sent again: as the stand-in for the card when it carries the
+     * controls, and also when it links a card that can no longer be edited. In that last case it
+     * resolves false, so that the next pass draws the controls on it. Nothing is sent when the row
+     * moved on while the history was read.
      */
     async function pingAdmin(action: ApprovedOutboundAction, alert: string, cardUrl: string | undefined): Promise<boolean> {
         if(!deps.isDiscordReady()) {
             return false;
         }
         const actionId = action.id;
-        let message: ApprovalCardRef | undefined;
+        let adminChannel: TextChannel;
+        let found: Message | undefined;
         try {
             const channel = await deps.fetchChannel(deps.adminChannelId);
             if(!channel?.isSendable()) {
                 logger.warn({ actionId, channelId: deps.adminChannelId, msg: 'Admin channel unavailable — escalation ping not sent' });
                 return true;
             }
-            const words = alertWords(alert);
-            const sent = await withDiscordRetry(async () => channel.send({
-                ...words,
-                content:    cardUrl === undefined ? words.content : `${words.content}\n${cardUrl}`,
-                components: cardUrl === undefined ? [escalationControls(action)] : [],
-            }));
-            message = cardUrl === undefined ? { channelId: sent.channelId, messageId: sent.id } : undefined;
+            // The configured admin channel is a server text channel; nothing below needs more of it
+            // than sending and reading messages.
+            adminChannel = channel as TextChannel;
+            found = await findPostedPing(adminChannel, action, alert);
         } catch (err: unknown) {
-            if(classifyDiscordError(err).category === 'transient') {
-                logger.warn({ err, actionId, msg: 'Failed to ping the admin about an outcome still unknown — will retry' });
-                return false;
-            }
-            logger.warn({ err, actionId, msg: 'Admin cannot be pinged about an outcome still unknown — giving up on the ping' });
-            return true;
+            return givesUpPing(err, actionId);
         }
-        await deps.backend.markAdminNotified(action, message);
+        if(found !== undefined) {
+            const hasControls = carriesControls(found, action);
+            await deps.backend.markAdminNotified(action, hasControls || cardUrl === undefined ? refOf(found) : undefined);
+            return hasControls || cardUrl !== undefined;
+        }
+        if(!await stillEscalated(action)) {
+            return false;
+        }
+        let sent: Message;
+        try {
+            sent = await sendPing(adminChannel, action, alert, cardUrl);
+        } catch (err: unknown) {
+            return givesUpPing(err, actionId);
+        }
+        await deps.backend.markAdminNotified(action, cardUrl === undefined ? refOf(sent) : undefined);
         return true;
     }
 

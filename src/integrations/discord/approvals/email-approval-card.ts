@@ -236,14 +236,14 @@ export function buildDraftGoneEmbed(): EmbedBuilder {
  * Every customId on a message's components, however deeply nested. A non-object entry
  * destructures to nothing (a primitive has neither key; null and undefined read as `{}`).
  */
-function* customIdsOf(components: readonly unknown[]): Generator<string> {
+export function* customIdsOf(components: readonly unknown[]): Generator<string> {
     for(const component of components) {
         const { components: children, customId } = (component ?? {}) as { components?: unknown, customId?: unknown };
         if(Array.isArray(children)) {
             yield* customIdsOf(children);
             continue;
         }
-        // Stryker disable next-line llm: an empty customId parses to undefined in currentCardDraftUid (parseCustomId needs a ':'), which skips it, so yielding or dropping '' gives the same uids.
+        // Stryker disable next-line llm: an empty customId parses to undefined in currentCardDraftUid (parseCustomId needs a ':') and never equals the control id that the admin-ping search looks for, so yielding or dropping '' gives the same results.
         if(typeof customId === 'string') {
             yield customId;
         }

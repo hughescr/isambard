@@ -115,3 +115,18 @@ export const DELIVERY_TOKEN_MAX_LENGTH = DELIVERY_TOKEN_PREFIX.length + DELIVERY
 export function deliveryTokenForBase(base: string, part: number): string {
     return `${DELIVERY_TOKEN_PREFIX}${base.slice(0, DELIVERY_TOKEN_BASE_MAX_LENGTH)}${part.toString(36).padStart(DELIVERY_TOKEN_PART_LENGTH, '0')}`;
 }
+
+/** The Discord send options that make a repeated create return the first message. */
+export interface SinglePostNonce {
+    nonce:        string
+    enforceNonce: true
+}
+
+/**
+ * A new enforced nonce for one message that carries no delivery code. Call it once per message,
+ * outside the retry, and spread it into every try: for a few minutes Discord then answers a
+ * repeated create with the message it already posted.
+ */
+export function singlePostNonce(): SinglePostNonce {
+    return { nonce: deliveryTokenForBase(crypto.randomUUID().replaceAll('-', ''), 0), enforceNonce: true };
+}
