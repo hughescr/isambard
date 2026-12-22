@@ -79,7 +79,7 @@ describe('updateItems boundaries (#157)', () => {
         expect(schema.properties!.updates.description).toBe('Up to 50 updates, one per item');
         expect(updateProps.version.description).toBe('The version you read; required with fields or creators');
         expect(updateProps.fields.description).toBe('Field name to new value, e.g. {"title": "..."}');
-        expect(updateProps.creators.description).toBe('Replaces the whole creator list');
+        expect(updateProps.creators.description).toBe('Replaces the whole creator list; read the full list from getItems before editing it');
         expect(updateProps.creators.items!.properties!.name.description).toBe('A single-field name, for organisations');
     });
 

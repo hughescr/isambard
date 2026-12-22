@@ -339,7 +339,7 @@ async function followRedirects(url: string, options: UrlFetchOptions, overall: A
                 current = new URL(location, current).href;
                 continue;
             }
-            if(status < 200 || status > 299) {
+            if(status < 200 || status > 299 || status === 206) {
                 throw failed(current, `HTTP ${status}`, status);
             }
             // eslint-disable-next-line no-await-in-loop -- final hop: the body must finish before the finally destroys it

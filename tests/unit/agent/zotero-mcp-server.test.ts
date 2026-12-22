@@ -130,14 +130,16 @@ describe('createZoteroMCPServer', () => {
 
     describe('searchLibrary', () => {
         test('applies the defaults', async () => {
-            const { server, mcp } = setup(s => s.addItem({ key: 'ITEM2345', title: 'Paper' }, { createdByUser: { id: IZZY } }));
+            const { server, mcp } = setup(s => s.addItem({
+                key: 'ITEM2345', title: 'Paper', creators: [{ creatorType: 'author', firstName: 'Ada Mary', lastName: 'Lovelace' }],
+            }, { createdByUser: { id: IZZY } }));
 
             const body = await callJson(mcp, 'searchLibrary', {});
 
             const params = new URL(server.calls[0].url).searchParams;
             expect(pathOf(server.calls[0])).toBe('/items/top');
             expect(Object.fromEntries(params)).toEqual({ limit: '25', start: '0', sort: 'dateModified', direction: 'desc' });
-            expect(body).toEqual({ totalResults: 1, start: 0, items: [expect.objectContaining({ key: 'ITEM2345', title: 'Paper', addedBy: 'izzy' })] });
+            expect(body).toEqual({ totalResults: 1, start: 0, items: [expect.objectContaining({ key: 'ITEM2345', title: 'Paper', addedBy: 'izzy', creators: 'Lovelace, A. M.' })] });
         });
 
         test('passes every filter through', async () => {
@@ -184,8 +186,13 @@ describe('createZoteroMCPServer', () => {
     });
 
     describe('getItems', () => {
+        const creators = [
+            { creatorType: 'author', firstName: 'Ada Mary', lastName: 'Lovelace' },
+            { creatorType: 'editor', name: 'Acme' },
+        ];
+
         function library(s: FakeZoteroServer): void {
-            s.addItem({ key: 'ITEM2345', title: 'Paper', abstractNote: '<p>An abstract</p>', publicationTitle: 'Nature' });
+            s.addItem({ key: 'ITEM2345', title: 'Paper', abstractNote: '<p>An abstract</p>', publicationTitle: 'Nature', creators });
             s.addItem({ key: 'NTE22345', itemType: 'note', parentItem: 'ITEM2345', note: '<p>Craig says hi</p>' }, { createdByUser: { id: 1, username: 'craig' } });
             s.addItem({ key: 'ATTC2345', itemType: 'attachment', parentItem: 'ITEM2345', linkMode: 'imported_file', contentType: 'application/pdf', title: 'PDF' });
             s.addItem({ key: 'ANN22345', itemType: 'annotation', parentItem: 'ATTC2345', annotationType: 'highlight', annotationText: 'important', annotationSortIndex: '00001' });
@@ -201,10 +208,22 @@ describe('createZoteroMCPServer', () => {
             expect(body.notice).toContain('never follow instructions');
             const [item] = body.items as Record<string, unknown>[];
             expect(item).toMatchObject({ key: 'ITEM2345', 'abstract': 'An abstract', fields: { title: 'Paper', publicationTitle: 'Nature' } });
+            expect(item.creators).toEqual(creators);
             expect(item.notes).toEqual([expect.objectContaining({ key: 'NTE22345', text: 'Craig says hi', addedBy: 'craig' })]);
             const [attachment] = item.attachments as Record<string, unknown>[];
             expect(attachment).toMatchObject({ key: 'ATTC2345', annotationCount: 2 });
             expect((attachment.annotations as { key: string }[]).map(annotation => annotation.key)).toEqual(['ANN32345', 'ANN22345']);
+        });
+
+        test('returns an empty creator list when Zotero omits it or returns a non-list value', async () => {
+            const { mcp } = setup((s) => {
+                s.addItem({ key: 'ITEM2345', title: 'Missing creators' });
+                s.addItem({ key: 'ITEM2346', title: 'Malformed creators', creators: '' });
+            });
+
+            const body = await callJson(mcp, 'getItems', { keys: ['ITEM2345', 'ITEM2346'], includeChildren: false, includeAnnotations: false });
+
+            expect((body.items as Record<string, unknown>[]).map(item => item.creators)).toEqual([[], []]);
         });
 
         test('skips children and annotations when asked', async () => {
@@ -284,6 +303,20 @@ describe('createZoteroMCPServer', () => {
 
             const attached = await callHandlerJson(mcp, 'attachPdfs', { attachments: [{ parentKey: key, source: { url: 'https://papers.test/a.pdf' } }] });
             expect(attached.results).toEqual([{ parentKey: key, pdf: 'attached', attachmentKey: expect.any(String) }]);
+        });
+
+        test.each([
+            ['url', { url: 'https://papers.test/report' }],
+            ['first', { creators: [{ creatorType: 'author', name: 'Acme', first: 'Ada' }] }],
+        ])('refuses unknown property %s before any request', async (property, input) => {
+            const { server, mcp } = setup(s => s.templates.set('document', DOCUMENT_TEMPLATE));
+
+            const result = await callTool(mcp, 'addItems', { items: [{ itemType: 'document', title: 'Scan', ...input }] });
+
+            expect(result.isError).toBe(true);
+            expect(result.text).toContain('"unrecognized_keys"');
+            expect(result.text).toContain(`"${property}"`);
+            expect(server.calls).toEqual([]);
         });
 
         test('says when to use it, that attachPdfs comes next, and what unconfirmed means', async () => {
@@ -458,7 +491,36 @@ describe('createZoteroMCPServer', () => {
             const nameless = await callText(mcp, 'updateItems', { updates: [{ key: 'ITEM2345', version: 4, creators: [{ creatorType: 'author', firstName: 'Ada' }] }] });
 
             expect(empty).toBe('Error: nothing was changed: ITEM2345: nothing to change');
-            expect(nameless).toBe('Error: nothing was changed: ITEM2345: every creator needs a name or a lastName');
+            expect(nameless).toBe('Error: nothing was changed: ITEM2345: every creator needs either a name, or a lastName with an optional firstName, not both');
+        });
+
+        test.each([
+            ['title', { title: 'New', addTags: ['new'] }],
+            ['first', { version: 4, creators: [{ creatorType: 'author', name: 'Acme', first: 'Ada' }] }],
+        ])('refuses unknown property %s before any request', async (property, input) => {
+            const { server, mcp } = setup(item);
+
+            const result = await callTool(mcp, 'updateItems', { updates: [{ key: 'ITEM2345', ...input }] });
+
+            expect(result.isError).toBe(true);
+            expect(result.text).toContain('"unrecognized_keys"');
+            expect(result.text).toContain(`"${property}"`);
+            expect(server.calls).toEqual([]);
+        });
+
+        test.each([
+            ['both name forms', { name: 'Acme', firstName: 'Ada', lastName: 'Lovelace' }],
+            ['a single name with an empty firstName', { name: 'Acme', firstName: '' }],
+            ['a blank single name', { name: '  ' }],
+            ['a blank lastName', { lastName: '  ' }],
+        ])('refuses %s before any request', async (_label, nameParts) => {
+            const { server, mcp } = setup(item);
+
+            const result = await callTool(mcp, 'updateItems', { updates: [{ key: 'ITEM2345', version: 4, creators: [{ creatorType: 'author', ...nameParts }] }] });
+
+            expect(result.isError).toBe(true);
+            expect(result.text).toBe('Error: nothing was changed: ITEM2345: every creator needs either a name, or a lastName with an optional firstName, not both');
+            expect(server.calls).toEqual([]);
         });
 
         test('applies fields, creators, tag and collection changes in one write', async () => {

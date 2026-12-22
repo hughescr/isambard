@@ -19,7 +19,7 @@ import { logger } from '@hughescr/logger';
 import pLimit from 'p-limit';
 import type { UrlFetchResult } from './url-fetch';
 import { ZoteroFileError } from '@/errors';
-import { ZOTERO_KEY_PATTERN, type PlaceholderCheck, type ZoteroClient, type ZoteroItem } from '@/integrations/zotero';
+import { ZOTERO_KEY_PATTERN, type PlaceholderCheck, type ZoteroClient, type ZoteroItem, type ZoteroItemData, type ZoteroWriteResult } from '@/integrations/zotero';
 import { openContainedForRead, sanitizeFilename, writeContainedAtomic } from '@/utils';
 
 /** Stored content types a download may write, and the extension each is forced to. */
@@ -105,7 +105,7 @@ export async function storePdfs(client: ZoteroClient, pdfs: PdfToStore[], now: (
     if(pdfs.length === 0) {
         return results;
     }
-    const created = await client.createItems(pdfs.map(pdf => ({
+    const attachments = pdfs.map(pdf => ({
         itemType:    'attachment',
         parentItem:  pdf.parentKey,
         linkMode:    'imported_file',
@@ -114,7 +114,14 @@ export async function storePdfs(client: ZoteroClient, pdfs: PdfToStore[], now: (
         filename:    pdf.filename,
         tags:        [],
         relations:   {},
-    })));
+    }));
+    let created: ZoteroWriteResult<ZoteroItemData>;
+    try {
+        created = await client.createItems(attachments);
+    } catch (error) {
+        const pdf = `failed: ${errorMessage(error)}`;
+        return pdfs.map(() => ({ pdf }));
+    }
     for(const failure of created.failed) {
         results[failure.index] = { pdf: `failed: ${failure.message}` };
     }

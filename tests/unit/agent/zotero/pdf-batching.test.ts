@@ -190,17 +190,36 @@ describe('bounded PDF retention (#179)', () => {
         expect(upload).not.toHaveBeenCalled();
     });
 
-    test('removes the private files if Zotero rejects the attachment batch', async () => {
-        const { create, fileDeps } = setup();
+    test('reports an attachment batch error and removes the private files', async () => {
+        const { client, create, fileDeps } = setup();
         create.mockRejectedValueOnce(new Error('attachment create failed'));
+        const upload = spyOn(client, 'uploadAttachmentFile');
 
-        await expect(attachPdfs(fileDeps, sources.slice(0, 1))).rejects.toThrow('attachment create failed');
+        const result = await attachPdfs(fileDeps, sources.slice(0, 1));
+
+        expect(result).toEqual([{ parentKey: PARENT, pdf: 'failed: attachment create failed' }]);
+        expect(upload).not.toHaveBeenCalled();
 
         expect(mockFsPromises.mkdtemp).toHaveBeenCalledExactlyOnceWith(PREFIX);
         const directory = path.dirname(mockFsPromises.writeFile.mock.calls[0][0]);
         expect(directory.startsWith(PREFIX)).toBe(true);
         expect(mockFsPromises.writeFile).toHaveBeenCalledExactlyOnceWith(path.join(directory, '0'), expect.any(Uint8Array), { flag: 'wx', mode: 0o600 });
         expect(mockFsPromises.rm).toHaveBeenCalledExactlyOnceWith(directory, { recursive: true, force: true });
+    });
+
+    test('keeps the added parents when the attachment batch response is lost', async () => {
+        const { addDeps, client, create } = setup();
+        const ambiguity = 'the write may or may not have been applied, so re-read before retrying';
+        create.mockImplementationOnce(create.getMockImplementation()!).mockRejectedValueOnce(new Error(ambiguity));
+        const upload = spyOn(client, 'uploadAttachmentFile');
+
+        const results = await addPapers(addDeps, papers.slice(0, 2).map(({ doi }) => ({ doi })), { attachPdf: true });
+
+        expect(results).toEqual([0, 1].map(index => ({
+            input: { doi: papers[index].doi }, status: 'added', key: fakeKey(index), itemType: 'journalArticle', title: papers[index].doi, pdf: `failed: ${ambiguity}`,
+        })));
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(upload).not.toHaveBeenCalled();
     });
 
     test('names a direct PDF attachment for its final URL after redirecting', async () => {
@@ -290,12 +309,16 @@ describe('bounded PDF retention (#179)', () => {
     });
 
     test('preserves the original exception when deleting the staging directory also fails', async () => {
-        const { create, fileDeps } = setup();
-        create.mockRejectedValueOnce(new Error('attachment create failed'));
+        const failure = new Error('staging operation failed');
         const error = new Error('cannot remove directory');
         mockFsPromises.rm.mockRejectedValueOnce(error);
 
-        await expect(attachPdfs(fileDeps, sources.slice(0, 1))).rejects.toThrow('attachment create failed');
+        const operation = withPdfStaging(async (stage) => {
+            await stage(0, { filename: 'paper.pdf', bytes: new Uint8Array() });
+            throw failure;
+        });
+
+        await expect(operation).rejects.toBe(failure);
 
         const directory = path.dirname(mockFsPromises.writeFile.mock.calls[0][0]);
         expect(mockLogger.warn).toHaveBeenCalledExactlyOnceWith({ path: directory, err: error }, 'Could not remove Zotero PDF staging path');

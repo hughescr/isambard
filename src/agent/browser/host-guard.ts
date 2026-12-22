@@ -1,9 +1,9 @@
 /**
  * Browser URL Host Guard
  *
- * Pure function that validates a URL against a security policy before
- * any browser navigation. Rejects dangerous schemes, loopback/private
- * IP ranges, cloud metadata endpoints, and enforces optional allowlists.
+ * Validates the URL given against a security policy before navigation, not
+ * redirects or name resolution. Rejects dangerous schemes and literal
+ * loopback/private IPs and cloud metadata endpoints, and enforces optional allowlists.
  *
  * Returns a discriminated union — callers use type narrowing. Does NOT throw.
  * The MCP tool layer converts { ok: false } results to mcpErrorResult().

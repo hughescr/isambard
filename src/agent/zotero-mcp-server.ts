@@ -27,6 +27,7 @@ import {
     formatAttachment,
     formatNote,
     htmlToText,
+    isNamed,
     itemFields,
     summarizeItem,
     type UrlFetchOptions,
@@ -175,8 +176,8 @@ function updateProblem(update: ItemUpdate): string | undefined {
     if(forbidden.length > 0) {
         return `${update.key}: these fields cannot be set with updateItems: ${forbidden.join(', ')}`;
     }
-    if(creators?.some(creator => creator.name === undefined && (creator.lastName ?? '') === '') === true) {
-        return `${update.key}: every creator needs a name or a lastName`;
+    if(creators?.every(creator => isNamed(creator)) === false) {
+        return `${update.key}: every creator needs either a name, or a lastName with an optional firstName, not both`;
     }
     return undefined;
 }
@@ -303,7 +304,8 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     const own = children.get(item.key);
                     return {
                         ...summarizeItem(item, izzyUserId),
-                        fields: itemFields(data),
+                        creators: Array.isArray(data.creators) ? data.creators : [],
+                        fields:   itemFields(data),
                         ...abstract === undefined ? {} : { 'abstract': abstract.text, ...abstract.truncated ? { abstractTruncated: true } : {} },
                         ...own === undefined
                             ? {}
@@ -438,11 +440,11 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                 'addItems',
                 'Create items in the shared Zotero group from metadata you supply. Use it only for a document with no DOI, arXiv id or web page to resolve, such as a local report, a scanned chapter or an unpublished manuscript; when there is one, use addPapers, which looks the metadata up. No file is attached: next, call attachPdfs with the key of each "added" item as parentKey, or of an "exists" item that is not in the Trash and has no PDF yet (check with getItems). Do not attach to an "unconfirmed" key: the tool could not tell whether Zotero saved the item, so look for that key with getItems before adding the item again. Checks the whole library (Trash included) first and reports "exists" for the same DOI, arXiv id or URL, or for the same itemType, title, date and creators when either item has none of those identifiers. Results are per item, in input order: a bad item is "failed" with the reason and does not stop the others.',
                 {
-                    items: z.array(z.object({
+                    items: z.array(z.strictObject({
                         itemType: z.string().describe('Zotero item type, e.g. report, bookSection, manuscript, thesis, document (not note or attachment)'),
                         title:    z.string().describe('The title (stored as the case name, act name or subject for types that use those)'),
                         date:     z.string().optional().describe('Publication date, e.g. 2024-05-31 or 2024'),
-                        creators: z.array(z.object({
+                        creators: z.array(z.strictObject({
                             creatorType: z.string().describe('e.g. author, editor, contributor'),
                             firstName:   z.string().optional(),
                             lastName:    z.string().optional(),
@@ -461,7 +463,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
 
             tool(
                 'attachPdfs',
-                'Attach PDFs to existing Zotero items, from a URL (browser host policy and the Zotero file-size cap) or from a file under your working directory. Each becomes a new child attachment. A failed upload leaves no empty attachment behind (it is moved to the Trash).',
+                'Attach PDFs to existing Zotero items, from a URL (browser host policy and the Zotero file-size cap) or from a file under your working directory. Each becomes a new child attachment. After an upload fails, the tool tries to move the empty attachment to the Trash. If Zotero\'s response to creating the attachment is lost, an empty attachment may remain; check with getItems before retrying.',
                 {
                     attachments: z.array(z.object({
                         parentKey: zoteroKey.describe('The item to attach the PDF to'),
@@ -491,16 +493,16 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                 'updateItems',
                 'Edit Zotero items in one batch: fields, creators, tags and collection membership (move = add plus remove). Changing fields or creators needs the version you read with getItems; if the item changed since (for example Craig edited it) nothing is written and a conflict is reported. Tag and collection changes merge with the current item.',
                 {
-                    updates: z.array(z.object({
+                    updates: z.array(z.strictObject({
                         key:      zoteroKey,
                         version:  z.number().int().min(0).optional().describe('The version you read; required with fields or creators'),
                         fields:   z.record(z.string(), z.string()).optional().describe('Field name to new value, e.g. {"title": "..."}'),
-                        creators: z.array(z.object({
+                        creators: z.array(z.strictObject({
                             creatorType: z.string().min(1),
                             firstName:   z.string().optional(),
                             lastName:    z.string().optional(),
                             name:        z.string().min(1).optional().describe('A single-field name, for organisations'),
-                        })).optional().describe('Replaces the whole creator list'),
+                        })).optional().describe('Replaces the whole creator list; read the full list from getItems before editing it'),
                         addTags:               z.array(tagName).min(1).optional(),
                         removeTags:            z.array(tagName).min(1).optional(),
                         addToCollections:      z.array(zoteroKey).min(1).optional(),

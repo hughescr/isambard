@@ -839,6 +839,20 @@ describe('ZoteroClient read-modify-write', () => {
         expect(outcomes.map(o => o.status)).toEqual(['conflict', 'conflict']);
     });
 
+    test.each(['Write token already used', 'Zotero-Write-Token was already used.'])('a request-level 412 with %s reports an ambiguous write, not a conflict', async (message) => {
+        const { client, server } = setup((s) => {
+            s.addItem({ key: 'ABCD2345', version: 7 });
+            s.override = call => (call.method === 'POST' ? status(412, message) : undefined);
+        });
+
+        const error = await caught(client.modifyItems([{ key: 'ABCD2345', apply: retitle('x') }])) as ZoteroServerError;
+
+        expect(error).toBeInstanceOf(ZoteroServerError);
+        expect(error.message).toBe('Zotero rejected an already-used write token on /items (HTTP 412); the write may or may not have been applied, so re-read before retrying');
+        expect(error.context).toEqual({ idempotent: false, path: '/items' });
+        expect(server.calls.map(call => call.method)).toEqual(['GET', 'POST']);
+    });
+
     test('other per-object failures are reported with their code and message', async () => {
         const { client } = setup((s) => {
             s.addItem({ key: 'ABCD2345', version: 7 });

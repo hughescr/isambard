@@ -23,7 +23,7 @@ import { createHash, randomBytes, randomInt } from 'node:crypto';
 import pLimit from 'p-limit';
 import type { z } from 'zod';
 import type { NewItemData } from './item-fields';
-import { ZoteroRequester, intHeader, type ZoteroRequestDeps, type ZoteroResponse } from './request';
+import { AMBIGUOUS_WRITE, ZoteroRequester, intHeader, type ZoteroRequestDeps, type ZoteroResponse } from './request';
 import {
     zoteroCollectionListSchema,
     zoteroItemListSchema,
@@ -41,6 +41,7 @@ import {
     ZoteroError,
     ZoteroFileError,
     ZoteroNotFoundError,
+    ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
 
@@ -695,13 +696,21 @@ export class ZoteroClient {
     }
 
     async #postWrite(path: string, objects: unknown[]): Promise<ZoteroWriteResponse> {
-        const response = await this.#requester.request('POST', { scope: 'library', path }, {
-            idempotent: false,
-            json:       objects,
-            headers:    { 'Zotero-Write-Token': writeToken() },
-            schema:     zoteroWriteResponseSchema,
-        });
-        return response.body;
+        try {
+            const response = await this.#requester.request('POST', { scope: 'library', path }, {
+                idempotent: false,
+                json:       objects,
+                headers:    { 'Zotero-Write-Token': writeToken() },
+                schema:     zoteroWriteResponseSchema,
+            });
+            return response.body;
+        } catch (error) {
+            // A retry with the same token can get this 412 after Zotero applied the first POST.
+            if(error instanceof ZoteroVersionConflictError && /: (?:Zotero-)?Write[- ]token (?:was )?already used\b/iu.test(error.message)) {
+                throw new ZoteroServerError(`Zotero rejected an already-used write token on ${path} (HTTP 412)${AMBIGUOUS_WRITE}`, { idempotent: false, path });
+            }
+            throw error;
+        }
     }
 
     async #modify<T extends Record<string, unknown>>(

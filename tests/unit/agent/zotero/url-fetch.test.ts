@@ -361,6 +361,15 @@ describe('fetchUnderHostPolicy', () => {
             expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'HTTP 404', status: 404 });
         });
 
+        test('refuses HTTP 206 even if the body looks like a complete PDF', async () => {
+            const { request } = fakeTransport(() => ({ status: 206, headers: { 'Content-Range': 'bytes 0-10/1200', 'Content-Type': 'application/pdf' }, chunks: [PDF] }));
+
+            const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
+
+            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: HTTP 206');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'HTTP 206', status: 206 });
+        });
+
         test('treats %PDF- bytes as a PDF whatever the content type says', async () => {
             const { request } = fakeTransport(() => ({ status: 200, headers: { 'Content-Type': 'text/html' }, chunks: ['%P', 'DF', '-1.4 rest'] }));
 

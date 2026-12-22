@@ -88,7 +88,7 @@ function isBlank(value: string | undefined): boolean {
 }
 
 /** Exactly one of `name` and `lastName`, and no `firstName` beside `name`. */
-function isNamed(creator: MappedCreator): boolean {
+export function isNamed(creator: MappedCreator): boolean {
     return creator.name === undefined
         ? !isBlank(creator.lastName)
         : !isBlank(creator.name) && creator.firstName === undefined && creator.lastName === undefined;

@@ -75,6 +75,13 @@ panes=(${(f)"$(find_panes)"})
 readonly pane=${panes[1]%% *}
 
 old_pids=(${(f)"$(app_pids)"})
+# An orphan's parent no longer identifies its checkout, so assume it could be Izzy.
+for pid in $(pgrep -f -x -- $app_command || true); do
+    if [[ "$(ps -o ppid= -p $pid)" =~ '^[[:space:]]*1[[:space:]]*$' ]]; then
+        die "orphaned Isambard process PID $pid (parent PID 1); let it exit or stop it manually, then rerun the deploy; nothing was changed"
+    fi
+done
+
 if is_held; then
     say "Izzy is already stopped in pane $pane"
 else

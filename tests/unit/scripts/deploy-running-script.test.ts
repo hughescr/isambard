@@ -45,6 +45,15 @@ describe('scripts/deploy-running.sh', () => {
         expect(order).toEqual(order.toSorted((a, b) => a - b));
     });
 
+    test('refuses an app process with parent PID 1 before stopping the pane', () => {
+        const guard = onlyLine('orphaned Isambard process PID $pid');
+
+        expect(CODE_LINES[guard]).toContain('die "orphaned Isambard process PID $pid (parent PID 1); let it exit or stop it manually, then rerun the deploy; nothing was changed"');
+        expect(CODE_LINES[guard - 1]).toBe('    if [[ "$(ps -o ppid= -p $pid)" =~ \'^[[:space:]]*1[[:space:]]*$\' ]]; then');
+        expect(CODE_LINES[guard - 2]).toBe('for pid in $(pgrep -f -x -- $app_command || true); do');
+        expect(guard).toBeLessThan(onlyLine('send_byte 3'));
+    });
+
     test('never kills a process or closes a pane or session', () => {
         expect(CODE_LINES.filter(line => /\b(?:kill|pkill|killall|close-pane|kill-session|delete-session)\b/u.test(line))).toEqual([]);
     });

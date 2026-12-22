@@ -245,7 +245,7 @@ describe('createZoteroMCPServer (mcp-a: constants, schemas, validation helpers, 
             key: 'ITEM2345', version: 4, creators: [{ creatorType: 'author', name: 'Valid' }, { creatorType: 'editor', firstName: 'NoLast' }],
         }] });
 
-        expect(text).toBe('Error: nothing was changed: ITEM2345: every creator needs a name or a lastName');
+        expect(text).toBe('Error: nothing was changed: ITEM2345: every creator needs either a name, or a lastName with an optional firstName, not both');
     });
 
     test('defaults a nameless creator\'s missing first name to an empty string', async () => {

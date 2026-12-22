@@ -4,7 +4,7 @@
  */
 
 export { ZOTERO_MAX_PAGE_BYTES, fetchUnderHostPolicy, type UrlFetchOptions, type UrlFetchResult } from './url-fetch';
-export { addItems, type AddItemsDeps, type AddItemsOptions, type ItemInput, type ItemResult } from './add-items';
+export { addItems, isNamed, type AddItemsDeps, type AddItemsOptions, type ItemInput, type ItemResult } from './add-items';
 export { addPapers, type AddPapersDeps, type AddPapersOptions, type PaperInput, type PaperResult } from './add-papers';
 export {
     attachPdfs,

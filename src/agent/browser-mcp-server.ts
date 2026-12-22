@@ -86,7 +86,7 @@ export function createBrowserMCPServer(deps: BrowserMCPServerDeps) {
         tools:   [
             tool(
                 'navigate',
-                'Navigate the browser to a URL. Validates the URL against the security policy before loading.',
+                'Navigate the browser to a URL. Checks only the URL you give against the security policy, not redirects or name resolution.',
                 { url: z.string().describe('The URL to navigate to (must be http or https)') },
                 async ({ url }): Promise<CallToolResult> => {
                     const validated = validateUrl(url, policy);

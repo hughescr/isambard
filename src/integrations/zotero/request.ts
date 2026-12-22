@@ -82,7 +82,7 @@ const ALLOWED_METHODS = new Set<string>(['GET', 'POST', 'PATCH']);
 const USER_AGENT = 'Isambard (+https://github.com/hughescr/isambard)';
 const DEFAULT_RATE_LIMIT_WAIT_MS = 1000;
 const MAX_ERROR_BODY_CHARS = 500;
-const AMBIGUOUS_WRITE = '; the write may or may not have been applied, so re-read before retrying';
+export const AMBIGUOUS_WRITE = '; the write may or may not have been applied, so re-read before retrying';
 
 interface SendMeta {
     /** Library-relative path, or the storage host for external requests. Never contains the key. */

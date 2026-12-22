@@ -141,7 +141,7 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
             const tools = await listSdkTools(mcp);
             const attachPdfs = tools.find(entry => entry.name === 'attachPdfs')!;
 
-            expect(attachPdfs.description).toBe('Attach PDFs to existing Zotero items, from a URL (browser host policy and the Zotero file-size cap) or from a file under your working directory. Each becomes a new child attachment. A failed upload leaves no empty attachment behind (it is moved to the Trash).');
+            expect(attachPdfs.description).toBe('Attach PDFs to existing Zotero items, from a URL (browser host policy and the Zotero file-size cap) or from a file under your working directory. Each becomes a new child attachment. After an upload fails, the tool tries to move the empty attachment to the Trash. If Zotero\'s response to creating the attachment is lost, an empty attachment may remain; check with getItems before retrying.');
             expect(attachPdfs.annotations?.title).toBe('Attach PDFs in Zotero');
             expect(attachPdfs.inputSchema.properties).toEqual({
                 attachments: {
@@ -252,7 +252,9 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
             const thrower = (): never => {
                 throw new Error('backend failed');
             };
-            const throwingClient = new Proxy({}, { get: () => thrower }) as unknown as ZoteroClient;
+            // Attachment create errors are returned per PDF; fail during cleanup to exercise its tool-level handler.
+            const createItems = async () => ({ successful: [{ index: 0, key: 'ATTC2345', version: 1 }], failed: [], unchanged: [] });
+            const throwingClient = new Proxy({ createItems }, { get: (target, key) => (key === 'createItems' ? target.createItems : thrower) }) as unknown as ZoteroClient;
             const { deps } = baseDeps({
                 client:        throwingClient,
                 addPapersLock: thrower as unknown as LimitFunction,

@@ -105,7 +105,7 @@ describe('browser MCP discovery contract', () => {
                 expect(field.description?.length).toBeGreaterThan(8);
             }
         }
-        expect(registered.navigate.description).toContain('security policy');
+        expect(registered.navigate.description).toBe('Navigate the browser to a URL. Checks only the URL you give against the security policy, not redirects or name resolution.');
         expect(registered.getState.description).toContain('isClosed');
         expect(registered.closeBrowser.description).toContain('cookies');
     });

@@ -21,7 +21,7 @@ const PDF_SUFFIX = /\.pdf$/i;
 const DOI_HOSTS = new Set(['doi.org', 'dx.doi.org', 'www.doi.org']);
 const ARXIV_HOSTS = new Set(['arxiv.org', 'www.arxiv.org', 'export.arxiv.org']);
 
-/** An arXiv identifier: `id` is version-less (identity); `version` (e.g. `v7`) is kept for fetching the exact PDF. */
+/** An arXiv identifier: `id` is versionless for identity and lookup; the parsed `version` does not select a PDF revision. */
 export interface ArxivId {
     id:       string
     version?: string
