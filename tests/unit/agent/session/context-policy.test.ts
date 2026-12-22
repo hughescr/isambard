@@ -998,14 +998,14 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder() });
 
         expect(policy.healthNote()).toBeUndefined();
-        expect(() => policy.markHealthSeen()).not.toThrow();
+        expect(() => policy.markHealthSeen(policy.healthNote())).not.toThrow();
     });
 
     test('surfaces a pre-existing outage the first time healthNote is called (unmarked baseline is treated as all-online)', () => {
         const healthRegistry = makeHealthRegistry({ entries: makeEntries({ email: { state: 'offline' } }), summary: 'email: offline' });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        expect(policy.healthNote()).toBe('email: offline');
+        expect(policy.healthNote()?.text).toBe('email: offline');
     });
 
     test('a disabled service produces no note, exactly like an online one', () => {
@@ -1022,8 +1022,7 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         const healthRegistry = makeHealthRegistry({ entries: makeEntries({ caldav: { state: 'offline' } }), summary: 'caldav: offline (offline 3m) retry in ~45s' });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('caldav: offline (offline 4m) retry in ~22s');
 
         expect(policy.healthNote()).toBeUndefined();
@@ -1040,24 +1039,22 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         const healthRegistry = makeHealthRegistry({ entries: makeEntries({ email: { state: 'offline' } }), summary: 'email: offline' });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries());
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue(undefined);
 
-        expect(policy.healthNote()).toBe('All services are back online.');
+        expect(policy.healthNote()?.text).toBe('All services are back online.');
     });
 
     test('renders the new summary again when the set of failing services changes without ever going fully online', () => {
         const healthRegistry = makeHealthRegistry({ entries: makeEntries({ email: { state: 'offline' } }), summary: 'email: offline' });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries({ email: { state: 'offline' }, bsky: { state: 'offline' } }));
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('email: offline\nbsky: offline');
 
-        expect(policy.healthNote()).toBe('email: offline\nbsky: offline');
+        expect(policy.healthNote()?.text).toBe('email: offline\nbsky: offline');
     });
 
     test('a different lastError code for an already-offline service still counts as a real state change', () => {
@@ -1066,12 +1063,11 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries({ caldav: { state: 'offline', lastError: { code: 'ETIMEDOUT', message: 'timeout' } } }));
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('caldav: offline [ETIMEDOUT]');
 
-        expect(policy.healthNote()).toBe('caldav: offline [ETIMEDOUT]');
+        expect(policy.healthNote()?.text).toBe('caldav: offline [ETIMEDOUT]');
     });
 
     test('markHealthSeen commits the state healthNote() actually observed, not a later re-sample (a mid-turn recovery must still surface as a note)', () => {
@@ -1083,27 +1079,26 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         const healthRegistry = makeHealthRegistry({ entries: makeEntries({ email: { state: 'offline' } }), summary: 'email: offline' });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote(); // observes the outage
+        const shown = policy.healthNote(); // observes the outage
         // Email recovers while the turn is still in flight, before markHealthSeen() is called.
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries());
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue(undefined);
-        policy.markHealthSeen();
+        policy.markHealthSeen(shown);
 
         // Next turn: still online. The recovery note must still render, because the committed
         // baseline was the outage healthNote() actually showed, not the online state that landed
         // during the race.
-        expect(policy.healthNote()).toBe('All services are back online.');
+        expect(policy.healthNote()?.text).toBe('All services are back online.');
     });
 
     test('resetAll re-arms the health mark, so an unchanged ongoing outage is surfaced again', () => {
         const healthRegistry = makeHealthRegistry({ entries: makeEntries({ email: { state: 'offline' } }), summary: 'email: offline' });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
         policy.resetAll();
 
-        expect(policy.healthNote()).toBe('email: offline');
+        expect(policy.healthNote()?.text).toBe('email: offline');
     });
 
     test('healthStateKey joins multi-service entries with | rather than concatenating them (a dropped separator must not let a two-service key collide with an unrelated single-service key)', () => {
@@ -1118,15 +1113,14 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
 
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries({ bsky: { state: 'offline', lastError: { code: 'caldav:offline:A', message: 'y' } } }));
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('one offline');
 
         // A real two-services-to-one-service transition must still be reported as a change --
         // a dropped '|' separator would wrongly collapse it into "no change".
-        expect(policy.healthNote()).toBe('one offline');
+        expect(policy.healthNote()?.text).toBe('one offline');
     });
 
     // If the `entry.lastError?.code ?? ''` fallback default were ever replaced by a non-empty
@@ -1143,13 +1137,12 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         const healthRegistry = makeHealthRegistry({ entries: makeEntries({ bsky: { state: 'offline' } }), summary: 'bsky offline, no code' });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
 
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries({ bsky: { state: 'offline', lastError: { code: craftedCode, message: 'z' } } }));
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('bsky offline, coded');
 
-        expect(policy.healthNote()).toBe('bsky offline, coded');
+        expect(policy.healthNote()?.text).toBe('bsky offline, coded');
     });
 
     test('healthStateKey builds lines in iteration (sorted) order, not reversed -- a shrinking outage must not collide with the prior multi-service key', () => {
@@ -1167,13 +1160,12 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
 
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries({ caldav: { state: 'offline', lastError: { code: 'A|bsky:offline:', message: 'y' } } }));
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('bsky recovered');
 
-        expect(policy.healthNote()).toBe('bsky recovered');
+        expect(policy.healthNote()?.text).toBe('bsky recovered');
     });
 
     test('healthStateKey separates lines with | rather than , (a weakened separator must not let a shrinking outage collide with a crafted single-line key)', () => {
@@ -1190,13 +1182,12 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
 
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries({ discord: { state: 'offline', lastError: { code: ',email:offline:X', message: 'y' } } }));
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('email recovered');
 
-        expect(policy.healthNote()).toBe('email recovered');
+        expect(policy.healthNote()?.text).toBe('email recovered');
     });
 
     test('healthStateKey keys on lastError.code, not lastError.message -- an unchanged message must not mask a real code change', () => {
@@ -1210,12 +1201,104 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         });
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
-        policy.healthNote();
-        policy.markHealthSeen();
+        policy.markHealthSeen(policy.healthNote());
 
         jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries({ caldav: { state: 'offline', lastError: { code: 'B', message: 'same' } } }));
         jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue('caldav: offline [B]');
 
-        expect(policy.healthNote()).toBe('caldav: offline [B]');
+        expect(policy.healthNote()?.text).toBe('caldav: offline [B]');
+    });
+
+    describe('overlapping turns (#244)', () => {
+        /** A policy over a registry whose email service is switched between online and a coded outage. */
+        function makeSwitchable() {
+            const healthRegistry = makeHealthRegistry({ entries: makeEntries() });
+            const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
+            function setEmail(code: string | undefined): void {
+                jest.spyOn(healthRegistry, 'getAll').mockReturnValue(makeEntries(code === undefined ? {} : { email: { state: 'offline', lastError: { code, message: 'x' } } }));
+                jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue(code === undefined ? undefined : `email: ${code}`);
+            }
+            return { policy, setEmail };
+        }
+
+        test('settling an older turn does not mark a change that only a withdrawn turn carried', () => {
+            const { policy, setEmail } = makeSwitchable();
+            setEmail('A');
+            const older = policy.healthNote();
+            setEmail('B');
+            expect(policy.healthNote()?.text).toBe('email: B'); // withdrawn: never marked
+
+            policy.markHealthSeen(older);
+
+            expect(policy.healthNote()?.text).toBe('email: B');
+        });
+
+        test('settling a turn that carried no note does not mark a change that only a withdrawn turn carried', () => {
+            const { policy, setEmail } = makeSwitchable();
+            const older = policy.healthNote();
+            setEmail('A');
+            policy.healthNote(); // withdrawn: never marked
+
+            policy.markHealthSeen(older);
+
+            expect(policy.healthNote()?.text).toBe('email: A');
+        });
+
+        test('a late mark by an older turn does not undo a newer one', () => {
+            const { policy, setEmail } = makeSwitchable();
+            setEmail('A');
+            const older = policy.healthNote();
+            setEmail('B');
+            policy.markHealthSeen(policy.healthNote());
+
+            policy.markHealthSeen(older);
+
+            expect(policy.healthNote()).toBeUndefined();
+            setEmail('A');
+            expect(policy.healthNote()?.text).toBe('email: A');
+        });
+
+        test('turns that settle in order each move the mark', () => {
+            const { policy, setEmail } = makeSwitchable();
+            setEmail('A');
+            const older = policy.healthNote();
+            setEmail('B');
+            const newer = policy.healthNote();
+
+            policy.markHealthSeen(older);
+            policy.markHealthSeen(newer);
+
+            expect(policy.healthNote()).toBeUndefined();
+        });
+
+        test('a recovery that a newer turn had nothing to say about is still shown once the outage note settles', () => {
+            const { policy, setEmail } = makeSwitchable();
+            setEmail('A');
+            const outage = policy.healthNote();
+            setEmail(undefined);
+            const nothing = policy.healthNote(); // the outage is not marked yet, so online is unchanged
+            expect(nothing).toBeUndefined();
+
+            policy.markHealthSeen(outage);
+            policy.markHealthSeen(nothing);
+
+            expect(policy.healthNote()?.text).toBe('All services are back online.');
+        });
+
+        test('resetAll invalidates the notes of turns that are still pending', () => {
+            const { policy, setEmail } = makeSwitchable();
+            setEmail('A');
+            const older = policy.healthNote();
+            const latest = policy.healthNote();
+            policy.resetAll();
+
+            policy.markHealthSeen(older);
+            policy.markHealthSeen(latest);
+            const afterReset = policy.healthNote();
+
+            expect(afterReset?.text).toBe('email: A');
+            policy.markHealthSeen(afterReset);
+            expect(policy.healthNote()).toBeUndefined();
+        });
     });
 });

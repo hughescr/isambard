@@ -200,6 +200,7 @@ export {
     type StateTopSetDelta,
     type CalendarAgendaSource,
     type CalendarDelta,
+    type HealthNote,
     DEFAULT_CALENDAR_POLL_INTERVAL_MS,
     DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS
 } from './context-policy';

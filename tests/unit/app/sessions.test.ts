@@ -965,7 +965,7 @@ describe('createConversationConductor', () => {
 
         const { contextPolicy } = await createConversationConductor(h.params);
 
-        expect(contextPolicy.healthNote()).toBe('Email is offline.');
+        expect(contextPolicy.healthNote()?.text).toBe('Email is offline.');
     });
 
     it('Q12: healthNote() always returns undefined when no healthRegistry is supplied', async () => {

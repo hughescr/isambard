@@ -88,12 +88,14 @@
  *   on almost every call during an ongoing outage even though nothing has actually changed. The
  *   comparison key instead comes from `getAll()` — per-service `state` plus `lastError?.code`,
  *   which only moves on a real transition — and `buildStatusSummary()` is called only to render
- *   the body once a change has already been detected. `markHealthSeen()` commits the exact key
- *   `healthNote()` most recently computed rather than re-sampling `getAll()` at mark time, so a
- *   state change that lands between the envelope-build call to `healthNote()` and the
- *   after-the-turn call to `markHealthSeen()` is never silently marked seen without ever having
- *   been shown (the same hazard `markCalendarSeen` avoids by committing the delta that was
- *   actually shown).
+ *   the body once a change has already been detected. {@link ContextPolicy.markHealthSeen}
+ *   takes the {@link HealthNote} that the envelope carried and commits the state it was rendered
+ *   from, so a state change that lands during the turn, or that only another channel's withdrawn
+ *   turn carried, is never marked seen without having been shown. A turn that carried no note
+ *   showed no state and so marks nothing: another turn's note may still be pending, and "unchanged"
+ *   was only true against the mark at that time. Notes are numbered, and a note no newer than the
+ *   last one marked, or created before the last `resetAll()`, is ignored; the numbers live in the
+ *   notes themselves, so withdrawn turns leave nothing behind.
  *
  * @module agent/session/context-policy
  */
@@ -170,6 +172,16 @@ export interface CalendarDelta {
     unparsed?: { note: string, isNew: boolean, uids: string[] }
 }
 
+/** {@link ContextPolicy.healthNote}'s result: what to show, and what {@link ContextPolicy.markHealthSeen} needs to record it as shown. */
+export interface HealthNote {
+    /** The `[Service health]` body. */
+    text:     string
+    /** The service state that `text` was rendered from; `undefined` when every service is online or disabled. */
+    stateKey: string | undefined
+    /** This note's position among all notes that the policy has returned; higher is newer. */
+    sequence: number
+}
+
 /** The paths that changed between two state-top-set marks. */
 export interface StateTopSetDelta {
     /** Paths present now that were absent from the last mark's set. */
@@ -205,9 +217,9 @@ export interface ContextPolicy {
     /** Records the agenda of the `calendarDelta()` result that was shown to this user as the next diff baseline (merged into the current one when that poll was incomplete, and keeping the entries of events that could not be parsed), and its notes as shown. Ignores a delta that this policy did not return to this user since the last `resetAll()`, or that is older than one already marked. */
     markCalendarSeen:       (userId: string, delta: CalendarDelta) => void
     /** `healthRegistry.buildStatusSummary()` rendered as the `[Service health]` body when it differs from the last `markHealthSeen()` mark (including the return to all-online, rendered as `'All services are back online.'`); `undefined` when unchanged or when no `healthRegistry` was supplied. */
-    healthNote:             () => string | undefined
-    /** Records the current `healthRegistry.buildStatusSummary()` as the next comparison baseline. A no-op without a `healthRegistry`. */
-    markHealthSeen:         () => void
+    healthNote:             () => HealthNote | undefined
+    /** Records the state behind the `healthNote()` result that was shown as the next comparison baseline. Ignores `undefined` (nothing was shown), and a note that is older than one already marked or than the last `resetAll()`. */
+    markHealthSeen:         (note: HealthNote | undefined) => void
 }
 
 /**
@@ -275,10 +287,10 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
     // `undefined` doubles as "no mark yet" and "last known state was all-online" — see the
     // module doc's healthNote paragraph for why that collapse is deliberate, not an oversight.
     let lastHealthStateKey: string | undefined;
-    // The key `healthNote()` most recently computed, committed verbatim by `markHealthSeen()`
-    // instead of re-sampling `healthRegistry.getAll()` at mark time — see the module doc's
-    // healthNote paragraph for the race a re-sample would otherwise reintroduce.
-    let pendingHealthStateKey: string | undefined;
+    /** The `sequence` of the newest {@link HealthNote} returned so far. */
+    let lastHealthNoteSequence = 0;
+    /** `markHealthSeen()` ignores notes up to and including this `sequence`: the last one marked, or the last one returned before a `resetAll()`. */
+    let settledHealthNoteSequence = 0;
 
     /** Diffs `poll` against `userId`'s baseline, without removals of unparsed events, or of any event when the poll was incomplete. */
     function toCalendarDelta(userId: string, poll: CalendarPollCacheEntry, polled: boolean): CalendarDelta {
@@ -318,7 +330,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             shownUnparsedUids.clear();
             markableDeltas.clear();
             lastHealthStateKey = undefined;
-            pendingHealthStateKey = undefined;
+            settledHealthNoteSequence = lastHealthNoteSequence;
         },
 
         async eventsDelta(): Promise<string[]> {
@@ -427,22 +439,27 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             }
         },
 
-        healthNote(): string | undefined {
+        healthNote(): HealthNote | undefined {
             if(!healthRegistry) {
                 return undefined;
             }
             const currentKey = healthStateKey(healthRegistry.getAll());
-            pendingHealthStateKey = currentKey;
             // Stryker disable next-line llm: both health keys are string | undefined, so == and === agree
             if(currentKey === lastHealthStateKey) {
                 return undefined;
             }
+            lastHealthNoteSequence++;
             // Stryker disable next-line llm: buildStatusSummary() returns undefined or nonempty joined status lines, never '', so || and ?? agree
-            return healthRegistry.buildStatusSummary() ?? 'All services are back online.';
+            const text = healthRegistry.buildStatusSummary() ?? 'All services are back online.';
+            return { text, stateKey: currentKey, sequence: lastHealthNoteSequence };
         },
 
-        markHealthSeen(): void {
-            lastHealthStateKey = pendingHealthStateKey;
+        markHealthSeen(note: HealthNote | undefined): void {
+            if(note === undefined || note.sequence <= settledHealthNoteSequence) {
+                return;
+            }
+            settledHealthNoteSequence = note.sequence;
+            lastHealthStateKey = note.stateKey;
         },
     };
 }

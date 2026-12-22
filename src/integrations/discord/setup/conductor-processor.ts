@@ -186,6 +186,8 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         // Stryker disable next-line llm: CalendarDelta.events is required and every producer returns an array, so a nullish empty-array fallback is unreachable (covers 30176).
         const calendarAgendaText = formatCalendarContext(calendarDelta.events, now, timezone);
 
+        const healthNote = contextPolicy.healthNote();
+
         const envelope = buildDiscordEnvelope({
             messages:        [{ messageId: input.messageId, content: input.content }],
             authorId:        input.authorId,
@@ -200,7 +202,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             newEvents:       newEvents.length > 0 ? newEvents : undefined,
             stateChanged:    stateChangedOrUndefined(stateTopSetDelta),
             calendarChanged: calendarChangedOrUndefined(calendarDelta, calendarAgendaText, timezone),
-            healthNote:      contextPolicy.healthNote(),
+            healthNote:      healthNote?.text,
             // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- intentional: an empty-string memory block must collapse to undefined too, not just null/undefined, so `??` would be wrong here
             userMemoryBlock: userMemoryBlock || undefined,
             channelList:     input.channelList.length > 0 ? input.channelList.join('\n') : undefined,
@@ -257,7 +259,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             // Q12: synchronous, in-memory marks (like markEventsSeen/markInjected above) — cannot
             // throw, so no try/catch is needed here.
             contextPolicy.markCalendarSeen(first.userId, calendarDelta);
-            contextPolicy.markHealthSeen();
+            contextPolicy.markHealthSeen(healthNote);
         }
 
         return {

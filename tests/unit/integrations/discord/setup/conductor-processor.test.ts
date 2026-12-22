@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { Message } from 'discord.js';
 import { DateTime } from 'luxon';
+import { makeHealthEntry, makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import * as agentModule from '@/agent';
 import {
     type AgendaEntry, type CalendarDelta, type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
@@ -18,6 +19,7 @@ import { MessageCoordinator } from '@/integrations/discord/message-coordinator';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from '@/integrations/discord/setup/conductor-processor';
 import type { ResolvedDiscordNames } from '@/integrations/discord/setup/discord-envelope-provider';
 import { createChannelId, createGuildId, createUserId, type DiscordMessageContext } from '@/integrations/discord/types';
+import { serviceNameSchema, type ServiceHealthEntry, type ServiceName } from '@/services/types';
 import type { MemoryToolBackend } from '@/storage';
 import { formatEnvelopeStamp } from '@/utils';
 
@@ -732,7 +734,7 @@ describe('createConductorProcessor', () => {
             };
             contextPolicy = makeContextPolicy({
                 calendarDelta: jest.fn(() => Promise.resolve(delta)),
-                healthNote:    jest.fn(() => 'Email is offline.'),
+                healthNote:    jest.fn(() => ({ text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 })),
             });
             const calendarProcessor = createConductorProcessor({
                 conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
@@ -1103,7 +1105,8 @@ describe('createConductorProcessor', () => {
 
         it('marks the calendar and health seen for a completed (non-withdrawn) turn', async () => {
             const delta: CalendarDelta = { agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false };
-            contextPolicy = makeContextPolicy({ calendarDelta: jest.fn(() => Promise.resolve(delta)) });
+            const note = { text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 };
+            contextPolicy = makeContextPolicy({ calendarDelta: jest.fn(() => Promise.resolve(delta)), healthNote: jest.fn(() => note) });
             coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
@@ -1111,7 +1114,9 @@ describe('createConductorProcessor', () => {
             await flush();
 
             expect(contextPolicy.markCalendarSeen).toHaveBeenCalledWith('user-1', delta);
+            expect(contextPolicy.healthNote).toHaveBeenCalledTimes(1);
             expect(contextPolicy.markHealthSeen).toHaveBeenCalledTimes(1);
+            expect(contextPolicy.markHealthSeen).toHaveBeenCalledWith(note);
         });
 
         it('does not mark the calendar or health seen for a withdrawn turn', async () => {
@@ -1123,6 +1128,40 @@ describe('createConductorProcessor', () => {
 
             expect(contextPolicy.markCalendarSeen).not.toHaveBeenCalled();
             expect(contextPolicy.markHealthSeen).not.toHaveBeenCalled();
+        });
+
+        it('shows a service change again when the only turn that carried it was withdrawn while a turn in another channel settled (#244)', async () => {
+            const healthRegistry = makeHealthRegistry();
+            const setEmail = (state: 'online' | 'offline'): void => {
+                jest.spyOn(healthRegistry, 'getAll').mockReturnValue(Object.fromEntries(serviceNameSchema.options.map(name => [
+                    name, makeHealthEntry({ state: name === 'email' ? state : 'online' }),
+                ])) as Record<ServiceName, ServiceHealthEntry>);
+                jest.spyOn(healthRegistry, 'buildStatusSummary').mockReturnValue(state === 'offline' ? 'Email is offline.' : undefined);
+            };
+            const { healthNote, markHealthSeen } = createContextPolicy({
+                now: () => Date.now(), contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() }, healthRegistry,
+            });
+            contextPolicy = makeContextPolicy({ healthNote, markHealthSeen });
+            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            const send = async (channel: string): Promise<string> => {
+                const messageId = `msg-${channel}`;
+                coordinator.handleMessage(makeContext({ messageId, channelId: createChannelId(channel) }), makeDiscordMessage(channel, messageId, 'hello'));
+                await flush();
+                return conductor.submitCalls.at(-1)!.envelope.text;
+            };
+
+            setEmail('online');
+            expect(await send('chan-a')).not.toContain('[Service health]');
+            setEmail('offline');
+            expect(await send('chan-b')).toContain('[Service health]\nEmail is offline.');
+            conductor.settleOldest();
+            await flush();
+            conductor.settleOldestWith(envelopeId => ({
+                status: 'withdrawn', envelopeId, response: null, sessionId: undefined, contextUsagePercent: 3, cancellationSource: 'caller_signal',
+            }));
+            await flush();
+
+            expect(await send('chan-c')).toContain('[Service health]\nEmail is offline.');
         });
     });
 
