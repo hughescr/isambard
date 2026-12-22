@@ -1,6 +1,7 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import * as ical from 'node-ical';
 import type { DAVCalendarObject } from 'tsdav';
+import { mockLogger } from '../../../setup';
 import { createContextPolicy } from '@/agent/session/context-policy';
 import type { CalendarServerEntry } from '@/integrations/caldav';
 import { CalDAVClient, type CalDAVClientDependencies } from '@/integrations/caldav/client';
@@ -63,6 +64,10 @@ function setup(reads: Record<string, string>[]) {
         return [...lines('+', delta.added), ...lines('-', delta.removed), ...lines('~', delta.changed), ...delta.unparsed?.isNew ? [delta.unparsed.note] : [], ...delta.unread?.isNew ? [delta.unread.note] : []];
     };
 }
+
+afterEach(() => {
+    mockLogger.warn.mockClear();
+});
 
 describe('calendarDelta over real ICS text', () => {
     const nightly = (startHour: string, endHour: string, ...lines: string[]) => vcalendar(vevent(

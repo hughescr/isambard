@@ -1,13 +1,17 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, afterEach, beforeEach, mock } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createCaldavMCPServer as createServer } from '../../../src/agent/caldav-mcp-server';
+import { createContextBuilder } from '../../../src/agent/context-builder';
 import { createUserId, type UserResolveResult } from '../../../src/agent/types';
 import { createLocalDate, createLocalDateTime, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult } from '../../../src/integrations/caldav';
 import type { CalendarServerEntry } from '../../../src/integrations/caldav/calendar-registry/types';
-import { textContent } from '../../setup';
+import { CalDAVClient as RealCalDAVClient, type CalDAVClientDependencies } from '../../../src/integrations/caldav/client';
+import { ServiceHealthRegistryImpl } from '../../../src/services/health-registry';
+import type { MemoryToolBackend } from '../../../src/storage';
+import { mockLogger, textContent } from '../../setup';
 
 interface RegisteredTool {
     handler:     (...args: unknown[]) => Promise<CallToolResult>
@@ -72,6 +76,10 @@ describe('createCaldavMCPServer', () => {
             removeSharedServer:   mock(async () => false),
             removeSharedCalendar: mock(async () => false),
         } as unknown as CalendarRegistryBackend;
+    });
+
+    afterEach(() => {
+        mockLogger.warn.mockClear();
     });
 
     // Helper to get tool handler from server instance
@@ -678,5 +686,50 @@ describe('createCaldavMCPServer', () => {
             expect(parsed.message).toBe('No user found matching "Unknown".');
             expect(mockRegistry.getAllCalendars).not.toHaveBeenCalled();
         });
+    });
+
+    test('three failed reads block the tools until a context refresh succeeds (#169)', async () => {
+        let isServerUp = false;
+        const fetchCalendars = mock(async () => {
+            if(!isServerUp) {
+                throw new Error('server down');
+            }
+            return [{ url: 'https://caldav.icloud.com/home/calendars/home/' }];
+        });
+        const dependencies = {
+            createDAVClient: async () => ({ fetchCalendars, fetchCalendarObjects: async () => [] }),
+        } as unknown as CalDAVClientDependencies; // boundary cast: only the DAV transport is a double, and an empty calendar needs no parser
+        const healthRegistry = new ServiceHealthRegistryImpl({ logger: mockLogger });
+        healthRegistry.sendEvent('caldav', { type: 'CONFIGURE' });
+        healthRegistry.sendEvent('caldav', { type: 'CONNECT_SUCCESS' });
+        // As in src/index.ts, the tools and the context builder share one client, without a reconnection loop.
+        const client = new RealCalDAVClient({ healthRegistry, dependencies });
+        // boundary cast: loadCalendarAgenda reads no memories
+        const contextBuilder = createContextBuilder({ backend: {} as MemoryToolBackend, calendarService: { client, registry: mockRegistry } });
+        const handler = getToolHandler(createServerWithStubResolver({ client, registry: mockRegistry, healthRegistry }), 'getCalendarEvents');
+        const callTool = () => handler({ user: 'user-123', startDate: '2026-03-18', endDate: '2026-03-25' });
+
+        for(const expectedState of ['online', 'online', 'offline'] as const) {
+            // eslint-disable-next-line no-await-in-loop -- the failures must be consecutive
+            const failing = await callTool();
+            expect(failing.isError).toBeUndefined();
+            expect(healthRegistry.getState('caldav')).toBe(expectedState);
+        }
+
+        isServerUp = true;
+        fetchCalendars.mockClear();
+        const blocked = await callTool();
+        expect(blocked.isError).toBe(true);
+        expect(textContent(blocked.content[0])).toContain('caldav');
+        expect(fetchCalendars).not.toHaveBeenCalled();
+
+        const refreshed = await contextBuilder.loadCalendarAgenda('user-123', new Date('2026-03-18T12:00:00.000Z'));
+        expect(refreshed.unread).toEqual([]);
+        expect(healthRegistry.getState('caldav')).toBe('online');
+
+        const available = await callTool();
+        expect(available.isError).toBeUndefined();
+        expect(JSON.parse(textContent(available.content[0]))).toEqual({ events: [], count: 0 });
+        healthRegistry.stop();
     });
 });
