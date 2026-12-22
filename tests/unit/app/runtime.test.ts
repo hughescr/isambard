@@ -601,7 +601,7 @@ describe('createBootRecoveryRuntime', () => {
 
     test('loadRecovery reads the journal from exactly the recovery window before now and recomputes recovery and knownAt', async () => {
         const journal = makeJournal(entries);
-        const runtime = createBootRecoveryRuntime(journal, new FakeClock(1_000_000_000), makeLogger());
+        const runtime = createBootRecoveryRuntime(journal, new FakeClock(1_000_000_000), makeLogger(), new Date(999_000_001));
 
         const loaded = await runtime.loadRecovery();
 
@@ -611,17 +611,32 @@ describe('createBootRecoveryRuntime', () => {
         expect(loaded.recovery.undelivered).toEqual([{ envelopeId: 'env-1', envelopeKind: 'discord', channelId: 'chan-1', responseText: 'hello there' }]);
     });
 
+    test('a turn from the opening time on does not move knownAt, but its undelivered reply is still recovered', async () => {
+        const openingAt = new Date(999_500_000);
+        const journal = makeJournal([
+            ...entries,
+            { type: 'envelope_submitted', at: openingAt, envelopeId: 'env-2', kind: 'task', channelId: 'chan-2' },
+            { type: 'turn_completed', at: openingAt, envelopeId: 'env-2', kind: 'task', responseText: 'wake reply' },
+        ]);
+        const runtime = createBootRecoveryRuntime(journal, new FakeClock(1_000_000_000), makeLogger(), openingAt);
+
+        const loaded = await runtime.loadRecovery();
+
+        expect(loaded.knownAt).toEqual(at);
+        expect(loaded.recovery.undelivered.map(({ envelopeId }) => envelopeId)).toEqual(['env-1', 'env-2']);
+    });
+
     test('runBoot runs the boot sequence over the given journal: one flush, one gate open', async () => {
         const journal = makeJournal();
         const logger = makeLogger();
-        const runtime = createBootRecoveryRuntime(journal, new FakeClock(), logger);
+        const runtime = createBootRecoveryRuntime(journal, new FakeClock(), logger, new Date(0));
         const ingressGate = { open: mock((_ids: ReadonlySet<string>) => undefined) };
 
         const result = await runtime.runBoot<{ id: string }>({
             recovery:        { undelivered: [] },
             deliver:         mock(async () => undefined),
             replayUnhandled: async () => [{ id: 'm-1' }],
-            submitReplay:    mock(async () => undefined),
+            submitReplay:    mock(async () => new Set(['m-1'])),
             submitCatchUp:   mock(async () => undefined),
             unreadCount:     () => 0,
             ingressGate,
@@ -659,6 +674,33 @@ describe('createSessionSupervisor.runRecovery', () => {
         await runtimes[0].loadRecovery();
         expect(conversation.journal.readSince).toHaveBeenCalledWith(1_000_000_000 - 86_400_000);
         expect(perch.journal.readSince).not.toHaveBeenCalled();
+    });
+
+    test('a replayed notice that finishes before recovery reads the journal does not hide the events since the last turn before the stop', async () => {
+        const clock = new FakeClock(1_000_000_000);
+        const lastTurnBeforeStop = new Date(999_999_999);
+        const entries: JournalEntry[] = [{ type: 'turn_completed', at: lastTurnBeforeStop, envelopeId: 'before', kind: 'discord' }];
+        const conversation = {
+            conductor: makeConductor(async () => {
+                clock.advance(5000);
+                return { sessionId: 'sess', resumed: true };
+            }),
+            journal: makeJournal(entries),
+        };
+        const { supervisor } = build({
+            clock,
+            conversation,
+            replayNotices: () => {
+                entries.push({ type: 'turn_completed', at: new Date(1_000_000_001), envelopeId: 'notice', kind: 'notification' });
+            },
+        });
+        const { adapter, runtimes } = makeAdapter();
+        await supervisor.openSessions();
+        await supervisor.runRecovery(adapter);
+
+        const loaded = await runtimes[0].loadRecovery();
+
+        expect(loaded.knownAt).toEqual(lastTurnBeforeStop);
     });
 
     test('stays pending until the adapter\'s recovery settles', async () => {

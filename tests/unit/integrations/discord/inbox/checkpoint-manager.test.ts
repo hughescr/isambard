@@ -126,6 +126,114 @@ describe('CheckpointManager', () => {
             expect(result.guildId).toBe('DM');
             expect(store.put).toHaveBeenCalledTimes(1);
         });
+
+        test('does not overwrite a receipt that is recorded while it runs', async () => {
+            const initial = { messageId: '111222332', at: '2025-01-24T09:59:59.999Z' };
+            let releaseFirstRead: (() => void) | undefined;
+            const firstReadGate = new Promise<void>((resolve) => {
+                releaseFirstRead = resolve;
+            });
+            let readCount = 0;
+            const gatedManager = new CheckpointManager({
+                store: {
+                    ...store,
+                    read: async (k, schema) => {
+                        const result = await store.read(k, schema);
+                        readCount++;
+                        if(readCount === 1) {
+                            await firstReadGate;
+                        }
+                        return result;
+                    },
+                },
+            });
+
+            const initializing = gatedManager.initializeIfMissing(channelId, guildId);
+            const receiving = gatedManager.updateLastSeen(channelId, guildId, now, '111222333', initial);
+            for(let turn = 0; turn < 20; turn += 1) {
+                // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain, so an unserialised receipt would finish first
+                await Promise.resolve();
+            }
+            releaseFirstRead!();
+            await Promise.all([initializing, receiving]);
+
+            expect(store.stored(key)).toMatchObject({ lastSeenAt: now, lastSeenMessageId: '111222333', handled: initial });
+        });
+    });
+
+    describe('recordRead', () => {
+        const earlier = '2025-01-24T09:00:00.000Z';
+        const later = '2025-01-24T11:00:00.000Z';
+
+        test.each([
+            ['at the last-seen message', { lastSeenMessageId: '200', handled: { messageId: '200', at: now } }],
+            ['past the last-seen message', { lastSeenMessageId: '200', handled: { messageId: '201', at: now } }],
+            ['at the last-seen time of a row without a message ID', { handled: { messageId: '200', at: now } }],
+        ])('moves both positions in one put when handled is %s', async (_name, existing) => {
+            jest.useFakeTimers();
+            jest.setSystemTime(new Date('2025-01-24T12:00:00.000Z'));
+            store.seed(key, checkpoint(existing));
+
+            const result = await manager.recordRead(channelId, guildId, '300', later);
+
+            const expected: DiscordChannelCheckpoint = {
+                service: 'discord', channelId, guildId, lastSeenAt: later, lastSeenMessageId: '300', updatedAt: '2025-01-24T12:00:00.000Z', handled: { messageId: '300', at: later },
+            };
+            expect(result).toEqual(expected);
+            expect(store.put).toHaveBeenCalledTimes(1);
+            expect(store.put).toHaveBeenCalledWith(key, expected);
+        });
+
+        test.each([
+            ['is older than the last-seen message', { lastSeenMessageId: '200', handled: { messageId: '199', at: now } }],
+            ['is older than the last-seen time of a row without a message ID', { handled: { messageId: '100', at: earlier } }],
+            ['is missing', { lastSeenMessageId: '200' }],
+        ])('moves only lastSeen, in one put, when handled %s', async (_name, existing: Partial<DiscordChannelCheckpoint>) => {
+            store.seed(key, checkpoint(existing));
+
+            const result = await manager.recordRead(channelId, guildId, '300', later);
+
+            expect(result).toMatchObject({ lastSeenAt: later, lastSeenMessageId: '300' });
+            expect(result.handled).toEqual(existing.handled);
+            expect(store.put).toHaveBeenCalledTimes(1);
+        });
+
+        test.each(['200', '199'])('never moves handled back: reading message %s keeps it at 200', async (messageId) => {
+            const handled = { messageId: '200', at: now };
+            store.seed(key, checkpoint({ handled }));
+
+            const result = await manager.recordRead(channelId, guildId, messageId, later);
+
+            expect(result.handled).toEqual(handled);
+        });
+
+        test('returns the existing checkpoint without a put for a message older than the last-seen one', async () => {
+            const existing = checkpoint({ lastSeenMessageId: '200', handled: { messageId: '200', at: now } });
+            store.seed(key, existing);
+
+            expect(await manager.recordRead(channelId, 'DM', '199', earlier)).toEqual(existing);
+            expect(store.put).not.toHaveBeenCalled();
+        });
+
+        test('creates a missing checkpoint without a handled watermark', async () => {
+            const result = await manager.recordRead(channelId, guildId, '300', later);
+
+            expect(result).toMatchObject({ service: 'discord', channelId, guildId, lastSeenAt: later, lastSeenMessageId: '300' });
+            expect(result.handled).toBeUndefined();
+            expect(store.stored(key)).toMatchObject({ lastSeenMessageId: '300' });
+        });
+
+        test('decides on the row that an earlier queued write left', async () => {
+            store.seed(key, checkpoint({ lastSeenMessageId: '200', handled: { messageId: '200', at: now } }));
+
+            const [, result] = await Promise.all([
+                manager.updateLastSeen(channelId, guildId, later, '250'),
+                manager.recordRead(channelId, guildId, '300', later),
+            ]);
+
+            expect(result.lastSeenMessageId).toBe('300');
+            expect(result.handled?.messageId).toBe('200');
+        });
     });
 
     describe('updateLastSeen', () => {
@@ -164,6 +272,39 @@ describe('CheckpointManager', () => {
             expect(result.lastSeenAt).toBe('2025-01-24T11:00:00.000Z');
             expect(result.lastSeenMessageId).toBe('999888777');
             expect(store.stored(key)).toEqual(result);
+        });
+
+        test('stores the initial handled watermark only when the channel has none', async () => {
+            const initial = { messageId: '111222332', at: '2025-01-24T09:59:59.999Z' };
+            store.seed(key, checkpoint());
+            const first = await manager.updateLastSeen(channelId, guildId, now, '111222333', initial);
+            expect(first.handled).toEqual(initial);
+            expect(store.stored(key)).toEqual(first);
+
+            const later = await manager.updateLastSeen(channelId, guildId, now, '111222335', { messageId: '111222334', at: now });
+            expect(later.handled).toEqual(initial);
+        });
+
+        test('returns the existing checkpoint without a put for an older message', async () => {
+            const existing = checkpoint({ lastSeenMessageId: '1000' });
+            store.seed(key, existing);
+
+            expect(await manager.updateLastSeen(channelId, 'DM', '2025-01-24T09:00:00.000Z', '999')).toEqual(existing);
+            expect(store.put).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['the same message', '1000', '1000'],
+            ['no stored message ID', undefined, '999'],
+            ['no new message ID', '1000', undefined],
+        ])('puts an update with %s', async (_name, storedId, newId) => {
+            store.seed(key, checkpoint({ lastSeenMessageId: storedId }));
+
+            const result = await manager.updateLastSeen(channelId, guildId, '2025-01-24T11:00:00.000Z', newId);
+
+            expect(result.lastSeenAt).toBe('2025-01-24T11:00:00.000Z');
+            expect(result.lastSeenMessageId).toBe(newId);
+            expect(store.put).toHaveBeenCalledTimes(1);
         });
 
         test('drops the handled watermark and warns when the existing checkpoint is corrupt', async () => {

@@ -30,6 +30,7 @@ function dependencies(channelNames: string[]) {
         })),
         updateLastSeen: mock(async () => undefined),
         updateHandled:  mock(async () => undefined),
+        recordRead:     mock(async () => undefined),
     } as unknown as CheckpointManager;
     const messageSearchService = {
         searchMessages: mock(async ({ channelId }: { channelId: ReturnType<typeof createChannelId> }) => ({
@@ -111,7 +112,7 @@ describe('InboxManager mutation gap contracts', () => {
         const { manager, checkpointManager, channels } = makeManager(['one'], { minGapDurationMs: 0 });
         await manager.loadUnread();
         const gate = deferred<void>();
-        checkpointManager.updateLastSeen = mock(async () => gate.promise) as unknown as CheckpointManager['updateLastSeen'];
+        checkpointManager.recordRead = mock(async () => gate.promise) as unknown as CheckpointManager['recordRead'];
         let resolved = false;
 
         const marking = manager.markAsRead(channels[0].channelId, [`message-${channels[0].channelId}`]).then(() => {
@@ -132,7 +133,7 @@ describe('InboxManager mutation gap contracts', () => {
         const { manager, checkpointManager, channels } = makeManager(['one'], { minGapDurationMs: 0 });
         await manager.loadUnread();
         const gate = deferred<void>();
-        checkpointManager.updateLastSeen = mock(async () => gate.promise) as unknown as CheckpointManager['updateLastSeen'];
+        checkpointManager.recordRead = mock(async () => gate.promise) as unknown as CheckpointManager['recordRead'];
         let resolved = false;
 
         const marking = manager.markChannelRead(channels[0].channelId).then(() => {
@@ -154,7 +155,7 @@ describe('InboxManager mutation gap contracts', () => {
         const gate = deferred<void>();
         checkpointManager.updateLastSeen = mock(async () => gate.promise) as unknown as CheckpointManager['updateLastSeen'];
         let resolved = false;
-        const activity = manager.recordActivity(channels[0].channelId, guildId, 'message', lastSeenAt).then(() => {
+        const activity = manager.recordActivity(channels[0].channelId, guildId, '111', lastSeenAt).then(() => {
             resolved = true;
             return resolved;
         });

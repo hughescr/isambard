@@ -146,13 +146,16 @@ async function runWithin(run: () => Promise<unknown>, ms: number, message: strin
  * @param journal The conversation session's journal.
  * @param clock Supplies "now" for the recovery window.
  * @param logger Records boot-recovery completion milestones.
+ * @param openingAt When this process began to open the session. Only turns before it count for
+ * `knownAt`: a replayed notice or a wake can finish a turn between the open and this read, and
+ * would otherwise hide every event since the previous process's last turn.
  * @returns A {@link BootRecoveryRuntime} for a host's {@link BootRecoveryAdapter}.
  */
-export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSince' | 'flush'>, clock: Clock, logger: Pick<Logger, 'info'>): BootRecoveryRuntime {
+export function createBootRecoveryRuntime(journal: Pick<SessionJournal, 'readSince' | 'flush'>, clock: Clock, logger: Pick<Logger, 'info'>, openingAt: Date): BootRecoveryRuntime {
     return {
         loadRecovery: async () => {
             const entries = await journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
-            return { recovery: computeRecovery(entries), knownAt: lastKnownAt(entries) };
+            return { recovery: computeRecovery(entries), knownAt: lastKnownAt(entries.filter(entry => entry.at < openingAt)) };
         },
         runBoot: params => runBootSequence({ ...params, journal, logger }),
     };
@@ -170,7 +173,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
     let shutdown: Shutdown | undefined;
     // Set only once the conversation session has actually opened — the one precondition for
     // boot-time crash recovery.
-    let openedConversation: SupervisedSession | undefined;
+    let openedConversation: { journal: SessionJournal, openingAt: Date } | undefined;
 
     function buildShutdown(opened: { name: string, session: SupervisedSession }[]): void {
         if(opened.length > 0) {
@@ -225,6 +228,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
 
         let conversationState: SessionOpenOutcome['conversation'] = 'absent';
         if(conversation && !signal.aborted) {
+            const openingAt = new Date(clock.now());
             try {
                 await runWithin(() => conversation.conductor.open(), openTimeoutMs, 'conductor.open() timed out', clock);
             } catch (err) {
@@ -233,7 +237,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
                 return { conversation: 'failed', perch: 'absent' };
             }
             conversationState = 'open';
-            openedConversation = conversation;
+            openedConversation = { journal: conversation.journal, openingAt };
             // Stryker disable next-line ArrayMethodSwap: opened is newly allocated and empty here, so either insertion makes conversation its sole first entry.
             opened.push({ name: 'conversation', session: conversation });
             replayPendingNotices(signal);
@@ -267,7 +271,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
 
         async runRecovery(adapter: BootRecoveryAdapter): Promise<void> {
             if(openedConversation) {
-                await adapter.recover(createBootRecoveryRuntime(openedConversation.journal, clock, logger));
+                await adapter.recover(createBootRecoveryRuntime(openedConversation.journal, clock, logger, openedConversation.openingAt));
             }
         },
     };

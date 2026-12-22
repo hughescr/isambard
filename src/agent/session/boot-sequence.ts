@@ -18,12 +18,13 @@
  *     agent-layer module cannot import directly — see boundaries.config.mjs: agent never
  *     imports discord).
  *  2. Replay messages received but never handled before a crash (`replayUnhandled`), submitting
- *     them as one envelope via the caller's `submitReplay` when there are any.
+ *     them via the caller's `submitReplay` when there are any.
  *  3. Flush the shared journal, so every fact this boot sequence just recorded (deliveries,
  *     the replay envelope's own `envelope_submitted`) is durable before new live traffic is
  *     admitted.
- *  4. Open the ingress gate with the replayed ids — always, even when nothing replayed, so a
- *     boot with no crash-recovery work still starts draining buffered live messages.
+ *  4. Open the ingress gate with the ids whose replay completed — always, even when nothing
+ *     replayed, so a boot with no crash-recovery work still starts draining buffered live
+ *     messages. A buffered message whose replay did not complete drains too, as a live one.
  *  5. Submit the catch-up envelope, only when there is unread mail left after replay.
  *
  * @module agent/session/boot-sequence
@@ -60,8 +61,12 @@ export interface RunBootSequenceParams<TReplayedMessage extends { id: string }> 
     deliver:         (item: UndeliveredEnvelope) => Promise<void>
     /** Fetches messages received but never handled before a crash (the gap between each channel's HANDLED watermark and its lastSeenAt). */
     replayUnhandled: () => Promise<readonly TReplayedMessage[]>
-    /** Submits one envelope carrying every replayed message. Called only when `replayUnhandled()` returned at least one message. */
-    submitReplay:    (messages: readonly TReplayedMessage[]) => Promise<void>
+    /**
+     * Submits the replayed messages and resolves with the ids of those whose turn completed; only
+     * these are kept from draining out of the ingress gate again. Called only when
+     * `replayUnhandled()` returned at least one message.
+     */
+    submitReplay:    (messages: readonly TReplayedMessage[]) => Promise<ReadonlySet<string>>
     /**
      * Submits the catch-up envelope. Called only when `unreadCount() > 0`.
      *
@@ -102,7 +107,7 @@ export interface RunBootSequenceResult {
 export interface BootRecoveryLoad {
     /** The recovery recomputed from the conversation journal's recovery window. */
     recovery: RecoveryResult
-    /** The journal-derived last-known-alive boundary (`lastKnownAt`), or `undefined` for a fresh journal. */
+    /** When a turn last ended before this process began to open the session (`lastKnownAt`), or `undefined` when the journal has none. */
     knownAt:  Date | undefined
 }
 
@@ -140,11 +145,10 @@ export async function runBootSequence<TReplayedMessage extends { id: string }>(
 
     // The gate must open exactly once no matter what fails above it — a rejection here would
     // otherwise leave it in `buffering` forever, silently buffering every live message until a
-    // restart (see the module's own risk note). `replayedIds` stays empty unless a replay was
-    // both fetched AND successfully resubmitted: a `submitReplay` failure means those messages
-    // were never actually reprocessed, so treating them as "already handled" would let a live
-    // duplicate arriving during boot be silently dropped instead of answered.
-    let replayedIds = new Set<string>();
+    // restart (see the module's own risk note). `replayedIds` holds only messages whose replay
+    // turn completed: treating any other as "already handled" would let its live duplicate, which
+    // arrived during boot, be silently dropped instead of answered.
+    let replayedIds: ReadonlySet<string> = new Set<string>();
     let replayedCount: number;
 
     try {
@@ -156,9 +160,8 @@ export async function runBootSequence<TReplayedMessage extends { id: string }>(
         const replayed = await replayUnhandled();
         replayedCount = replayed.length;
         if(replayed.length > 0) {
-            await submitReplay(replayed);
+            replayedIds = await submitReplay(replayed);
         }
-        replayedIds = new Set(replayed.map(message => message.id));
         logger.info({ redeliveryAttemptCount: recovery.undelivered.length, replayedCount, msg: 'Boot recovery: response redelivery attempts and message replay complete' });
 
         await journal.flush();

@@ -943,13 +943,62 @@ describe('createMessageFetcher', () => {
         });
 
         describe('error handling', () => {
-            test('should throw ChannelNotAccessibleError when channel not found', async () => {
-                const channels = new Map<string, TextChannel>();
-                const client = createMockClient(channels);
+            /** A client whose channel fetch or, for `messages`, whose message fetch rejects with `error`. */
+            function rejectingClient(stage: 'channel' | 'messages', error: unknown): Client {
+                const reject = mock(async () => {
+                    throw error;
+                });
+                return {
+                    channels: {
+                        fetch: stage === 'channel' ? reject : mock(async () => ({ isTextBased: () => true, messages: { fetch: reject } })),
+                    },
+                } as unknown as Client;
+            }
 
-                const fetcher = createMessageFetcher(client);
+            const stages = ['channel', 'messages'] as const;
 
-                await expect(fetcher.fetchMessages({ channelId: 'nonexistent' })).rejects.toBeInstanceOf(ChannelNotAccessibleError);
+            test.each(stages.flatMap(stage => [
+                [stage, 'unknown channel', 10_003],
+                [stage, 'missing access', 50_001],
+                [stage, 'missing permissions', 50_013],
+            ] as const))('%s fetch: %s means that the channel is not accessible', async (stage, message, code) => {
+                const error = Object.assign(new Error(message), { code });
+                const fetcher = createMessageFetcher(rejectingClient(stage, error));
+
+                await expect(fetcher.fetchMessages({ channelId: '123456789012345678' })).rejects.toMatchObject({
+                    name: 'ChannelNotAccessibleError', context: { channelId: '123456789012345678' }, cause: error,
+                });
+            });
+
+            test.each(stages.flatMap(stage => [
+                [stage, 'network', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }), 'read ECONNRESET'],
+                [stage, 'rate limit', Object.assign(new Error('Too Many Requests'), { status: 429 }), 'Too Many Requests'],
+                [stage, 'other Discord', Object.assign(new Error('Unknown Message'), { code: 10_008 }), 'Unknown Message'],
+                [stage, 'undefined', undefined, 'Unknown error'],
+                [stage, 'null', null, 'Unknown error'],
+            ] as const))('%s fetch: a %s failure is a MessageFetchError with its cause', async (stage, _name, error, reason) => {
+                const fetcher = createMessageFetcher(rejectingClient(stage, error));
+
+                const failure = await fetcher.fetchMessages({ channelId: '123456789012345678' }).catch((error_: unknown) => error_) as Error;
+
+                expect(failure).toBeInstanceOf(MessageFetchError);
+                expect(failure).toMatchObject({ context: { channelId: '123456789012345678', reason } });
+                expect(failure.cause).toBe(error);
+            });
+
+            test('a channel that is not text-based is not accessible', async () => {
+                const client = { channels: { fetch: mock(async () => ({ isTextBased: () => false })) } } as unknown as Client;
+
+                await expect(createMessageFetcher(client).fetchMessages({ channelId: '123456789012345678' })).rejects.toBeInstanceOf(ChannelNotAccessibleError);
+            });
+
+            test.each([
+                ['fetchById', (client: Client) => createMessageFetcher(client).fetchById('123456789012345678', '1')],
+                ['fetchByIds', (client: Client) => createMessageFetcher(client).fetchByIds('123456789012345678', ['1'])],
+            ] as const)('%s reports a failed channel fetch with its cause too', async (_name, fetch) => {
+                const error = new Error('socket hang up');
+
+                await expect(fetch(rejectingClient('channel', error))).rejects.toMatchObject({ name: 'MessageFetchError', cause: error });
             });
 
             test('should throw ChannelNotAccessibleError when channel fetch returns null', async () => {

@@ -372,7 +372,9 @@ export interface DiscordBot {
     start(): Promise<void>
 
     /**
-     * Stops ingress and drains active session turns before closing outbound sends and the owned client.
+     * Stops ingress and shuts the sessions down before closing outbound sends and the owned client.
+     * A live Discord turn is interrupted at once and its reply is dropped; the next start replays
+     * the messages it was answering. Other turns get the shutdown's turn-wait to finish.
      * @param fallbackShutdown - The supervisor's shutdown when startup stopped before attachment.
      */
     stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void>

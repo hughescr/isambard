@@ -23,15 +23,16 @@ export const discordChannelCheckpointSchema = z
         updatedAt:         z.iso.datetime(),
         /**
          * Handled watermark: the newest message whose batch has finished being handled (sent,
-         * @@NO_RESPONSE@@ skip, or outbox-queued). Optional and non-strict so old items without it
-         * still load (first boot after upgrade replays nothing) and the oneshot path loads items
-         * written by the conductor path unchanged, ignoring this field.
+         * @@NO_RESPONSE@@ skip, or outbox-queued) or that Izzy marked as read while nothing older
+         * was outstanding. The channel's first receipt sets it to just before that message.
+         * Missing means that there is no known replay baseline (nothing received yet, or a row
+         * from before this field existed): such a channel replays nothing until its next receipt.
          */
         handled:           z
             .object({
                 /** Discord message ID (snowflake) of the newest handled message in the batch */
                 messageId: discordSnowflakeSchema,
-                /** ISO 8601 timestamp when the batch was handled */
+                /** ISO 8601 creation time of that message (the replay search starts there) */
                 at:        z.iso.datetime(),
             })
             .optional(),

@@ -38,6 +38,7 @@ function makeFakeInboxManager(overrides: Record<string, unknown> = {}) {
         replayUnhandled:   mock(async () => []),
         getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })),
         recordHandled:     mock(async () => undefined),
+        markReplayed:      mock((_channelId: string, _messageIds: ReadonlySet<string>) => undefined),
         ...overrides,
     };
 }
@@ -88,7 +89,8 @@ function makeFakeContextPolicy(overrides: Record<string, unknown> = {}) {
  * sequence the Discord adapter drives.
  */
 function recoveryRuntimeFor(journal: ReturnType<typeof makeFakeJournal>): BootRecoveryRuntime {
-    return createBootRecoveryRuntime(journal, systemClock, loggerModule.logger);
+    // Every fake journal entry belongs to the process before this start.
+    return createBootRecoveryRuntime(journal, systemClock, loggerModule.logger, new Date(8.64e15));
 }
 
 /** `journal` is test-only: it builds `recoveryRuntime` unless the caller supplies one directly. */
@@ -118,14 +120,16 @@ describe('submitAndDeliverConductorEnvelope', () => {
     });
 
     test('does not deliver when the conductor produced no response', async () => {
-        const conductor = makeFakeConductor({ submit: mock(async () => ({ envelopeId: 'e1', response: null })) });
+        const turnResult = { status: 'withdrawn' as const, envelopeId: 'e1', response: null };
+        const conductor = makeFakeConductor({ submit: mock(async () => turnResult) });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse'));
 
-        await submitAndDeliverConductorEnvelope(
+        const returned = await submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
             { conversationConductor: conductor as never, responseRouter: {} as never, client: makeFakeClient(), rateLimiter: {} as never }
         );
 
+        expect(returned as unknown).toBe(turnResult);
         expect(conductor.deliver).not.toHaveBeenCalled();
         expect(responseSenderModule.sendEnvelopeResponse).not.toHaveBeenCalled();
     });
@@ -164,7 +168,7 @@ describe('submitAndDeliverConductorEnvelope', () => {
         await expect(submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
             { conversationConductor: conductor as never, responseRouter: {} as never, client: makeFakeClient(), rateLimiter: {} as never }
-        )).resolves.toBeUndefined();
+        )).resolves.toMatchObject({ status: 'completed', envelopeId: 'e1', response: 'ok' });
 
         expect(conductor.deliver).toHaveBeenCalled();
         expect(warnSpy).toHaveBeenCalledTimes(warnCount);
@@ -186,7 +190,7 @@ describe('submitAndDeliverConductorEnvelope', () => {
         await expect(submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
             { conversationConductor: conductor as never, responseRouter: {} as never, client: makeFakeClient(), rateLimiter: {} as never }
-        )).resolves.toBeUndefined();
+        )).resolves.toMatchObject({ status: 'completed', envelopeId: 'e1' });
 
         expect(outcome).toEqual({ kind: 'skipped', reason: 'missing' });
         expect(warnSpy).not.toHaveBeenCalled();
@@ -730,12 +734,49 @@ describe('runConductorInboxInit', () => {
             ]),
         });
 
-        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+        const ingressGate = makeFakeIngressGate();
+
+        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never, ingressGate: ingressGate as never }));
 
         expect(recordHandled).toHaveBeenCalledTimes(1);
         expect(recordHandled).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
         expect(warnSpy).toHaveBeenCalledWith({
-            err: submissionError, channelId: 'chan-1', msg: 'Boot-time replay submission failed — channel will be replayed again on the next boot',
+            err: submissionError, channelId: 'chan-1', msg: 'Boot-time replay failed — the next boot replays this channel again, unless a later message in it is handled first',
+        });
+        expect(ingressGate.open).toHaveBeenCalledWith(new Set(['200']));
+        expect(inboxManager.markReplayed).toHaveBeenCalledTimes(1);
+        expect(inboxManager.markReplayed).toHaveBeenCalledWith('chan-2', new Set(['200']));
+    });
+
+    const turnError = new Error('529 overloaded');
+    test.each([
+        { status: 'failed', turn: { error: turnError }, err: turnError },
+        { status: 'interrupted', turn: {}, err: undefined },
+        { status: 'withdrawn', turn: {}, err: undefined },
+    ])('does NOT advance the HANDLED watermark after a $status replay turn, logs it, and goes on with the next channel', async ({ status, turn, err }) => {
+        const conductor = makeFakeConductor({
+            submit: mock(async (envelope: { id: string, channelId?: string }) => (envelope.channelId === 'chan-1'
+                ? { status, envelopeId: envelope.id, response: null, ...turn }
+                : { status: 'completed' as const, envelopeId: envelope.id, response: '' })),
+        });
+        const warnSpy = spyOn(loggerModule.logger, 'warn');
+        spies.push(warnSpy);
+        warnSpy.mockClear();
+        const inboxManager = makeFakeInboxManager({
+            replayUnhandled: mock(async () => [
+                { id: '100', channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', author: 'alice', content: 'hi', timestamp: new Date(0).toISOString(), isRead: false },
+                { id: '200', channelId: 'chan-2', channelName: 'random', guildId: 'guild-1', author: 'bob', content: 'yo', timestamp: new Date(2).toISOString(), isRead: false },
+            ]),
+        });
+
+        await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, inboxManager: inboxManager as never }));
+
+        // chan-2 completed with no reply, which counts as handled.
+        expect(inboxManager.recordHandled).toHaveBeenCalledTimes(1);
+        expect(inboxManager.recordHandled).toHaveBeenCalledWith('chan-2', '200', new Date(2).toISOString());
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith({
+            channelId: 'chan-1', status, err, msg: 'Boot-time replay turn did not complete — the next boot replays this channel again, unless a later message in it is handled first',
         });
     });
 
@@ -1437,11 +1478,16 @@ describe('catchup setup mutation witnesses', () => {
             ]),
         });
 
-        await expect(runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never }))).resolves.toBeUndefined();
+        const ingressGate = makeFakeIngressGate();
+
+        await expect(runConductorInboxInit(conductorParams({ inboxManager: inboxManager as never, ingressGate: ingressGate as never }))).resolves.toBeUndefined();
 
         expect(warnSpy).toHaveBeenCalledWith({
-            err: watermarkError, channelId: 'chan-1', msg: 'Boot-time replay submission failed — channel will be replayed again on the next boot',
+            err: watermarkError, channelId: 'chan-1', msg: 'Boot-time replay failed — the next boot replays this channel again, unless a later message in it is handled first',
         });
+        // The turn completed, so Izzy has seen the message: it does not come back live or as unread mail.
+        expect(ingressGate.open).toHaveBeenCalledWith(new Set(['100']));
+        expect(inboxManager.markReplayed).toHaveBeenCalledWith('chan-1', new Set(['100']));
     });
 
     test('treats an absent events delta as empty when deciding whether to append a boot envelope', async () => {

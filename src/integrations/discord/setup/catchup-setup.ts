@@ -9,7 +9,7 @@ import { sendEnvelopeResponse } from '../response-sender';
 import { createChannelId, createUserId, isDmScope, type ChannelId, type ChannelScope } from '../types';
 import {
     type PerchConfig, type Conductor, type QueryEnvelope, type UndeliveredEnvelope, type ContextPolicy,
-    type TimeHeaderProvider, type BootRecoveryRuntime,
+    type TimeHeaderProvider, type BootRecoveryRuntime, type TurnResult,
     buildDiscordEnvelope, buildCatchupEnvelope, formatTimeHeader
 } from '@/agent';
 import { InvariantViolationError, ResponseUnavailableError } from '@/errors';
@@ -40,6 +40,9 @@ interface ReplayableMessage {
  * time with no signal to Izzy that it may be a repeat (the plan's own synthesis-risk mitigation).
  */
 const REPLAY_CAVEAT = '[REPLAY NOTE] These messages were received before a restart and may already have been answered — check before repeating work.';
+
+/** What happens next to a channel whose boot-time replay left its HANDLED watermark in place (logged). */
+const REPLAY_RETRY_NOTE = 'the next boot replays this channel again, unless a later message in it is handled first';
 
 /**
  * Fallback lookback window for the merged boot envelope's events-since-mark seeding (R1) when the
@@ -86,17 +89,19 @@ export interface SubmitConductorEnvelopeDeps {
  * that response exactly once via `conversationConductor.deliver` + {@link sendEnvelopeResponse} —
  * the same idempotent path the live coordinator uses (`setup/coordinator-setup.ts`), so this
  * submission and a live one can never double-deliver the same envelope id. A delivery failure
- * (no well-known channel, or a send that neither sent nor queued) is logged and swallowed — this
- * function never rejects.
+ * (no well-known channel, or a send that neither sent nor queued) is logged and swallowed; only a
+ * rejected `submit` rejects.
  * @param envelope The envelope to submit — see {@link QueryEnvelope}.
  * @param deps See {@link SubmitConductorEnvelopeDeps}.
+ * @returns How the turn ended. A turn that ran out of retries, was interrupted or was withdrawn
+ * resolves too, so a caller that records the work as done must check for `status: 'completed'`.
  */
-export async function submitAndDeliverConductorEnvelope(envelope: QueryEnvelope, deps: SubmitConductorEnvelopeDeps): Promise<void> {
+export async function submitAndDeliverConductorEnvelope(envelope: QueryEnvelope, deps: SubmitConductorEnvelopeDeps): Promise<TurnResult> {
     const { conversationConductor, responseRouter, client, rateLimiter, discordCapability } = deps;
 
     const result = await conversationConductor.submit(envelope, { priority: 'normal' });
     if(!result.response) {
-        return;
+        return result;
     }
     try {
         await conversationConductor.deliver(envelope.id, async () => {
@@ -128,6 +133,7 @@ export async function submitAndDeliverConductorEnvelope(envelope: QueryEnvelope,
     } catch (err) {
         logger.warn({ err, envelopeId: envelope.id, msg: 'Conductor envelope delivery failed' });
     }
+    return result;
 }
 
 /** Parameters for {@link submitConductorCatchUp}. */
@@ -332,13 +338,17 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
     const timezone = resolveTimezone();
 
     /**
-     * Submits one channel's replay envelope and, only on a successful submission, advances that
-     * channel's HANDLED watermark to its newest replayed message — a failed submission must NOT
-     * advance the watermark, or the unanswered messages would never be replayed again on a later
-     * boot (see the sibling `catch` in {@link submitReplay}, which keeps one channel's failure
-     * from blocking the rest).
+     * Submits one channel's replay envelope and, only when its turn completed, advances that
+     * channel's HANDLED watermark to its newest replayed message. A completed turn with no reply
+     * counts: Izzy saw the messages and chose not to answer. A failed, interrupted or withdrawn
+     * turn, or a rejected submission, must NOT advance the watermark, or a later boot could never
+     * replay the unanswered messages (see the sibling `catch` in {@link submitReplay}, which keeps
+     * one channel's failure from blocking the rest).
+     *
+     * Adds the message ids of a completed turn to `completedIds` and takes them out of the unread
+     * mail before it records the watermark: even if that write fails, Izzy has seen them.
      */
-    async function submitReplayChannel(channelId: ChannelId, channelMessages: readonly ReplayableMessage[]): Promise<void> {
+    async function submitReplayChannel(channelId: ChannelId, channelMessages: readonly ReplayableMessage[], completedIds: Set<string>): Promise<void> {
         const newest = channelMessages[channelMessages.length - 1]!;
         const envelope = buildDiscordEnvelope({
             messages: channelMessages.map(message => ({
@@ -355,12 +365,27 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
             timeHeader:       timeHeader(),
             continuationNote: REPLAY_CAVEAT,
         });
-        await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
+        const result = await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
+        if(result.status !== 'completed') {
+            logger.warn({
+                channelId,
+                status: result.status,
+                err:    result.status === 'failed' ? result.error : undefined,
+                msg:    `Boot-time replay turn did not complete — ${REPLAY_RETRY_NOTE}`,
+            });
+            return;
+        }
+        for(const message of channelMessages) {
+            completedIds.add(message.id);
+        }
+        inboxManager.markReplayed(channelId, completedIds);
         // Stryker disable next-line llm: submitReplay groups messages by message.channelId, so newest.channelId always equals channelId here and the swap is unobservable.
         await inboxManager.recordHandled(channelId, newest.id, newest.timestamp);
     }
 
-    async function submitReplay(messages: readonly ReplayableMessage[]): Promise<void> {
+    /** Submits one replay turn per channel and returns the ids of the messages whose turn completed. */
+    async function submitReplay(messages: readonly ReplayableMessage[]): Promise<ReadonlySet<string>> {
+        const completedIds = new Set<string>();
         const byChannel = new Map<ChannelId, ReplayableMessage[]>();
         for(const message of messages) {
             // Stryker disable next-line llm: get returns a truthy array or undefined, and message.channelId is already a string, so || and + '' are equivalent mutations.
@@ -374,11 +399,12 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         for(const [channelId, channelMessages] of byChannel) {
             try {
                 // eslint-disable-next-line no-await-in-loop -- submit each channel envelope and watermark in source order
-                await submitReplayChannel(channelId, channelMessages);
+                await submitReplayChannel(channelId, channelMessages, completedIds);
             } catch (err) {
-                logger.warn({ err, channelId, msg: 'Boot-time replay submission failed — channel will be replayed again on the next boot' });
+                logger.warn({ err, channelId, msg: `Boot-time replay failed — ${REPLAY_RETRY_NOTE}` });
             }
         }
+        return completedIds;
     }
 
     /**

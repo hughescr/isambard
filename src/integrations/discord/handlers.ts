@@ -586,10 +586,9 @@ interface DispatchAdmittedMessageOptions {
  * The inbox-metadata refresh/`addRecentMessage` are deliberately NOT here — the caller
  * (`createMessageHandler`) runs those at RECEIPT time, ahead of the ingress gate, alongside
  * `updateInboxCheckpoint`. If they lived here instead, a message the boot sequence's
- * `replayUnhandled` already covers is excluded from `onDrain` entirely (`ingress-gate.ts`'s own
- * `open()`), so this function would never run for it — losing its channel metadata refresh and
- * idle-status ring-buffer entry for every replayed message, not just the ones this function
- * actually gets called for.
+ * replay already answered (its replay turn completed) is excluded from `onDrain` entirely
+ * (`ingress-gate.ts`'s own `open()`), so this function would never run for it — losing its channel
+ * metadata refresh and idle-status ring-buffer entry.
  * @param message The admitted Discord message.
  * @param botUserId The bot's own user id, used for mention detection and coordinator routing.
  * @param coordinator The (conversation) message coordinator — untouched for a perch-channel message.

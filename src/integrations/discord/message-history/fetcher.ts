@@ -1,3 +1,4 @@
+import { RESTJSONErrorCodes } from 'discord-api-types/v10';
 import type { Client, Message, TextBasedChannel } from 'discord.js';
 import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
 import { mapBounded } from '@/integrations/discord/map-bounded';
@@ -194,9 +195,32 @@ function pageOptions(cursor: string | undefined, remaining: number): { limit: nu
     return options;
 }
 
+/** The Discord error codes that say that the bot cannot read a channel: it is deleted, or access was taken away. */
+const NOT_ACCESSIBLE_CODES: ReadonlySet<unknown> = new Set([
+    RESTJSONErrorCodes.UnknownChannel,
+    RESTJSONErrorCodes.MissingAccess,
+    RESTJSONErrorCodes.MissingPermissions,
+]);
+
+/**
+ * The error to throw for a failed channel or message fetch: {@link ChannelNotAccessibleError} only
+ * when Discord itself says so, {@link MessageFetchError} for everything else (a network failure or
+ * a rate limit, for example, says nothing about the channel). The original error is its `cause`.
+ */
+function toFetchFailure(channelId: string, error: unknown): Error {
+    if(error instanceof ChannelNotAccessibleError) {
+        return error;
+    }
+    const failure = NOT_ACCESSIBLE_CODES.has((error as { code?: unknown } | null | undefined)?.code)
+        ? new ChannelNotAccessibleError(channelId)
+        : new MessageFetchError(channelId, error instanceof Error ? error.message : 'Unknown error');
+    failure.cause = error;
+    return failure;
+}
+
 export function createMessageFetcher(client: Client): MessageFetcher {
     /**
-     * Gets a text-based channel from the client, throwing if not accessible.
+     * Gets a text-based channel from the client, or throws what {@link toFetchFailure} says.
      * Supports both guild text channels and DM channels.
      */
     async function getChannel(channelId: string): Promise<TextBasedChannel> {
@@ -207,10 +231,7 @@ export function createMessageFetcher(client: Client): MessageFetcher {
             }
             return channel;
         } catch (error) {
-            if(error instanceof ChannelNotAccessibleError) {
-                throw error;
-            }
-            throw new ChannelNotAccessibleError(channelId);
+            throw toFetchFailure(channelId, error);
         }
     }
 
@@ -261,11 +282,7 @@ export function createMessageFetcher(client: Client): MessageFetcher {
                 cursor = lastMessage.id;
             }
         } catch (error) {
-            if(error instanceof ChannelNotAccessibleError) {
-                throw error;
-            }
-            const reason = error instanceof Error ? error.message : 'Unknown error';
-            throw new MessageFetchError(channelId, reason);
+            throw toFetchFailure(channelId, error);
         }
 
         // Sort messages chronologically (oldest first) and transform

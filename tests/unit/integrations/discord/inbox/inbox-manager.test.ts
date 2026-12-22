@@ -44,6 +44,13 @@ describe('InboxManager', () => {
                 lastSeenAt: nowIso,
                 updatedAt:  nowIso,
             })),
+            recordRead: mock(async () => ({
+                service:    'discord',
+                channelId,
+                guildId,
+                lastSeenAt: nowIso,
+                updatedAt:  nowIso,
+            })),
             updateHandled: mock(async () => ({
                 service:    'discord',
                 channelId,
@@ -1318,7 +1325,7 @@ describe('InboxManager', () => {
         test('should do nothing for unknown channel', async () => {
             await manager.markAsRead(channelId, ['111']);
 
-            expect(mockCheckpointManager.updateLastSeen).not.toHaveBeenCalled();
+            expect(mockCheckpointManager.recordRead).not.toHaveBeenCalled();
         });
 
         test('should mark messages as read and update checkpoint', async () => {
@@ -1379,11 +1386,11 @@ describe('InboxManager', () => {
 
             await managerWithChannel.markAsRead(channelId, ['111']);
 
-            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledWith(
                 channelId,
                 guildId,
-                '2025-01-24T10:00:00.000Z',
-                '111'
+                '111',
+                '2025-01-24T10:00:00.000Z'
             );
 
             const messages = managerWithChannel.getChannelMessages(channelId);
@@ -1464,11 +1471,11 @@ describe('InboxManager', () => {
 
             await managerWithChannel.markAsRead(channelId, ['111', '222']);
 
-            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledWith(
                 channelId,
                 guildId,
-                '2025-01-24T10:05:00.000Z',
-                '222'
+                '222',
+                '2025-01-24T10:05:00.000Z'
             );
         });
 
@@ -1545,11 +1552,11 @@ describe('InboxManager', () => {
             await managerWithChannel.markAsRead(channelId, ['111', '222']);
 
             // Should use the HIGHEST timestamp (222 at 10:05), not the last iterated (111 at 10:00)
-            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledWith(
                 channelId,
                 guildId,
-                '2025-01-24T10:05:00.000Z',
-                '222'
+                '222',
+                '2025-01-24T10:05:00.000Z'
             );
         });
 
@@ -1559,7 +1566,7 @@ describe('InboxManager', () => {
 
             await managerWithChannel.markAsRead(channelId, ['999']);
 
-            expect(mockCheckpointManager.updateLastSeen).not.toHaveBeenCalled();
+            expect(mockCheckpointManager.recordRead).not.toHaveBeenCalled();
             expect(managerWithChannel.totalUnread).toBe(1);
         });
     });
@@ -1568,7 +1575,7 @@ describe('InboxManager', () => {
         test('should do nothing for unknown channel', async () => {
             await manager.markChannelRead(channelId);
 
-            expect(mockCheckpointManager.updateLastSeen).not.toHaveBeenCalled();
+            expect(mockCheckpointManager.recordRead).not.toHaveBeenCalled();
         });
 
         test('should do nothing for channel with no messages', async () => {
@@ -1601,7 +1608,7 @@ describe('InboxManager', () => {
 
             await managerWithChannel.markChannelRead(channelId);
 
-            expect(mockCheckpointManager.updateLastSeen).not.toHaveBeenCalled();
+            expect(mockCheckpointManager.recordRead).not.toHaveBeenCalled();
         });
 
         test('should mark all messages as read', async () => {
@@ -1673,11 +1680,11 @@ describe('InboxManager', () => {
 
             await managerWithChannel.markChannelRead(channelId);
 
-            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledWith(
                 channelId,
                 guildId,
-                '2025-01-24T10:05:00.000Z',
-                '222'
+                '222',
+                '2025-01-24T10:05:00.000Z'
             );
 
             const messages = managerWithChannel.getChannelMessages(channelId);
@@ -1760,24 +1767,25 @@ describe('InboxManager', () => {
             await managerWithChannel.markChannelRead(channelId);
 
             // Should use the HIGHEST timestamp (222 at 10:05), not the last iterated (111 at 10:00)
-            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledWith(
                 channelId,
                 guildId,
-                '2025-01-24T10:05:00.000Z',
-                '222'
+                '222',
+                '2025-01-24T10:05:00.000Z'
             );
         });
     });
 
     describe('recordActivity', () => {
-        test('should update checkpoint', async () => {
+        test('should update checkpoint, with a first handled watermark just before the message', async () => {
             await manager.recordActivity(channelId, guildId, '111', nowIso);
 
             expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
                 channelId,
                 guildId,
                 nowIso,
-                '111'
+                '111',
+                { messageId: '110', at: '2025-01-25T11:59:59.999Z' }
             );
             expect(mockLogger.debug).toHaveBeenCalledWith(expect.objectContaining({
                 channelId,
@@ -1793,7 +1801,8 @@ describe('InboxManager', () => {
                 channelId,
                 'DM',
                 nowIso,
-                '111'
+                '111',
+                { messageId: '110', at: '2025-01-25T11:59:59.999Z' }
             );
         });
     });
@@ -2111,7 +2120,7 @@ describe('InboxManager', () => {
             };
         }
 
-        test('should query handled.at+1ms..lastSeenAt per channel with a watermark', async () => {
+        test('should query from handled.at to 1 ms after lastSeenAt, because the search excludes its end', async () => {
             const checkpoint = makeCheckpoint({
                 lastSeenAt: '2025-01-25T13:00:00.000Z',
                 handled:    { messageId: '100', at: '2025-01-25T12:00:00.000Z' },
@@ -2123,8 +2132,8 @@ describe('InboxManager', () => {
             expect(mockMessageSearchService.searchMessages).toHaveBeenCalledTimes(1);
             const call = (mockMessageSearchService.searchMessages as ReturnType<typeof mock>).mock.calls[0][0] as { channelId: string, startTime: Date, endTime: Date, limit: number };
             expect(call.channelId).toBe(channelId);
-            expect(call.startTime.toISOString()).toBe('2025-01-25T12:00:00.001Z');
-            expect(call.endTime.toISOString()).toBe('2025-01-25T13:00:00.000Z');
+            expect(call.startTime.toISOString()).toBe('2025-01-25T12:00:00.000Z');
+            expect(call.endTime.toISOString()).toBe('2025-01-25T13:00:00.001Z');
             expect(call.limit).toBe(100);
         });
 
@@ -2185,7 +2194,21 @@ describe('InboxManager', () => {
             expect(result[0].isRead).toBe(false);
         });
 
-        test('should skip channels without a handled field (first boot after upgrade)', async () => {
+        test('should compare message IDs, not times, when the checkpoint has one', async () => {
+            const handled = { messageId: '100', at: '2025-01-25T12:00:00.000Z' };
+            mockCheckpointManager.listAll = mock(async () => [
+                // Same time but a newer message; then a later time (never written today) but the same message.
+                makeCheckpoint({ lastSeenAt: handled.at, lastSeenMessageId: '101', handled }),
+                makeCheckpoint({ channelId: otherChannelId, lastSeenAt: '2025-01-25T13:00:00.000Z', lastSeenMessageId: '100', handled }),
+            ]);
+
+            await manager.replayUnhandled();
+
+            expect(mockMessageSearchService.searchMessages).toHaveBeenCalledTimes(1);
+            expect(mockMessageSearchService.searchMessages).toHaveBeenCalledWith(expect.objectContaining({ channelId }));
+        });
+
+        test('should skip channels without a handled field (no known replay baseline)', async () => {
             const checkpoint = makeCheckpoint({ handled: undefined });
             mockCheckpointManager.listAll = mock(async () => [checkpoint]);
 
@@ -2370,28 +2393,44 @@ describe('InboxManager', () => {
             expect(managerWithChannel.getMessage(channelId, 'missing')).toBeUndefined();
         });
 
-        test('keeps the first matching timestamp as the mark-as-read checkpoint', async () => {
+        test.each([
+            ['markAsRead', (inbox: InboxManager) => inbox.markAsRead(channelId, ['111', '112'])],
+            ['markChannelRead', (inbox: InboxManager) => inbox.markChannelRead(channelId)],
+        ] as const)('%s records the newest message of one millisecond as read, in one checkpoint write and in the message\'s own guild', async (_name, markRead) => {
             const managerWithChannel = managerForLoadedMessages([
-                makeSearchMessage('first', nowIso),
-                makeSearchMessage('second', nowIso),
+                makeSearchMessage('112', nowIso),
+                makeSearchMessage('111', nowIso),
             ]);
             await managerWithChannel.loadUnread();
 
-            await managerWithChannel.markAsRead(channelId, ['first', 'second']);
+            await markRead(managerWithChannel);
 
-            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(channelId, 'DM', nowIso, 'first');
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledTimes(1);
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledWith(channelId, guildId, '112', nowIso);
+            expect(mockCheckpointManager.updateLastSeen).not.toHaveBeenCalled();
+            expect(mockCheckpointManager.updateHandled).not.toHaveBeenCalled();
         });
 
-        test('keeps the first matching timestamp as the mark-channel-read checkpoint', async () => {
-            const managerWithChannel = managerForLoadedMessages([
-                makeSearchMessage('first', nowIso),
-                makeSearchMessage('second', nowIso),
-            ]);
+        test('markReplayed takes only the given messages out of the unread mail, without a checkpoint write', async () => {
+            const managerWithChannel = managerForLoadedMessages([makeSearchMessage('111', nowIso), makeSearchMessage('112', nowIso)]);
             await managerWithChannel.loadUnread();
 
-            await managerWithChannel.markChannelRead(channelId);
+            managerWithChannel.markReplayed(createChannelId('999'), new Set(['112']));
+            managerWithChannel.markReplayed(channelId, new Set(['111', '113']));
 
-            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(channelId, 'DM', nowIso, 'first');
+            expect(managerWithChannel.getChannelMessages(channelId).map(message => message.id)).toEqual(['112']);
+            expect(mockCheckpointManager.recordRead).not.toHaveBeenCalled();
+            expect(mockCheckpointManager.updateHandled).not.toHaveBeenCalled();
+        });
+
+        test('markAsRead records the newest message that was read, not the newest unread one', async () => {
+            const managerWithChannel = managerForLoadedMessages([makeSearchMessage('111', nowIso), makeSearchMessage('112', nowIso)]);
+            await managerWithChannel.loadUnread();
+
+            await managerWithChannel.markAsRead(channelId, ['111']);
+
+            expect(mockCheckpointManager.recordRead).toHaveBeenCalledWith(channelId, guildId, '111', nowIso);
+            expect(managerWithChannel.getChannelMessages(channelId).map(message => message.id)).toEqual(['112']);
         });
     });
 });

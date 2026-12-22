@@ -20,6 +20,11 @@ interface ReplayedItem {
     id: string
 }
 
+/** A replay in which every message's turn completes. */
+async function completeEvery(messages: readonly ReplayedItem[]): Promise<ReadonlySet<string>> {
+    return new Set(messages.map(message => message.id));
+}
+
 function makeLogger(): Pick<Logger, 'info'> {
     return { info: mock() };
 }
@@ -36,7 +41,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [undeliveredEnvelope({ envelopeId: 'env-1' }), undeliveredEnvelope({ envelopeId: 'env-2' })] },
             deliver,
             replayUnhandled: async () => [],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: () => undefined },
@@ -66,7 +71,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [undeliveredEnvelope({ envelopeId: 'env-1' }), undeliveredEnvelope({ envelopeId: 'env-1' })] },
             deliver,
             replayUnhandled: async () => [],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: () => undefined },
@@ -93,8 +98,9 @@ describe('runBootSequence', () => {
                 callLog.push('deliver');
             },
             replayUnhandled: async () => replayed,
-            submitReplay:    async () => {
+            submitReplay:    async (messages) => {
                 callLog.push('replay:submit');
+                return completeEvery(messages);
             },
             submitCatchUp: async () => {
                 callLog.push('catchup:submit');
@@ -115,7 +121,7 @@ describe('runBootSequence', () => {
     it('submits one replay envelope carrying every replayed message when non-empty', async () => {
         const journal = new FakeJournal();
         const replayed: ReplayedItem[] = [{ id: 'msg-1' }, { id: 'msg-2' }];
-        const submitReplay = mock(async () => undefined);
+        const submitReplay = mock(completeEvery);
 
         const result = await runBootSequence<ReplayedItem>({
             recovery:        { undelivered: [] },
@@ -136,7 +142,7 @@ describe('runBootSequence', () => {
 
     it('opens the ingress gate with the replayed ids even when nothing was replayed', async () => {
         const journal = new FakeJournal();
-        const submitReplay = mock(async () => undefined);
+        const submitReplay = mock(completeEvery);
         const openSpy = mock((_ids: ReadonlySet<string>) => undefined);
 
         const result = await runBootSequence<ReplayedItem>({
@@ -166,7 +172,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => replayed,
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: openSpy },
@@ -177,6 +183,27 @@ describe('runBootSequence', () => {
         expect(openSpy).toHaveBeenCalledWith(new Set(['msg-1', 'msg-2']));
     });
 
+    it('opens the gate with only the ids whose replay completed, and still counts every replayed message', async () => {
+        const openSpy = mock((_ids: ReadonlySet<string>) => undefined);
+        const info = mock((_payload: object) => undefined);
+
+        const result = await runBootSequence<ReplayedItem>({
+            recovery:        { undelivered: [] },
+            deliver:         async () => undefined,
+            replayUnhandled: async () => [{ id: 'msg-1' }, { id: 'msg-2' }],
+            submitReplay:    async () => new Set(['msg-2']),
+            submitCatchUp:   async () => undefined,
+            unreadCount:     () => 0,
+            ingressGate:     { open: openSpy },
+            journal:         new FakeJournal(),
+            logger:          { info } as unknown as Pick<Logger, 'info'>,
+        });
+
+        expect(openSpy).toHaveBeenCalledWith(new Set(['msg-2']));
+        expect(result.replayedCount).toBe(2);
+        expect(info).toHaveBeenLastCalledWith({ replayedCount: 1, msg: 'Boot recovery: ingress gate opened' });
+    });
+
     it('submits the catch-up envelope and reports catchUpSubmitted when unreadCount() > 0', async () => {
         const journal = new FakeJournal();
         const submitCatchUp = mock(async () => undefined);
@@ -185,7 +212,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => [],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp,
             unreadCount:     () => 3,
             ingressGate:     { open: () => undefined },
@@ -205,7 +232,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => [],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => { throw boom; },
             unreadCount:     () => 1,
             ingressGate:     { open: () => undefined },
@@ -222,7 +249,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => [],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp,
             unreadCount:     () => 0,
             ingressGate:     { open: () => undefined },
@@ -249,7 +276,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [undeliveredEnvelope()] },
             deliver:         async () => { throw boom; },
             replayUnhandled: async () => [],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: openSpy },
@@ -269,7 +296,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => { throw boom; },
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: openSpy },
@@ -313,7 +340,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => replayed,
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: openSpy },
@@ -332,7 +359,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => { throw new Error('boom'); },
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp,
             unreadCount:     () => 5,
             ingressGate:     { open: () => undefined },
@@ -351,7 +378,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [undeliveredEnvelope()] },
             deliver:         async () => undefined,
             replayUnhandled: async () => [{ id: 'msg-1' }, { id: 'msg-2' }],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: () => undefined },
@@ -372,7 +399,7 @@ describe('runBootSequence', () => {
             recovery:        { undelivered: [] },
             deliver:         async () => undefined,
             replayUnhandled: async () => [],
-            submitReplay:    async () => undefined,
+            submitReplay:    completeEvery,
             submitCatchUp:   async () => undefined,
             unreadCount:     () => 0,
             ingressGate:     { open: () => undefined },
