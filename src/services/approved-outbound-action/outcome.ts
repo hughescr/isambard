@@ -131,7 +131,9 @@ export function describeApprovedActionOutcome(action: ApprovedOutboundAction): A
         };
     }
 
-    const error = truncate(action.lastError ?? 'unknown error', { length: MAX_ERROR_LENGTH });
+    // An empty message counts as none: Discord accepts no empty embed description.
+    const lastError = action.lastError ?? '';
+    const error = lastError === '' ? 'unknown error' : truncate(lastError, { length: MAX_ERROR_LENGTH });
     if(action.state === 'unverified') {
         const text = `${subject}: no clear answer from ${copy.service} (${error}), so it may or may not have been ${copy.past}. Checking ${copy.destination} before deciding whether to resend; you will be told the result.`;
         if(action.escalated === true) {

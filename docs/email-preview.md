@@ -19,7 +19,7 @@ That's all. Check it by asking Izzy to draft an email to someone not on the allo
 
 ## The inbound preview
 
-A Review or Unsafe card has the same four buttons as ever (Trash, Junk, Allow, Allow + Allowlist) and, when the preview is published, a fifth: **Open full preview**. It opens `https://<mac-name>.<tailnet>.ts.net/izzy-preview-<port>/i/<review|quarantine>/<uid>/<token>`.
+A Review or Unsafe card has the same four buttons as ever (Trash, Junk, Allow, Allow + Allowlist) and, when the preview is published, a fifth: **Open full preview**. Allow + Allowlist is missing when the sender's address is too long for the card to show whole. The preview button opens `https://<mac-name>.<tailnet>.ts.net/izzy-preview-<port>/i/<review|quarantine>/<uid>/<token>`.
 
 ### What the page shows
 
@@ -72,9 +72,9 @@ The checks are bounded, so that a hostile email cannot make the analysis slow or
 
 - The body excerpt (the first 500 characters, never more than 1,000 UTF-16 units) is in a code block, so Discord shows it as raw text and renders no Markdown. A run of three or more backticks in it is replaced by apostrophes so it cannot close the block, and the classifier's reason on the Unsafe card gets the same treatment so it cannot open one. An empty body shows "(empty body)".
 - A line `**Findings:** …` gives the total and the count per kind, most serious first, for example `3 findings: 1 suspicious link, 2 runs of invisible characters`, or `No findings`. The two position notices (past the card excerpt, past the default cut) are not counted; when the body continues past Izzy's default view, the line ends with ` · body continues past Izzy's default view`. On the Unsafe card the `**Reason:**` line stays first. **"Findings: could not be computed"** means Izzy could not read and analyse the message after three tries; it does not mean there are none. Open the preview, or look at the mail itself.
-- The From and Subject values are cut at Discord's limit (1,024 characters) with a "…", an empty sender or subject shows "(no sender)" or "(no subject)", and the classifier's reason and the findings line are cut so the whole card always fits, rather than failing to post.
+- The From and Subject values show the sender's Markdown, masked links included, as plain text. They are cut at Discord's limit (1,024 characters) with a "…", an empty sender or subject shows "(no sender)" or "(no subject)", and the classifier's reason and the findings line are cut so the whole card always fits, rather than failing to post.
 - When the preview is published and a link token was saved, the card has the **Open full preview** button. If the token could not be saved after three tries, or the preview is not published yet, the card is posted with its four buttons and no fifth. Preparing the card never stops it from being posted. Each failed step leaves one line in the log (mailbox, uid, the error; never a token).
-- Pressing a button on a card whose message is no longer in the mailbox it names (moved or already handled elsewhere) replaces the card with "Message no longer in <mailbox>" and changes nothing.
+- Pressing a button on a card whose message is no longer in the mailbox it names (moved or already handled elsewhere) replaces the card with "Message no longer in <mailbox>" and changes nothing. Any other failure of a button is told to the admin privately, and the card keeps its buttons.
 
 ## What Izzy does with Tailscale
 

@@ -1,5 +1,5 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { fitText } from './fit-text';
+import { escapeForCard, fitSender, fitText } from './fit-text';
 import type { EmailFolder } from '@/config';
 import { cardExcerpt, type EmailMetadata, type ClassifierVerdict } from '@/integrations/email';
 import { encodeCustomId } from '@/utils';
@@ -31,20 +31,9 @@ const CODE_FENCE = '```';
 /** Three or more backticks in a row. */
 const BACKTICK_RUN = /`{3,}/gu;
 
-/**
- * Format the "from" display value as "Name <address>" or just "address" if no name; a sender with
- * neither shows "(no sender)" (Discord rejects an empty field value). The sender controls both parts.
- */
-function formatFromValue(email: EmailMetadata): string {
-    const value = email.from.name
-        ? `${email.from.name} <${email.from.address}>`
-        : email.from.address;
-    return fitText(value || '(no sender)', FIELD_VALUE_MAX);
-}
-
-/** The subject as a field value: "(no subject)" when empty, cut to Discord's field limit. */
+/** The subject as a field value: "(no subject)" when empty, escaped, then cut to Discord's field limit. */
 function formatSubjectValue(email: EmailMetadata): string {
-    return fitText(email.subject || '(no subject)', FIELD_VALUE_MAX);
+    return fitText(escapeForCard(email.subject || '(no subject)'), FIELD_VALUE_MAX);
 }
 
 /** `value` with every backtick of a run of three or more replaced by `'`, so it can neither close nor open a code fence. */
@@ -63,10 +52,10 @@ function excerptBlock(bodyText: string): string {
 }
 
 /**
- * Build the inbox action row: Trash, Junk, Allow, Allow + Allowlist, and a link button to the
- * full preview when there is one.
+ * Build the inbox action row: Trash, Junk, Allow, Allow + Allowlist (only when the card shows the
+ * whole address it would allowlist), and a link button to the full preview when there is one.
  */
-function buildInboxActionRow(uid: number, folder: string, previewUrl?: string): ActionRowBuilder<ButtonBuilder> {
+function buildInboxActionRow(uid: number, folder: string, addressShown: boolean, previewUrl?: string): ActionRowBuilder<ButtonBuilder> {
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
             .setCustomId(encodeCustomId({ prefix: 'email-trash', id: String(uid), value: folder }))
@@ -79,12 +68,14 @@ function buildInboxActionRow(uid: number, folder: string, previewUrl?: string): 
         new ButtonBuilder()
             .setCustomId(encodeCustomId({ prefix: 'email-allow', id: String(uid), value: folder }))
             .setLabel('Allow')
-            .setStyle(ButtonStyle.Success),
-        new ButtonBuilder()
+            .setStyle(ButtonStyle.Success)
+    );
+    if(addressShown) {
+        row.addComponents(new ButtonBuilder()
             .setCustomId(encodeCustomId({ prefix: 'email-allowlist', id: String(uid), value: folder }))
             .setLabel('Allow + Allowlist')
-            .setStyle(ButtonStyle.Primary)
-    );
+            .setStyle(ButtonStyle.Primary));
+    }
     return previewUrl === undefined
         ? row
         : row.addComponents(new ButtonBuilder().setLabel('Open full preview').setStyle(ButtonStyle.Link).setURL(previewUrl));
@@ -98,20 +89,21 @@ function findingsLine(extras: InboundCardExtras): string {
 /**
  * Build a review embed for emails classified as 'uncertain'.
  * Returns an orange embed with email metadata, the findings line and the body excerpt in a code
- * block, and 4 action buttons (plus "Open full preview" when `extras.previewUrl` is set).
+ * block, and the action buttons of {@link buildInboxActionRow}.
  */
 export function buildReviewEmbed(email: EmailMetadata, folder: EmailFolder, extras: InboundCardExtras): ReviewEmbedResult {
+    const from = fitSender(email.from, FIELD_VALUE_MAX);
     const embed = new EmbedBuilder()
         .setTitle('Email Review Required')
         .setColor(ORANGE)
         .addFields(
-            { name: 'From',    value: formatFromValue(email),    inline: true },
+            { name: 'From',    value: from.value,                inline: true },
             { name: 'Subject', value: formatSubjectValue(email), inline: true },
             { name: 'Date',    value: email.date.toISOString(),  inline: true }
         )
         .setDescription(`${findingsLine(extras)}\n\n${excerptBlock(email.bodyText)}`);
 
-    const actionRow = buildInboxActionRow(email.uid, folder, extras.previewUrl);
+    const actionRow = buildInboxActionRow(email.uid, folder, from.addressShown, extras.previewUrl);
 
     return { embed, actionRow };
 }
@@ -119,22 +111,23 @@ export function buildReviewEmbed(email: EmailMetadata, folder: EmailFolder, extr
 /**
  * Build an alert embed for emails classified as 'unsafe'.
  * Returns a red embed with email metadata, verdict reason, the findings line and the body excerpt
- * in a code block, and 4 action buttons (plus "Open full preview" when `extras.previewUrl` is set).
+ * in a code block, and the action buttons of {@link buildInboxActionRow}.
  */
 export function buildUnsafeAlert(email: EmailMetadata, verdict: ClassifierVerdict, folder: EmailFolder, extras: InboundCardExtras): ReviewEmbedResult {
     const description = `**Reason:** ${fitText(withoutFences(verdict.reason), REASON_MAX)}\n${findingsLine(extras)}\n\n${excerptBlock(email.bodyText)}`;
 
+    const from = fitSender(email.from, FIELD_VALUE_MAX);
     const embed = new EmbedBuilder()
         .setTitle('Unsafe Email Detected')
         .setColor(RED)
         .addFields(
-            { name: 'From',    value: formatFromValue(email),    inline: true },
+            { name: 'From',    value: from.value,                inline: true },
             { name: 'Subject', value: formatSubjectValue(email), inline: true },
             { name: 'Date',    value: email.date.toISOString(),  inline: true }
         )
         .setDescription(description);
 
-    const actionRow = buildInboxActionRow(email.uid, folder, extras.previewUrl);
+    const actionRow = buildInboxActionRow(email.uid, folder, from.addressShown, extras.previewUrl);
 
     return { embed, actionRow };
 }

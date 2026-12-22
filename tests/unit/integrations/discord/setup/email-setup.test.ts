@@ -20,7 +20,7 @@ import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-a
 import { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { buildReviewEmbed, buildUnsafeAlert } from '@/integrations/discord/approvals/email-embeds';
 import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbacks, prepareInboundCard, type EmailSetupOptions, type PrepareInboundCardDeps } from '@/integrations/discord/setup/email-setup';
-import { type EmailMetadata, type ClassifierVerdict, type ProcessEmailCallbacks, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
+import { EmailProcessor, type EmailClassifier, type EmailMetadata, type ClassifierVerdict, type ProcessEmailCallbacks, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 
@@ -211,7 +211,7 @@ describe('setupEmail — isSendableChannel type guard', () => {
 
     it('decides clicks under the process-wide card gate, on the draft\'s key after the card\'s', async () => {
         const getMessage = mock(async () => ({ id: 5, draft: true, messageId: '<m@x>', date: '2026-09-27T00:00:00.000Z', metaData: {} }));
-        const create = mock(async () => undefined);
+        const create = mock(async () => true);
         options.wildDuckClient = { ...options.wildDuckClient, getMessage, updateMessageMetadata: mock(async () => undefined) } as unknown as WildDuckClient;
         options.approvedActions = { create };
         const result = await setupEmail(options);
@@ -255,7 +255,7 @@ describe('setupEmail — isSendableChannel type guard', () => {
     it('reads the approved-action row through the configured reader, refusing a click on a completed approval', async () => {
         const getMessage = mock(async () => ({ id: 6, draft: true, messageId: '<m@x>', date: '2026-09-27T00:00:00.000Z', metaData: { approval: { actionId: 'act-6', at: 'x' } } }));
         const get = mock(async (_id: string) => ({ id: 'act-6' }));
-        const create = mock(async () => undefined);
+        const create = mock(async () => true);
         options.wildDuckClient = { ...options.wildDuckClient, getMessage } as unknown as WildDuckClient;
         options.approvedActions = { create };
         options.approvedActionReader = { get } as unknown as EmailSetupOptions['approvedActionReader'];
@@ -952,7 +952,8 @@ describe('buildEmailProcessorCallbacks', () => {
         expect(call.source).toBe('email');
         expect(call.wake).toBe(false);
         expect(call.key).toBe('review:8');
-        expect(call.text).toBe(`Email needs review: ${email.subject}`);
+        // Fixed words and the reference only: nothing the sender wrote reaches Izzy.
+        expect(call.text).toBe('An email needs the admin\'s review before you can read it. Reference: Review:8.');
         expect(sendToChannel).toHaveBeenCalledTimes(1);
         const [channelId, content] = sendToChannel.mock.calls[0];
         expect(channelId).toBe(adminDiscordChannelId);
@@ -964,7 +965,33 @@ describe('buildEmailProcessorCallbacks', () => {
         expect(actual.components[0].toJSON()).toEqual(expected.actionRow.toJSON());
     });
 
-    it('onAuthFailed notifies with wake:false and a uid-keyed notify key, and posts the unchanged admin content', async () => {
+    it.each([
+        ['is classified safe', { classify: async () => makeVerdict({ verdict: ClassifierVerdictType.Safe }), moveMessage: async () => 42 }, 'CleanInbox:42'],
+        ['is classified as spam', { classify: async () => makeVerdict({ verdict: ClassifierVerdictType.Spam }), moveMessage: async () => 42 }, 'Junk:42'],
+        ['cannot be classified', { classify: async () => failure('API failed'), moveMessage: async () => 42 }, 'INBOX:9'],
+        ['cannot be moved', { classify: async () => makeVerdict({ verdict: ClassifierVerdictType.Safe }), moveMessage: async () => failure('move failed') }, 'INBOX:9'],
+    ])('an allowlisted sender\'s mail that fails authentication and %s gives Izzy one notice, which says where it is', async (_label, { classify, moveMessage }, reference) => {
+        const processor = new EmailProcessor(
+            {
+                allowlist:      { isAllowed: () => true } as unknown as PersonAllowlist,
+                classifier:     { classify } as unknown as EmailClassifier,
+                wildDuckClient: { moveMessage } as unknown as WildDuckClient,
+            },
+            buildEmailProcessorCallbacks({ ...cardDeps(), client: {} as unknown as Client, adminDiscordChannelId, discordCapability: discordCapability as never, notify })
+        );
+
+        await Promise.allSettled([processor.processEmail(makeEmail({ uid: 9 }))]);
+
+        expect(notify.mock.calls.map(([params]) => params)).toEqual([{
+            source: 'email',
+            wake:   false,
+            key:    `auth-failed:${reference}`,
+            text:   `An email that claims to be from an allowlisted sender failed the SPF/DKIM check, so it goes through the safety classifier instead of straight to CleanInbox. Reference: ${reference}.`,
+        }]);
+        expect(sendToChannel).toHaveBeenCalledTimes(1);
+    });
+
+    it('onAuthFailed notifies with wake:false and a key of the folder and uid, and posts the unchanged admin content', async () => {
         const callbacks = buildEmailProcessorCallbacks({
             ...cardDeps(),
             client:            {} as unknown as Client,
@@ -974,14 +1001,14 @@ describe('buildEmailProcessorCallbacks', () => {
         });
         const email = makeEmail({ uid: 9, from: { address: 'sender@example.com', name: 'Sender' }, subject: 'Auth fail' });
 
-        await callbacks.onAuthFailed?.(email);
+        await callbacks.onAuthFailed?.(email, EmailFolder.Junk);
 
         expect(notify).toHaveBeenCalledTimes(1);
         const call = notify.mock.calls[0][0];
         expect(call.source).toBe('email');
         expect(call.wake).toBe(false);
-        expect(call.key).toBe('auth-failed:9');
-        expect(call.text).toBe('Allowlisted sender sender@example.com failed auth check. Subject: Auth fail');
+        expect(call.key).toBe('auth-failed:Junk:9');
+        expect(call.text).toBe('An email that claims to be from an allowlisted sender failed the SPF/DKIM check, so it goes through the safety classifier instead of straight to CleanInbox. Reference: Junk:9.');
         expect(sendToChannel).toHaveBeenCalledTimes(1);
         const [channelId, content] = sendToChannel.mock.calls[0];
         expect(channelId).toBe(adminDiscordChannelId);
@@ -1008,7 +1035,7 @@ describe('buildEmailProcessorCallbacks', () => {
         expect(call.source).toBe('email');
         expect(call.wake).toBe(true);
         expect(call.key).toBe('unsafe:10');
-        expect(call.text).toBe(`Unsafe email quarantined: ${email.subject}`);
+        expect(call.text).toBe('An email was judged unsafe and quarantined; you cannot read it. Reference: Quarantine:10.');
         expect(sendToChannel).toHaveBeenCalledTimes(1);
         const [channelId, content] = sendToChannel.mock.calls[0];
         expect(channelId).toBe(adminDiscordChannelId);
@@ -1047,7 +1074,7 @@ describe('buildEmailProcessorCallbacks', () => {
         ['onSafe',       (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onSafe?.(makeEmail(), makeVerdict())],
         ['onReview',     (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onReview?.(makeEmail(), makeVerdict())],
         ['onUnsafe',     (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onUnsafe?.(makeEmail(), makeVerdict())],
-        ['onAuthFailed', (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onAuthFailed?.(makeEmail())],
+        ['onAuthFailed', (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onAuthFailed?.(makeEmail(), EmailFolder.Junk)],
     ])('%s waits for capability delivery before notifying', async (_name, invoke) => {
         const gate = makeDeferred();
         const started = makeDeferred();
@@ -1137,7 +1164,7 @@ describe('buildEmailProcessorCallbacks', () => {
         ['onSafe',       (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onSafe?.(makeEmail(), makeVerdict()), 'Failed to send safe-but-not-allowlisted notification to admin channel'],
         ['onReview',     (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onReview?.(makeEmail(), makeVerdict()), 'Failed to send email review embed to admin channel'],
         ['onUnsafe',     (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onUnsafe?.(makeEmail(), makeVerdict()), 'Failed to send unsafe alert to admin channel'],
-        ['onAuthFailed', (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onAuthFailed?.(makeEmail()), 'Failed to send auth-failure notification to admin channel'],
+        ['onAuthFailed', (callbacks: ReturnType<typeof buildEmailProcessorCallbacks>) => callbacks.onAuthFailed?.(makeEmail(), EmailFolder.Junk), 'Failed to send auth-failure notification to admin channel'],
     ])('%s logs its specific admin delivery failure', async (_name, invoke, expectedMessage) => {
         mockLogger.error.mockClear();
         const callbacks = buildEmailProcessorCallbacks({
@@ -1241,7 +1268,7 @@ describe('buildEmailProcessorCallbacks — inbound cards', () => {
         const callbacks = callbacksWith(cardDeps({ wildDuckClient: { getFullMessage, getMessage }, inboundPreviewUrlFor: urlFor }));
 
         await callbacks.onSafe?.(makeEmail(), makeVerdict());
-        await callbacks.onAuthFailed?.(makeEmail());
+        await callbacks.onAuthFailed?.(makeEmail(), EmailFolder.Junk);
 
         expect(getFullMessage).not.toHaveBeenCalled();
         expect(getMessage).not.toHaveBeenCalled();

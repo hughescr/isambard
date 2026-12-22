@@ -12,6 +12,14 @@ import type { PersonAllowlist } from '@/storage';
 // Test fixture helpers
 // ---------------------------------------------------------------------------
 
+/** Lets promise callbacks that are already due run. */
+async function flush(remaining = 20): Promise<void> {
+    await Promise.resolve();
+    if(remaining > 1) {
+        await flush(remaining - 1);
+    }
+}
+
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
     return {
         uid:            42,
@@ -223,7 +231,7 @@ describe('EmailProcessor', () => {
             const email      = makeEmail({ verificationResults: { spf: false, dkim: false } });
             const classifier = makeClassifier(makeVerdict('safe'));
             const { conn }   = makeImap();
-            const onAuthFailed = mock(async () => undefined);
+            const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => undefined);
 
             const processor = new EmailProcessor(
                 {
@@ -236,48 +244,117 @@ describe('EmailProcessor', () => {
 
             const result = await processor.processEmail(email);
 
-            expect(onAuthFailed).toHaveBeenCalledWith(email);
+            expect(onAuthFailed.mock.calls).toEqual([[email, EmailFolder.CleanInbox]]);
             expect(result.allowlistBypassed).toBe(false);
             expect(classifier.classify).toHaveBeenCalledTimes(1);
         });
 
-        test('sender on allowlist + auth failed → waits for onAuthFailed before classifying or moving', async () => {
-            const email          = makeEmail({ verificationResults: { spf: false, dkim: false } });
-            const classifier     = makeClassifier(makeVerdict('safe'));
-            const { conn, moveMessage } = makeImap();
-            const callbackStarted = Promise.withResolvers<void>();
-            const callbackGate    = Promise.withResolvers<void>();
-            const onAuthFailed    = mock(async () => {
-                callbackStarted.resolve();
-                await callbackGate.promise;
+        test.each([
+            ['safe', EmailFolder.CleanInbox],
+            ['spam', EmailFolder.Junk],
+            ['uncertain', EmailFolder.Review],
+            ['unsafe', EmailFolder.Quarantine],
+        ] as const)('sender on allowlist + auth failed + classified %s → one onAuthFailed, after the move, with the new uid and %s', async (verdict, folder) => {
+            const email  = makeEmail({ uid: 9, verificationResults: { spf: false, dkim: false } });
+            const events: string[] = [];
+            const moveMessage = mock(async () => {
+                events.push('move');
+                return 42;
+            });
+            const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => {
+                events.push('auth-failed:start');
+                await Promise.resolve();
+                events.push('auth-failed:end');
+            });
+            const onVerdict = mock(async () => {
+                events.push('verdict');
             });
 
+            await new EmailProcessor(
+                { allowlist: makeAllowlist(true), classifier: makeClassifier(makeVerdict(verdict)), wildDuckClient: { moveMessage } as unknown as WildDuckClient },
+                { onAuthFailed, onReview: onVerdict, onUnsafe: onVerdict }
+            ).processEmail(email);
+
+            expect(onAuthFailed.mock.calls).toEqual([[{ ...email, uid: 42 }, folder]]);
+            const hasCard = verdict === 'uncertain' || verdict === 'unsafe';
+            expect(events).toEqual(['move', 'auth-failed:start', 'auth-failed:end', ...(hasCard ? ['verdict'] : [])]);
+        });
+
+        test.each([
+            ['classification', makeClassifier(new Error('API failed')), 'Classification failed (uid=9): API failed'],
+            ['the move', makeClassifier(makeVerdict('safe')), 'Failed to move email (uid=9, destination=CleanInbox): move failed'],
+        ])('sender on allowlist + auth failed + %s fails → one onAuthFailed with the INBOX uid, before the failure is thrown', async (_label, classifier, message) => {
+            const email = makeEmail({ uid: 9, verificationResults: { spf: false, dkim: false } });
+            const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => undefined);
+            const moveMessage = mock(async () => {
+                throw new Error('move failed');
+            });
+
+            const processing = new EmailProcessor(
+                { allowlist: makeAllowlist(true), classifier, wildDuckClient: { moveMessage } as unknown as WildDuckClient },
+                { onAuthFailed }
+            ).processEmail(email);
+
+            await expect(processing).rejects.toMatchObject({ message, context: { uid: 9 } });
+            expect(onAuthFailed.mock.calls).toEqual([[email, EmailFolder.Inbox]]);
+        });
+
+        test('a failing onAuthFailed is logged, and the review callback of the moved email still runs', async () => {
+            mockLogger.error.mockClear();
+            const err = new Error('no notice');
+            const onReview = mock(async (_email: EmailMetadata) => undefined);
+            const moveMessage = mock(async () => 42);
+
+            await new EmailProcessor(
+                { allowlist: makeAllowlist(true), classifier: makeClassifier(makeVerdict('uncertain')), wildDuckClient: { moveMessage } as unknown as WildDuckClient },
+                { onAuthFailed: async () => { throw err; }, onReview }
+            ).processEmail(makeEmail({ uid: 9, verificationResults: { spf: false, dkim: false } }));
+
+            expect(onReview.mock.calls[0]?.[0].uid).toBe(42);
+            expect(mockLogger.error.mock.calls).toEqual([[{ err, uid: 42, folder: EmailFolder.Review, msg: 'Failed to report an allowlisted sender that failed the auth check' }]]);
+        });
+
+        test('a failed classification is thrown only after onAuthFailed has finished', async () => {
+            const events: string[] = [];
+            const notice = Promise.withResolvers<undefined>();
+            const settled = new EmailProcessor(
+                { allowlist: makeAllowlist(true), classifier: makeClassifier(new Error('API failed')), wildDuckClient: makeImap().conn },
+                { onAuthFailed: async () => notice.promise }
+            ).processEmail(makeEmail({ verificationResults: { spf: false, dkim: false } })).catch(() => events.push('thrown'));
+
+            await flush();
+            events.push('notice finished');
+            notice.resolve(undefined);
+            await settled;
+
+            expect(events).toEqual(['notice finished', 'thrown']);
+        });
+
+        test('a failing onAuthFailed does not replace the error of a failed classification', async () => {
+            const processing = new EmailProcessor(
+                { allowlist: makeAllowlist(true), classifier: makeClassifier(new Error('API failed')), wildDuckClient: makeImap().conn },
+                { onAuthFailed: async () => { throw new Error('no notice'); } }
+            ).processEmail(makeEmail({ uid: 9, verificationResults: { spf: false, dkim: false } }));
+
+            await expect(processing).rejects.toMatchObject({ message: 'Classification failed (uid=9): API failed' });
+        });
+
+        test('sender not on allowlist + classification fails → onAuthFailed never called', async () => {
+            const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => undefined);
             const processor = new EmailProcessor(
-                {
-                    allowlist:      makeAllowlist(true),
-                    classifier,
-                    wildDuckClient: conn,
-                },
+                { allowlist: makeAllowlist(false), classifier: makeClassifier(new Error('API failed')), wildDuckClient: makeImap().conn },
                 { onAuthFailed }
             );
 
-            const processing = processor.processEmail(email);
-            await callbackStarted.promise;
-
-            try {
-                expect(classifier.classify).not.toHaveBeenCalled();
-                expect(moveMessage).not.toHaveBeenCalled();
-            } finally {
-                callbackGate.resolve();
-                await processing;
-            }
+            await expect(processor.processEmail(makeEmail())).rejects.toBeInstanceOf(EmailProcessingError);
+            expect(onAuthFailed).not.toHaveBeenCalled();
         });
 
         test('sender on allowlist + auth failed + classified safe → onAuthFailed fires, onSafe does NOT fire', async () => {
             const email        = makeEmail({ verificationResults: { spf: false, dkim: false } });
             const classifier   = makeClassifier(makeVerdict('safe'));
             const { conn }     = makeImap();
-            const onAuthFailed = mock(async () => undefined);
+            const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => undefined);
             const onSafe       = mock(async () => undefined);
 
             const processor = new EmailProcessor(
@@ -291,7 +368,7 @@ describe('EmailProcessor', () => {
 
             await processor.processEmail(email);
 
-            expect(onAuthFailed).toHaveBeenCalledWith(email);
+            expect(onAuthFailed.mock.calls).toEqual([[email, EmailFolder.CleanInbox]]);
             expect(onSafe).not.toHaveBeenCalled();
         });
 
@@ -300,7 +377,7 @@ describe('EmailProcessor', () => {
             const verdict      = makeVerdict('unsafe');
             const classifier   = makeClassifier(verdict);
             const { conn }     = makeImap();
-            const onAuthFailed = mock(async () => undefined);
+            const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => undefined);
             const onUnsafe     = mock(async () => undefined);
             const onSafe       = mock(async () => undefined);
 
@@ -315,7 +392,7 @@ describe('EmailProcessor', () => {
 
             await processor.processEmail(email);
 
-            expect(onAuthFailed).toHaveBeenCalledWith(email);
+            expect(onAuthFailed.mock.calls).toEqual([[email, EmailFolder.Quarantine]]);
             expect(onUnsafe).toHaveBeenCalledWith(email, verdict);
             expect(onSafe).not.toHaveBeenCalled();
         });
@@ -340,7 +417,7 @@ describe('EmailProcessor', () => {
             const email        = makeEmail({ verificationResults: { spf: false, dkim: false } });
             const classifier   = makeClassifier(makeVerdict('safe'));
             const { conn }     = makeImap();
-            const onAuthFailed = mock(async () => undefined);
+            const onAuthFailed = mock(async (_email: EmailMetadata, _folder: EmailFolder) => undefined);
 
             const processor = new EmailProcessor(
                 {

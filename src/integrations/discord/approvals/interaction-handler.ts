@@ -2,6 +2,7 @@ import { LabelBuilder, ModalBuilder, TextInputBuilder } from '@discordjs/builder
 import { logger } from '@hughescr/logger';
 import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectMenuInteraction, EmbedBuilder, TextInputStyle } from 'discord.js';
 import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gate';
+import { CLICK_FAILED, replyPrivately } from './private-reply';
 import type { ApprovalCardRef } from '@/services';
 import { parseCustomId } from '@/utils';
 
@@ -120,18 +121,10 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
                 : this.handleReject(interaction, this.rejectModalCustomId(prefix, rawId), this.rejectModalTitle(prefix)));
         } catch (err) {
             logger.error({ err, prefix, msg: 'Outbound approval button handler failed' });
-            // Only call editReply if the interaction was deferred (approve paths).
-            // Reject path uses showModal — editReply would throw if called without prior deferUpdate.
+            // Only a deferred interaction (approve paths) can be followed up; the reject path uses
+            // showModal, and Discord itself says that it failed.
             if(wasDeferred) {
-                try {
-                    await interaction.editReply({
-                        content:    'An error occurred processing your request. Please try again.',
-                        embeds:     [],
-                        components: [],
-                    });
-                } catch (error) {
-                    logger.error({ err: error, msg: 'Failed to send error editReply' });
-                }
+                await replyPrivately(interaction, CLICK_FAILED);
             }
         }
     }
@@ -170,26 +163,6 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
     // ---------------------------------------------------------------------------
     // Shared protected helpers
     // ---------------------------------------------------------------------------
-
-    /**
-     * Reply to the interaction with an amber error embed indicating a transient failure.
-     * Used for missing-embed recovery (external state: Discord message may have been edited or cached stale).
-     * Best-effort: swallows editReply errors and logs them.
-     */
-    protected async replyWithApprovalError(interaction: ButtonInteraction, title: string): Promise<void> {
-        try {
-            const errorEmbed = new EmbedBuilder()
-                .setTitle(title)
-                .setDescription('Could not read approval embed data.')
-                .setColor(APPROVAL_AMBER);
-            await interaction.editReply({
-                embeds:     [errorEmbed],
-                components: [],
-            });
-        } catch (replyError) {
-            logger.error({ err: replyError, msg: 'Failed to send error editReply for missing embed' });
-        }
-    }
 
     /**
      * Build and show a rejection reason modal.
@@ -236,7 +209,7 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
      * {@link ApprovalCardEditGate} (after any other holder of it) for the whole record + edit, so
      * a fast outcome waits for this pending edit and is never overwritten by it, and a repaint of
      * the card never interleaves with the decision. A failed record throws (nothing recorded, the
-     * caller shows the retry error); a record that refused (returned false, having told the admin
+     * caller tells the admin privately and the card keeps its controls); a record that refused (returned false, having told the admin
      * why) shows no pending card; a failed pending edit is only logged — the approval stands, so
      * offering a retry would invite a duplicate send, and the outcome will replace the card
      * anyway. Resolves whether the approval was recorded.

@@ -363,7 +363,8 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
             interaction: {
                 customId: 'bsky-send-reject-reason:11111111-1111-1111-1111-111111111111',
                 message:  {
-                    embeds: [{
+                    components: [{ components: [{ customId: 'bsky-send-reject:11111111-1111-1111-1111-111111111111' }] }],
+                    embeds:     [{
                         description: 'hello',
                         fields:      [
                             { name: 'Replying to', value: '@user.bsky.social' },

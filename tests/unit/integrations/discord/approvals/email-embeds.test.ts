@@ -123,10 +123,11 @@ describe('buildReviewEmbed', () => {
         expect(fromField?.value).toBe('alice@example.com');
     });
 
-    test('uses "(no sender)" when the sender has neither name nor address', () => {
-        const data = buildReviewEmbed(makeEmail({ from: { address: '' } }), 'Review', EXTRAS).embed.toJSON();
+    test('uses "(no sender)", and offers no allowlisting, when the sender has neither name nor address', () => {
+        const { embed, actionRow } = buildReviewEmbed(makeEmail({ from: { address: '' } }), 'Review', EXTRAS);
 
-        expect((data.fields ?? []).find(f => f.name === 'From')?.value).toBe('(no sender)');
+        expect((embed.toJSON().fields ?? []).find(f => f.name === 'From')?.value).toBe('(no sender)');
+        expect(JSON.stringify(actionRow.toJSON())).not.toContain('email-allowlist');
     });
 
     test('keeps a From value of exactly 1024 characters whole', () => {
@@ -480,6 +481,46 @@ describe('buildUnsafeAlert', () => {
 
         expect((data.fields ?? []).find(f => f.name === 'From')?.value).toBe('a'.repeat(1024));
         expect((data.fields ?? []).find(f => f.name === 'Subject')?.value).toBe('s'.repeat(1024));
+    });
+
+    test.each([
+        ['review card', (email: EmailMetadata) => buildReviewEmbed(email, 'Review', EXTRAS)],
+        ['unsafe alert', (email: EmailMetadata) => buildUnsafeAlert(email, makeVerdict(), 'Quarantine', EXTRAS)],
+    ])('escapes the sender\'s name, address and subject on the %s before cutting them, masked links included', (_label, build) => {
+        const valuesOf = (email: EmailMetadata): (string | undefined)[] => {
+            const { fields = [] } = build(email).embed.toJSON();
+            return ['From', 'Subject'].map(name => fields.find(field => field.name === name)?.value);
+        };
+
+        expect(valuesOf(makeEmail({ from: { name: '[Your *bank*](https://evil.example)', address: 'a_b@evil.example' }, subject: '[**Log in**](https://evil.example)' }))).toEqual([
+            String.raw`\[Your \*bank\*](https://evil.example) <a\_b@evil.example>`,
+            String.raw`\[\*\*Log in\*\*](https://evil.example)`,
+        ]);
+        // 1023 characters of room before the "…": the escape at 1023 and 1024 would be cut in half.
+        const long = `${'x'.repeat(1022)}[a](https://evil.example)`;
+        expect(valuesOf(makeEmail({ from: { address: long }, subject: long }))).toEqual([`${'x'.repeat(1022)}…`, `${'x'.repeat(1022)}…`]);
+    });
+
+    describe.each([
+        ['review card', (from: EmailMetadata['from']) => buildReviewEmbed(makeEmail({ from }), 'Review', { ...EXTRAS, previewUrl: PREVIEW_URL })],
+        ['unsafe alert', (from: EmailMetadata['from']) => buildUnsafeAlert(makeEmail({ from }), makeVerdict(), 'Quarantine', { ...EXTRAS, previewUrl: PREVIEW_URL })],
+    ])('the sender\'s address on the %s', (_label, build) => {
+        const fromOf = (result: ReturnType<typeof build>): string | undefined => result.embed.toJSON().fields?.find(field => field.name === 'From')?.value;
+        const labelsOf = (result: ReturnType<typeof build>): (string | undefined)[] => result.actionRow.components.map(button => buttonJson(button).label);
+
+        test('is never hidden by a display name that escaping makes too long', () => {
+            const result = build({ name: '['.repeat(512), address: 'actual@example.org' });
+
+            expect(fromOf(result)).toBe(`${String.raw`\[`.repeat(501)}… <actual@example.org>`);
+            expect(labelsOf(result)).toEqual(['Trash', 'Junk', 'Allow', 'Allow + Allowlist', 'Open full preview']);
+        });
+
+        test('takes Allow + Allowlist off the card when it cannot be shown whole', () => {
+            const result = build({ name: 'Boss', address: 'a'.repeat(1025) });
+
+            expect(fromOf(result)).toBe(`${'a'.repeat(1023)}…`);
+            expect(labelsOf(result)).toEqual(['Trash', 'Junk', 'Allow', 'Open full preview']);
+        });
     });
 
     test('truncates long body text to 500 characters in the fenced block', () => {

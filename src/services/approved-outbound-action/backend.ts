@@ -53,13 +53,13 @@ interface AdminPingRow {
     message_id: string | null
 }
 
-const INSERT_ACTION_SQL = `INSERT OR REPLACE INTO approved_actions (
+const INSERT_ACTION_SQL = `INSERT INTO approved_actions (
     id, state, type, params, approval_channel_id, approval_message_id, claim_id, failure_kind, last_error, first_claimed_at,
     ambiguous_sends, resolved_by, outcome_report_pending, outcome_notified, escalated, created_at, updated_at, expires_at
 ) VALUES (
     $id, $state, $type, $params, $approval_channel_id, $approval_message_id, $claim_id, $failure_kind, $last_error, $first_claimed_at,
     $ambiguous_sends, $resolved_by, $outcome_report_pending, $outcome_notified, $escalated, $created_at, $updated_at, $expires_at
-)`;
+) ON CONFLICT(id) DO NOTHING`;
 
 /** Every column but the key: a state transition rewrites the whole row, as the old whole-item put did. */
 const REWRITE_ROW = `UPDATE approved_actions SET
@@ -179,15 +179,16 @@ export class ApprovedOutboundActionBackend {
     constructor(private readonly db: Database) {}
 
     /**
-     * Persist a newly approved action, expiring 30 days from now, replacing any row with its id
-     * (as the old unconditional put did). Throws InvariantViolationError, writing nothing, when
-     * the row fails the stored-row schema.
+     * Persist a newly approved action, expiring 30 days from now. Insert-only: an id that is
+     * already stored, whatever became of that row, resolves false and changes nothing, so recording
+     * one approval again sends nothing more. That holds only while the row is kept: once it has
+     * expired and is deleted, the same id can be stored, and sent, again. Nor does it cover a resend
+     * of the row itself: after an uncertain outcome, whether a second copy goes out depends on the
+     * delivery check. Throws InvariantViolationError, writing nothing, when the row fails the
+     * stored-row schema.
      */
-    async create(action: ApprovedOutboundAction): Promise<void> {
-        const columns = columnsOf(action, expiresAt(Date.now(), { days: TTL_DAYS }));
-        immediateTransaction(this.db, () => {
-            this.db.query<never, Bindings>(INSERT_ACTION_SQL).run(columns);
-        });
+    async create(action: ApprovedOutboundAction): Promise<boolean> {
+        return this.guarded(INSERT_ACTION_SQL, columnsOf(action, expiresAt(Date.now(), { days: TTL_DAYS })));
     }
 
     /** Retrieve an action by id; undefined if not found. A stored row the schema rejects throws its ZodError. */

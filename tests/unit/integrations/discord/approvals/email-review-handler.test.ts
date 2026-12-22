@@ -10,6 +10,7 @@ import type { WildDuckClient } from '@/integrations/email/wildduck-client';
 import { encodeCustomId } from '@/utils';
 // Craig's Discord user ID used in tests
 const CRAIG_ID = '111111111111111111';
+const CLICK_FAILED_REPLY = { content: 'An error occurred processing your request. Please try again.', flags: MessageFlags.Ephemeral };
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -810,27 +811,28 @@ describe('EmailReviewHandler.handleButton()', () => {
             ['a 404 from logging in', new WildDuckError('no', undefined, { status: 404, kind: 'auth' })],
             ['no status', new WildDuckError('WildDuck API error: 404 Not Found')],
             ['a 404 that is not WildDuck\'s', new EmailError('404', undefined, GONE)],
-        ])('keeps the general error for a failure with %s', async (_label, failure) => {
+        ])('keeps the card and tells the admin privately for a failure with %s', async (_label, failure) => {
             const { handler } = failingHandler(failure);
-            const { interaction, editReply } = makeInteraction('email-trash:42:Review');
+            const { interaction, editReply, followUp } = makeInteraction('email-trash:42:Review');
 
             await handler.handleButton(interaction);
 
-            expect(editReply.mock.calls).toEqual([[{ content: 'An error occurred processing your request. Please try again.', embeds: [], components: [] }]]);
+            expect(editReply).not.toHaveBeenCalled();
+            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
             expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, uid: 42, prefix: 'email-trash', msg: 'Review button handler failed' }]]);
             expect(mockLogger.info).not.toHaveBeenCalled();
         });
     });
 
     describe('error handling', () => {
-        test('logs error and sends editReply when move throws', async () => {
+        test('logs the error, keeps the card and tells the admin privately when move throws', async () => {
             const moveMessage    = mock(async () => {
                 throw new Error('WildDuck failure');
             });
             const getFullMessage = mock(async () => makeEmail());
             const wildDuckConn   = { moveMessage, getFullMessage } as unknown as WildDuckClient;
             const handler        = new EmailReviewHandler({ wildDuckClient: wildDuckConn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
-            const { interaction, editReply, deferUpdate } = makeInteraction('email-trash:42:Review');
+            const { interaction, editReply, followUp, deferUpdate } = makeInteraction('email-trash:42:Review');
 
             await handler.handleButton(interaction);
 
@@ -841,46 +843,32 @@ describe('EmailReviewHandler.handleButton()', () => {
                 prefix: 'email-trash',
                 msg:    'Review button handler failed',
             });
-            expect(editReply).toHaveBeenCalledTimes(1);
-            const editReplyArg = editReply.mock.calls[0]?.[0] as { content: string };
-            expect(editReplyArg.content).toContain('error');
+            expect(editReply).not.toHaveBeenCalled();
+            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
         });
 
-        test('logs error when editReply also throws', async () => {
+        test('does not finish until the private reply is taken', async () => {
             const moveMessage    = mock(async () => {
                 throw new Error('WildDuck failure');
             });
-            const getFullMessage = mock(async () => makeEmail());
-            const wildDuckConn   = { moveMessage, getFullMessage } as unknown as WildDuckClient;
+            const wildDuckConn   = { moveMessage, getFullMessage: mock(async () => makeEmail()) } as unknown as WildDuckClient;
             const handler        = new EmailReviewHandler({ wildDuckClient: wildDuckConn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
-            const deferUpdate    = mock(async () => ({}));
-            const editReply      = mock(async () => {
-                throw new Error('editReply failure');
-            });
-            const followUp    = mock(async () => ({}));
-            const reply       = mock(async () => ({}));
-            const interaction = {
-                customId: 'email-trash:42:Review',
-                user:     { id: CRAIG_ID },
-                deferUpdate,
-                editReply,
-                followUp,
-                reply,
-            } as unknown as ButtonInteraction;
+            const { interaction, followUp } = makeInteraction('email-trash:42:Review');
+            const gate = Promise.withResolvers<object>();
+            followUp.mockReturnValue(gate.promise);
+            let finished = false;
 
-            await handler.handleButton(interaction);
+            const operation = handler.handleButton(interaction).then(() => {
+                finished = true;
+                return undefined;
+            });
+            await drainMicrotasks();
+            const repliesSent = followUp.mock.calls.length;
+            const finishedEarly = finished;
+            gate.resolve({});
+            await operation;
 
-            expect(mockLogger.error).toHaveBeenCalledTimes(2);
-            expect(mockLogger.error).toHaveBeenNthCalledWith(1, {
-                err:    expect.objectContaining({ message: 'WildDuck failure' }),
-                uid:    42,
-                prefix: 'email-trash',
-                msg:    'Review button handler failed',
-            });
-            expect(mockLogger.error).toHaveBeenNthCalledWith(2, {
-                err: expect.objectContaining({ message: 'editReply failure' }),
-                msg: 'Failed to send error editReply',
-            });
+            expect({ repliesSent, finishedEarly }).toEqual({ repliesSent: 1, finishedEarly: false });
         });
     });
 });

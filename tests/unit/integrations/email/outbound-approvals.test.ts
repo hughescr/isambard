@@ -59,7 +59,7 @@ interface Harness {
     store:          { draft: WildDuckMessage | null }
     /** Rows the writer created, by id; the reader reads these. */
     rows:           Map<string, ApprovedOutboundAction>
-    create:         ReturnType<typeof mock<(action: ApprovedOutboundAction) => Promise<void>>>
+    create:         ReturnType<typeof mock<(action: ApprovedOutboundAction) => Promise<boolean>>>
     get:            ReturnType<typeof mock<(id: string) => Promise<ApprovedOutboundAction | undefined>>>
     getMessage:     ReturnType<typeof mock<(folder: string, uid: number, signal?: AbortSignal) => Promise<WildDuckMessage | null>>>
     updateMetadata: ReturnType<typeof mock<(folder: string, uid: number, metadata: Record<string, unknown>) => Promise<void>>>
@@ -76,9 +76,10 @@ function makeHarness(overrides: Partial<EmailOutboundApprovalsDeps> = {}, draft:
     const store = { draft };
     const rows = new Map<string, ApprovedOutboundAction>();
     const gate = new ApprovalCardEditGate();
-    const create = mock(async (action: ApprovedOutboundAction): Promise<void> => {
+    const create = mock(async (action: ApprovedOutboundAction): Promise<boolean> => {
         events.push('create');
         rows.set(action.id, action);
+        return true;
     });
     const get = mock(async (id: string): Promise<ApprovedOutboundAction | undefined> => {
         events.push('get');
@@ -218,6 +219,16 @@ describe('EmailOutboundApprovals', () => {
             expect(h.updateMetadata).not.toHaveBeenCalled();
             expect(h.create.mock.calls[0][0].id).toBe('act-1');
             expect(h.events).toEqual(['acquire:email-draft:42', 'acquired:email-draft:42', 'getMessage', 'get', 'create', 'activity', 'release:email-draft:42']);
+        });
+
+        test('refuses as decided, logging no activity, when the row turns out to exist already', async () => {
+            const h = approvedHarness(false);
+            h.create.mockImplementation(async () => false);
+
+            expect(await h.ops.approveSend(UID, 'direct', CARD)).toEqual({ status: 'refused', reason: 'decided', detail: 'The draft was already approved or rejected' });
+
+            expect(h.activityLog).not.toHaveBeenCalled();
+            expect(h.events.at(-1)).toBe('release:email-draft:42');
         });
 
         test('a retry after a failed row write records the row once, under the marker\'s id', async () => {
@@ -488,6 +499,7 @@ describe('EmailOutboundApprovals', () => {
                 h.events.push('create');
                 await rowWrite.promise;
                 h.rows.set(action.id, action);
+                return true;
             });
 
             const approving = h.ops.approveSend(UID, 'direct', CARD);

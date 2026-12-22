@@ -20,8 +20,12 @@ export interface ProcessEmailCallbacks {
     onReview?:     (email: EmailMetadata, verdict: ClassifierVerdict) => Promise<void>
     /** Called when an email is classified as 'unsafe' — used for Discord alert to Craig */
     onUnsafe?:     (email: EmailMetadata, verdict: ClassifierVerdict) => Promise<void>
-    /** Called when an allowlisted sender's email fails auth — used for Discord admin warning */
-    onAuthFailed?: (email: EmailMetadata) => Promise<void>
+    /**
+     * Called once per processing attempt when an allowlisted sender's email fails auth — used for
+     * the Discord admin warning. `email.uid` is its uid in `folder`: where it was moved to, or the
+     * Inbox when classifying or moving it failed (the listener tries such an email again).
+     */
+    onAuthFailed?: (email: EmailMetadata, folder: EmailFolder) => Promise<void>
 }
 
 type ProcessingResult
@@ -64,9 +68,6 @@ export class EmailProcessor {
             if(auth.spfPass || auth.dkimPass) {
                 return this.routeAllowlistBypass(email);
             }
-            if(this.callbacks.onAuthFailed) {
-                await this.callbacks.onAuthFailed(email);
-            }
         }
 
         return this.routeViaClassifier(email, senderAllowed);
@@ -99,7 +100,8 @@ export class EmailProcessor {
         };
     }
 
-    private async routeViaClassifier(email: EmailMetadata, senderAllowed: boolean): Promise<ProcessingResult> {
+    /** Classify the email and move it out of the Inbox; `uid` is its uid in `destination`. */
+    private async classifyAndMove(email: EmailMetadata): Promise<{ verdict: ClassifierVerdict, destination: EmailFolder, uid: number }> {
         let verdict: ClassifierVerdict;
         try {
             verdict = await this.classifier.classify(email);
@@ -112,20 +114,49 @@ export class EmailProcessor {
 
         const destination = this.verdictToFolder(verdict.verdict);
 
-        const inboxUid = email.uid;
-        let destUid: number;
         try {
-            destUid = await this.wildDuckClient.moveMessage(EmailFolder.Inbox, email.uid, destination);
+            return { verdict, destination, uid: await this.wildDuckClient.moveMessage(EmailFolder.Inbox, email.uid, destination) };
         } catch (err) {
             throw new EmailProcessingError(
                 `Failed to move email (uid=${email.uid}, destination=${destination}): ${err instanceof Error ? err.message : String(err)}`,
                 { uid: email.uid, from: email.from.address, destination }
             );
         }
+    }
+
+    /**
+     * Report a failed auth check. A failing callback is only logged: a moved email is never
+     * processed again, so its review or unsafe card must still follow, and an email that could not
+     * be moved must fail with its own error.
+     */
+    private async reportAuthFailed(email: EmailMetadata, folder: EmailFolder): Promise<void> {
+        try {
+            await this.callbacks.onAuthFailed?.(email, folder);
+        } catch (err) {
+            logger.error({ err, uid: email.uid, folder, msg: 'Failed to report an allowlisted sender that failed the auth check' });
+        }
+    }
+
+    /** `senderAllowed`: the sender is on the allowlist, and the email is here because it failed auth. */
+    private async routeViaClassifier(email: EmailMetadata, senderAllowed: boolean): Promise<ProcessingResult> {
+        let routed: Awaited<ReturnType<EmailProcessor['classifyAndMove']>>;
+        try {
+            routed = await this.classifyAndMove(email);
+        } catch (err) {
+            if(senderAllowed) {
+                await this.reportAuthFailed(email, EmailFolder.Inbox);
+            }
+            throw err;
+        }
+        const { verdict, destination, uid: destUid } = routed;
 
         // The message now lives at destUid in `destination`, not at the caller's inbox uid — every
         // callback, card, and notify key keyed on this email from here on must use the new uid.
         const movedEmail: EmailMetadata = { ...email, uid: destUid };
+
+        if(senderAllowed) {
+            await this.reportAuthFailed(movedEmail, destination);
+        }
 
         // onSafe is suppressed for allowlisted senders — onAuthFailed already handles that case.
         // onReview/onUnsafe still fire regardless: admin must know about suspicious emails even from known senders.
@@ -134,7 +165,7 @@ export class EmailProcessor {
         }
 
         logger.info({
-            inboxUid,
+            inboxUid:   email.uid,
             uid:        destUid,
             from:       email.from.address,
             subject:    email.subject,

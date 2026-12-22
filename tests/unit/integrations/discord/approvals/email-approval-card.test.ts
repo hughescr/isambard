@@ -106,6 +106,29 @@ describe('buildEmailApprovalCard — pending', () => {
         expect(fieldValue(embed, 'Attachments (2)')).toBe(`${escapedName} — text/x-python, 10 B\na — text/x\\_y\\*z, 1 B`);
     });
 
+    test('leaves no masked link live in any draft-derived value', () => {
+        const link = '[x](https://evil.example)';
+        const shown = String.raw`\[x](https://evil.example)`;
+        const embed = embedOf(buildEmailApprovalCard({
+            uid:     1,
+            edits:   0,
+            state:   'pending',
+            summary: summary({
+                from:        { address: 'a@example.com', name: link },
+                to:          [{ address: 'b@example.com', name: link }],
+                subject:     link,
+                snippet:     link,
+                attachments: [{ filename: link, contentType: link, sizeBytes: 1 }],
+            }),
+        }));
+
+        expect(embed.description).toBe(shown);
+        expect(fieldValue(embed, 'From')).toBe(`${shown} <a@example.com>`);
+        expect(fieldValue(embed, 'To (1)')).toBe(`${shown} <b@example.com>`);
+        expect(fieldValue(embed, 'Subject')).toBe(shown);
+        expect(fieldValue(embed, 'Attachments (1)')).toBe(`${shown} — ${shown}, 1 B`);
+    });
+
     test('cuts a subject longer than a field allows', () => {
         const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ subject: 's'.repeat(2000) }) }));
 
@@ -230,10 +253,13 @@ describe('buildEmailApprovalCard — pending', () => {
         });
     });
 
-    test('cuts a From longer than a field allows', () => {
-        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ from: { address: 'a@example.com', name: 'n'.repeat(2000) } }) }));
+    test.each([
+        ['a long name', 'n'.repeat(2000), `${'n'.repeat(1007)}…`],
+        ['a name that escaping makes too long', '['.repeat(512), `${String.raw`\[`.repeat(503)}…`],
+    ])('cuts %s in From, and keeps the whole address', (_label, name, shown) => {
+        const embed = embedOf(buildEmailApprovalCard({ uid: 1, edits: 0, state: 'pending', summary: summary({ from: { address: 'a@example.com', name } }) }));
 
-        expect(fieldValue(embed, 'From')).toBe(`${'n'.repeat(1023)}…`);
+        expect(fieldValue(embed, 'From')).toBe(`${shown} <a@example.com>`);
     });
 
     describe('fitting astral characters, which Discord counts as two units each', () => {
@@ -245,7 +271,7 @@ describe('buildEmailApprovalCard — pending', () => {
         });
 
         test('cuts a From name the same way', () => {
-            expect(fieldValue(embedFor({ from: { address: 'a@example.com', name: '😀'.repeat(513) } }), 'From')).toBe(`${'😀'.repeat(511)}…`);
+            expect(fieldValue(embedFor({ from: { address: 'a@example.com', name: '😀'.repeat(513) } }), 'From')).toBe(`${'😀'.repeat(503)}… <a@example.com>`);
         });
 
         test('escapes a subject before cutting it, and never leaves a dangling escape', () => {

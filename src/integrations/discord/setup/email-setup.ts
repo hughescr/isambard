@@ -226,8 +226,12 @@ export async function prepareInboundCard(deps: PrepareInboundCardDeps, folder: E
  * `onUnsafe`/`onAuthFailed`), each paired with a `notify()` call to the shared notification
  * bridge (Q7, plan amendment B2) alongside the existing admin-channel embed/content payload.
  * `onSafe`/`onReview`/`onAuthFailed` accumulate (`wake:false`); `onUnsafe` wakes (`wake:true`) —
- * matching the design's "admin approval outcomes" wake row. Every notify `key` is keyed on the
- * email's `uid`, which is stable for the life of that message. Extracted from `setupEmail` (and
+ * matching the design's "admin approval outcomes" wake row. Mail that was not judged safe is
+ * described to Izzy by a fixed sentence and its reference, with none of the sender's own text;
+ * the admin sees the subject on the card. Every notify `key` is keyed on the
+ * email's `uid`, which is stable while that message stays in its folder; the `onAuthFailed` key
+ * also names the folder, so an email that stayed in the Inbox because it could not be classified
+ * or moved is noted once there and once more, with its new reference, when a retry moves it. Extracted from `setupEmail` (and
  * exported directly) so mutation coverage on `wake`/`key` is real rather than absorbed by
  * `setupEmail`'s integration-wiring Stryker-disable block below.
  * @param deps - client, admin channel id, optional Discord capability facade, and the shared notify function
@@ -270,7 +274,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 source: 'email',
                 wake:   false,
                 key:    `review:${email.uid}`,
-                text:   `Email needs review: ${email.subject}`,
+                text:   `An email needs the admin's review before you can read it. Reference: ${EmailFolder.Review}:${email.uid}.`,
             });
         },
         onUnsafe: async (email, verdict) => {
@@ -289,10 +293,10 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 source: 'email',
                 wake:   true,
                 key:    `unsafe:${email.uid}`,
-                text:   `Unsafe email quarantined: ${email.subject}`,
+                text:   `An email was judged unsafe and quarantined; you cannot read it. Reference: ${EmailFolder.Quarantine}:${email.uid}.`,
             });
         },
-        onAuthFailed: async (email) => {
+        onAuthFailed: async (email, folder) => {
             await sendToAdminChannel(
                 client,
                 adminDiscordChannelId,
@@ -305,8 +309,8 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
             notify({
                 source: 'email',
                 wake:   false,
-                key:    `auth-failed:${email.uid}`,
-                text:   `Allowlisted sender ${email.from.address} failed auth check. Subject: ${email.subject}`,
+                key:    `auth-failed:${folder}:${email.uid}`,
+                text:   `An email that claims to be from an allowlisted sender failed the SPF/DKIM check, so it goes through the safety classifier instead of straight to CleanInbox. Reference: ${folder}:${email.uid}.`,
             });
         },
     };

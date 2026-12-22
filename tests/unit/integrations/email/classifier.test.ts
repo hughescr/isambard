@@ -552,6 +552,22 @@ describe('EmailClassifier', () => {
             expect(capturedUserMessage).toContain('To: first@example.com, second@example.com');
         });
 
+        test('shows the Cc recipients, named and unnamed, between To and Subject', async () => {
+            let capturedUserMessage: string | undefined;
+            mockGenerateText.mockImplementation(async (_system: string | string[], user: string) => {
+                capturedUserMessage = user;
+                return makeVerdictJson({ verdict: 'safe', confidence: 0.9, reason: 'OK' });
+            });
+
+            await makeClassifier().classify(makeEmail({
+                to:      [{ address: 'to@example.com' }],
+                cc:      [{ name: 'Carol', address: 'carol@example.com' }, { address: 'dave@example.com' }],
+                subject: 'Lunch',
+            }));
+
+            expect(capturedUserMessage).toContain('To: to@example.com\nCc: Carol <carol@example.com>, dave@example.com\nSubject: Lunch\n');
+        });
+
         test('includes email body text with structural security delimiter', async () => {
             let capturedUserMessage: string | undefined;
             mockGenerateText.mockImplementation(async (_system: string | string[], user: string) => {

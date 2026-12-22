@@ -6355,6 +6355,7 @@ describe('createEmailMCPServer', () => {
                         create: async (action: ApprovedOutboundAction) => {
                             events.push('row');
                             rows.set(action.id, action);
+                            return true;
                         },
                     },
                     actionReader: { get: async (id: string) => rows.get(id) },

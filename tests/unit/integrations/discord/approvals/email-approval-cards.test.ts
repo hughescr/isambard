@@ -538,6 +538,7 @@ describe('EmailApprovalCardPresenter', () => {
                 const stored = draft(NEW_UID, { approvalCard: LINK });
                 const old = cardMessage(OLD_UID);
                 const h = makeHarness(stored);
+                previousDraftGone(h, stored);
                 old.edit.mockImplementation(async (payload) => {
                     h.events.push('mark');
                     old.components = payload.components;
@@ -579,9 +580,51 @@ describe('EmailApprovalCardPresenter', () => {
                 expect(h.gate.pendingEdit(LINK.messageId)).toBeUndefined();
             });
 
+            /** The amend removed the previous draft, so only the new one is still stored. */
+            function previousDraftGone(h: Harness, current: WildDuckMessage): void {
+                h.getMessage.mockImplementation(async (_folder, uid) => (uid === NEW_UID ? current : null));
+            }
+
+            test.each([
+                ['can still be decided', async () => draft(OLD_UID, { approvalCard: LINK })],
+                ['cannot be read', async (): Promise<WildDuckMessage> => {
+                    throw new Error('WildDuck unavailable');
+                }],
+            ])('keeps its buttons beside the linked new card while its own draft %s', async (_label, readPrevious) => {
+                const old = cardMessage(OLD_UID);
+                const h = makeHarness(null, old);
+                h.getMessage.mockImplementation(async (_folder, uid) => (uid === NEW_UID ? draft(NEW_UID) : readPrevious()));
+
+                await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
+
+                expect(h.updateMetadata).toHaveBeenCalledTimes(1);
+                expect(old.edit).not.toHaveBeenCalled();
+            });
+
+            test('is marked while its own draft can still be decided when it already acts on the new draft', async () => {
+                const old = cardMessage(NEW_UID);
+                const h = makeHarness(null, old);
+                h.getMessage.mockImplementation(async (_folder, uid) => draft(uid));
+
+                await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
+
+                expect(old.edit.mock.calls.map(([payload]) => titleOf(payload))).toEqual(['Superseded by a newer card']);
+            });
+
             test('is marked when a replay finds the new card already linked', async () => {
                 const old = cardMessage(OLD_UID);
-                const h = makeHarness(draft(NEW_UID, { approvalCard: { ...DELIVERED, edits: 0 } }), old);
+                const h = makeHarness(null, old);
+                previousDraftGone(h, draft(NEW_UID, { approvalCard: { ...DELIVERED, edits: 0 } }));
+
+                await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
+
+                expect(old.edit.mock.calls.map(([payload]) => titleOf(payload))).toEqual(['Superseded by a newer card']);
+            });
+
+            test('is marked superseded, never retired, when the new card is linked and its own draft is gone', async () => {
+                const old = cardMessage(OLD_UID);
+                const h = makeHarness(null, old);
+                previousDraftGone(h, draft(NEW_UID));
 
                 await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
 
@@ -624,7 +667,8 @@ describe('EmailApprovalCardPresenter', () => {
                 ['shows a decision', cardMessage(undefined)],
                 ['acts on another uid', cardMessage(7)],
             ])('is left alone when it %s', async (_label, old) => {
-                const h = makeHarness(draft(NEW_UID), old);
+                const h = makeHarness(null, old);
+                previousDraftGone(h, draft(NEW_UID));
 
                 await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
 
@@ -636,7 +680,8 @@ describe('EmailApprovalCardPresenter', () => {
                 const old = cardMessage(OLD_UID);
                 const failure = new Error('edit refused');
                 old.edit.mockRejectedValue(failure);
-                const h = makeHarness(draft(NEW_UID), old);
+                const h = makeHarness(null, old);
+                previousDraftGone(h, draft(NEW_UID));
 
                 await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
 
@@ -652,6 +697,55 @@ describe('EmailApprovalCardPresenter', () => {
 
                 expect(h.updateMetadata).toHaveBeenCalledTimes(1);
                 expect(h.fetchChannel).not.toHaveBeenCalled();
+            });
+
+            test('is retired along with the delivered card when the new draft is gone too', async () => {
+                const old = cardMessage(OLD_UID);
+                const delivered = cardMessage(NEW_UID);
+                const h = makeHarness(null);
+                serve(h, { [LINK.messageId]: old, [DELIVERED.messageId]: delivered });
+                const finished: string[] = [];
+                old.edit.mockImplementation(async () => {
+                    for(let turn = 0; turn < 10; turn++) {
+                        // eslint-disable-next-line no-await-in-loop -- an edit that takes a while
+                        await Promise.resolve();
+                    }
+                    finished.push('old');
+                });
+                delivered.edit.mockImplementation(async () => {
+                    finished.push('delivered');
+                });
+
+                await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
+
+                expect(finished).toEqual(['old', 'delivered']);
+                const edits = [old, delivered].map(card => card.edit.mock.calls.map(([payload]) => [titleOf(payload), payload.components]));
+                expect(edits).toEqual([[['Approval no longer active', []]], [['Approval no longer active', []]]]);
+            });
+
+            test('is retired even when the obsolete delivered card cannot be', async () => {
+                const old = cardMessage(OLD_UID);
+                const delivered = cardMessage(NEW_UID);
+                delivered.edit.mockRejectedValue(new Error('edit refused'));
+                const h = makeHarness(null);
+                serve(h, { [LINK.messageId]: old, [DELIVERED.messageId]: delivered });
+
+                await expect(h.presenter.reconcileQueuedCard(REPLACING, DELIVERED)).rejects.toThrow('edit refused');
+
+                expect(old.edit).toHaveBeenCalledTimes(1);
+            });
+
+            test('keeps its buttons when the delivered card is obsolete but its own draft can still be decided', async () => {
+                const old = cardMessage(OLD_UID);
+                const delivered = cardMessage(NEW_UID);
+                const h = makeHarness(null);
+                h.getMessage.mockImplementation(async (_folder, uid) => (uid === OLD_UID ? draft(OLD_UID, { approvalCard: LINK }) : null));
+                serve(h, { [LINK.messageId]: old, [DELIVERED.messageId]: delivered });
+
+                await h.presenter.reconcileQueuedCard(REPLACING, DELIVERED);
+
+                expect(delivered.edit).toHaveBeenCalledTimes(1);
+                expect(old.edit).not.toHaveBeenCalled();
             });
 
             test('is retired when the queued card is discarded because its draft moved on', async () => {

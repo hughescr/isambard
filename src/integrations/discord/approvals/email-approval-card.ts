@@ -1,6 +1,6 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import { BLUE } from '../colors';
-import { fitText } from './fit-text';
+import { escapeForCard, fitSender, fitText } from './fit-text';
 import { EMAIL_ALLOWLIST_SELECT_PREFIX } from '@/config';
 import { formatAttachmentSize, type DraftSummary } from '@/integrations/email';
 import { encodeCustomId, parseCustomId } from '@/utils';
@@ -50,7 +50,7 @@ interface Address {
 }
 
 function formatAddress(address: Address): string {
-    return escapeMarkdown(address.name ? `${address.name} <${address.address}>` : address.address);
+    return escapeForCard(address.name ? `${address.name} <${address.address}>` : address.address);
 }
 
 /**
@@ -104,7 +104,7 @@ function omissionsFor(previewUrl: string | undefined): Omissions {
 
 /** One line per attachment, cut to fit a field with an exact count of those left out. */
 function attachmentLines(summary: DraftSummary, omissions: Omissions): string {
-    const lines = summary.attachments.map(a => `${escapeMarkdown(a.filename)} — ${escapeMarkdown(a.contentType)}, ${formatAttachmentSize(a.sizeBytes)}`);
+    const lines = summary.attachments.map(a => `${escapeForCard(a.filename)} — ${escapeForCard(a.contentType)}, ${formatAttachmentSize(a.sizeBytes)}`);
     let value = '';
     for(const [index, line] of lines.entries()) {
         const next = value === '' ? line : `${value}\n${line}`;
@@ -168,7 +168,7 @@ function approvalButtons(uid: number, rejectOnly: boolean, previewUrl: string | 
  * The #admin approval card for an outbound draft (#158), built from the draft as WildDuck
  * stores it: From; To, Cc and Bcc in full with their counts; Subject; a body snippet (from the
  * text part); one fixed line when the draft has an HTML version ({@link htmlFields}); one line
- * per attachment; and the draft reference. Every draft-derived string is markdown-escaped.
+ * per attachment; and the draft reference. Every draft-derived string is markdown-escaped, masked links included.
  * Recipients are never truncated: when the card would exceed Discord's limits the snippet and
  * attachment lines go first, and if the recipients still do not fit the card shows only their
  * counts and a warning — and, while pending, only the Reject button. A pending card's buttons
@@ -192,9 +192,9 @@ export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 
     const recipientLists: [string, Address[], boolean][] = [['To', summary.to, true], ['Cc', summary.cc, false], ['Bcc', summary.bcc, false]];
 
     const fieldsWith = (recipients: Field[], attachments: string): Field[] => [
-        { name: 'From', value: summary.from === undefined ? '(unknown)' : fitText(formatAddress(summary.from), FIELD_VALUE_MAX) },
+        { name: 'From', value: summary.from === undefined ? '(unknown)' : fitSender(summary.from, FIELD_VALUE_MAX).value },
         ...recipients,
-        { name: 'Subject', value: summary.subject === '' ? '(no subject)' : fitText(escapeMarkdown(summary.subject), FIELD_VALUE_MAX) },
+        { name: 'Subject', value: summary.subject === '' ? '(no subject)' : fitText(escapeForCard(summary.subject), FIELD_VALUE_MAX) },
         ...htmlFields(summary, previewUrl),
         ...(attachmentCount > 0 ? [{ name: `Attachments (${attachmentCount})`, value: attachments }] : []),
         { name: 'Draft', value: `Drafts:${uid}` },
@@ -205,7 +205,7 @@ export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 
     const candidates: { description: string, fields: Field[] }[] = recipients === undefined
         ? []
         : [
-            { description: summary.snippet === '' ? '(empty body)' : fitText(escapeMarkdown(summary.snippet), DESCRIPTION_MAX), fields: fieldsWith(recipients, attachmentLines(summary, omissions)) },
+            { description: summary.snippet === '' ? '(empty body)' : fitText(escapeForCard(summary.snippet), DESCRIPTION_MAX), fields: fieldsWith(recipients, attachmentLines(summary, omissions)) },
             { description: omissions.bodyOmitted, fields: fieldsWith(recipients, omissions.omitted) },
         ];
     // Stryker disable next-line LlmArgument: embedLength sums title.length + description.length (plus the fields), so swapping the title and description arguments gives the same total.

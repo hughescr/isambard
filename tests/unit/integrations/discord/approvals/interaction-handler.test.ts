@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import { EmbedBuilder, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
+import { EmbedBuilder, MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import {
@@ -80,10 +80,6 @@ class TestOutboundApprovalHandler extends DiscordOutboundApprovalInteractionHand
         return this.buildRejectedEmbed(reason);
     }
 
-    async exposedReplyWithApprovalError(interaction: ButtonInteraction, title: string): Promise<void> {
-        await this.replyWithApprovalError(interaction, title);
-    }
-
     async exposedRecordApprovalThenShowPending(interaction: ButtonInteraction, record: (card: { channelId: string, messageId: string }) => Promise<boolean>): Promise<boolean> {
         return this.recordApprovalThenShowPending(interaction, 'Pending…', record);
     }
@@ -97,18 +93,21 @@ function makeButtonInteraction(customId: string): {
     interaction: ButtonInteraction
     deferUpdate: ReturnType<typeof mock>
     editReply:   ReturnType<typeof mock>
+    followUp:    ReturnType<typeof mock>
     showModal:   ReturnType<typeof mock>
 } {
     const deferUpdate = mock(async () => ({}));
     const editReply   = mock(async () => ({}));
+    const followUp    = mock(async () => ({}));
     const showModal   = mock(async () => ({}));
     const interaction = {
         customId,
         deferUpdate,
         editReply,
+        followUp,
         showModal,
     } as unknown as ButtonInteraction;
-    return { interaction, deferUpdate, editReply, showModal };
+    return { interaction, deferUpdate, editReply, followUp, showModal };
 }
 
 function makeModalInteraction(customId: string): {
@@ -157,29 +156,6 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
             const handler = makeHandler();
             const embed   = handler.exposedBuildRejectedEmbed('reason');
             expect(embed.data.color).toBe(0xFF_00_00);
-        });
-
-        test('replyWithApprovalError uses AMBER (0xFFAA00)', async () => {
-            const handler = makeHandler();
-            const { interaction, editReply } = makeButtonInteraction('known-btn:1');
-
-            await handler.exposedReplyWithApprovalError(interaction, 'Missing embed');
-
-            expect(editReply).toHaveBeenCalledTimes(1);
-            const replyArg = editReply.mock.calls[0]?.[0] as { embeds: { data: { color?: number } }[] };
-            expect(replyArg.embeds[0]?.data.color).toBe(0xFF_AA_00);
-        });
-
-        test('tells the admin, in the given title and exact description, that the approval embed could not be read', async () => {
-            const handler = makeHandler();
-            const { interaction, editReply } = makeButtonInteraction('known-btn:1');
-
-            await handler.exposedReplyWithApprovalError(interaction, 'Missing embed');
-
-            const replyArg = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string, description?: string } }[], components: unknown[] };
-            expect(replyArg.embeds[0]?.data.title).toBe('Missing embed');
-            expect(replyArg.embeds[0]?.data.description).toBe('Could not read approval embed data.');
-            expect(replyArg.components).toEqual([]);
         });
     });
 
@@ -240,33 +216,46 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
     });
 
     describe('handleButton() error message', () => {
-        test('replies with the exact fallback error text when the approved dispatch throws', async () => {
+        test('tells the admin privately, leaving the card as it is, when the approved dispatch throws', async () => {
             const handler = makeHandler();
-            handler.dispatchApprovedButtonImpl.mockImplementation(async () => {
-                throw new Error('dispatch failed');
-            });
-            const { interaction, editReply } = makeButtonInteraction('known-btn:1');
+            const failure = new Error('dispatch failed');
+            handler.dispatchApprovedButtonImpl.mockRejectedValue(failure);
+            const { interaction, editReply, followUp } = makeButtonInteraction('known-btn:1');
 
             await handler.handleButton(interaction);
 
-            expect(editReply).toHaveBeenCalledTimes(1);
-            const replyArg = editReply.mock.calls[0]?.[0] as { content: string };
-            // Exact match — a truncated/rewritten message must fail this test.
-            expect(replyArg.content).toBe('An error occurred processing your request. Please try again.');
+            expect(editReply).not.toHaveBeenCalled();
+            expect(followUp.mock.calls).toEqual([[{
+                content: 'An error occurred processing your request. Please try again.',
+                flags:   MessageFlags.Ephemeral,
+            }]]);
+            expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, prefix: 'known-btn', msg: 'Outbound approval button handler failed' }]]);
         });
 
-        test('logs the editReply failure itself, not the dispatch error that led to it', async () => {
+        test('does not finish until the private reply is taken', async () => {
             const handler = makeHandler();
-            handler.dispatchApprovedButtonImpl.mockImplementation(async () => {
-                throw new Error('dispatch failed');
+            handler.dispatchApprovedButtonImpl.mockRejectedValue(new Error('dispatch failed'));
+            const { interaction, followUp } = makeButtonInteraction('known-btn:1');
+            const gate = Promise.withResolvers<object>();
+            const started = Promise.withResolvers<undefined>();
+            followUp.mockImplementation(async () => {
+                started.resolve(undefined);
+                return gate.promise;
             });
-            const replyFailure = new Error('editReply failed');
-            const { interaction, editReply } = makeButtonInteraction('known-btn:1');
-            editReply.mockRejectedValue(replyFailure);
+            let finished = false;
 
-            await handler.handleButton(interaction);
+            const operation = handler.handleButton(interaction).then(() => {
+                finished = true;
+                return undefined;
+            });
+            await started.promise;
+            await Promise.resolve();
+            await Promise.resolve();
+            const finishedEarly = finished;
+            gate.resolve({});
+            await operation;
 
-            expect(mockLogger.error).toHaveBeenCalledWith({ err: replyFailure, msg: 'Failed to send error editReply' });
+            expect(finishedEarly).toBe(false);
         });
     });
 

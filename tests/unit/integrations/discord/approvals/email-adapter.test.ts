@@ -61,6 +61,7 @@ const CARD_MESSAGE_ID = 'approval-card-message';
 /** The pending card every approve path shows before recording the approval. */
 const PENDING_EMBED = { title: 'Approved ✓ — sending…', color: 0x58_65_F2 };
 const STALE_CARD = 'This button belongs to an earlier version of this draft, or the card was already decided — nothing was approved or rejected. Use the current card.';
+const CLICK_FAILED_REPLY = { content: 'An error occurred processing your request. Please try again.', flags: MessageFlags.Ephemeral };
 const CARD_UNREADABLE = 'Couldn\'t read this approval card from Discord — nothing was approved or rejected; try again.';
 
 /** The draft WildDuck stores for uid 42 unless a test says otherwise. */
@@ -178,7 +179,7 @@ function makeDeps(overrides: Partial<EmailOutboundApprovalHandlerDeps> = {}): Em
     } as unknown as WildDuckClient;
 
     const mockSagaBackend: ApprovedOutboundActionBackend = {
-        create: mock(async () => { /* intentionally empty */ }),
+        create: mock(async () => true),
         get:    mock(async () => undefined),
     } as unknown as ApprovedOutboundActionBackend;
 
@@ -340,6 +341,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             const create = mock(async () => {
                 started.resolve();
                 await gate.promise;
+                return true;
             });
             const deps = makeDeps({ sagaBackend: { create, get: mock(async () => undefined) } as unknown as ApprovedOutboundActionBackend });
             (deps.wildDuckClient.getMessage as ReturnType<typeof mock>).mockResolvedValue(storedDraft({ to: [], cc: [] }));
@@ -560,6 +562,7 @@ describe('EmailApprovalInteractionAdapter', () => {
                 });
                 const create = mock(async () => {
                     order.push('create');
+                    return true;
                 });
                 const deps    = makeDeps({ notify, sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
                 const handler = makeAdapter(deps);
@@ -585,6 +588,7 @@ describe('EmailApprovalInteractionAdapter', () => {
                 const heldDuring: string[] = [];
                 const create = mock(async () => {
                     heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                    return true;
                 });
                 const deps    = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
                 const handler = makeAdapter(deps, cardEdits);
@@ -975,38 +979,20 @@ describe('EmailApprovalInteractionAdapter', () => {
                 expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
 
-            test('should call editReply with embeds and components cleared on an unexpected error', async () => {
+            test('keeps the card and tells the admin privately on an unexpected error', async () => {
                 const deps = makeDeps({ activityLogger: { log: () => {
                     throw new Error('activity logger broken');
                 } } });
                 const handler = makeAdapter(deps);
-                const { interaction, editReply } = makeButtonInteraction('email-send-approve:42');
+                const { interaction, editReply, followUp } = makeButtonInteraction('email-send-approve:42');
 
                 await handler.handleButton(interaction);
 
-                const editReplyArg = editReply.mock.calls[0]?.[0];
-                expect(editReplyArg.embeds).toEqual([]);
-                expect(editReplyArg.components).toEqual([]);
-                expect(editReplyArg.content).toBe('An error occurred processing your request. Please try again.');
+                expect(editReply).not.toHaveBeenCalled();
+                expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
                 expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
                     prefix: 'email-send-approve',
                     msg:    'Outbound approval button handler failed',
-                }));
-            });
-
-            test('should log error if editReply fails after error', async () => {
-                const deps = makeDeps({ activityLogger: { log: () => {
-                    throw new Error('activity logger broken');
-                } } });
-                const { interaction, editReply } = makeButtonInteraction('email-send-approve:42');
-                editReply.mockRejectedValue(new Error('Discord error'));
-                const handler = makeAdapter(deps);
-
-                await handler.handleButton(interaction);
-
-                expect(mockLogger.error).toHaveBeenCalledTimes(2);
-                expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                    msg: 'Failed to send error editReply',
                 }));
             });
 
@@ -1579,12 +1565,12 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(followUp.mock.calls).toEqual([[{ content: STALE_CARD, flags: MessageFlags.Ephemeral }]]);
         });
 
-        test('should show error editReply on an unexpected error', async () => {
+        test('keeps the card and its menu, and tells the admin privately, on an unexpected error', async () => {
             const deps = makeDeps({ activityLogger: { log: () => {
                 throw new Error('activity logger broken');
             } } });
             const handler = makeAdapter(deps);
-            const { interaction, editReply } = makeSelectMenuInteraction('email-allowlist-select:42', []);
+            const { interaction, editReply, followUp } = makeSelectMenuInteraction('email-allowlist-select:42', []);
 
             await expect(handler.handleSelectMenu(interaction)).resolves.toBeUndefined();
             expect(mockLogger.error).toHaveBeenCalledWith({
@@ -1592,9 +1578,8 @@ describe('EmailApprovalInteractionAdapter', () => {
                 uid: 42,
                 msg: 'Failed to process allowlist select menu',
             });
-            expect(editReply).toHaveBeenCalledTimes(1);
-            const replyArg = editReply.mock.calls[0]?.[0];
-            expect(replyArg.content).toContain('error occurred');
+            expect(editReply).not.toHaveBeenCalled();
+            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
         });
 
         test('a failed pending edit on the select menu after the approval is recorded still allowlists and notes the approval', async () => {
@@ -1617,6 +1602,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             const heldDuring: string[] = [];
             const create = mock(async () => {
                 heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                return true;
             });
             const deps    = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
             const handler = makeAdapter(deps, cardEdits);
@@ -1643,20 +1629,44 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(createArg.approvalCard).toEqual({ channelId: CARD_CHANNEL_ID, messageId: CARD_MESSAGE_ID });
         });
 
-        test('should log error when editReply fails after an unexpected error', async () => {
+        test('does not finish until the private reply after an unexpected error is taken', async () => {
             const deps = makeDeps({ activityLogger: { log: () => {
                 throw new Error('activity logger broken');
             } } });
             const handler = makeAdapter(deps);
-            const { interaction, editReply } = makeSelectMenuInteraction('email-allowlist-select:42', []);
-            editReply.mockRejectedValue(new Error('Discord error'));
-
-            await expect(handler.handleSelectMenu(interaction)).resolves.toBeUndefined();
-            expect(mockLogger.error).toHaveBeenCalledTimes(2);
-            expect(mockLogger.error).toHaveBeenCalledWith({
-                err: expect.any(Error),
-                msg: 'Failed to send error editReply for select menu',
+            const { interaction, followUp } = makeSelectMenuInteraction('email-allowlist-select:42', []);
+            const gate = makeDeferred();
+            const started = makeDeferred();
+            followUp.mockImplementation(async () => {
+                started.resolve();
+                await gate.promise;
             });
+            let finished = false;
+
+            const operation = handler.handleSelectMenu(interaction).then(() => {
+                finished = true;
+                return undefined;
+            });
+            await started.promise;
+            await drainMicrotasks();
+            const finishedEarly = finished;
+            gate.resolve();
+            await operation;
+
+            expect(finishedEarly).toBe(false);
+        });
+
+        test('an approval already recorded under the draft\'s id is refused privately, and nobody is allowlisted', async () => {
+            const deps = makeDeps();
+            (deps.sagaBackend.create as ReturnType<typeof mock>).mockResolvedValue(false);
+            const { interaction, editReply, followUp } = makeSelectMenuInteraction('email-allowlist-select:42', ['a@example.com']);
+
+            await makeAdapter(deps).handleSelectMenu(interaction);
+
+            expect(followUp.mock.calls).toEqual([[{ content: 'This draft was already approved or rejected.', flags: MessageFlags.Ephemeral }]]);
+            expect(editReply).not.toHaveBeenCalled();
+            expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
+            expect(deps.notify).not.toHaveBeenCalled();
         });
 
         test('should show the pending sending embed, no components and no content on success', async () => {
@@ -1680,6 +1690,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             });
             const create = mock(async () => {
                 order.push('create');
+                return true;
             });
             const startFromApproval = mock(async () => {
                 order.push('allowlist');
@@ -1834,7 +1845,7 @@ describe('EmailApprovalInteractionAdapter over mocked operations', () => {
 
         const content = (parts.followUp.mock.calls[0][0] as { content: string }).content;
         expect(content).toBe(`${'x'.repeat(1999)}…`);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, msg: 'Failed to send a private reply to an email approval click' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, msg: 'Failed to send a private reply to an approval click' });
     });
 
     test('takes the card key before the draft key, and holds it across the decision', async () => {

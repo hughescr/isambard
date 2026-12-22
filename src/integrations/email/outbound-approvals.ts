@@ -167,8 +167,9 @@ export class EmailOutboundApprovals {
                 }
             }
 
+            let recorded: boolean;
             try {
-                await this.deps.actionWriter.create({
+                recorded = await this.deps.actionWriter.create({
                     id:           actionId,
                     state:        'approved',
                     type:         'email_send',
@@ -180,6 +181,9 @@ export class EmailOutboundApprovals {
             } catch (err: unknown) {
                 logger.error({ err, uid, actionId, msg: 'Could not record the approved send — the draft keeps its approval marker for a retry' });
                 return refusal('unrecorded', `Couldn't record the approval (${errorText(err)}) — nothing will be sent until it is; try again.`);
+            }
+            if(!recorded) {
+                return refusal('decided', DECIDED); // The row appeared after decisionState read none.
             }
 
             void this.deps.activityLogger?.log({ type: 'email-send-approved', summary: 'Email approved for sending' }).catch((err: unknown) => {

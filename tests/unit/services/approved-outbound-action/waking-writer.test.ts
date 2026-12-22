@@ -13,8 +13,8 @@ const ACTION: ApprovedOutboundAction = {
 };
 
 describe('createWakingActionWriter', () => {
-    test('wakes once after the underlying create resolves', async () => {
-        const created = Promise.withResolvers<undefined>();
+    test('wakes once after the underlying create has recorded the action, and resolves true', async () => {
+        const created = Promise.withResolvers<boolean>();
         const create = mock(() => created.promise);
         const wake = mock((): void => undefined);
 
@@ -22,13 +22,20 @@ describe('createWakingActionWriter', () => {
         await Promise.resolve();
         expect(wake).not.toHaveBeenCalled();
 
-        created.resolve(undefined);
-        await pending;
+        created.resolve(true);
+        expect(await pending).toBe(true);
         expect(wake).toHaveBeenCalledTimes(1);
     });
 
+    test('resolves false without waking when the action was already recorded', async () => {
+        const wake = mock((): void => undefined);
+
+        expect(await createWakingActionWriter({ create: mock(async () => false) }, wake).create(ACTION)).toBe(false);
+        expect(wake).not.toHaveBeenCalled();
+    });
+
     test('propagates a create rejection without waking', async () => {
-        const create = mock(async (): Promise<void> => {
+        const create = mock(async (): Promise<boolean> => {
             throw new Error('put failed');
         });
         const wake = mock((): void => undefined);
@@ -38,7 +45,7 @@ describe('createWakingActionWriter', () => {
     });
 
     test('passes the action through unchanged', async () => {
-        const create = mock(async (_action: ApprovedOutboundAction): Promise<void> => undefined);
+        const create = mock(async (_action: ApprovedOutboundAction): Promise<boolean> => true);
 
         await createWakingActionWriter({ create }, () => undefined).create(ACTION);
 

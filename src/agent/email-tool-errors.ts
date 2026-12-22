@@ -53,7 +53,8 @@ function codeForKind(kind: WildDuckErrorKind | undefined): EmailToolErrorCode {
 /**
  * Classifies a failure from its type and a WildDuckError's structured context (its status, else
  * its kind), never from its message: a refused login is `auth`, a request deadline
- * (`TimeoutError`) is `timeout`, and anything unrecognised is `unavailable`.
+ * (`TimeoutError`) is `timeout`, and anything unrecognised is `unavailable`. A 404 from logging in
+ * again (kind `auth`) says nothing about the message, so it is `unavailable`, not `not_found`.
  */
 export function classifyEmailToolError(error: unknown): EmailToolErrorCode {
     if(error instanceof WildDuckAuthError) {
@@ -61,6 +62,9 @@ export function classifyEmailToolError(error: unknown): EmailToolErrorCode {
     }
     if(error instanceof WildDuckError) {
         const status = error.context?.status;
+        if(status === 404 && error.context?.kind === 'auth') {
+            return 'unavailable';
+        }
         // Stryker disable next-line LlmComparison: context.status is typed number | undefined and is only ever set from a numeric HTTP status, never null, so == null and === undefined agree.
         return status === undefined ? codeForKind(error.context?.kind) : codeForStatus(status);
     }

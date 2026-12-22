@@ -117,6 +117,7 @@ describe('describeApprovedActionOutcome', () => {
 
     test('an unverified row with no lastError reports an unknown error, truncated like any other', () => {
         expect(describeApprovedActionOutcome(row({ ...EMAIL, state: 'unverified' })).card.detail).toBe('unknown error');
+        expect(describeApprovedActionOutcome(row({ ...EMAIL, state: 'unverified', lastError: '' })).card.detail).toBe('unknown error');
         expect(describeApprovedActionOutcome(row({ ...EMAIL, state: 'unverified', lastError: 'x'.repeat(600) })).card.detail).toHaveLength(500);
     });
 

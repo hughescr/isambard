@@ -63,12 +63,15 @@ export class BskyOutboundApprovals {
 
     /**
      * Record an approved reply for the executor, carrying the approval card so the real outcome
-     * can be shown on it, then log the approval activity (fire-and-forget).
+     * can be shown on it, then log the approval activity (fire-and-forget). `uuid` is the one the
+     * card's buttons carry and becomes the action's id, so a card (or a repost of it) is approved
+     * at most once while its row is kept (30 days): a repeat resolves false, and nothing is recorded
+     * or logged.
      */
-    async approveReply(reply: BskyApprovedReply, card: ApprovalCardRef): Promise<void> {
+    async approveReply(uuid: string, reply: BskyApprovedReply, card: ApprovalCardRef): Promise<boolean> {
         const now = new Date().toISOString();
-        await this.deps.actionWriter.create({
-            id:           crypto.randomUUID(),
+        const recorded = await this.deps.actionWriter.create({
+            id:           uuid,
             state:        'approved',
             type:         'bsky_reply',
             params:       { text: reply.text, parentUri: reply.parentUri, parentCid: reply.parentCid, rootUri: reply.rootUri, rootCid: reply.rootCid },
@@ -76,17 +79,21 @@ export class BskyOutboundApprovals {
             createdAt:    now,
             updatedAt:    now,
         });
+        if(!recorded) {
+            return false;
+        }
 
         void this.deps.activityLogger?.log({ type: 'bsky-reply-approved', summary: 'Bluesky reply approved for posting' }).catch((err: unknown) => {
             logger.warn({ err, msg: 'Activity log failed for Bluesky post approval' });
         });
+        return true;
     }
 
-    /** Record an approved DM for the executor with its approval card, then log the approval activity (fire-and-forget). */
-    async approveDm(dm: BskyApprovedDm, card: ApprovalCardRef): Promise<void> {
+    /** Record an approved DM for the executor with its approval card, once per card `uuid`, as {@link approveReply} does. */
+    async approveDm(uuid: string, dm: BskyApprovedDm, card: ApprovalCardRef): Promise<boolean> {
         const now = new Date().toISOString();
-        await this.deps.actionWriter.create({
-            id:           crypto.randomUUID(),
+        const recorded = await this.deps.actionWriter.create({
+            id:           uuid,
             state:        'approved',
             type:         'bsky_dm',
             params:       { text: dm.text, convoId: dm.convoId },
@@ -94,10 +101,14 @@ export class BskyOutboundApprovals {
             createdAt:    now,
             updatedAt:    now,
         });
+        if(!recorded) {
+            return false;
+        }
 
         void this.deps.activityLogger?.log({ type: 'bsky-dm-approved', summary: 'Bluesky DM approved for sending' }).catch((err: unknown) => {
             logger.warn({ err, msg: 'Activity log failed for Bluesky DM approval' });
         });
+        return true;
     }
 
     /**

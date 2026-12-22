@@ -1,4 +1,15 @@
+import { escapeMarkdown } from 'discord.js';
 import { trimEnd } from 'lodash-es';
+
+/**
+ * `value` escaped so Discord shows it literally, masked links included. discord.js's own
+ * `maskedLink` option misses a link behind another `[` and one whose label holds a line break, so
+ * every `[` is escaped here instead; `escapeMarkdown` has already doubled each backslash of
+ * `value`, so none of them can undo that. Escape first and {@link fitText} second.
+ */
+export function escapeForCard(value: string): string {
+    return escapeMarkdown(value).replaceAll('[', String.raw`\[`);
+}
 
 /** A high surrogate left at the end by a cut through a pair; with the `u` flag a whole pair never matches. */
 const SPLIT_PAIR = /[\uD800-\uDBFF]$/u;
@@ -18,4 +29,28 @@ export function fitText(value: string, max: number): string {
     const danglingEscape = kept.length % 2 !== withoutTrailingBackslashes.length % 2;
     const safe = danglingEscape ? kept.slice(0, -1) : kept;
     return `${safe}…`;
+}
+
+/** A sender as a card shows it. */
+interface FittedSender {
+    value:        string
+    /** False when there is no address or it had to be cut, so no action on it may be offered. */
+    addressShown: boolean
+}
+
+/**
+ * A sender as "Name <address>", escaped and at most `max` UTF-16 units long; just the address
+ * without a name, and "(no sender)" for a missing address. The sender chooses the name, so the address takes
+ * its room first: only the name is cut, or left out when there is no room for any of it. An address
+ * that does not fit even alone is cut, and reported as not shown.
+ */
+export function fitSender({ name, address }: { name?: string, address: string }, max: number): FittedSender {
+    const shownAddress = escapeForCard(address || '(no sender)');
+    const suffix = ` <${shownAddress}>`;
+    const nameRoom = max - suffix.length;
+    const hasAddress = address !== '';
+    if(!name || nameRoom < 1) {
+        return { value: fitText(shownAddress, max), addressShown: hasAddress && shownAddress.length <= max };
+    }
+    return { value: `${fitText(escapeForCard(name), nameRoom)}${suffix}`, addressShown: hasAddress };
 }

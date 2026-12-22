@@ -151,22 +151,32 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
      * Link a delivered outbox card, or retire it if its draft is obsolete or has another live card.
      * Once it is linked, mark the card it replaces (if the row names one) superseded; that is best
      * effort, and never touches the delivered card itself, which is the previous one when the edit
-     * that seemed to fail had landed.
+     * that seemed to fail had landed. A replaced card whose own draft an amend could not remove (or
+     * that cannot be read) keeps its buttons: it is the only way to decide that draft. When the draft is obsolete, the card it was to replace is
+     * retired too, as for a card that was never posted ({@link retirePreviousCard}).
      */
-    async reconcileQueuedCard({ draftUid, edits, previousCard }: OutboxCompletion, delivered: DeliveredCard): Promise<void> {
+    async reconcileQueuedCard(completion: OutboxCompletion, delivered: DeliveredCard): Promise<void> {
+        const { draftUid, edits, previousCard } = completion;
         const link = { ...delivered, edits };
         const result = await this.deps.draftMeta.reconcileCardLink(draftUid, link);
         const status = result.status === 'conflict' ? await this.resolveCardConflict(draftUid, link, result.existing) : result.status;
+        if(status === 'obsolete') {
+            // First, because its failures are swallowed, and retiring the delivered card can throw.
+            await this.retirePreviousCard(completion);
+        }
         if(status === 'obsolete' || status === 'duplicate') {
             await this.retireQueuedCard(draftUid, link);
         }
         if(status === 'linked' && previousCard !== undefined && previousCard.messageId !== delivered.messageId) {
-            await this.repaintPreviousCard('superseded', previousCard, draftUid);
+            const previous = await this.deps.draftMeta.readCardTarget(previousCard.draftUid);
+            // While its own draft may still be decided, only a card that already acts on the new draft is marked.
+            const replaced = previous.status === 'obsolete' ? previousCard : { ...previousCard, draftUid };
+            await this.repaintPreviousCard('superseded', replaced, draftUid);
         }
     }
 
     /**
-     * A queued card is discarded unposted because its draft moved on. The card it was to replace is
+     * A queued card is discarded or retired because its draft moved on. The card it was to replace is
      * retired (best effort; no newer card can be promised), but only when its own draft reads as
      * gone or superseded: an amend that could not remove that draft leaves it open to a decision,
      * and this card is then the only way to make one.

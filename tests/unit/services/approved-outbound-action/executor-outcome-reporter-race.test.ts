@@ -937,7 +937,7 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
         const cardEdit = discord.edit.getMockImplementation()!;
         discord.edit.mockImplementation(async (messageId, options) => {
             if(messageId === '222') {
-                throw new Error('Unknown Message');
+                throw Object.assign(new Error('Unknown Message'), { status: 404, code: 10_008 });
             }
             return cardEdit(messageId, options);
         });
@@ -969,7 +969,7 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
         const cardEdit = discord.edit.getMockImplementation()!;
         discord.edit.mockImplementation(async (messageId, options) => {
             if(messageId === '222') {
-                throw new Error('Unknown Message');
+                throw Object.assign(new Error('Unknown Message'), { status: 404, code: 10_008 });
             }
             return cardEdit(messageId, options);
         });

@@ -6,7 +6,7 @@ import { APPROVAL_AMBER, APPROVAL_GREEN, APPROVAL_RED } from './interaction-hand
 import type { NotifyParams } from '@/agent';
 import { APPROVED_ACTION_MARK_SENT_PREFIX, APPROVED_ACTION_RESEND_PREFIX, type ChannelId } from '@/config';
 import { fetchOwnMessages, isIndeterminateDiscordError, sendWithOutcomeVerification } from '@/integrations/discord/outbox-replay';
-import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
+import { withDiscordRetry } from '@/integrations/discord/retry';
 import { createChannelId } from '@/integrations/discord/types';
 import {
     describeApprovedActionOutcome,
@@ -91,6 +91,18 @@ interface ShownCard {
 
 const NO_CARD: ShownCard = {};
 
+/** The HTTP statuses that settle a card for good: invalid payload, missing permissions, and channel or message gone. */
+const FINAL_REFUSALS: ReadonlySet<unknown> = new Set([400, 403, 404]);
+
+/**
+ * Whether `err` proves that Discord will never accept this card lookup or edit. Anything else, an
+ * error without a status included (a failed fetch, a failed name lookup), proves nothing about the
+ * card, so it must be retried: giving up clears the outcome report permanently.
+ */
+function isFinalRefusal(err: unknown): boolean {
+    return FINAL_REFUSALS.has((err as { status?: unknown } | null | undefined)?.status);
+}
+
 /** Whether `message` carries the controls of the unknown episode that `action` is in. */
 function carriesControls(message: Message, action: ApprovedOutboundAction): boolean {
     return [...customIdsOf(message.components)].includes(markSentCustomId(action));
@@ -134,10 +146,10 @@ function givesUpPing(err: unknown, actionId: string): boolean {
  * the card, so it may edit it), after any pending-card edit still in flight from the approve
  * click (see {@link ApprovalCardEditGate}). Resolves false — so the outcome reporter retries on
  * a later pass — when the notice could not be recorded or the card
- * could not be reached yet (Discord not connected, or the channel lookup or edit failed
- * transiently). A card that can never be edited (its channel gone or not a text channel, the
- * message deleted, missing permissions) is logged and given up on, so it cannot hold Izzy's
- * report hostage. The notice and its outcome marker commit together before the card edit;
+ * could not be reached yet (Discord not connected, or the channel lookup or edit failed in any
+ * way that is not a final refusal). A card that can never be edited (its channel gone or not a text
+ * channel, or Discord answered 400, 403 or 404: {@link isFinalRefusal}) is logged and given up on,
+ * so it cannot hold Izzy's report hostage. The notice and its outcome marker commit together before the card edit;
  * a later pass (including after restart) retries only the card. If that
  * conditional write finds a newer revision, the stale card edit is skipped. A notice survives
  * the card edit until its turn succeeds; a crash before acknowledgement may repeat it.
@@ -205,7 +217,8 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
             if(!deps.isDiscordReady() || (report.escalation !== undefined && !await stillEscalated(action))) {
                 return undefined;
             }
-            return await drawCard(action, card, report, standIn === undefined ? {} : pingWords(report));
+            // The card's own content is cleared, so no earlier error or instruction stays above the outcome.
+            return await drawCard(action, card, report, standIn === undefined ? { content: null } : pingWords(report));
         } finally {
             release();
         }
@@ -223,13 +236,13 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
             const edited = await withDiscordRetry(() => channel.messages.edit(card.messageId, { ...words, embeds: [outcomeEmbed(report.card)], components }));
             return { url: edited.url };
         } catch (err: unknown) {
-            if(classifyDiscordError(err).category === 'transient') {
-                logger.warn({ err, actionId, msg: 'Failed to update approval card with the outbound action outcome — will retry' });
-                return undefined;
+            if(isFinalRefusal(err)) {
+                logger.warn({ err, actionId, msg: 'Approval card cannot be updated with the outbound action outcome — giving up on the card' });
+                return NO_CARD;
             }
-            logger.warn({ err, actionId, msg: 'Approval card cannot be updated with the outbound action outcome — giving up on the card' });
+            logger.warn({ err, actionId, msg: 'Failed to update approval card with the outbound action outcome — will retry' });
+            return undefined;
         }
-        return NO_CARD;
     }
 
     /**

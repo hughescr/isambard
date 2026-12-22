@@ -32,7 +32,7 @@ const DM_REJECTION: BskyRejectionItem = {
 
 interface Harness {
     ops:             BskyOutboundApprovals
-    create:          ReturnType<typeof mock<(action: ApprovedOutboundAction) => Promise<void>>>
+    create:          ReturnType<typeof mock<(action: ApprovedOutboundAction) => Promise<boolean>>>
     recordRejection: ReturnType<typeof mock<(item: BskyRejectionItem) => Promise<void>>>
     activityLog:     ReturnType<typeof mock<(entry: { type: string, summary: string }) => Promise<void>>>
     notify:          ReturnType<typeof mock<(params: NotifyParams) => boolean>>
@@ -41,8 +41,9 @@ interface Harness {
 
 function makeHarness(overrides: Partial<BskyOutboundApprovalsDeps> = {}): Harness {
     const events: string[] = [];
-    const create = mock(async (_action: ApprovedOutboundAction): Promise<void> => {
+    const create = mock(async (_action: ApprovedOutboundAction): Promise<boolean> => {
         events.push('create');
+        return true;
     });
     const recordRejection = mock(async (_item: BskyRejectionItem): Promise<void> => {
         events.push('record');
@@ -79,11 +80,10 @@ describe('BskyOutboundApprovals', () => {
         test('writes an approved bsky_reply action with the flat reply params', async () => {
             const h = makeHarness();
 
-            await h.ops.approveReply({ text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp', rootUri: 'at://r', rootCid: 'bafyr' }, CARD);
+            expect(await h.ops.approveReply(UUID, { text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp', rootUri: 'at://r', rootCid: 'bafyr' }, CARD)).toBe(true);
 
-            const action = h.create.mock.calls[0][0];
-            expect(action).toEqual({
-                id:           expect.any(String),
+            expect(h.create.mock.calls[0][0]).toEqual({
+                id:           UUID,
                 state:        'approved',
                 type:         'bsky_reply',
                 params:       { text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp', rootUri: 'at://r', rootCid: 'bafyr' },
@@ -91,7 +91,6 @@ describe('BskyOutboundApprovals', () => {
                 createdAt:    NOW,
                 updatedAt:    NOW,
             });
-            expect(action.id).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
             expect(h.activityLog.mock.calls).toEqual([[{ type: 'bsky-reply-approved', summary: 'Bluesky reply approved for posting' }]]);
             expect(h.activityLog).not.toHaveBeenCalledWith({ type: 'bsky-post-sent', summary: expect.any(String) });
             expect(h.events).toEqual(['create', 'activity']);
@@ -100,7 +99,7 @@ describe('BskyOutboundApprovals', () => {
         test('keeps absent root fields as undefined keys in the params', async () => {
             const h = makeHarness();
 
-            await h.ops.approveReply({ text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp' }, CARD);
+            await h.ops.approveReply(UUID, { text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp' }, CARD);
 
             const params = h.create.mock.calls[0][0].params;
             expect(Object.keys(params)).toEqual(['text', 'parentUri', 'parentCid', 'rootUri', 'rootCid']);
@@ -114,7 +113,7 @@ describe('BskyOutboundApprovals', () => {
                 throw failure;
             });
 
-            await h.ops.approveReply({ text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp' }, CARD);
+            await h.ops.approveReply(UUID, { text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp' }, CARD);
             await Promise.resolve();
 
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, msg: 'Activity log failed for Bluesky post approval' });
@@ -126,7 +125,7 @@ describe('BskyOutboundApprovals', () => {
                 throw new Error('dynamo down');
             });
 
-            await expect(h.ops.approveReply({ text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp' }, CARD)).rejects.toThrow('dynamo down');
+            await expect(h.ops.approveReply(UUID, { text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp' }, CARD)).rejects.toThrow('dynamo down');
             expect(h.activityLog).not.toHaveBeenCalled();
         });
     });
@@ -135,10 +134,10 @@ describe('BskyOutboundApprovals', () => {
         test('writes an approved bsky_dm action with text and convoId', async () => {
             const h = makeHarness();
 
-            await h.ops.approveDm({ text: 'Hey', convoId: 'convo-1' }, CARD);
+            expect(await h.ops.approveDm(UUID, { text: 'Hey', convoId: 'convo-1' }, CARD)).toBe(true);
 
             expect(h.create.mock.calls[0][0]).toEqual({
-                id:           expect.any(String),
+                id:           UUID,
                 state:        'approved',
                 type:         'bsky_dm',
                 params:       { text: 'Hey', convoId: 'convo-1' },
@@ -157,7 +156,7 @@ describe('BskyOutboundApprovals', () => {
                 throw failure;
             });
 
-            await h.ops.approveDm({ text: 'Hey', convoId: 'convo-1' }, CARD);
+            await h.ops.approveDm(UUID, { text: 'Hey', convoId: 'convo-1' }, CARD);
             await Promise.resolve();
 
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, msg: 'Activity log failed for Bluesky DM approval' });
@@ -166,10 +165,22 @@ describe('BskyOutboundApprovals', () => {
         test('works without an activity logger', async () => {
             const h = makeHarness({ activityLogger: undefined });
 
-            await h.ops.approveDm({ text: 'Hey', convoId: 'convo-1' }, CARD);
+            await h.ops.approveDm(UUID, { text: 'Hey', convoId: 'convo-1' }, CARD);
 
             expect(h.create).toHaveBeenCalledTimes(1);
         });
+    });
+
+    test.each([
+        ['reply', async (ops: BskyOutboundApprovals) => ops.approveReply(UUID, { text: 'Hi', parentUri: 'at://p', parentCid: 'bafyp' }, CARD)],
+        ['DM', async (ops: BskyOutboundApprovals) => ops.approveDm(UUID, { text: 'Hey', convoId: 'convo-1' }, CARD)],
+    ])('a repeated %s approval resolves false and logs no activity', async (_kind, approve) => {
+        const h = makeHarness();
+        h.create.mockImplementation(async () => false);
+
+        expect(await approve(h.ops)).toBe(false);
+
+        expect(h.activityLog).not.toHaveBeenCalled();
     });
 
     describe('reject', () => {

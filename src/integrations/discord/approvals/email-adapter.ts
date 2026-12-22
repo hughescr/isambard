@@ -1,9 +1,9 @@
 import { logger } from '@hughescr/logger';
-import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectMenuInteraction, ActionRowBuilder, MessageFlags, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } from 'discord.js';
+import { type ButtonInteraction, type ModalSubmitInteraction, type StringSelectMenuInteraction, ActionRowBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } from 'discord.js';
 import type { ApprovalCardEditGate } from './card-edit-gate';
 import { buildDraftGoneEmbed, currentCardDraftUid } from './email-approval-card';
-import { fitText } from './fit-text';
 import { DiscordOutboundApprovalInteractionHandler } from './interaction-handler';
+import { CLICK_FAILED, replyPrivately } from './private-reply';
 import { EMAIL_ALLOWLIST_SELECT_PREFIX } from '@/config';
 import type { AllowlistApprovalStarter } from '@/integrations/discord/allowlist-interaction-handler';
 import type { EmailApprovalRoute, EmailDecisionRefusal, EmailOutboundApprovals } from '@/integrations/email';
@@ -30,8 +30,6 @@ const PENDING_TITLE = 'Approved ✓ — sending…';
 const STALE_CARD = 'This button belongs to an earlier version of this draft, or the card was already decided — nothing was approved or rejected. Use the current card.';
 const CARD_UNREADABLE = 'Couldn\'t read this approval card from Discord — nothing was approved or rejected; try again.';
 const ALREADY_DECIDED = 'This draft was already approved or rejected.';
-/** Discord's limit on a message's content. */
-const CONTENT_MAX = 2000;
 /** Discord's limit on the options of one string select menu. */
 const SELECT_MENU_MAX_OPTIONS = 25;
 
@@ -210,15 +208,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
             this.approvals.announceApproved(uid);
         } catch (err) {
             logger.error({ err, uid, msg: 'Failed to process allowlist select menu' });
-            try {
-                await interaction.editReply({
-                    content:    'An error occurred processing your request. Please try again.',
-                    embeds:     [],
-                    components: [],
-                });
-            } catch (error) {
-                logger.error({ err: error, msg: 'Failed to send error editReply for select menu' });
-            }
+            await replyPrivately(interaction, CLICK_FAILED);
         }
     }
 
@@ -287,7 +277,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
             }
             if(recipients.length > SELECT_MENU_MAX_OPTIONS) {
                 // Discord rejects a menu of more options; refuse the route and leave the card's controls alone.
-                await this.replyPrivately(interaction, tooManyToAllowlist(recipients.length));
+                await replyPrivately(interaction, tooManyToAllowlist(recipients.length));
                 return true;
             }
 
@@ -322,7 +312,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
 
     private async refuseCard(interaction: EmailInteraction, uid: number, check: Exclude<CardCheck, 'current'>): Promise<void> {
         logger.info({ uid, check, msg: 'Email approval click refused: the card does not act on this draft now' });
-        await this.replyPrivately(interaction, check === 'stale' ? STALE_CARD : CARD_UNREADABLE);
+        await replyPrivately(interaction, check === 'stale' ? STALE_CARD : CARD_UNREADABLE);
     }
 
     /** Explain a refused decision privately; a vanished draft's card is marked so instead. */
@@ -338,25 +328,16 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
                 return;
             }
             case 'decided': {
-                await this.replyPrivately(interaction, ALREADY_DECIDED);
+                await replyPrivately(interaction, ALREADY_DECIDED);
                 return;
             }
             case 'unreadable': {
-                await this.replyPrivately(interaction, `${refusal.detail} — nothing was changed; try again.`);
+                await replyPrivately(interaction, `${refusal.detail} — nothing was changed; try again.`);
                 return;
             }
             case 'unrecorded': {
-                await this.replyPrivately(interaction, refusal.detail);
+                await replyPrivately(interaction, refusal.detail);
             }
-        }
-    }
-
-    /** An ephemeral follow-up only the admin sees; a failure is only logged. */
-    private async replyPrivately(interaction: EmailInteraction, content: string): Promise<void> {
-        try {
-            await interaction.followUp({ content: fitText(content, CONTENT_MAX), flags: MessageFlags.Ephemeral });
-        } catch (err: unknown) {
-            logger.warn({ err, msg: 'Failed to send a private reply to an email approval click' });
         }
     }
 }

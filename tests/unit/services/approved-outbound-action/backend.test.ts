@@ -277,11 +277,13 @@ describe('ApprovedOutboundActionBackend', () => {
             expect(read?.[field]).toBe(false);
         });
 
-        test('a second create of the same id replaces the row, as the old unconditional put did', async () => {
-            await backend.create(UNVERIFIED);
-            await backend.create(BASE_ACTION);
+        test('resolves true for a new id, and false for a stored one, whose row (an executed one here) it leaves as it is', async () => {
+            expect(await backend.create(EXECUTED)).toBe(true);
+            const stored = rawRow();
 
-            expect(await backend.get(ACTION_UUID)).toStrictEqual(BASE_ACTION);
+            expect(await backend.create(BASE_ACTION)).toBe(false);
+
+            expect(rawRow()).toEqual(stored);
             expect(rowCount('approved_actions')).toBe(1);
         });
 
@@ -302,7 +304,7 @@ describe('ApprovedOutboundActionBackend', () => {
             expect(rowCount('approved_actions')).toBe(0);
         });
 
-        test('a refused replacement leaves the stored row alone', async () => {
+        test('a repeat that the schema rejects throws and leaves the stored row alone', async () => {
             await backend.create(BASE_ACTION);
 
             await expect(backend.create({ ...BASE_ACTION, type: 'bsky_dm', params: NULLING_PARAMS })).rejects.toBeInstanceOf(InvariantViolationError);
@@ -759,24 +761,19 @@ describe('ApprovedOutboundActionBackend', () => {
             expect(rawRow()).toEqual(rowFor({ last_error: 'socket hang up', first_claimed_at: '2026-03-30T10:30:00.000Z', updated_at: NOW }));
         });
 
-        test('a replacement committed right after the call starts is not overwritten with a stale read of the original', async () => {
+        test('a change committed right after the call starts is not overwritten with a stale read of the original', async () => {
             insertRaw(FAILED_TRANSIENT_ROW);
-            const replacement: ApprovedOutboundAction = { ...FAILED_TRANSIENT, params: { text: 'replacement' } };
 
             const reset = backend.resetForRetry(ACTION_UUID);
-            await backend.create(replacement);
+            setColumns({ params: '{"text":"replacement"}' });
             await reset;
 
-            expect(rawRow()).toEqual({
-                ...FAILED_TRANSIENT_ROW,
-                params:     '{"text":"replacement"}',
-                expires_at: (Date.parse(NOW) / 1000) + (30 * 86_400),
-            });
+            expect(rawRow()?.params).toBe('{"text":"replacement"}');
         });
 
-        test('a reset after a replacement was committed is built from the replacement', async () => {
+        test('a reset after a change was committed is built from the changed row', async () => {
             insertRaw(FAILED_TRANSIENT_ROW);
-            await backend.create({ ...FAILED_TRANSIENT, params: { text: 'replacement' } });
+            setColumns({ params: '{"text":"replacement"}' });
 
             await backend.resetForRetry(ACTION_UUID);
 

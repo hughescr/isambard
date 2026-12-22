@@ -223,7 +223,8 @@ export function isClaimed(action: ApprovedOutboundAction): action is ClaimedAppr
  * Avoids importing the full ApprovedOutboundActionBackend class into approval operations.
  */
 export interface ApprovedOutboundActionWriter {
-    create(action: ApprovedOutboundAction): Promise<void>
+    /** Record `action`; false, changing nothing, when an action with its id is already recorded. */
+    create(action: ApprovedOutboundAction): Promise<boolean>
 }
 
 /** What a failed execution records. */

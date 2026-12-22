@@ -1,11 +1,14 @@
 import { logger } from '@hughescr/logger';
-import { type ButtonInteraction, type ModalSubmitInteraction, EmbedBuilder } from 'discord.js';
+import { type ButtonInteraction, type Embed, type ModalSubmitInteraction, EmbedBuilder } from 'discord.js';
 import type { ApprovalCardEditGate } from './card-edit-gate';
+import { customIdsOf } from './email-approval-card';
 import { APPROVAL_AMBER, DiscordOutboundApprovalInteractionHandler } from './interaction-handler';
+import { replyPrivately } from './private-reply';
 import { InvariantViolationError } from '@/errors';
 import { createAtUri, createCid, type BskyOutboundApprovals, type BskyRejectionItem, type BskyReplyInput } from '@/integrations/bsky';
 import type { AllowlistApprovalStarter } from '@/integrations/discord/allowlist-interaction-handler';
-import { encodeCustomId } from '@/utils';
+import type { ApprovalCardRef } from '@/services';
+import { encodeCustomId, parseCustomId } from '@/utils';
 
 export interface BskyApprovalInteractionAdapterDeps {
     approvals:  BskyOutboundApprovals
@@ -14,11 +17,25 @@ export interface BskyApprovalInteractionAdapterDeps {
     cardEdits?: ApprovalCardEditGate
 }
 
+const CARD_DECIDED = 'This card was already approved or rejected — nothing was changed.';
+const ALREADY_APPROVED = 'This card was already approved — it was not approved again, and nothing more will be sent.';
+const CARD_UNREADABLE = 'Couldn\'t read this approval card — nothing was approved; try again.';
+
+/** Whether `message` still carries a control of the approval `uuid`; a decided card has none. */
+function hasControlsOf(message: { components: readonly unknown[] }, uuid: string): boolean {
+    return [...customIdsOf(message.components)].some(raw => parseCustomId(raw)?.id === uuid);
+}
+
 /**
  * Discord adapter for outbound Bluesky reply and DM approval cards: turns button/modal
  * interactions into calls on {@link BskyOutboundApprovals}. The approval data (text, parent
  * URI/CID, convoId, recipients) travels in the card's embed fields, so parsing it back out is
  * Discord work and lives here.
+ *
+ * The uuid in a card's buttons becomes the id of the approved action, so one card (or a repost of
+ * it) creates at most one while the action's row is kept (30 days): a second approval, and a click
+ * on a card that no longer has its controls, are explained to the admin privately and leave the
+ * card as it is.
  *
  * Supports button customIds:
  * - bsky-send-approve:{uuid}
@@ -83,23 +100,29 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
         return buttonPrefix === 'bsky-dm-reject' ? 'Reject Bluesky DM' : 'Reject Bluesky Reply';
     }
 
-    protected async dispatchApprovedButton(prefix: string, interaction: ButtonInteraction, _uuid: string): Promise<void> {
+    protected async dispatchApprovedButton(prefix: string, interaction: ButtonInteraction, uuid: string): Promise<void> {
+        // discord.js shares one cached message between clicks, so a later click can already see the
+        // pending or outcome card, whose payload is gone.
+        if(!hasControlsOf(interaction.message, uuid)) {
+            await replyPrivately(interaction, CARD_DECIDED);
+            return;
+        }
         // Stryker disable next-line llm: prefix is typed string, so `prefix + ''` is the identity and the switch selects the same branch.
         switch(prefix) {
             case 'bsky-send-approve': {
-                await this.handleApprove(interaction);
+                await this.handleApprove(interaction, uuid);
                 break;
             }
             case 'bsky-send-approveallowlist': {
-                await this.handleApproveAllowlist(interaction);
+                await this.handleApproveAllowlist(interaction, uuid);
                 break;
             }
             case 'bsky-dm-approve': {
-                await this.handleDMApprove(interaction);
+                await this.handleDMApprove(interaction, uuid);
                 break;
             }
             case 'bsky-dm-approveallowlist': {
-                await this.handleDMApproveAllowlist(interaction);
+                await this.handleDMApproveAllowlist(interaction, uuid);
                 break;
             }
             // No default needed — isKnownButtonPrefix + isRejectButtonPrefix guard ensures only known non-reject prefixes reach this switch
@@ -132,6 +155,11 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
             } catch (replyError) {
                 logger.error({ err: replyError, uuid, msg: 'Failed to send error editReply for missing embed' });
             }
+            return;
+        }
+        // The card was decided while the reason was being typed: leave what it shows now.
+        if(interaction.message && !hasControlsOf(interaction.message, uuid)) {
+            await replyPrivately(interaction, CARD_DECIDED);
             return;
         }
 
@@ -233,20 +261,25 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
         };
     }
 
-    /**
-     * Handle a plain reply-approval button.
-     * Throws InvariantViolationError when the embed is present but missing parent URI/CID
-     * (internal contract violation — the embed builder always sets these fields).
-     */
-    private async handleApprove(interaction: ButtonInteraction): Promise<void> {
+    /** Handle a plain reply-approval button. */
+    private async handleApprove(interaction: ButtonInteraction, uuid: string): Promise<void> {
         // Extract post data from the embed fields.
         // Missing embed is treated as recoverable external state (Discord message may have been edited or cached stale).
         const embed = interaction.message.embeds[0];
         if(embed === undefined) {
             logger.error({ msg: 'Missing embed on Bluesky approval interaction — cannot proceed' });
-            await this.replyWithApprovalError(interaction, 'Approval failed — please retry');
+            await replyPrivately(interaction, CARD_UNREADABLE);
             return;
         }
+        await this.approveReplyCard(interaction, uuid, embed);
+    }
+
+    /**
+     * Approve the reply that `embed` describes; resolves whether the approval was recorded.
+     * Throws InvariantViolationError when the embed is missing parent URI/CID
+     * (internal contract violation — the embed builder always sets these fields).
+     */
+    private async approveReplyCard(interaction: ButtonInteraction, uuid: string, embed: Embed): Promise<boolean> {
         // Stryker disable next-line llm: description is string | null, so nullish and logical fallbacks to '' are equivalent
         const text   = embed.description ?? '';
         // Stryker disable next-line llm: the discord.js Embed.fields getter always returns an array, so the nullish fallback is inert
@@ -264,46 +297,61 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
 
         // Record the approval — the payload read from the embed above — before the pending edit
         // replaces that embed (see recordApprovalThenShowPending). A failed record throws to the
-        // base handler, which shows the retry error.
-        await this.recordApprovalThenShowPending(interaction, 'Approved ✓ — posting…', async (card) => {
-            await this.approvals.approveReply({ text, parentUri, parentCid, rootUri, rootCid }, card);
-            return true;
+        // base handler, which asks the admin privately to try again.
+        return this.recordOnce(interaction, 'Approved ✓ — posting…', async card =>
+            this.approvals.approveReply(uuid, { text, parentUri, parentCid, rootUri, rootCid }, card));
+    }
+
+    /** Record an approval and show the pending card, or tell the admin that this card was already approved. */
+    private async recordOnce(interaction: ButtonInteraction, pendingTitle: string, approve: (card: ApprovalCardRef) => Promise<boolean>): Promise<boolean> {
+        return this.recordApprovalThenShowPending(interaction, pendingTitle, async (card) => {
+            const recorded = await approve(card);
+            if(!recorded) {
+                logger.info({ ...card, msg: 'Bluesky approval click refused: this card was already approved' });
+                await replyPrivately(interaction, ALREADY_APPROVED);
+            }
+            return recorded;
         });
     }
 
-    private async handleApproveAllowlist(interaction: ButtonInteraction): Promise<void> {
+    private async handleApproveAllowlist(interaction: ButtonInteraction, uuid: string): Promise<void> {
         // Extract the target handle from the embed before doing the approval.
         // follows same pattern as handleApprove — embeds[0] is always present for approval interactions.
         const embed = interaction.message.embeds[0];
         if(embed === undefined) {
             logger.error({ msg: 'Missing embed on Bluesky approve+allowlist interaction — cannot proceed' });
-            await this.replyWithApprovalError(interaction, 'Approval failed — please retry');
+            await replyPrivately(interaction, CARD_UNREADABLE);
             return;
         }
         const fields = embed.fields;
         const targetHandle = fields.find(f => f.name === 'Replying to')?.value;
 
         // Do the send approval (identical to plain approve)
-        await this.handleApprove(interaction);
+        const recorded = await this.approveReplyCard(interaction, uuid, embed);
 
-        // Kick off allowlist saga for the target handle
-        if(targetHandle) {
+        // Kick off allowlist saga for the target handle, unless the approval was refused
+        if(recorded && targetHandle) {
             await this.allowlist.startFromApproval(interaction, 'bsky', targetHandle);
         }
     }
 
-    /**
-     * Handle a DM-approval button.
-     * Throws InvariantViolationError when the embed is present but missing convoId
-     * (internal contract violation — we always store convoId when building the embed).
-     */
-    private async handleDMApprove(interaction: ButtonInteraction): Promise<void> {
+    /** Handle a plain DM-approval button. */
+    private async handleDMApprove(interaction: ButtonInteraction, uuid: string): Promise<void> {
         const embed = interaction.message.embeds[0];
         if(embed === undefined) {
             logger.error({ msg: 'Missing embed on Bluesky DM approval interaction — cannot proceed' });
-            await this.replyWithApprovalError(interaction, 'Approval failed — please retry');
+            await replyPrivately(interaction, CARD_UNREADABLE);
             return;
         }
+        await this.approveDmCard(interaction, uuid, embed);
+    }
+
+    /**
+     * Approve the DM that `embed` describes; resolves whether the approval was recorded.
+     * Throws InvariantViolationError when the embed is missing convoId
+     * (internal contract violation — we always store convoId when building the embed).
+     */
+    private async approveDmCard(interaction: ButtonInteraction, uuid: string, embed: Embed): Promise<boolean> {
         const text   = embed.description ?? '';
         // Stryker disable next-line llm: the discord.js Embed.fields getter always returns an array, so the nullish fallback is inert
         const fields = embed.fields;
@@ -315,26 +363,25 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
         }
 
         // Record the approval, then show the pending card (see handleApprove).
-        await this.recordApprovalThenShowPending(interaction, 'DM approved ✓ — sending…', async (card) => {
-            await this.approvals.approveDm({ text, convoId }, card);
-            return true;
-        });
+        return this.recordOnce(interaction, 'DM approved ✓ — sending…', async card => this.approvals.approveDm(uuid, { text, convoId }, card));
     }
 
-    private async handleDMApproveAllowlist(interaction: ButtonInteraction): Promise<void> {
+    private async handleDMApproveAllowlist(interaction: ButtonInteraction, uuid: string): Promise<void> {
         // Extract recipient handles from the embed before doing the approval.
         // follows same pattern as handleDMApprove — embeds[0] is always present for approval interactions.
         const embed = interaction.message.embeds[0];
         if(embed === undefined) {
             logger.error({ msg: 'Missing embed on Bluesky DM approve+allowlist interaction — cannot proceed' });
-            await this.replyWithApprovalError(interaction, 'Approval failed — please retry');
+            await replyPrivately(interaction, CARD_UNREADABLE);
             return;
         }
         const fields = embed.fields;
         const recipientHandles = this.parseRecipientHandles(fields);
 
-        // Do the send approval (identical to plain DM approve)
-        await this.handleDMApprove(interaction);
+        // Do the send approval (identical to plain DM approve); a refused one allowlists nobody
+        if(!await this.approveDmCard(interaction, uuid, embed)) {
+            return;
+        }
 
         // Kick off allowlist saga for each recipient handle
         for(const handle of recipientHandles) {

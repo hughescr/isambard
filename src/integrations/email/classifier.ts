@@ -80,11 +80,13 @@ export class EmailClassifier {
      */
     private buildUserMessage(email: EmailMetadata): string {
         const toAddresses = email.to.map(address => formatAddressForDisplay(address)).join(', ');
+        const ccAddresses = email.cc.map(address => formatAddressForDisplay(address)).join(', ');
         const fromHeader  = formatAddressForDisplay(email.from);
 
         const lines = [
             `From: ${fromHeader}`,
             `To: ${toAddresses}`,
+            `Cc: ${ccAddresses}`,
             `Subject: ${email.subject}`,
             `Date: ${email.date.toISOString()}`,
         ];

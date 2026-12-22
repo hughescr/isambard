@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
-import type { ButtonInteraction, ModalSubmitInteraction } from 'discord.js';
+import { MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
+import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
 import type { NotifyFn } from '@/agent';
 import { BskyOutboundApprovals } from '@/integrations/bsky/outbound-approvals';
@@ -7,7 +8,7 @@ import type { BskyRejectionBackend } from '@/integrations/bsky/rejection-backend
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { BskyApprovalInteractionAdapter } from '@/integrations/discord/approvals/bsky-adapter';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
-import type { ApprovedOutboundActionBackend } from '@/services';
+import { ApprovedOutboundActionBackend } from '@/services';
 
 /**
  * The collaborators behind the adapter: the Bluesky operations' dependencies plus the Discord
@@ -61,9 +62,25 @@ const CARD_CHANNEL_ID  = 'admin-review-channel';
 const CARD_MESSAGE_ID  = 'approval-card-message';
 const CARD             = { channelId: CARD_CHANNEL_ID, messageId: CARD_MESSAGE_ID };
 
+const CLICK_FAILED     = 'An error occurred processing your request. Please try again.';
+const CARD_UNREADABLE  = 'Couldn\'t read this approval card — nothing was approved; try again.';
+const CARD_DECIDED     = 'This card was already approved or rejected — nothing was changed.';
+const ALREADY_APPROVED = 'This card was already approved — it was not approved again, and nothing more will be sent.';
+
 // ---------------------------------------------------------------------------
 // Mock factories
 // ---------------------------------------------------------------------------
+
+/** The components of a card that is still undecided, as discord.js holds them: a reject and an approve button. */
+function liveControls(): { components: { customId: string }[] }[] {
+    return [{ components: [{ customId: `bsky-send-reject:${TEST_UUID}` }, { customId: `bsky-send-approve:${TEST_UUID}` }] }];
+}
+
+/** The card was left as it is, and the admin alone was told `content`. */
+function expectOnlyPrivateReply(interaction: ButtonInteraction | ModalSubmitInteraction, content: string): void {
+    expect(interaction.editReply).not.toHaveBeenCalled();
+    expect((interaction.followUp as ReturnType<typeof mock>).mock.calls).toEqual([[{ content, flags: MessageFlags.Ephemeral }]]);
+}
 
 function makeEmbedFields(opts: {
     text?:         string
@@ -112,9 +129,11 @@ function makeButtonInteraction(customId: string, embedOpts: {
                 description: embedOpts.text ?? POST_TEXT,
                 fields:      makeEmbedFields(embedOpts),
             }],
+            components: liveControls(),
         },
         deferUpdate,
         editReply,
+        followUp: mock(async () => ({})),
         showModal,
     } as unknown as ButtonInteraction;
     return { interaction, deferUpdate, editReply, showModal };
@@ -139,7 +158,7 @@ function makeModalInteraction(customId: string, reason = 'Not appropriate', embe
                     description: embedData.description ?? POST_TEXT,
                     fields:      embedData.fields ?? makeEmbedFields(),
                 }],
-                components: embedData.components ?? [{ type: 1, components: [] }],
+                components: embedData.components ?? liveControls(),
             }
             : undefined,
         fields: {
@@ -147,6 +166,7 @@ function makeModalInteraction(customId: string, reason = 'Not appropriate', embe
         },
         deferUpdate,
         editReply,
+        followUp: mock(async () => ({})),
     } as unknown as ModalSubmitInteraction;
     return { interaction, deferUpdate, editReply };
 }
@@ -177,9 +197,11 @@ function makeDMButtonInteraction(customId: string, opts: {
                 description: opts.text ?? DM_TEXT,
                 fields,
             }],
+            components: liveControls(),
         },
         deferUpdate,
         editReply,
+        followUp: mock(async () => ({})),
         showModal,
     } as unknown as ButtonInteraction;
     return { interaction, deferUpdate, editReply, showModal };
@@ -194,7 +216,7 @@ function makeDeps(overrides: Partial<BskyOutboundApprovalHandlerDeps> = {}): Bsk
     } as unknown as BskyRejectionBackend;
 
     const mockSagaBackend: ApprovedOutboundActionBackend = {
-        create: mock(async () => { /* intentionally empty */ }),
+        create: mock(async () => true),
     } as unknown as ApprovedOutboundActionBackend;
 
     const mockAllowlistInteractionHandler = {
@@ -304,7 +326,7 @@ describe('BskyApprovalInteractionAdapter', () => {
             const handler = makeAdapter(deps);
             const fixture = isDM ? makeDMButtonInteraction(customId) : makeButtonInteraction(customId);
             (fixture.interaction.message.embeds as unknown as unknown[]).length = 0;
-            fixture.editReply.mockImplementation(async () => {
+            (fixture.interaction.followUp as ReturnType<typeof mock>).mockImplementation(async () => {
                 started.resolve();
                 await gate.promise;
                 return {};
@@ -385,6 +407,7 @@ describe('BskyApprovalInteractionAdapter', () => {
             const create = mock(async () => {
                 started.resolve();
                 await gate.promise;
+                return true;
             });
             const deps = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
             const handler = makeAdapter(deps);
@@ -512,15 +535,16 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
 
-            test('should log error and show retry embed when embed is missing (empty embeds array)', async () => {
+            test('should log error and tell the admin privately, keeping the card, when embed is missing (empty embeds array)', async () => {
                 const deps    = makeDeps();
                 const handler = makeAdapter(deps);
                 const editReply   = mock(async () => ({}));
                 const interaction = {
                     customId:    `bsky-send-approve:${TEST_UUID}`,
-                    message:     { embeds: [] as unknown[] },
+                    message:     { embeds: [] as unknown[], components: liveControls() },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -529,35 +553,24 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
                     msg: 'Missing embed on Bluesky approval interaction — cannot proceed',
                 }));
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ embeds: { data: { title: string } }[], components: unknown[] }])[0];
-                expect(replyArg.embeds[0]?.data?.title).toBe('Approval failed — please retry');
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CARD_UNREADABLE);
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
             });
 
-            test('should log error and not re-throw when embed is missing and editReply also fails', async () => {
+            test('should log and not re-throw when embed is missing and the private reply also fails', async () => {
                 const deps    = makeDeps();
                 const handler = makeAdapter(deps);
-                const editReply   = mock(async (): Promise<unknown> => {
-                    throw new Error('Discord down');
-                });
-                const interaction = {
-                    customId:    `bsky-send-approve:${TEST_UUID}`,
-                    message:     { embeds: [] },
-                    deferUpdate: mock(async () => ({})),
-                    editReply,
-                    showModal:   mock(async () => ({})),
-                } as unknown as ButtonInteraction;
+                const { interaction } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
+                (interaction.message.embeds as unknown as unknown[]).length = 0;
+                const failure = new Error('Discord down');
+                (interaction.followUp as ReturnType<typeof mock>).mockRejectedValue(failure);
 
                 await handler.handleButton(interaction);
 
                 expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
                     msg: 'Missing embed on Bluesky approval interaction — cannot proceed',
                 }));
-                expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                    msg: 'Failed to send error editReply for missing embed',
-                }));
+                expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, msg: 'Failed to send a private reply to an approval click' });
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
             });
 
@@ -581,13 +594,15 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-send-approve:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: POST_TEXT,
                             fields:      [],
                         }],
                     },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -602,11 +617,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                     location:  'handleApprove',
                     invariant: 'parent URI or CID missing despite embed present — upstream embed builder bug',
                 });
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ content: string, embeds: unknown[], components: unknown[] }])[0];
-                expect(replyArg.content).toContain('error occurred');
-                expect(replyArg.embeds).toHaveLength(0);
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
@@ -619,7 +630,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-send-approve:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: POST_TEXT,
                             fields:      [
                                 { name: 'Parent URI', value: PARENT_URI, inline: true },
@@ -629,6 +641,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                     },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -636,11 +649,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(mockLogger.error).toHaveBeenCalled();
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ content: string, embeds: unknown[], components: unknown[] }])[0];
-                expect(replyArg.content).toContain('error occurred');
-                expect(replyArg.embeds).toHaveLength(0);
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
         });
@@ -720,7 +729,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-send-approveallowlist:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: POST_TEXT,
                             fields:      [
                                 { name: 'Replying to', value: TEST_HANDLE, inline: true },
@@ -731,6 +741,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                     },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -738,11 +749,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(mockLogger.error).toHaveBeenCalled();
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ content: string, embeds: unknown[], components: unknown[] }])[0];
-                expect(replyArg.content).toContain('error occurred');
-                expect(replyArg.embeds).toHaveLength(0);
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
                 // Critical regression guard: allowlist must NOT fire when approval itself failed
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
@@ -754,13 +761,15 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-send-approveallowlist:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: POST_TEXT,
                             fields:      [],
                         }],
                     },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -768,11 +777,7 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(mockLogger.error).toHaveBeenCalled();
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ content: string, embeds: unknown[], components: unknown[] }])[0];
-                expect(replyArg.content).toContain('error occurred');
-                expect(replyArg.embeds).toHaveLength(0);
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
                 // Critical regression guard: allowlist must NOT fire when approval itself failed
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
@@ -784,7 +789,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-send-approveallowlist:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: POST_TEXT,
                             fields:      [
                                 { name: 'Parent URI', value: PARENT_URI, inline: true },
@@ -815,15 +821,16 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(replyArg.components).toHaveLength(0);
             });
 
-            test('should log error and show retry embed when embed is missing (approveallowlist path)', async () => {
+            test('should log error and tell the admin privately, keeping the card, when embed is missing (approveallowlist path)', async () => {
                 const deps    = makeDeps();
                 const handler = makeAdapter(deps);
                 const editReply   = mock(async () => ({}));
                 const interaction = {
                     customId:    `bsky-send-approveallowlist:${TEST_UUID}`,
-                    message:     { embeds: [] as unknown[] },
+                    message:     { embeds: [] as unknown[], components: liveControls() },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -832,10 +839,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
                     msg: 'Missing embed on Bluesky approve+allowlist interaction — cannot proceed',
                 }));
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ embeds: { data: { title: string } }[], components: unknown[] }])[0];
-                expect(replyArg.embeds[0]?.data?.title).toBe('Approval failed — please retry');
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CARD_UNREADABLE);
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
@@ -899,21 +903,35 @@ describe('BskyApprovalInteractionAdapter', () => {
         });
 
         describe('error handling', () => {
-            test('shows only the retry error, never the pending card, when sagaBackend.create fails', async () => {
+            test('keeps the card and tells the admin privately when sagaBackend.create fails, and the next click approves it', async () => {
                 const deps = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database error'));
+                const failure = new Error('database error');
+                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValueOnce(failure);
                 const handler = makeAdapter(deps);
                 const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
 
                 await handler.handleButton(interaction);
 
-                expect(editReply).toHaveBeenCalledTimes(1);
-                expect(editReply.mock.calls[0]?.[0]).toEqual({
-                    content:    'An error occurred processing your request. Please try again.',
-                    embeds:     [],
-                    components: [],
-                });
-                expect(mockLogger.error).toHaveBeenCalled();
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
+                expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, prefix: 'bsky-send-approve', msg: 'Outbound approval button handler failed' }]]);
+
+                await handler.handleButton(interaction);
+
+                expect(editReply.mock.calls).toEqual([[{ content: null, embeds: [expect.anything()], components: [] }]]);
+            });
+
+            test('a failed private reply after a failed record is only logged', async () => {
+                const deps = makeDeps();
+                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database failed'));
+                const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
+                const replyFailure = new Error('Discord error');
+                (interaction.followUp as ReturnType<typeof mock>).mockRejectedValue(replyFailure);
+
+                await makeAdapter(deps).handleButton(interaction);
+
+                expect(editReply).not.toHaveBeenCalled();
+                expect(mockLogger.error).toHaveBeenCalledTimes(1);
+                expect(mockLogger.warn).toHaveBeenCalledWith({ err: replyFailure, msg: 'Failed to send a private reply to an approval click' });
             });
 
             test('a failed pending reply edit after the approval is recorded is logged and offers no retry', async () => {
@@ -954,6 +972,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const heldDuring: string[] = [];
                 const create = mock(async () => {
                     heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                    return true;
                 });
                 const deps = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
                 const handler = makeAdapter(deps, cardEdits);
@@ -974,6 +993,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const heldDuring: string[] = [];
                 const create = mock(async () => {
                     heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                    return true;
                 });
                 const deps = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
                 const handler = makeAdapter(deps, cardEdits);
@@ -985,34 +1005,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
 
-            test('should call editReply with embeds and components cleared on error', async () => {
-                const deps = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database failed'));
-                const handler = makeAdapter(deps);
-                const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
-
-                await handler.handleButton(interaction);
-
-                const editReplyArg = editReply.mock.calls[0]?.[0];
-                expect(editReplyArg.embeds).toEqual([]);
-                expect(editReplyArg.components).toEqual([]);
-                expect(editReplyArg.content).toContain('error occurred');
-            });
-
-            test('should log error if editReply fails after error', async () => {
-                const deps = makeDeps();
-                (deps.sagaBackend.create as ReturnType<typeof mock>).mockRejectedValue(new Error('database failed'));
-                const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
-                editReply.mockRejectedValue(new Error('Discord error'));
-                const handler = makeAdapter(deps);
-
-                await handler.handleButton(interaction);
-
-                expect(mockLogger.error).toHaveBeenCalledTimes(2);
-            });
-
-            test('should NOT call editReply when reject path (showModal) throws', async () => {
-                // Reject path does not defer, so editReply must not be called on error
+            test('should NOT reply when reject path (showModal) throws', async () => {
+                // Reject path does not defer, so neither editReply nor followUp would work
                 const deps = makeDeps();
                 const handler = makeAdapter(deps);
                 const { interaction, editReply, showModal } = makeButtonInteraction(`bsky-send-reject:${TEST_UUID}`);
@@ -1020,8 +1014,9 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 await handler.handleButton(interaction);
 
-                // editReply should NOT be called — interaction was not deferred
+                // The interaction was not deferred
                 expect(editReply).not.toHaveBeenCalled();
+                expect(interaction.followUp).not.toHaveBeenCalled();
                 expect(mockLogger.error).toHaveBeenCalled();
             });
         });
@@ -1448,7 +1443,7 @@ describe('BskyApprovalInteractionAdapter', () => {
             (deps.rejectionBackend.recordRejection as ReturnType<typeof mock>).mockRejectedValueOnce(new Error('database timeout'));
             const handler = makeAdapter(deps);
             const originalEmbed = { description: POST_TEXT, fields: makeEmbedFields() };
-            const originalComponents = [{ type: 1, components: [] }];
+            const originalComponents = liveControls();
             const deferUpdate = mock(async () => ({}));
             const editReply   = mock(async () => ({}));
             const interaction = {
@@ -1526,7 +1521,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                         description: POST_TEXT,
                         fields:      makeEmbedFields(),
                     }],
-                    components: [],
+                    components: liveControls(),
                 },
                 fields: {
                     getTextInputValue: mock((_fieldId: string) => 'Too aggressive'),
@@ -1561,7 +1556,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 customId: `bsky-send-reject-reason:${TEST_UUID}`,
                 message:  {
                     embeds:     [{ description: POST_TEXT, fields: makeEmbedFields() }],
-                    components: [],
+                    components: liveControls(),
                 },
                 fields: {
                     getTextInputValue: mock((_fieldId: string) => 'Not appropriate'),
@@ -1592,7 +1587,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                         description: 'Some draft text',
                         // No fields property
                     }],
-                    components: [{ type: 1, components: [] }],
+                    components: liveControls(),
                 },
                 fields: {
                     getTextInputValue: mock((_fieldId: string) => 'Bad tone'),
@@ -1822,13 +1817,15 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-dm-approve:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: DM_TEXT,
                             fields:      [],  // no fields — no convoId
                         }],
                     },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -1843,11 +1840,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                     location:  'handleDMApprove',
                     invariant: 'convoId missing despite embed present — upstream embed builder bug',
                 });
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ content: string, embeds: unknown[], components: unknown[] }])[0];
-                expect(replyArg.content).toContain('error occurred');
-                expect(replyArg.embeds).toHaveLength(0);
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
@@ -1862,15 +1855,16 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
 
-            test('should log error and show retry embed when embed is missing (dm-approve path)', async () => {
+            test('should log error and tell the admin privately, keeping the card, when embed is missing (dm-approve path)', async () => {
                 const deps    = makeDeps();
                 const handler = makeAdapter(deps);
                 const editReply   = mock(async () => ({}));
                 const interaction = {
                     customId:    `bsky-dm-approve:${TEST_UUID}`,
-                    message:     { embeds: [] as unknown[] },
+                    message:     { embeds: [] as unknown[], components: liveControls() },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -1879,10 +1873,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
                     msg: 'Missing embed on Bluesky DM approval interaction — cannot proceed',
                 }));
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ embeds: { data: { title: string } }[], components: unknown[] }])[0];
-                expect(replyArg.embeds[0]?.data?.title).toBe('Approval failed — please retry');
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CARD_UNREADABLE);
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
             });
         });
@@ -1963,7 +1954,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-dm-approveallowlist:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: null,
                             fields:      [
                                 { name: 'Recipients',      value: JSON.stringify([DM_HANDLE_ALICE]), inline: false },
@@ -1991,7 +1983,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-dm-approveallowlist:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: DM_TEXT,
                             fields:      [
                                 { name: 'Recipients', value: JSON.stringify([DM_HANDLE_ALICE]), inline: false },
@@ -2001,6 +1994,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                     },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -2008,24 +2002,21 @@ describe('BskyApprovalInteractionAdapter', () => {
 
                 // InvariantViolationError thrown and caught by base handleButton — generic error editReply
                 expect(mockLogger.error).toHaveBeenCalled();
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ content: string, embeds: unknown[], components: unknown[] }])[0];
-                expect(replyArg.content).toContain('error occurred');
-                expect(replyArg.embeds).toHaveLength(0);
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
                 // Critical regression guard: allowlist must NOT fire when approval itself failed
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
 
-            test('should log error and show retry embed when embed is missing (dm-approveallowlist path)', async () => {
+            test('should log error and tell the admin privately, keeping the card, when embed is missing (dm-approveallowlist path)', async () => {
                 const deps    = makeDeps();
                 const handler = makeAdapter(deps);
                 const editReply   = mock(async () => ({}));
                 const interaction = {
                     customId:    `bsky-dm-approveallowlist:${TEST_UUID}`,
-                    message:     { embeds: [] as unknown[] },
+                    message:     { embeds: [] as unknown[], components: liveControls() },
                     deferUpdate: mock(async () => ({})),
                     editReply,
+                    followUp:    mock(async () => ({})),
                     showModal:   mock(async () => ({})),
                 } as unknown as ButtonInteraction;
 
@@ -2034,10 +2025,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
                     msg: 'Missing embed on Bluesky DM approve+allowlist interaction — cannot proceed',
                 }));
-                expect(editReply).toHaveBeenCalledTimes(1);
-                const replyArg = (editReply.mock.calls[0] as unknown as [{ embeds: { data: { title: string } }[], components: unknown[] }])[0];
-                expect(replyArg.embeds[0]?.data?.title).toBe('Approval failed — please retry');
-                expect(replyArg.components).toHaveLength(0);
+                expectOnlyPrivateReply(interaction, CARD_UNREADABLE);
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
                 expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
             });
@@ -2217,7 +2205,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-dm-approveallowlist:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: DM_TEXT,
                             fields,
                         }],
@@ -2246,7 +2235,8 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const interaction = {
                     customId: `bsky-dm-approveallowlist:${TEST_UUID}`,
                     message:  {
-                        embeds: [{
+                        components: liveControls(),
+                        embeds:     [{
                             description: DM_TEXT,
                             fields,
                         }],
@@ -2267,18 +2257,6 @@ describe('BskyApprovalInteractionAdapter', () => {
         });
 
         describe('mutation regression coverage', () => {
-            test('uses the amber color for a recoverable missing-embed reply', async () => {
-                const deps = makeDeps();
-                const handler = makeAdapter(deps);
-                const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
-                (interaction.message.embeds as unknown as unknown[]).length = 0;
-
-                await handler.handleButton(interaction);
-
-                const reply = editReply.mock.calls[0]?.[0] as { embeds: { data: { color?: number } }[] };
-                expect(reply.embeds[0]?.data.color).toBe(0xFF_AA_00);
-            });
-
             test('uses an ISO-8601 timestamp for reply approval sagas', async () => {
                 jest.useFakeTimers({ now: new Date('2026-01-02T03:04:05.678Z') });
                 const deps = makeDeps();
@@ -2295,7 +2273,7 @@ describe('BskyApprovalInteractionAdapter', () => {
             test.each([
                 ['reply', `bsky-send-approve:${TEST_UUID}`, false],
                 ['DM',    `bsky-dm-approve:${TEST_UUID}`,   true],
-            ])('persists a complete UUID for %s approvals', async (_kind, customId, isDM) => {
+            ])('records %s approvals under the uuid the card carries', async (_kind, customId, isDM) => {
                 const deps = makeDeps();
                 const handler = makeAdapter(deps);
                 const { interaction } = isDM ? makeDMButtonInteraction(customId) : makeButtonInteraction(customId);
@@ -2303,7 +2281,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 await handler.handleButton(interaction);
 
                 const created = (deps.sagaBackend.create as ReturnType<typeof mock>).mock.calls[0]?.[0];
-                expect(created.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+                expect(created.id).toBe(TEST_UUID);
             });
 
             test('shows the complete pending reply approval status in blurple with no buttons', async () => {
@@ -2343,12 +2321,12 @@ describe('BskyApprovalInteractionAdapter', () => {
             test('rejects an empty DM conversation ID', async () => {
                 const deps = makeDeps();
                 const handler = makeAdapter(deps);
-                const { interaction, editReply } = makeDMButtonInteraction(`bsky-dm-approve:${TEST_UUID}`, { convoId: '' });
+                const { interaction } = makeDMButtonInteraction(`bsky-dm-approve:${TEST_UUID}`, { convoId: '' });
 
                 await handler.handleButton(interaction);
 
                 expect(deps.sagaBackend.create).not.toHaveBeenCalled();
-                expect(editReply).toHaveBeenCalledTimes(1);
+                expectOnlyPrivateReply(interaction, CLICK_FAILED);
             });
 
             test('uses one current instant for both DM saga timestamps', async () => {
@@ -2410,6 +2388,122 @@ describe('BskyApprovalInteractionAdapter', () => {
     });
 });
 
+describe('BskyApprovalInteractionAdapter — one card, at most one approved action', () => {
+    beforeEach(() => {
+        mockLogger.info.mockClear();
+        mockLogger.error.mockClear();
+    });
+
+    test.each([
+        ['reply', false, 'bsky-send-approve'],
+        ['DM',    true,  'bsky-dm-approve'],
+    ])('two clicks on one %s card before its pending edit store one action, and a repost of the card stores none', async (_kind, isDM, prefix) => {
+        const db = createTestDatabase();
+        const backend = new ApprovedOutboundActionBackend(db);
+        const adapter = makeAdapter(makeDeps({ sagaBackend: backend }), new ApprovalCardEditGate());
+        const click = (): ReturnType<typeof makeButtonInteraction> => (isDM ? makeDMButtonInteraction : makeButtonInteraction)(`${prefix}:${TEST_UUID}`);
+        const [first, second, reposted] = [click(), click(), click()];
+        const card = { channelId: '900', messageId: '901' };
+        Object.assign(first.interaction.message, { channelId: '900', id: '901' });
+        Object.assign(second.interaction.message, { channelId: '900', id: '901' });
+        Object.assign(reposted.interaction.message, { channelId: '900', id: '902' });
+
+        try {
+            await Promise.all([adapter.handleButton(first.interaction), adapter.handleButton(second.interaction)]);
+            await adapter.handleButton(reposted.interaction);
+
+            const { actions } = await backend.listAll();
+            expect(actions.map(({ id, approvalCard }) => ({ id, approvalCard }))).toEqual([{ id: TEST_UUID, approvalCard: card }]);
+        } finally {
+            db.close();
+        }
+
+        expect(first.editReply).toHaveBeenCalledTimes(1);
+        expect(first.interaction.followUp).not.toHaveBeenCalled();
+        expectOnlyPrivateReply(second.interaction, ALREADY_APPROVED);
+        expectOnlyPrivateReply(reposted.interaction, ALREADY_APPROVED);
+        expect(mockLogger.info).toHaveBeenCalledWith({ ...card, msg: 'Bluesky approval click refused: this card was already approved' });
+    });
+
+    test.each([
+        ['reply', false, 'bsky-send-approveallowlist'],
+        ['DM',    true,  'bsky-dm-approveallowlist'],
+    ])('a refused repeat on a %s card allowlists nobody', async (_kind, isDM, prefix) => {
+        const deps = makeDeps({ sagaBackend: { create: mock(async () => false) } as unknown as ApprovedOutboundActionBackend });
+        const { interaction } = (isDM ? makeDMButtonInteraction : makeButtonInteraction)(`${prefix}:${TEST_UUID}`);
+
+        await makeAdapter(deps).handleButton(interaction);
+
+        expectOnlyPrivateReply(interaction, ALREADY_APPROVED);
+        expect(deps.allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['has no controls left',              []],
+        ['has only another card\'s controls', [{ components: [{ customId: 'bsky-send-approve:another-uuid' }, { customId: 'unparseable' }] }]],
+    ])('a click whose card %s records nothing and leaves the card as it is', async (_label, components) => {
+        const deps = makeDeps();
+        const { interaction } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
+        Object.assign(interaction.message, { components, embeds: [{ title: 'Approved ✓ — posting…', description: null, fields: [] }] });
+
+        await makeAdapter(deps).handleButton(interaction);
+
+        expectOnlyPrivateReply(interaction, CARD_DECIDED);
+        expect(deps.sagaBackend.create).not.toHaveBeenCalled();
+        expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['a repeated approval', async (adapter: BskyApprovalInteractionAdapter, followUp: () => Promise<unknown>) => {
+            const { interaction } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
+            return adapter.handleButton(Object.assign(interaction, { followUp }));
+        }],
+        ['a click on a decided card', async (adapter: BskyApprovalInteractionAdapter, followUp: () => Promise<unknown>) => {
+            const { interaction } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
+            Object.assign(interaction.message, { components: [] });
+            return adapter.handleButton(Object.assign(interaction, { followUp }));
+        }],
+        ['a rejection of a decided card', async (adapter: BskyApprovalInteractionAdapter, followUp: () => Promise<unknown>) => {
+            const { interaction } = makeModalInteraction(`bsky-send-reject-reason:${TEST_UUID}`, 'Too late', { fields: [], components: [] });
+            return adapter.handleModalSubmit(Object.assign(interaction, { followUp }));
+        }],
+    ])('%s does not finish until its private reply is taken', async (_label, act) => {
+        const reply = makeDeferred();
+        const asked = makeDeferred();
+        let finished = false;
+        const adapter = makeAdapter(makeDeps({ sagaBackend: { create: mock(async () => false) } as unknown as ApprovedOutboundActionBackend }));
+
+        const acting = act(adapter, async () => {
+            asked.resolve();
+            await reply.promise;
+        }).then(() => {
+            finished = true;
+            return undefined;
+        });
+        await asked.promise;
+        for(let turn = 0; turn < 10; turn++) {
+            // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
+            await Promise.resolve();
+        }
+        const finishedEarly = finished;
+        reply.resolve();
+        await acting;
+
+        expect(finishedEarly).toBe(false);
+    });
+
+    test('a reject reason submitted after the card was decided records nothing and leaves the card as it is', async () => {
+        const deps = makeDeps();
+        const { interaction } = makeModalInteraction(`bsky-send-reject-reason:${TEST_UUID}`, 'Too late', { fields: [], components: [] });
+
+        await makeAdapter(deps).handleModalSubmit(interaction);
+
+        expectOnlyPrivateReply(interaction, CARD_DECIDED);
+        expect(deps.rejectionBackend.recordRejection).not.toHaveBeenCalled();
+        expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+});
+
 describe('BskyApprovalInteractionAdapter over mocked operations', () => {
     afterEach(() => {
         jest.useRealTimers();
@@ -2418,11 +2512,13 @@ describe('BskyApprovalInteractionAdapter over mocked operations', () => {
     function makeOpsAdapter(): { adapter: BskyApprovalInteractionAdapter, events: string[], approvals: BskyOutboundApprovals } {
         const events: string[] = [];
         const approvals = {
-            approveReply: mock(async (_reply: unknown) => {
+            approveReply: mock(async (_uuid: string) => {
                 events.push('approveReply');
+                return true;
             }),
-            approveDm: mock(async (_dm: unknown) => {
+            approveDm: mock(async (_uuid: string) => {
                 events.push('approveDm');
+                return true;
             }),
             reject: mock(async (_item: unknown) => {
                 events.push('reject');
@@ -2455,7 +2551,7 @@ describe('BskyApprovalInteractionAdapter over mocked operations', () => {
 
         await adapter.handleButton(interaction);
 
-        expect(approvals.approveReply).toHaveBeenCalledWith({ text: POST_TEXT, parentUri: PARENT_URI, parentCid: PARENT_CID, rootUri: ROOT_URI, rootCid: ROOT_CID }, CARD);
+        expect(approvals.approveReply).toHaveBeenCalledWith(TEST_UUID, { text: POST_TEXT, parentUri: PARENT_URI, parentCid: PARENT_CID, rootUri: ROOT_URI, rootCid: ROOT_CID }, CARD);
         expect(events).toEqual(['deferUpdate', 'approveReply', 'editReply']);
     });
 
@@ -2474,7 +2570,7 @@ describe('BskyApprovalInteractionAdapter over mocked operations', () => {
 
         await adapter.handleButton(interaction);
 
-        expect(approvals.approveDm).toHaveBeenCalledWith({ text: DM_TEXT, convoId: DM_CONVO_ID }, CARD);
+        expect(approvals.approveDm).toHaveBeenCalledWith(TEST_UUID, { text: DM_TEXT, convoId: DM_CONVO_ID }, CARD);
         expect(events).toEqual(['deferUpdate', 'approveDm', 'editReply']);
     });
 

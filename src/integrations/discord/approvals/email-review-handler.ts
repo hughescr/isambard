@@ -1,5 +1,6 @@
 import { logger } from '@hughescr/logger';
 import { MessageFlags, type ButtonInteraction, EmbedBuilder  } from 'discord.js';
+import { CLICK_FAILED, replyPrivately } from './private-reply';
 import { EmailFolder, EMAIL_REVIEW_PREFIXES } from '@/config';
 import { WildDuckError } from '@/errors';
 import type { AllowlistApprovalStarter } from '@/integrations/discord/allowlist-interaction-handler';
@@ -27,7 +28,8 @@ interface EmailReviewHandlerDeps {
 /**
  * Handles button interactions from inbound email review embeds.
  * Supports four actions: trash, junk, allow, and allow+allowlist. When the message is no longer in
- * the folder the button names, the card says so instead of asking the admin to try again.
+ * the folder the button names, the card says so. Any other failure is told to the admin privately,
+ * and the card keeps its content and buttons for another try.
  */
 export class EmailReviewHandler {
     private readonly wildDuckClient:              WildDuckClient;
@@ -86,15 +88,7 @@ export class EmailReviewHandler {
                 return;
             }
             logger.error({ err, uid, prefix, msg: 'Review button handler failed' });
-            try {
-                await interaction.editReply({
-                    content:    'An error occurred processing your request. Please try again.',
-                    embeds:     [],
-                    components: [],
-                });
-            } catch (error) {
-                logger.error({ err: error, msg: 'Failed to send error editReply' });
-            }
+            await replyPrivately(interaction, CLICK_FAILED);
         }
     }
 

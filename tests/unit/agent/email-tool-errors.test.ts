@@ -59,6 +59,14 @@ describe('classifyEmailToolError', () => {
         expect(classifyEmailToolError(new WildDuckError('detail', undefined, { kind }))).toBe(code);
     });
 
+    test.each([
+        [404, 'unavailable'],
+        [429, 'refused'],
+        [500, 'unavailable'],
+    ] as const)('a login answered with HTTP %i is %s, so it never says that the message is missing', (status, code) => {
+        expect(classifyEmailToolError(new WildDuckError('detail', undefined, { status, kind: 'auth' }))).toBe(code);
+    });
+
     test('a WildDuckError with no context is unavailable', () => {
         expect(classifyEmailToolError(new WildDuckError('detail'))).toBe('unavailable');
     });

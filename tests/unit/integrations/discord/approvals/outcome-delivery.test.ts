@@ -36,6 +36,11 @@ const CARD_URL = 'https://discord.com/channels/guild/admin-ch/card-msg';
 /** What Discord answers for a sent ping: the ping message, in the admin channel's snowflake id. */
 const PING = { channelId: '1283746501928374650', messageId: '1419283746501928374' };
 
+/** An error answer from Discord, with the fields of discord.js's DiscordAPIError. */
+function discordError(status: number, code: number, message: string): Error {
+    return Object.assign(new Error(message), { status, code });
+}
+
 interface Harness {
     deliver:             (action: ApprovedOutboundAction) => Promise<boolean>
     notify:              ReturnType<typeof mock<(params: NotifyParams) => boolean>>
@@ -117,8 +122,8 @@ describe('createApprovedActionOutcomeDelivery', () => {
         expect((h.edit.mock.calls[0][1] as { components: unknown[] }).components).toEqual([]);
         // Strict: a sent card has no description key at all.
         expect(editedEmbeds(h)).toStrictEqual([{ title: 'Sent ✓', color: 0x00_AA_00 }]);
-        // The card's own content (a replayed card's delivery code) is never touched.
-        expect(h.edit.mock.calls[0]?.[1]).not.toHaveProperty('content');
+        // Text left above the embeds (an earlier click's error or instruction) goes with the outcome.
+        expect(h.edit.mock.calls[0]?.[1]).toHaveProperty('content', null);
         // An ordinary outcome does not re-read the row.
         expect(h.get).not.toHaveBeenCalled();
     });
@@ -144,7 +149,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
         expect(await h.deliver(row())).toBe(true);
 
         expect(h.edit.mock.calls.map(([messageId]) => messageId)).toEqual(['card-msg']);
-        expect(h.edit.mock.calls[0][1]).not.toHaveProperty('content');
+        expect(h.edit.mock.calls[0][1]).toHaveProperty('content', null);
         expect(h.send).not.toHaveBeenCalled();
     });
 
@@ -370,7 +375,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
     test('gives up on the card when the channel lookup fails permanently', async () => {
         const h = makeHarness();
-        const failure = new Error('Unknown Channel');
+        const failure = discordError(404, 10_003, 'Unknown Channel');
         h.fetchChannel.mockImplementation(async () => {
             throw failure;
         });
@@ -409,9 +414,12 @@ describe('createApprovedActionOutcomeDelivery', () => {
         release();
     });
 
-    test('logs a warning and gives up on the card when the edit fails permanently', async () => {
+    test.each([
+        ['the message is deleted', discordError(404, 10_008, 'Unknown Message')],
+        ['permissions are missing', discordError(403, 50_013, 'Missing Permissions')],
+        ['the payload is invalid', discordError(400, 50_035, 'Invalid Form Body')],
+    ])('logs a warning and gives up on the card when Discord refuses the edit because %s', async (_label, failure) => {
         const h = makeHarness();
-        const failure = new Error('Unknown Message');
         h.edit.mockImplementation(async () => {
             throw failure;
         });
@@ -444,10 +452,34 @@ describe('createApprovedActionOutcomeDelivery', () => {
         });
     });
 
+    test.each((['edit', 'fetchChannel'] as const).flatMap(call => [
+        [call, 'a 503', Object.assign(new Error('Service Unavailable'), { status: 503 })],
+        [call, 'a 401', discordError(401, 0, 'Unauthorized')],
+        [call, 'a 429', Object.assign(new Error('Too Many Requests'), { status: 429 })],
+        [call, 'a failed fetch without a status', new TypeError('fetch failed', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) })],
+        [call, 'a failed name lookup', Object.assign(new Error('getaddrinfo EAI_AGAIN discord.com'), { code: 'EAI_AGAIN' })],
+        [call, 'a thrown string', 'lost'],
+        [call, 'a thrown null', null],
+    ] as const))('leaves the card for a later pass, which shows the outcome, when the %s meets %s', async (call, _label, failure) => {
+        const h = makeHarness();
+        h[call].mockRejectedValueOnce(failure);
+
+        expect(await h.deliver(row())).toBe(false);
+        expect(mockLogger.warn.mock.calls).toEqual([[{
+            err:      failure,
+            actionId: ID,
+            msg:      'Failed to update approval card with the outbound action outcome — will retry',
+        }]]);
+
+        expect(await h.deliver(row({ outcomeNotified: true }))).toBe(true);
+        expect(h.edit).toHaveBeenLastCalledWith('card-msg', expect.objectContaining({ components: [] }));
+        expect(h.notify).toHaveBeenCalledTimes(1);
+    });
+
     test('still notifies when the card edit fails', async () => {
         const h = makeHarness();
         h.edit.mockImplementation(async () => {
-            throw new Error('boom');
+            throw discordError(404, 10_008, 'Unknown Message');
         });
 
         await h.deliver(row());
@@ -498,10 +530,22 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
             expect(editedEmbeds(h)).toEqual([{ title: 'Outcome still unknown after 24 h — still checking Sent Mail; Mark sent or Resend below', description: 'fetch failed', color: 0xFF_AA_00 }]);
             expect(componentsJson(h.edit.mock.calls[0]?.[1])).toEqual(CONTROLS);
-            expect(h.edit.mock.calls[0]?.[1]).not.toHaveProperty('content');
+            expect(h.edit.mock.calls[0]?.[1]).toHaveProperty('content', null);
             // Once before the card is redrawn and once more before the ping goes out.
             expect(h.get.mock.calls).toEqual([[ID], [ID]]);
             expect(h.getAdminPing.mock.calls).toEqual([[ID]]);
+        });
+
+        test('pings nobody while the card redraw meets a server error, and does both on a later pass', async () => {
+            const h = escalatedHarness();
+            h.edit.mockRejectedValueOnce(Object.assign(new Error('Bad Gateway'), { status: 502 }));
+
+            expect(await h.deliver(ESCALATED)).toBe(false);
+            expect(h.send).not.toHaveBeenCalled();
+
+            expect(await h.deliver(ESCALATED)).toBe(true);
+            expect(h.edit).toHaveBeenCalledTimes(2);
+            expect(h.send).toHaveBeenCalledTimes(1);
         });
 
         test('re-reads the row only once it holds the card, after an admin click on it released it', async () => {
@@ -644,7 +688,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
         test('a card that can never be edited moves the controls onto the ping', async () => {
             const h = escalatedHarness();
             h.edit.mockImplementation(async () => {
-                throw new Error('Unknown Message');
+                throw discordError(404, 10_008, 'Unknown Message');
             });
 
             expect(await h.deliver(ESCALATED)).toBe(true);
@@ -696,7 +740,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
             /** Makes the row's card uneditable, so that its ping carries the controls. */
             function loseCard(h: Harness): void {
                 h.edit.mockImplementation(async () => {
-                    throw new Error('Unknown Message');
+                    throw discordError(404, 10_008, 'Unknown Message');
                 });
             }
 
