@@ -108,9 +108,35 @@ describe('createApprovedActionOutcomeDelivery', () => {
         expect((h.edit.mock.calls[0][1] as { components: unknown[] }).components).toEqual([]);
         // Strict: a sent card has no description key at all.
         expect(editedEmbeds(h)).toStrictEqual([{ title: 'Sent ✓', color: 0x00_AA_00 }]);
-        // An ordinary outcome on a card neither re-reads the row nor looks for an admin ping.
+        // The card's own content (a replayed card's delivery code) is never touched.
+        expect(h.edit.mock.calls[0]?.[1]).not.toHaveProperty('content');
+        // An ordinary outcome does not re-read the row.
         expect(h.get).not.toHaveBeenCalled();
-        expect(h.getAdminPing).not.toHaveBeenCalled();
+    });
+
+    test('draws an ordinary outcome on the admin ping that stands in for the card, removing its buttons and its alert', async () => {
+        const h = makeHarness();
+        h.getAdminPing.mockImplementation(async () => ({ message: PING }));
+
+        expect(await h.deliver(row())).toBe(true);
+
+        expect(h.getAdminPing.mock.calls).toEqual([[ID]]);
+        expect(h.fetchChannel.mock.calls).toEqual([[PING.channelId as ChannelId]]);
+        expect(h.edit.mock.calls.map(([messageId]) => messageId)).toEqual([PING.messageId]);
+        expect(editedEmbeds(h)).toEqual([{ title: 'Sent ✓', color: 0x00_AA_00 }]);
+        expect(h.edit.mock.calls[0][1]).toMatchObject({ components: [], content: '' });
+        expect(h.send).not.toHaveBeenCalled();
+    });
+
+    test('draws an ordinary outcome on the card when the admin ping only linked to it', async () => {
+        const h = makeHarness();
+        h.getAdminPing.mockImplementation(async () => ({}));
+
+        expect(await h.deliver(row())).toBe(true);
+
+        expect(h.edit.mock.calls.map(([messageId]) => messageId)).toEqual(['card-msg']);
+        expect(h.edit.mock.calls[0][1]).not.toHaveProperty('content');
+        expect(h.send).not.toHaveBeenCalled();
     });
 
     test('holds the card while editing it, so another exclusive writer waits for the edit', async () => {
@@ -463,6 +489,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
             expect(editedEmbeds(h)).toEqual([{ title: 'Outcome still unknown after 24 h — still checking Sent Mail; Mark sent or Resend below', description: 'fetch failed', color: 0xFF_AA_00 }]);
             expect(componentsJson(h.edit.mock.calls[0]?.[1])).toEqual(CONTROLS);
+            expect(h.edit.mock.calls[0]?.[1]).not.toHaveProperty('content');
             expect(h.get.mock.calls).toEqual([[ID]]);
             expect(h.getAdminPing.mock.calls).toEqual([[ID]]);
         });
@@ -588,7 +615,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(h.markAdminNotified).not.toHaveBeenCalled();
         });
 
-        test('a row whose ping carried the controls in an earlier episode regains them on that ping, without a second ping', async () => {
+        test('a row whose ping carried the controls in an earlier episode regains them and the alert on that ping, without a second ping', async () => {
             const h = escalatedHarness();
             h.getAdminPing.mockImplementation(async () => ({ message: PING }));
 
@@ -597,6 +624,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
             expect(h.fetchChannel.mock.calls).toEqual([[PING.channelId as ChannelId]]);
             expect(h.edit.mock.calls[0]?.[0]).toBe(PING.messageId);
             expect(componentsJson(h.edit.mock.calls[0]?.[1])).toEqual(CONTROLS);
+            expect(h.edit.mock.calls[0]?.[1]).toMatchObject({ content: `<@${ADMIN_USER}> ${ALERT}`, allowedMentions: { users: [ADMIN_USER] } });
             expect(h.send).not.toHaveBeenCalled();
             expect(h.markAdminNotified).not.toHaveBeenCalled();
         });

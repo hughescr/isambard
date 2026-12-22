@@ -90,8 +90,11 @@ export class ApprovedActionEscalationHandler {
             const embed = markSent
                 ? outcomeEmbed(describeApprovedActionOutcome(resolved).card)
                 : new EmbedBuilder().setTitle('Resend authorised by admin — sending again…').setColor(APPROVAL_PENDING);
+            // Buttons on any message but the card are on the admin ping, whose words ask for this very
+            // decision; Discord keeps content that an edit leaves out. A card's own content stays.
+            const words = interaction.message.id === resolved.approvalCard.messageId ? {} : { content: '' };
             try {
-                await interaction.update({ embeds: [embed], components: [] });
+                await interaction.update({ ...words, embeds: [embed], components: [] });
             } catch (err: unknown) {
                 logger.warn({ err, actionId, msg: 'Failed to show the admin decision on the card — the next outcome will replace it' });
             }

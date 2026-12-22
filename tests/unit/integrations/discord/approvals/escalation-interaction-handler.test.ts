@@ -15,7 +15,7 @@ const ESCALATED: ApprovedOutboundAction = {
     type:         'email_send',
     params:       { uid: 42 },
     lastError:    'fetch failed',
-    approvalCard: { channelId: '111', messageId: '222' },
+    approvalCard: { channelId: '111', messageId: 'card-msg' },
     escalated:    true,
     createdAt:    '2026-09-23T11:00:00.000Z',
     updatedAt:    REVISION,
@@ -60,10 +60,10 @@ interface FakeInteraction {
     update:      ReturnType<typeof mock<(options: unknown) => Promise<unknown>>>
 }
 
-function click(customId: string, userId = ADMIN): FakeInteraction {
+function click(customId: string, userId = ADMIN, messageId = 'card-msg'): FakeInteraction {
     const reply = mock(async (_options: unknown): Promise<unknown> => ({}));
     const update = mock(async (_options: unknown): Promise<unknown> => ({}));
-    const interaction = { customId, user: { id: userId }, message: { id: 'card-msg' }, reply, update } as unknown as ButtonInteraction;
+    const interaction = { customId, user: { id: userId }, message: { id: messageId }, reply, update } as unknown as ButtonInteraction;
     return { interaction, reply, update };
 }
 
@@ -143,6 +143,21 @@ describe('ApprovedActionEscalationHandler', () => {
 
         expect(fake.reply.mock.calls).toEqual([[{ content: 'This button is not recognised.', flags: MessageFlags.Ephemeral }]]);
         expect(h.get).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['Mark sent', MARK_SENT],
+        ['Resend', RESEND],
+    ])('%s clears the alert when the buttons are on the admin ping, and leaves a card\'s own content alone', async (_label, customId) => {
+        const onPing = click(customId, ADMIN, 'ping-msg');
+        const onCard = click(customId);
+
+        await makeHarness().handler.handleButton(onPing.interaction);
+        await makeHarness().handler.handleButton(onCard.interaction);
+
+        expect(onPing.update.mock.calls[0]?.[0]).toMatchObject({ content: '', components: [] });
+        expect(onCard.update).toHaveBeenCalledTimes(1);
+        expect(onCard.update.mock.calls[0]?.[0]).not.toHaveProperty('content');
     });
 
     test('Mark sent resolves the current episode as executed by the admin, never sends, and shows it on the card', async () => {

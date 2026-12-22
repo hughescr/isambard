@@ -1,5 +1,5 @@
 import { logger } from '@hughescr/logger';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Channel } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Channel, type MessageEditOptions } from 'discord.js';
 import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gate';
 import { APPROVAL_AMBER, APPROVAL_GREEN, APPROVAL_RED } from './interaction-handler';
 import type { NotifyFn } from '@/agent';
@@ -103,9 +103,9 @@ const NO_CARD: ShownCard = {};
  * controls on the ping itself — whether or not Izzy has been told. The ping is sent only while the
  * row has no admin-ping record, and recorded (in its own item, see the backend) once Discord
  * accepted it, so it goes out once per row: a later unknown episode only regains the controls,
- * and a ping that carried them stands in for the card in every later escalation. A ping refused
- * transiently is retried on a later pass; the same crash window as for Izzy's notification can
- * duplicate it.
+ * and a ping that carried them stands in for the card in every later outcome of the row (an
+ * ordinary one removes its buttons and its alert). A ping refused transiently is retried on a
+ * later pass; the same crash window as for Izzy's notification can duplicate it.
  *
  * Every card edit holds the card exclusively on the {@link ApprovalCardEditGate}, as the admin's
  * escalation buttons do, and an escalated card is redrawn only if a consistent re-read, taken
@@ -123,19 +123,34 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
         return current?.state === 'unverified' && current.updatedAt === action.updatedAt;
     }
 
-    async function updateCard(action: ApprovedOutboundAction, card: ApprovalCardRef, report: ApprovedActionOutcomeReport): Promise<ShownCard | undefined> {
+    /**
+     * The words a ping that stands in for the card shows with `report`: the alert while the admin
+     * is to decide, and none otherwise, since the alert asks for a Resend. Discord keeps the
+     * content that an edit leaves out, so it is always set.
+     */
+    function pingWords(report: ApprovedActionOutcomeReport): Pick<MessageEditOptions, 'content' | 'allowedMentions'> {
+        return report.escalation === undefined ? { content: '' } : alertWords(report.escalation.alert);
+    }
+
+    function alertWords(alert: string): { content: string, allowedMentions: { users: string[] } } {
+        return { content: `<@${deps.adminUserId}> ${alert}`, allowedMentions: { users: [deps.adminUserId] } };
+    }
+
+    /** Draw the outcome on `standIn`, the ping standing in for the row's card, or else on the card. */
+    async function updateCard(action: ApprovedOutboundAction, standIn: ApprovalCardRef | undefined, report: ApprovedActionOutcomeReport): Promise<ShownCard | undefined> {
+        const card = standIn ?? action.approvalCard;
         const release = await cardEdits.acquire(card.messageId);
         try {
             if(!deps.isDiscordReady() || (report.escalation !== undefined && !await stillEscalated(action))) {
                 return undefined;
             }
-            return await drawCard(action, card, report);
+            return await drawCard(action, card, report, standIn === undefined ? {} : pingWords(report));
         } finally {
             release();
         }
     }
 
-    async function drawCard(action: ApprovedOutboundAction, card: ApprovalCardRef, report: ApprovedActionOutcomeReport): Promise<ShownCard | undefined> {
+    async function drawCard(action: ApprovedOutboundAction, card: ApprovalCardRef, report: ApprovedActionOutcomeReport, words: Pick<MessageEditOptions, 'content' | 'allowedMentions'>): Promise<ShownCard | undefined> {
         const actionId = action.id;
         try {
             const channel = await deps.fetchChannel(createChannelId(card.channelId));
@@ -144,7 +159,7 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
                 return NO_CARD;
             }
             const components = report.escalation === undefined ? [] : [escalationControls(action)];
-            const edited = await withDiscordRetry(() => channel.messages.edit(card.messageId, { embeds: [outcomeEmbed(report.card)], components }));
+            const edited = await withDiscordRetry(() => channel.messages.edit(card.messageId, { ...words, embeds: [outcomeEmbed(report.card)], components }));
             return { url: edited.url };
         } catch (err: unknown) {
             if(classifyDiscordError(err).category === 'transient') {
@@ -172,11 +187,11 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
                 logger.warn({ actionId, channelId: deps.adminChannelId, msg: 'Admin channel unavailable — escalation ping not sent' });
                 return true;
             }
-            const mention = `<@${deps.adminUserId}> ${alert}`;
+            const words = alertWords(alert);
             const sent = await withDiscordRetry(async () => channel.send({
-                content:         cardUrl === undefined ? mention : `${mention}\n${cardUrl}`,
-                allowedMentions: { users: [deps.adminUserId] },
-                components:      cardUrl === undefined ? [escalationControls(action)] : [],
+                ...words,
+                content:    cardUrl === undefined ? words.content : `${words.content}\n${cardUrl}`,
+                components: cardUrl === undefined ? [escalationControls(action)] : [],
             }));
             message = cardUrl === undefined ? { channelId: sent.channelId, messageId: sent.id } : undefined;
         } catch (err: unknown) {
@@ -199,9 +214,9 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
             return false;
         }
         // The ping record says whether the admin was pinged, and a ping that carried the controls
-        // stands in for a card that could not be edited; only an escalation needs it.
-        const ping = report.escalation === undefined ? undefined : await deps.backend.getAdminPing(action.id);
-        const card = await updateCard(action, ping?.message ?? action.approvalCard, report);
+        // stands in for a card that could not be edited, for every later outcome of the row.
+        const ping = await deps.backend.getAdminPing(action.id);
+        const card = await updateCard(action, ping?.message, report);
         if(card === undefined) {
             return false;
         }

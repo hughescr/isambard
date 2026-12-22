@@ -139,8 +139,8 @@ export type ApprovedOutboundAction = z.infer<typeof approvedOutboundActionSchema
  * hours (#125), stored as its own item beside the action row and expiring with it. Its presence
  * means the ping went out; later unknown episodes of the row only regain the controls. `message`
  * is the ping itself when it carried the "Mark sent" / "Resend" controls because the row had no
- * editable approval card: that message then stands in for the card, so the row's later
- * escalations are drawn on it.
+ * editable approval card: that message then stands in for the card, so every
+ * later outcome of the row is drawn on it.
  */
 export const adminPingSchema = z.object({
     message: approvalCardRefSchema.optional(),

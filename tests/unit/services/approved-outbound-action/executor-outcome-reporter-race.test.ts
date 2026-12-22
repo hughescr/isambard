@@ -963,6 +963,38 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
         expect(discord.send).toHaveBeenCalledTimes(1);
     });
 
+    test('a check that decides a row whose ping carries the controls shows the outcome on that ping without them, and a late click changes nothing', async () => {
+        await createUnknown();
+        const discord = makeDiscord();
+        const cardEdit = discord.edit.getMockImplementation()!;
+        discord.edit.mockImplementation(async (messageId, options) => {
+            if(messageId === '222') {
+                throw new Error('Unknown Message');
+            }
+            return cardEdit(messageId, options);
+        });
+        const reporter = createApprovedActionOutcomeReporter({ backend, deliver: discord.deliver, logger: makeLogger(), now: () => Date.parse(FROZEN_AT) + DAY_MS });
+        await reporter.reportOnce();
+        const escalated = await backend.get(ACTION_ID);
+        setNow(DAY_MS + 1);
+        const resolved = await backend.resolveUnverified(escalated! as UnverifiedApprovedOutboundAction, 'executed');
+        discord.edit.mockClear();
+
+        expect(await reporter.reportOnce()).toEqual({ delivered: 1, pending: 0 });
+
+        expect(discord.edit.mock.calls.map(([messageId]) => messageId)).toEqual([PING.messageId]);
+        expect(controlsShown(discord.edit)).toEqual([false]);
+        const decided = await backend.get(ACTION_ID);
+        expect(decided).toMatchObject({ state: 'executed', updatedAt: resolved!.updatedAt });
+        const late = click('approved-action-resend', FROZEN_AT, PING.messageId);
+        const { handler, wakeExecutor } = makeHandler();
+        await handler.handleButton(late.interaction);
+        expect(late.reply).toHaveBeenCalledTimes(1);
+        expect(late.update).not.toHaveBeenCalled();
+        expect(wakeExecutor).not.toHaveBeenCalled();
+        expect(await backend.get(ACTION_ID)).toEqual(decided);
+    });
+
     test('an interim report Izzy never took does not hold back the escalation', async () => {
         await createUnknown({ outcomeReportPending: true });
         const discord = makeDiscord();
