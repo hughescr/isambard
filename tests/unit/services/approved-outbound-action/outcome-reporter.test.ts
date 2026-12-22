@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import type { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
-import { ESCALATE_AFTER_MS, createApprovedActionOutcomeReporter } from '@/services/approved-outbound-action/outcome-reporter';
+import { ESCALATE_AFTER_MS, createApprovedActionOutcomeReporter, mayHaveBeenEscalated } from '@/services/approved-outbound-action/outcome-reporter';
 import type { ApprovedOutboundAction } from '@/services/approved-outbound-action/types';
 import type { ServiceLogger } from '@/services/types';
 
@@ -82,6 +82,14 @@ describe('createApprovedActionOutcomeReporter', () => {
 
     test('escalates rows whose outcome has been unknown for 24 hours (#125)', () => {
         expect(ESCALATE_AFTER_MS).toBe(86_400_000);
+    });
+
+    test.each([
+        ['unknown once and settled 24 hours after its first claim', { ambiguousSends: 1, firstClaimedAt: '2026-09-23T12:00:00.000Z' }, true],
+        ['unknown once and settled just under 24 hours after its first claim', { ambiguousSends: 1, firstClaimedAt: '2026-09-23T12:00:00.001Z' }, false],
+        ['never unknown, however long it took', { firstClaimedAt: '2026-09-20T12:00:00.000Z' }, false],
+    ])('tells from the stored row whether it may have been escalated: %s', (_label, overrides, expected) => {
+        expect(mayHaveBeenEscalated(pendingRow(FIRST, overrides))).toBe(expected);
     });
 
     test('lists its work with the escalation cutoff 24 hours before the injected clock', async () => {

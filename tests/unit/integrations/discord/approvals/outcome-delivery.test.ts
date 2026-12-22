@@ -869,6 +869,169 @@ describe('createApprovedActionOutcomeDelivery', () => {
                 expect(h.markAdminNotified).toHaveBeenCalledTimes(1);
                 expect(mockLogger.warn.mock.calls).toEqual([[{ err: refusal, actionId: ID, msg: 'Cannot look for an earlier admin ping — pinging anyway, which may repeat it' }]]);
             });
+
+            describe('once the outcome is known (#261)', () => {
+                /** Unknown at least once, and settled exactly 24 hours after its first claim. */
+                const SETTLED = row({ ambiguousSends: 1, firstClaimedAt: '2026-09-23T12:00:00.000Z', outcomeNotified: true });
+                const STALE_CONTROLS = [`approved-action-mark-sent:${ID}:2026-09-23T12:00:05.000Z`, `approved-action-resend:${ID}:2026-09-23T12:00:05.000Z`];
+                const STALE_PING = posted(PING.messageId, `<@${ADMIN_USER}> ${ALERT}`, STALE_CONTROLS);
+                const NOT_CLEARED = 'Could not clear an unrecorded admin ping after the outcome was known — leaving it';
+
+                function editedIds(h: Harness): string[] {
+                    return h.edit.mock.calls.map(([messageId]) => messageId);
+                }
+
+                /** A harness whose channel holds the stale ping, and whose ping record reads back what was written. */
+                function recordingHarness(): Harness {
+                    const h = makeHarness();
+                    let recorded: AdminPing | undefined;
+                    history(h, STALE_PING);
+                    h.getAdminPing.mockImplementation(async () => recorded);
+                    h.markAdminNotified.mockImplementation(async (_action, message) => {
+                        recorded = { message };
+                    });
+                    return h;
+                }
+
+                test('records the ping that carries the controls of an earlier revision, unedited, and leaves the report for the next pass', async () => {
+                    const h = recordingHarness();
+
+                    expect(await h.deliver(SETTLED)).toBe(false);
+
+                    expect(h.fetchChannel.mock.calls).toEqual([[CARD.channelId as ChannelId], [ADMIN_CHANNEL]]);
+                    expect(h.fetchHistory.mock.calls).toEqual([[{ limit: 100 }]]);
+                    expect(h.markAdminNotified.mock.calls).toEqual([[SETTLED, PING]]);
+                    expect(editedIds(h)).toEqual([CARD.messageId]);
+                    expect(h.send).not.toHaveBeenCalled();
+                    expect(mockLogger.warn).not.toHaveBeenCalled();
+                });
+
+                test('draws the outcome on the recorded ping on the next pass and completes, without a second look', async () => {
+                    const h = recordingHarness();
+                    expect(await h.deliver(SETTLED)).toBe(false);
+                    h.edit.mockClear();
+
+                    expect(await h.deliver(SETTLED)).toBe(true);
+
+                    expect(editedIds(h)).toEqual([PING.messageId]);
+                    expect(editedEmbeds(h)).toEqual([{ title: 'Sent ✓', color: 0x00_AA_00 }]);
+                    expect(h.edit.mock.calls[0][1]).toMatchObject({ content: '', components: [] });
+                    expect(h.fetchHistory).toHaveBeenCalledTimes(1);
+                    expect(h.markAdminNotified).toHaveBeenCalledTimes(1);
+                });
+
+                test('retries a transient failure to draw on the recorded ping, without a second look', async () => {
+                    const h = recordingHarness();
+                    expect(await h.deliver(SETTLED)).toBe(false);
+                    h.edit.mockClear();
+                    h.edit.mockRejectedValueOnce(LOST_RESPONSE);
+
+                    expect(await h.deliver(SETTLED)).toBe(false);
+                    expect(await h.deliver(SETTLED)).toBe(true);
+                    expect(editedIds(h)).toEqual([PING.messageId, PING.messageId]);
+                    expect(h.fetchHistory).toHaveBeenCalledTimes(1);
+                });
+
+                test('leaves every other message alone, a ping that only links the card included', async () => {
+                    const h = makeHarness();
+                    history(
+                        h,
+                        posted('other-author', '', STALE_CONTROLS, 'someone-else'),
+                        posted('other-row', '', [`approved-action-mark-sent:bbbbbbbb-1111-4222-8333-444444444444:${REVISION}`]),
+                        posted('other-control', '', [`email-approve:${ID}:${REVISION}`, 'no-route']),
+                        posted('linked', LINKED),
+                        posted(CARD.messageId, '', STALE_CONTROLS)
+                    );
+
+                    expect(await h.deliver(SETTLED)).toBe(true);
+                    expect(h.fetchHistory).toHaveBeenCalledTimes(1);
+                    expect(editedIds(h)).toEqual([CARD.messageId]);
+                    expect(h.markAdminNotified).not.toHaveBeenCalled();
+                    expect(mockLogger.warn).not.toHaveBeenCalled();
+                });
+
+                test.each([
+                    ['was never unknown', { ambiguousSends: undefined }],
+                    ['was settled less than 24 hours after its first claim', { firstClaimedAt: '2026-09-23T12:00:00.001Z' }],
+                    ['is unknown again, not yet escalated', { state: 'unverified' as const, ambiguousSends: 2 }],
+                ])('does not look when the row %s', async (_label, overrides) => {
+                    const h = makeHarness();
+                    history(h, STALE_PING);
+
+                    expect(await h.deliver({ ...SETTLED, ...overrides })).toBe(true);
+                    expect(h.fetchChannel.mock.calls).toEqual([[CARD.channelId as ChannelId]]);
+                    expect(h.fetchHistory).not.toHaveBeenCalled();
+                    expect(editedIds(h)).toEqual([CARD.messageId]);
+                });
+
+                test('does not look when a ping is recorded', async () => {
+                    const h = makeHarness();
+                    h.getAdminPing.mockImplementation(async () => ({}));
+
+                    expect(await h.deliver(SETTLED)).toBe(true);
+                    expect(h.fetchHistory).not.toHaveBeenCalled();
+                });
+
+                test('does not look until Izzy has the notice, so that a repeated report looks once', async () => {
+                    const h = makeHarness();
+                    h.notify.mockImplementationOnce(() => false);
+
+                    expect(await h.deliver({ ...SETTLED, outcomeNotified: undefined })).toBe(false);
+                    expect(h.fetchHistory).not.toHaveBeenCalled();
+
+                    expect(await h.deliver({ ...SETTLED, outcomeNotified: undefined })).toBe(true);
+                    expect(h.fetchHistory).toHaveBeenCalledTimes(1);
+                });
+
+                test('does not look while the card is still to be retried', async () => {
+                    const h = makeHarness();
+                    h.ready.value = false;
+
+                    expect(await h.deliver(SETTLED)).toBe(false);
+                    expect(h.fetchChannel).not.toHaveBeenCalled();
+                });
+
+                test.each([
+                    ['a lost response', LOST_RESPONSE],
+                    ['a refusal', new Error('Missing Permissions')],
+                ])('completes the report after one failed look because of %s', async (_label, failure) => {
+                    const h = makeHarness();
+                    h.fetchHistory.mockImplementation(async () => {
+                        throw failure;
+                    });
+
+                    expect(await h.deliver(SETTLED)).toBe(true);
+                    expect(h.fetchHistory).toHaveBeenCalledTimes(1);
+                    expect(editedIds(h)).toEqual([CARD.messageId]);
+                    expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, actionId: ID, msg: NOT_CLEARED }]]);
+                });
+
+                test.each([
+                    ['missing', null],
+                    ['not a text channel', { isTextBased: () => false } as unknown as Channel],
+                ])('completes the report when the admin channel is %s', async (_label, adminChannel) => {
+                    const h = makeHarness();
+                    const card = await h.fetchChannel(CARD.channelId as ChannelId);
+                    h.fetchChannel.mockImplementation(async channelId => (channelId === ADMIN_CHANNEL ? adminChannel : card));
+
+                    expect(await h.deliver(SETTLED)).toBe(true);
+                    expect(h.fetchHistory).not.toHaveBeenCalled();
+                    expect(mockLogger.warn.mock.calls).toEqual([[{ actionId: ID, channelId: ADMIN_CHANNEL, msg: 'Admin channel unavailable — did not look for an unrecorded admin ping' }]]);
+                });
+
+                test('completes the report when the ping cannot be recorded', async () => {
+                    const h = makeHarness();
+                    const failure = new Error('database is locked');
+                    history(h, STALE_PING);
+                    h.markAdminNotified.mockImplementation(async () => {
+                        throw failure;
+                    });
+
+                    expect(await h.deliver(SETTLED)).toBe(true);
+                    expect(editedIds(h)).toEqual([CARD.messageId]);
+                    expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, actionId: ID, msg: NOT_CLEARED }]]);
+                });
+            });
         });
 
         test('a permanent ping failure is logged and given up without recording a ping', async () => {

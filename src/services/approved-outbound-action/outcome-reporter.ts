@@ -1,7 +1,7 @@
 import type { ServiceLogger } from '../types';
 import type { ApprovedOutboundActionBackend } from './backend';
 import { DEFAULT_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, createSingleFlightLoop } from './single-flight-loop';
-import type { ApprovedOutboundAction } from './types';
+import { deliveryWindowStart, type ApprovedOutboundAction } from './types';
 
 /**
  * Tell the admin (on the approval card) and Izzy about one executed or failed action. Resolves
@@ -18,6 +18,16 @@ export type ApprovedActionOutcomeDelivery = (action: ApprovedOutboundAction) => 
  * from its `updatedAt`, the moment it became `unverified`.
  */
 export const ESCALATE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether an earlier unknown episode of `action` may have been escalated. `escalated` is dropped
+ * when the episode ends, but an escalated row was unknown at least once, and for
+ * {@link ESCALATE_AFTER_MS} between its first claim and its present revision. True for every such
+ * row, and also for the rare one that spent that time failed or unknown in shorter spells.
+ */
+export function mayHaveBeenEscalated(action: ApprovedOutboundAction): boolean {
+    return action.ambiguousSends !== undefined && Date.parse(action.updatedAt) - deliveryWindowStart(action).getTime() >= ESCALATE_AFTER_MS;
+}
 
 interface ApprovedActionOutcomeReporterDeps {
     backend:         Pick<ApprovedOutboundActionBackend, 'listOutcomeReportWork' | 'escalate' | 'markOutcomeReported'>

@@ -10,6 +10,8 @@ import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/r
 import { createChannelId } from '@/integrations/discord/types';
 import {
     describeApprovedActionOutcome,
+    isUnverified,
+    mayHaveBeenEscalated,
     OutboxVerificationPendingError,
     type ApprovalCardRef,
     type ApprovedActionOutcomeDelivery,
@@ -18,7 +20,7 @@ import {
     type ApprovedOutboundAction,
     type ApprovedOutboundActionBackend
 } from '@/services';
-import { deliveryTokenForBase, encodeCustomId } from '@/utils';
+import { deliveryTokenForBase, encodeCustomId, parseCustomId } from '@/utils';
 
 export interface ApprovedActionOutcomeDeliveryDeps {
     /**
@@ -94,6 +96,14 @@ function carriesControls(message: Message, action: ApprovedOutboundAction): bool
     return [...customIdsOf(message.components)].includes(markSentCustomId(action));
 }
 
+/** Whether `message` carries the controls of any unknown episode of the row `actionId`. */
+function carriesControlsOfRow(message: Message, actionId: string): boolean {
+    return [...customIdsOf(message.components)].some((raw) => {
+        const route = parseCustomId(raw);
+        return route?.prefix === APPROVED_ACTION_MARK_SENT_PREFIX && route.id === actionId;
+    });
+}
+
 /** The whole content of a ping that links the row's card. */
 function linkedPing(words: string, cardUrl: string): string {
     return `${words}\n${cardUrl}`;
@@ -147,9 +157,16 @@ function givesUpPing(err: unknown, actionId: string): boolean {
  * of the admin channel before sending, and records it if it is there. The same look finds a ping
  * whose separate database write a crash prevented. Such a ping can still be sent twice when it has
  * scrolled past those 100 messages by then, when Discord refuses to show the history, or when it
- * carried the controls of an earlier unknown episode. The look happens only while the row is
- * escalated: if the row leaves the unknown state first, a ping without a record is not found
- * again, and it keeps its alert and its buttons, which then do nothing.
+ * carried the controls of an earlier unknown episode.
+ *
+ * If the row's outcome becomes known before its ping is recorded, the report of that outcome looks
+ * for a ping that carries the row's controls, once Izzy has the notice and the card is done with.
+ * It records the ping as the stand-in and resolves false, so that the next pass draws the outcome
+ * on it like on any stand-in. The look is made only for a row without a ping record that
+ * {@link mayHaveBeenEscalated}, so an ordinary report costs no extra request, and not while the
+ * row is unknown again. It is cosmetic (the controls of a past episode do nothing), so it is tried
+ * once: when the look or the record fails, or the ping has scrolled past those 100 messages, the
+ * report completes and the ping keeps its alert and its buttons.
  *
  * Every card edit holds the card exclusively on the {@link ApprovalCardEditGate}, as the admin's
  * escalation buttons do, and an escalated card is redrawn only if a consistent re-read, taken
@@ -303,6 +320,35 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
         return true;
     }
 
+    /**
+     * Record a ping that carries the row's controls but has no record as the stand-in for the card;
+     * true when one was recorded, so that the next pass draws the outcome on it. It is not edited
+     * here: its controls are the only way to find it until the record exists. A ping that only
+     * links the card is left as it is, like a recorded one: it holds no buttons, and the card it
+     * links shows the outcome. One try; a failure is logged and never thrown.
+     */
+    async function recordPostedPing(action: ApprovedOutboundAction): Promise<boolean> {
+        const actionId = action.id;
+        try {
+            const channel = await deps.fetchChannel(deps.adminChannelId);
+            if(!channel?.isTextBased()) {
+                logger.warn({ actionId, channelId: deps.adminChannelId, msg: 'Admin channel unavailable — did not look for an unrecorded admin ping' });
+                return false;
+            }
+            // The configured admin channel is a server text channel.
+            const own = await fetchOwnMessages(channel as TextChannel);
+            const ping = own.find(message => message.id !== action.approvalCard.messageId && carriesControlsOfRow(message, actionId));
+            if(ping === undefined) {
+                return false;
+            }
+            await deps.backend.markAdminNotified(action, refOf(ping));
+            return true;
+        } catch (err: unknown) {
+            logger.warn({ err, actionId, msg: 'Could not clear an unrecorded admin ping after the outcome was known — leaving it' });
+            return false;
+        }
+    }
+
     return async (action: ApprovedOutboundAction) => {
         const report = describeApprovedActionOutcome(action);
         const notified = action.outcomeNotified === true || deps.queueOutcome(action, { source: report.source, key: report.key, text: report.text, wake: report.wake });
@@ -317,9 +363,16 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
         if(card === undefined) {
             return false;
         }
+        if(report.escalation === undefined) {
+            // Only a report that is otherwise complete looks, so a retried one does not look again. A
+            // row that is unknown again is left to its own escalation, which may be posting a ping now.
+            const looks = notified && ping === undefined && !isUnverified(action) && mayHaveBeenEscalated(action);
+            // A ping found now is recorded, so the next pass draws on it and does not look.
+            return looks ? !await recordPostedPing(action) : notified;
+        }
         // The one admin ping goes out only after the card shows the controls it points to, and
         // does not wait for Izzy: an undelivered interim report never holds the admin back.
-        const pinged = report.escalation === undefined || ping !== undefined || await pingAdmin(action, report.escalation.alert, card.url);
+        const pinged = ping !== undefined || await pingAdmin(action, report.escalation.alert, card.url);
         return notified && pinged;
     };
 }

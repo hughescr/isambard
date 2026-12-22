@@ -44,6 +44,7 @@ export {
     createWakingActionWriter,
     describeApprovedActionOutcome,
     isUnverified,
+    mayHaveBeenEscalated,
     raceDeadline
 } from './approved-outbound-action';
 
