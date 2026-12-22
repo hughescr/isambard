@@ -1,8 +1,8 @@
-import { afterEach, describe, test, expect, jest, mock, spyOn } from 'bun:test';
+import { afterEach, describe, test, expect, expectTypeOf, jest, mock, spyOn } from 'bun:test';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
 import { ChannelNotFoundByIdError } from '../../../../src/errors';
-import { DiscordCapabilityImpl, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions } from '../../../../src/integrations/discord/capability';
+import { DiscordCapabilityImpl, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
@@ -565,24 +565,18 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(item.epoch).toBe(0);
     });
 
-    test('generates a dedupeKey when no key is supplied', async () => {
+    test('every queued item gets its own dedupeKey, which no sender can choose', async () => {
+        expectTypeOf<TextSendOptions>().not.toHaveProperty('dedupeKey');
         const outbox  = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
+        const shared  = { priority: 'high', dedupeKey: 'shared' } as const;
 
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello');
+        await cap.sendToChannel(createChannelId('ch-1'), 'Hello', shared);
+        await cap.sendText(createChannelId('ch-1'), 'Hello', shared);
 
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.dedupeKey).toMatch(/^[0-9a-f-]{36}$/u);
-    });
-
-    test('custom dedupeKey is preserved on outbox item', async () => {
-        const outbox   = makeOutboxBackend();
-        const { cap }  = makeCapability(false, outbox);
-        const options: SendOptions = { dedupeKey: 'my-custom-key' };
-
-        await cap.sendToChannel(createChannelId('ch-1'), 'Hello', options);
-        const item = (outbox.enqueue as ReturnType<typeof mock>).mock.calls[0][0] as OutboxItem;
-        expect(item.dedupeKey).toBe('my-custom-key');
+        const keys = (outbox.enqueue as ReturnType<typeof mock>).mock.calls.map(([item]) => (item as OutboxItem).dedupeKey);
+        expect(keys).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/u), expect.stringMatching(/^[0-9a-f-]{36}$/u)]);
+        expect(keys[0]).not.toBe(keys[1]);
     });
 
     test('string content maps to payload.text', async () => {

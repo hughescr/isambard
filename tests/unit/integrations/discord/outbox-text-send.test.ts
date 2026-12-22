@@ -1156,13 +1156,13 @@ describe('DiscordCapabilityImpl.sendText', () => {
         expect(outbox.enqueue).not.toHaveBeenCalled();
     });
 
-    test('honours the priority, type, dedupe key and epoch options on the queued item', async () => {
+    test('honours the priority, type and epoch options on the queued item', async () => {
         const outbox = makeOutbox();
         const { cap } = makeTextCapability({ ready: false, outbox });
 
-        await cap.sendText(createChannelId('ch-1'), 'Hello', { priority: 'high', type: 'perch_output', dedupeKey: 'dk', epoch: 4 });
+        await cap.sendText(createChannelId('ch-1'), 'Hello', { priority: 'high', type: 'perch_output', epoch: 4 });
 
-        expect(enqueued(outbox)).toMatchObject({ priority: 'high', type: 'perch_output', dedupeKey: 'dk', epoch: 4, payload: { text: 'Hello' } });
+        expect(enqueued(outbox)).toMatchObject({ priority: 'high', type: 'perch_output', epoch: 4, payload: { text: 'Hello' } });
         expect(enqueued(outbox).payload).not.toHaveProperty('replyToMessageId');
         expect(enqueued(outbox)).not.toHaveProperty('origin');
     });

@@ -24,8 +24,6 @@ export interface SendOptions {
     priority?:   OutboxPriority
     /** Outbox item type. Defaults to 'agent_response'. */
     type?:       OutboxItemType
-    /** Dedupe key for idempotent delivery. Defaults to crypto.randomUUID(). */
-    dedupeKey?:  string
     /** Current service epoch — stored on the outbox item. Defaults to 0. */
     epoch?:      number
     /** When true, never queue to outbox on failure — return 'unavailable' instead. */
@@ -150,7 +148,9 @@ function buildOutboxItem(channelId: ChannelId, content: ChannelContent, options:
                 components: content.components?.map(component => component.toJSON()),
             }),
         priority:  options?.priority ?? 'medium',
-        dedupeKey: options?.dedupeKey ?? crypto.randomUUID(),
+        // Always unique: the outbox writes and deletes rows by this key, so a second item under the
+        // same key could be lost while the first is being sent.
+        dedupeKey: crypto.randomUUID(),
         progress:  { attemptCount: 0, deliveryToken: crypto.randomUUID().replaceAll('-', '').slice(0, 16) },
         epoch:     options?.epoch ?? 0,
         ...originOf(options),
