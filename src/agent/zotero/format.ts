@@ -5,7 +5,7 @@
  */
 
 import { convert } from 'html-to-text';
-import type { ZoteroCollection, ZoteroItem } from '@/integrations/zotero';
+import { DATE_FIELDS, TITLE_FIELDS, itemFieldName, type ZoteroCollection, type ZoteroItem } from '@/integrations/zotero';
 
 /** Per-field character limit for notes, abstracts and annotation text. */
 export const MAX_TEXT_CHARS = 8000;
@@ -27,8 +27,8 @@ export function htmlToText(html: string): string {
     return convert(html, { wordwrap: false });
 }
 
-function stringField(data: Record<string, unknown>, field: string): string | undefined {
-    const value = data[field];
+function stringField(data: Record<string, unknown>, field: string | undefined): string | undefined {
+    const value = field === undefined ? undefined : data[field];
     return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
@@ -103,9 +103,9 @@ export function summarizeItem(item: ZoteroItem, izzyUserId: number): ItemSummary
         key:         item.key,
         version:     item.version,
         itemType:    data.itemType,
-        title:       stringField(data, 'title') ?? '',
+        title:       stringField(data, itemFieldName(data, TITLE_FIELDS)) ?? '',
         creators:    formatCreators(data.creators),
-        ...optional('date', stringField(data, 'date')),
+        ...optional('date', stringField(data, itemFieldName(data, DATE_FIELDS))),
         ...optional('DOI', stringField(data, 'DOI')),
         ...optional('url', stringField(data, 'url')),
         tags:        tagNames(data),

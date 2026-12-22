@@ -23,9 +23,12 @@ import type { LimitFunction } from 'p-limit';
 import { UNAVAILABLE, errorMessage, libraryIndex, loadTemplates, markExisting } from './add-papers';
 import { ZoteroError, ZoteroNotFoundError } from '@/errors';
 import {
+    DATE_FIELDS,
     STRUCTURAL_FIELDS,
+    TITLE_FIELDS,
     fitToTemplate,
     identityKeys,
+    itemFieldName,
     newZoteroKey,
     type IdentitySource,
     type MappedCreator,
@@ -73,10 +76,6 @@ interface Identity {
 /** An item ready to write, or why it is not. */
 type Prepared = (Identity & { item: NewItemData }) | { error: string };
 
-/** Where item types keep their title and date: most use the first name, cases, statutes, emails and patents another. */
-const TITLE_FIELDS = ['title', 'caseName', 'nameOfAct', 'subject'];
-const DATE_FIELDS = ['date', 'dateDecided', 'dateEnacted', 'issueDate'];
-
 /** Item types with their own tool or none. */
 const NOT_HERE = new Map([
     ['note', 'use writeNotes'],
@@ -107,10 +106,6 @@ function inputProblem(input: ItemInput): string | undefined {
     return input.creators?.every(creator => isNamed(creator)) === false
         ? 'every creator needs either a name, or a lastName with an optional firstName, not both'
         : undefined;
-}
-
-function fieldIn(template: Record<string, unknown>, names: string[]): string | undefined {
-    return names.find(name => Object.hasOwn(template, name));
 }
 
 function comparable(value: unknown): string {
@@ -158,8 +153,8 @@ function prepare(input: ItemInput, template: Record<string, unknown> | Error, op
         return { error: `no Zotero template for ${itemType}: ${template.message}` };
     }
     const named: Record<string, string> = {
-        [fieldIn(template, TITLE_FIELDS) ?? 'title']: title,
-        ...date === undefined ? {} : { [fieldIn(template, DATE_FIELDS) ?? 'date']: date },
+        [itemFieldName(template, TITLE_FIELDS) ?? 'title']: title,
+        ...date === undefined ? {} : { [itemFieldName(template, DATE_FIELDS) ?? 'date']: date },
     };
     const repeated = Object.keys(others ?? {}).filter(field => Object.hasOwn(named, field));
     if(repeated.length > 0) {

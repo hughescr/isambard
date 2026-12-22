@@ -482,6 +482,12 @@ async function createAndAttach(deps: AddPapersDeps, toCreate: ToCreate, options:
         Object.assign(results[entry.index]!, { status: 'added', key: success.key });
         return { index: entry.index, key: success.key, resolution: entry.resolution };
     });
+    const reported = new Set([...created.successful, ...created.unchanged, ...created.failed].map(entry => entry.index));
+    for(const [writeIndex, entry] of creatable.entries()) {
+        if(!reported.has(writeIndex)) {
+            results[entry.index]!.error = 'Zotero returned no result for this item. It may already exist; search the library before adding it again.';
+        }
+    }
 
     if(stage === undefined) {
         for(const entry of added) {

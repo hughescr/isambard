@@ -451,6 +451,37 @@ describe('addPapers', () => {
 
             expect(result).toMatchObject({ status: 'failed', error: 'Invalid collection' });
         });
+
+        test('warns about an omitted result without replacing reported results', async () => {
+            const { server, deps } = setup({
+                dois: {
+                    '10.1000/a': journal('10.1000/a', 'A'),
+                    '10.1000/b': journal('10.1000/b', 'B'),
+                    '10.1000/c': journal('10.1000/c', 'C'),
+                    '10.1000/d': journal('10.1000/d', 'D'),
+                },
+                configure: (s) => {
+                    s.override = call => (call.method === 'POST' && pathOf(call) === '/items'
+                        ? json({
+                            successful: { '3': s.addItem({ key: 'ADDD2345', title: 'D' }) },
+                            unchanged:  { '1': 'SAME2345' },
+                            failed:     { '2': { code: 400, message: 'Invalid collection' } },
+                        })
+                        : undefined);
+                },
+            });
+
+            const results = await addPapers(deps, [{ doi: 'nope' }, { doi: '10.1000/a' }, { doi: '10.1000/b' }, { doi: '10.1000/c' }, { doi: '10.1000/d' }], NO_PDF);
+
+            expect(results).toEqual([
+                { input: { doi: 'nope' }, status: 'failed', error: 'not a DOI: nope' },
+                { input: { doi: '10.1000/a' }, status: 'failed', title: 'A', itemType: 'journalArticle', error: 'Zotero returned no result for this item. It may already exist; search the library before adding it again.' },
+                { input: { doi: '10.1000/b' }, status: 'failed', title: 'B', itemType: 'journalArticle' },
+                { input: { doi: '10.1000/c' }, status: 'failed', title: 'C', itemType: 'journalArticle', error: 'Invalid collection' },
+                { input: { doi: '10.1000/d' }, status: 'added', title: 'D', itemType: 'journalArticle', key: 'ADDD2345', pdf: 'skipped' },
+            ]);
+            expect(creates(server)).toHaveLength(1);
+        });
     });
 
     describe('PDFs', () => {

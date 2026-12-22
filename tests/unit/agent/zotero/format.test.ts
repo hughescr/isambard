@@ -92,6 +92,25 @@ describe('zotero format', () => {
             });
         });
 
+        test.each([
+            ['case', { caseName: 'A v B', dateDecided: '1999-01-02' }, 'A v B', '1999-01-02'],
+            ['statute', { nameOfAct: 'The Act', dateEnacted: '2000-02-03' }, 'The Act', '2000-02-03'],
+            ['email', { subject: 'Meeting notes', date: '2001-03-04' }, 'Meeting notes', '2001-03-04'],
+            ['patent', { title: 'Patent title', issueDate: '2002-04-05' }, 'Patent title', '2002-04-05'],
+            ['book', { title: 'Book title', subject: 'Book subject', date: '2003-05-06', issueDate: '2003-06-07' }, 'Book title', '2003-05-06'],
+        ] as const)('summarises the title and date for item type %s', (itemType, fields, title, date) => {
+            const summary = summarizeItem(item({ itemType, ...fields }), IZZY);
+
+            expect([summary.itemType, summary.title, summary.date]).toEqual([itemType, title, date]);
+        });
+
+        test('does not replace a present but blank title or date with another field', () => {
+            const summary = summarizeItem(item({ title: ' ', subject: 'Book subject', date: '', issueDate: '2003-06-07' }), IZZY);
+
+            expect(summary.title).toBe('');
+            expect(summary).not.toHaveProperty('date');
+        });
+
         test('omits absent optional fields and reads the trash flag', () => {
             const summary = summarizeItem(item({ deleted: 1 }), IZZY);
 

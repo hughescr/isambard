@@ -28,6 +28,17 @@ export interface MappedItem {
 /** A new item's JSON as `POST /items` takes it. */
 export type NewItemData = Record<string, unknown> & { itemType: string };
 
+/** Zotero field names for the title, in order of preference. */
+export const TITLE_FIELDS: readonly string[] = ['title', 'caseName', 'nameOfAct', 'subject'];
+
+/** Zotero field names for the date, in order of preference. */
+export const DATE_FIELDS: readonly string[] = ['date', 'dateDecided', 'dateEnacted', 'issueDate'];
+
+/** The first of `names` present on an item or template, regardless of its value. */
+export function itemFieldName(data: Record<string, unknown>, names: readonly string[]): string | undefined {
+    return names.find(name => Object.hasOwn(data, name));
+}
+
 /** Template keys that are never set as plain metadata fields. */
 export const STRUCTURAL_FIELDS: ReadonlySet<string> = new Set(['itemType', 'creators', 'tags', 'collections', 'relations']);
 
