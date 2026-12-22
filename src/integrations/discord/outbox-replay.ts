@@ -298,8 +298,8 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliv
 
         const { part: resume, delivered } = await resolveStart(channel, item, parts, settlement);
         if(resume < parts) {
-            // Once for the whole item: parts go out in order, so the last one a later replay finds
-            // in history (the newest 100 messages) is where it resumes.
+            // Once for the whole item: parts go out in order, so a later replay resumes after the
+            // last one it finds in history (the newest 100 messages).
             await beforeSend();
         }
 
@@ -308,8 +308,8 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliv
             // eslint-disable-next-line no-await-in-loop -- chunks must be sent sequentially to preserve message order
             finalMessage = await sendTextPart(channel, item, part, chunks[part]!);
             // The drainer persists this on any later failure, so a replay never resends this part.
-            // After a crash or a failed delete it is lost, and a replay skips the part only if it is
-            // still among the channel's newest 100 messages.
+            // After a crash or a failed delete it is lost, and a replay skips the part only if it, or
+            // a later part, is still among the channel's newest 100 messages.
             // eslint-disable-next-line eslint-core/require-atomic-updates -- the drainer hands this item to one delivery at a time and reads its progress only after it settles
             item.progress.deliveredParts = part + 1;
         }
