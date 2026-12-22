@@ -752,14 +752,13 @@ describe('createReconnectionLoop', () => {
             await Promise.resolve();
             await Promise.resolve();
             // A pending timer is now registered for the retry
-            expect(jest.getTimerCount()).toBeGreaterThanOrEqual(1);
+            expect(jest.getTimerCount()).toBe(1);
 
-            // restart() must cancel that timer and fire immediately
             loop.restart();
 
-            // There should be no timer from the cancelled one anymore
-            // (a new one may be created after the new attempt fails, but connectFn is still in-flight now)
-            // Verify by counting calls: restart() immediately invokes connectFn again
+            // The old timer is gone, and the new attempt is still in flight, so it has not armed another one.
+            expect(jest.getTimerCount()).toBe(0);
+            // restart() invokes connectFn immediately
             expect(callCount).toBe(2);
 
             await Promise.resolve();
