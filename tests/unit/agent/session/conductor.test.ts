@@ -590,6 +590,206 @@ describe('createConductor', () => {
     });
 
     describe('shouldQuery:false acknowledgements (SDK 0.3.280 answers every no-query message with its own bare result)', () => {
+        it('a quiet acknowledgement alone is not consumption: a later successful turn consumes acknowledged notes', async () => {
+            const h = build();
+            await openWith(h);
+            const consumed: string[] = [];
+            for(const text of ['a', 'b', 'c', 'd', 'e']) {
+                h.conductor.appendWithoutTurn(notificationEnvelope({ text }), () => consumed.push(text));
+            }
+            await flush();
+            const [boot, a, b, c, d, e] = h.instances[0].consumedPrompts;
+            h.instances[0].emitAck(boot);
+            h.instances[0].emit(frames.resultInterrupted(frames.echoOf(b)));
+            h.instances[0].emit(frames.resultInterrupted({ ...frames.echoOf(d), is_error: false }));
+            h.instances[0].emit(frames.resultSuccess({ ...frames.echoOf(e), is_error: true }));
+            await flush();
+            expect(consumed).toEqual([]);
+            h.instances[0].emit(frames.bareResult({ user_message_uuids: [a.uuid!, c.uuid!] }));
+            await flush();
+            expect(consumed).toEqual([]);
+            const turn = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess());
+            await turn;
+            expect(consumed).toEqual(['a', 'c']);
+        });
+
+        it('a successful query cannot consume an unacknowledged append', async () => {
+            const h = build();
+            await openWith(h);
+            const consumed: string[] = [];
+            h.conductor.appendWithoutTurn(notificationEnvelope(), () => consumed.push('quiet'));
+            const turn = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess());
+            await turn;
+            expect(consumed).toEqual([]);
+        });
+
+        it.each([false, true])('ignores a late acknowledgement (is_error=%s) from a discarded handle during a requested resume', async (isError) => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const consumed: string[] = [];
+            h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'still unread' }), () => consumed.push('quiet'));
+            await flush();
+            const original = turnPrompts(h.instances[0])[0];
+            h.conductor.requestReopen('an identity change');
+            await flush();
+            expect(h.instances[0].closeCalls).toBe(1);
+            h.instances[0].emitAck(original, { is_error: isError });
+            await flush();
+            const replacement = h.instances[1];
+            replacement.emit(frames.init('sess-1'));
+            await flush();
+            const prompts = turnPrompts(replacement);
+            expect(prompts).toHaveLength(1);
+            expect(prompts[0].message).toEqual(original.message);
+            expect(prompts[0].uuid).not.toBe(original.uuid);
+            const first = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            replacement.emit(frames.resultSuccess());
+            await first;
+            expect(consumed).toEqual([]);
+            replacement.emitAck(prompts[0]);
+            await flush();
+            expect(consumed).toEqual([]);
+            const second = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            replacement.emit(frames.resultSuccess());
+            await second;
+            expect(consumed).toEqual(['quiet']);
+        });
+
+        it('a requested resume keeps acknowledged notices but pushes unacknowledged ones again', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const consumed: string[] = [];
+            for(const text of ['already appended', 'still waiting']) {
+                h.conductor.appendWithoutTurn(notificationEnvelope({ text }), () => consumed.push(text));
+            }
+            await flush();
+            h.instances[0].emitAck(h.instances[0].consumedPrompts[1]);
+            await flush();
+            h.conductor.requestReopen('an identity change');
+            await flush();
+            const replacement = h.instances[1];
+            replacement.emit(frames.init('sess-1'));
+            await flush();
+            expect(replacement.consumedPrompts).toHaveLength(2);
+            const replay = replacement.consumedPrompts[1];
+            expect(JSON.stringify(replay.message)).toContain('still waiting');
+            expect(replay.uuid).not.toBe(h.instances[0].consumedPrompts[2].uuid);
+            expect(consumed).toEqual([]);
+            const first = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            replacement.emit(frames.resultSuccess());
+            await first;
+            expect(consumed).toEqual(['already appended']);
+            replacement.emitAck(replay);
+            await flush();
+            const second = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            replacement.emit(frames.resultSuccess());
+            await second;
+            expect(consumed).toEqual(['already appended', 'still waiting']);
+        });
+
+        it.each(['fresh fallback', 'crash resume', 'changed session id'])('a %s must append an acknowledged notice again and wait for its new acknowledgement', async (scenario) => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const consumed: string[] = [];
+            h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'remember this' }), () => consumed.push('quiet'));
+            await flush();
+            const original = h.instances[0].consumedPrompts[1];
+            h.instances[0].emitAck(original);
+            await flush();
+            if(scenario === 'crash resume') {
+                h.instances[0].fail(new Error('worker crashed'));
+            } else {
+                h.conductor.requestReopen('an identity change');
+            }
+            await flush();
+            if(scenario === 'fresh fallback') {
+                h.instances[1].fail(new Error('resume failed'));
+                await flush();
+            }
+            const replacement = h.instances.at(-1)!;
+            replacement.emit(frames.init(scenario === 'crash resume' ? 'sess-1' : 'sess-2'));
+            await flush();
+            const first = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            replacement.emit(frames.resultSuccess());
+            await first;
+            expect(consumed).toEqual([]);
+            const replay = replacement.consumedPrompts[1];
+            expect(replay.message).toEqual(original.message);
+            expect(replay.uuid).not.toBe(original.uuid);
+            replacement.emitAck(replay);
+            await flush();
+            const second = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            replacement.emit(frames.resultSuccess());
+            await second;
+            expect(consumed).toEqual(['quiet']);
+        });
+
+        it('a quiet append acknowledged during an earlier turn is not consumed by that turn', async () => {
+            const h = build();
+            await openWith(h);
+            const consumed: string[] = [];
+            const earlier = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            h.conductor.appendWithoutTurn(notificationEnvelope(), () => consumed.push('quiet'));
+            await flush();
+            const [, turn, append] = h.instances[0].consumedPrompts;
+            h.instances[0].emitAck(append);
+            h.instances[0].emit(frames.resultSuccess(frames.echoOf(turn)));
+            await earlier;
+            expect(consumed).toEqual([]);
+            const later = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess());
+            await later;
+            expect(consumed).toEqual(['quiet']);
+            const after = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess());
+            await after;
+            expect(consumed).toEqual(['quiet']);
+        });
+
+        it('an interrupted query with a late success does not consume a folded quiet notice', async () => {
+            const h = build();
+            await openWith(h);
+            const consumed: string[] = [];
+            h.conductor.appendWithoutTurn(notificationEnvelope(), () => consumed.push('quiet'));
+            const requestingChannelId = createChannelId('chan-1');
+            const submitted = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId });
+            await flush();
+            const interrupt = h.conductor.interruptCurrent({ requestingChannelId });
+            await flush();
+            h.instances[0].resolveInterrupt();
+            await interrupt;
+            const [, quiet, turn] = h.instances[0].consumedPrompts;
+            h.instances[0].emit(frames.resultSuccess({ user_message_uuids: [quiet.uuid!, turn.uuid!] }));
+            await expect(submitted).resolves.toMatchObject({ status: 'interrupted' });
+            expect(consumed).toEqual([]);
+        });
+
+        it('consumes a quiet notice folded into a successful query result', async () => {
+            const h = build();
+            await openWith(h);
+            const consumed: string[] = [];
+            h.conductor.appendWithoutTurn(notificationEnvelope(), () => consumed.push('quiet'));
+            const submitted = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+            await flush();
+            const [, quiet, turn] = h.instances[0].consumedPrompts;
+            h.instances[0].emit(frames.resultSuccess({ user_message_uuids: [quiet.uuid!, turn.uuid!] }));
+            await expect(submitted).resolves.toMatchObject({ status: 'completed' });
+            expect(consumed).toEqual(['quiet']);
+        });
+
         it('an append made just before a submit, acknowledged after the turn prompt was read, does not settle the turn', async () => {
             const h = build();
             await openWith(h);
@@ -650,7 +850,10 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.resultSuccess());
             await flush();
             expect(h.instances).toHaveLength(2);
-            expect(h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'buffered during reopen' }))).toBe(true);
+            let consumed = false;
+            expect(h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'buffered during reopen' }), () => {
+                consumed = true;
+            })).toBe(true);
 
             h.instances[1].emit(frames.init('sess-1'));
             await flush();
@@ -662,11 +865,13 @@ describe('createConductor', () => {
             h.instances[1].emitAck(handshake);
             h.instances[1].emitAck(append);
             await flush();
+            expect(consumed).toBe(false);
             expect(h.conductor.status().turn?.kind).toBe('catchup');
             expect(h.journal.byKind('turn_completed')).toHaveLength(1);
 
             h.instances[1].emit(frames.resultSuccess({ result: 'held answer', ...frames.echoOf(heldTurn) }));
             await expect(held).resolves.toMatchObject({ response: 'held answer' });
+            expect(consumed).toBe(true);
         });
 
         it('a crash reopen replays an unread append but not the crashed turn\'s own unread prompt, which the re-queued turn pushes exactly once', async () => {
@@ -674,7 +879,9 @@ describe('createConductor', () => {
             await openWith(h, 'sess-1');
             const crashed = h.conductor.submit(discordEnvelope({ text: 'the crashed turn' }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
             await flush();
-            expect(h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'unread append' }))).toBe(true);
+            const consumed: string[] = [];
+            h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'earlier ordinary append' }));
+            expect(h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'unread append' }), () => consumed.push('carried'))).toBe(true);
 
             h.instances[0].fail(new Error('worker crashed'));
             await flush();
@@ -689,6 +896,12 @@ describe('createConductor', () => {
             const texts = prompts.map(prompt => JSON.stringify(prompt.message));
             expect(texts.filter(text => text.includes('the crashed turn'))).toHaveLength(1);
             expect(texts.filter(text => text.includes('unread append'))).toHaveLength(1);
+            expect(texts[2]).toContain('earlier ordinary append');
+            expect(texts[3]).toContain('unread append');
+            const carried = prompts[3];
+            h.instances[1].emitAck(carried);
+            await flush();
+            expect(consumed).toEqual([]);
             const rerun = prompts.at(-1);
             expect(rerun?.shouldQuery).toBe(true);
             expect(JSON.stringify(rerun?.message)).toContain('the crashed turn');
@@ -696,6 +909,7 @@ describe('createConductor', () => {
 
             h.instances[1].emit(frames.resultSuccess({ result: 'rerun', ...frames.echoOf(prompts[prompts.length - 1]) }));
             await expect(crashed).resolves.toMatchObject({ response: 'rerun' });
+            expect(consumed).toEqual(['carried']);
         });
 
         it('a stray acknowledgement during /compact neither settles the compact turn nor releases the guard', async () => {
@@ -704,7 +918,8 @@ describe('createConductor', () => {
             h.instances[0].scriptContextUsage(frames.contextUsage({ percentage: 60 }));
             const first = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
             await flush();
-            h.conductor.appendWithoutTurn(notificationEnvelope());
+            const consumed: string[] = [];
+            h.conductor.appendWithoutTurn(notificationEnvelope(), () => consumed.push('quiet'));
             await flush();
             const [, firstTurn, append] = h.instances[0].consumedPrompts;
             h.instances[0].emit(frames.resultSuccess({ ...frames.echoOf(firstTurn) }));
@@ -725,6 +940,7 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.bareResult({ duration_ms: 13_000, ...frames.echoOf(compactTurn) }));
             await flush();
             expect(h.journal.byKind('compaction_completed')).toHaveLength(1);
+            expect(consumed).toEqual([]);
             expect(h.conductor.status().turn).toBeNull();
         });
 
@@ -6322,8 +6538,17 @@ describe('createConductor', () => {
             h.instances[1].emit(frames.init('sess-1'));
             await flush();
             await flush();
-            const prompts = JSON.stringify(turnPrompts(h.instances[1]));
-            expect(prompts.indexOf('buffered first')).toBeLessThan(prompts.indexOf('buffered second'));
+            const prompts = turnPrompts(h.instances[1]);
+            expect(prompts).toHaveLength(2);
+            expect(JSON.stringify(prompts[0].message)).toContain('buffered first');
+            expect(JSON.stringify(prompts[1].message)).toContain('buffered second');
+
+            h.conductor.requestReopen('another identity change');
+            await flush();
+            h.instances[2].emit(frames.init('sess-1'));
+            await flush();
+            await flush();
+            expect(turnPrompts(h.instances[2])).toEqual([]);
         });
 
         it('rejects every queued submit when shutdown begins', async () => {

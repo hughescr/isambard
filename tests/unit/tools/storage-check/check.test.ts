@@ -36,6 +36,7 @@ const SCHEMA_TABLES = [
     'memory_tags',
     'operational_state',
     'outbox',
+    'pending_notices',
     'session_journal',
     'session_resume',
 ];

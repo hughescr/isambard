@@ -83,12 +83,10 @@ export type ApprovalCardRef = z.infer<typeof approvalCardRefSchema>;
  * `outcomeReportPending` is the durable outbox for outcome reporting: the backend sets it on
  * every outcome write (`executed`, `failed`, or the interim `unverified`) in the same put as the
  * state, drops it on a retry reset, and the outcome reporter clears it only once the card and
- * Izzy have both been told.
- * `outcomeNotified` records accepted handoff to Izzy separately from the card edit, so a
- * restart with a pending card does not notify them again. It is cleared with the pending marker
- * after both halves finish and on every new state revision. There is still a best-effort crash
- * window between notification acceptance and persisting this flag (external effects cannot be
- * atomic); persisting first instead would silently lose a notification.
+ * Izzy's durable notice have both been handled.
+ * `outcomeNotified` is set in the transaction that queues Izzy's notice, independently of the
+ * card edit. It is cleared with the pending marker or on a new revision. The notice survives
+ * both changes until a turn consumes it, so retrying the card never queues the notice twice.
  * A restart or an unavailable Discord/conductor therefore retries the report, never the send.
  *
  * Escalation (#125): a row still `unverified` 24 hours after it became so is escalated to the

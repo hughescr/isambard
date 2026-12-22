@@ -299,18 +299,18 @@ describe('restore-memory run', () => {
             expect(liveMemories()).toHaveLength(1);
         });
 
-        it.each([0, 3, 99])('refuses a backup of schema version %d, which this code does not read', (version) => {
+        it.each([0, 4, 99])('refuses a backup of schema version %d, which this code does not read', (version) => {
             insertMemory(backup, PATH);
             backup.run(`PRAGMA user_version = ${version}`);
 
             expect(run([BACKUP_FILE, PATH], deps)).toBe(1);
 
-            expect(lines).toStrictEqual([`The backup ${BACKUP_FILE} has schema version ${version}, but this code reads versions 1 and 2; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.`]);
+            expect(lines).toStrictEqual([`The backup ${BACKUP_FILE} has schema version ${version}, but this code reads versions 1, 2 and 3; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.`]);
             expect(liveMemories()).toStrictEqual([]);
             expect(calls).not.toContain(`open ${LIVE_FILE}`);
         });
 
-        it.each([1, 2])('restores from a backup of schema version %d', (version) => {
+        it.each([1, 2, 3])('restores from a backup of schema version %d', (version) => {
             const id = insertMemory(backup, PATH, { content: 'from the backup' });
             insertTags(backup, id, ['kept']);
             backup.run(`PRAGMA user_version = ${version}`);

@@ -35,10 +35,11 @@ const USAGE = 'Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-pat
 
 /**
  * The schema versions a backup may have: the source query reads only `memories` and `memory_tags`
- * columns that version 2 left as they were, so a Time Machine copy from before the version 2
- * migration (version 1) restores as well as a version 2 backup. Any other version is refused.
+ * columns that versions 2 and 3 left as they were, so a Time Machine copy from before either
+ * migration restores as well as a version 3 backup. Any other version is refused: whether a new
+ * schema version can be read here is decided when that version is added.
  */
-const READABLE_BACKUP_VERSIONS: readonly number[] = [1, 2];
+const READABLE_BACKUP_VERSIONS: readonly number[] = [1, 2, 3];
 
 const EXIT_RESTORED = 0;
 const EXIT_FAILED = 1;
@@ -123,7 +124,7 @@ function readSource(backup: Database, request: Request, dbPath: string, nowMs: n
     const { backupFile, memoryPath } = request;
     const version = readUserVersion(backup);
     if(!READABLE_BACKUP_VERSIONS.includes(version)) {
-        return { refusal: `The backup ${backupFile} has schema version ${version}, but this code reads versions ${READABLE_BACKUP_VERSIONS.join(' and ')}; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.` };
+        return { refusal: `The backup ${backupFile} has schema version ${version}, but this code reads versions ${new Intl.ListFormat('en-GB').format(READABLE_BACKUP_VERSIONS.map(String))}; nothing was changed. Restore the whole file instead, or use the code version that wrote the backup.` };
     }
     const row = backup.query<SourceRow, { path: string }>(
         `SELECT id, content, content_type, content_hash, metadata, access_count, last_accessed_at, created_at, updated_at, expires_at

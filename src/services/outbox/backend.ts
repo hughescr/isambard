@@ -235,11 +235,6 @@ export class OutboxBackend {
         }
     }
 
-    /** Postpone without spending a delivery attempt or losing replay progress. */
-    async defer(item: OutboxItem, reason: string, nextAttemptAt: string): Promise<void> {
-        this.persist({ ...item, progress: { ...item.progress, lastError: reason, nextAttemptAt } });
-    }
-
     /** Keep a decided discard for a later pass without overwriting the delivery error. */
     async markPendingDiscard(item: OutboxItem, reason: DrainerDiscardReason, nextAttemptAt: string): Promise<void> {
         this.persist({ ...item, progress: { ...item.progress, pendingDiscard: reason, nextAttemptAt } });

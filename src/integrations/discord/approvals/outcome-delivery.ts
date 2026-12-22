@@ -2,7 +2,7 @@ import { logger } from '@hughescr/logger';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Channel, type MessageEditOptions } from 'discord.js';
 import { approvalCardEditGate, type ApprovalCardEditGate } from './card-edit-gate';
 import { APPROVAL_AMBER, APPROVAL_GREEN, APPROVAL_RED } from './interaction-handler';
-import type { NotifyFn } from '@/agent';
+import type { NotifyParams } from '@/agent';
 import { APPROVED_ACTION_MARK_SENT_PREFIX, APPROVED_ACTION_RESEND_PREFIX, type ChannelId } from '@/config';
 import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
 import { createChannelId } from '@/integrations/discord/types';
@@ -26,12 +26,13 @@ export interface ApprovedActionOutcomeDeliveryDeps {
     fetchChannel:   (channelId: ChannelId) => Promise<Channel | null>
     /** Whether Discord is connected; while it is not, the card edit is left for a later pass. */
     isDiscordReady: () => boolean
-    notify:         NotifyFn
+    /** Persist the notice and marker together. False defers it, 'stale' also skips the obsolete card. */
+    queueOutcome:   (action: ApprovedOutboundAction, notice: NotifyParams) => boolean | 'stale'
     /**
-     * Persist accepted notification and the admin ping, read the ping record, and re-read an
+     * Persist the admin ping, read the ping record, and re-read an
      * escalated row before redrawing its card; keep the methods bound to their backend.
      */
-    backend:        Pick<ApprovedOutboundActionBackend, 'markOutcomeNotified' | 'markAdminNotified' | 'getAdminPing' | 'get'>
+    backend:        Pick<ApprovedOutboundActionBackend, 'markAdminNotified' | 'getAdminPing' | 'get'>
     /** Orders the approve click's pending-card edit before this outcome edit; the process-wide gate when omitted. */
     cardEdits?:     ApprovalCardEditGate
     /** Where the admin is pinged about an outcome still unknown after 24 h (#125). */
@@ -86,14 +87,14 @@ const NO_CARD: ShownCard = {};
  * is edited through its channel (interaction tokens expire after 15 minutes; the bot authored
  * the card, so it may edit it), after any pending-card edit still in flight from the approve
  * click (see {@link ApprovalCardEditGate}). Resolves false — so the outcome reporter retries on
- * a later pass — when Izzy could not be told (the conductor is not accepting work) or the card
+ * a later pass — when the notice could not be recorded or the card
  * could not be reached yet (Discord not connected, or the channel lookup or edit failed
  * transiently). A card that can never be edited (its channel gone or not a text channel, the
  * message deleted, missing permissions) is logged and given up on, so it cannot hold Izzy's
- * report hostage. Accepted notification is conditionally persisted on the outcome row
- * before the card edit; a later pass (including after restart) retries only the card. If that
- * conditional write finds a newer revision, the stale card edit is skipped. A crash precisely
- * between the external notification and its database write may still duplicate it on restart.
+ * report hostage. The notice and its outcome marker commit together before the card edit;
+ * a later pass (including after restart) retries only the card. If that
+ * conditional write finds a newer revision, the stale card edit is skipped. A notice survives
+ * the card edit until its turn succeeds; a crash before acknowledgement may repeat it.
  *
  * An escalated unknown outcome (#125) is delivered the same way, on the same reporter loop, so
  * its card edit is ordered with every other outcome of the row: the card gains the admin's
@@ -105,7 +106,7 @@ const NO_CARD: ShownCard = {};
  * accepted it, so it goes out once per row: a later unknown episode only regains the controls,
  * and a ping that carried them stands in for the card in every later outcome of the row (an
  * ordinary one removes its buttons and its alert). A ping refused transiently is retried on a
- * later pass; the same crash window as for Izzy's notification can duplicate it.
+ * later pass; a crash before its separate database write can duplicate it.
  *
  * Every card edit holds the card exclusively on the {@link ApprovalCardEditGate}, as the admin's
  * escalation buttons do, and an escalated card is redrawn only if a consistent re-read, taken
@@ -208,8 +209,8 @@ export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeD
 
     return async (action: ApprovedOutboundAction) => {
         const report = describeApprovedActionOutcome(action);
-        const notified = action.outcomeNotified === true || deps.notify({ source: report.source, key: report.key, text: report.text, wake: report.wake });
-        if(notified && action.outcomeNotified !== true && !await deps.backend.markOutcomeNotified(action)) {
+        const notified = action.outcomeNotified === true || deps.queueOutcome(action, { source: report.source, key: report.key, text: report.text, wake: report.wake });
+        if(notified === 'stale') {
             // A newer revision replaced this row while the notification was being accepted.
             return false;
         }

@@ -80,7 +80,6 @@ const ESCALATE_REOPENING_SQL = `UPDATE approved_actions SET outcome_report_pendi
 WHERE id = $id AND state = 'unverified' AND updated_at = $revision AND outcome_report_pending IS NULL AND escalated IS NULL`;
 
 const OUTCOME_GUARD = 'WHERE id = $id AND state = $state AND updated_at = $revision AND outcome_report_pending = 1';
-const MARK_OUTCOME_NOTIFIED_SQL = `UPDATE approved_actions SET outcome_notified = 1 ${OUTCOME_GUARD}`;
 const MARK_OUTCOME_REPORTED_SQL = `UPDATE approved_actions SET outcome_report_pending = NULL, outcome_notified = NULL ${OUTCOME_GUARD}`;
 
 const INSERT_ADMIN_PING_SQL = `INSERT INTO approved_action_admin_pings (action_id, channel_id, message_id, expires_at)
@@ -360,14 +359,6 @@ export class ApprovedOutboundActionBackend {
         immediateTransaction(this.db, () => {
             this.db.query<never, Bindings>(INSERT_ADMIN_PING_SQL).run(ping);
         });
-    }
-
-    /**
-     * Record accepted notification for exactly the pending outcome revision. Returns false when
-     * the row moved on. Leaves `updatedAt` unchanged.
-     */
-    async markOutcomeNotified(action: ApprovedOutboundAction): Promise<boolean> {
-        return this.guarded(MARK_OUTCOME_NOTIFIED_SQL, { id: action.id, state: action.state, revision: action.updatedAt });
     }
 
     /**

@@ -5,7 +5,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createBrowserIntegration, createStorageLayer, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { createBrowserIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import {
@@ -342,6 +342,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         timeHeader: () => conversationTimeHeader(config.session.timezone),
         logger,
     });
+    const pendingNotices = new PendingNotices(storage.db, notificationBridge.notify, logger);
     registerCleanup({ name: 'notification bridge', run: () => notificationBridge.detach() });
 
     // Set up email integration if email config is present (conditional — non-fatal)
@@ -612,7 +613,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     function createDiscordOutboxDelivery(): ReturnType<typeof createOutboxReplayDeliverFn> {
         return createOutboxReplayDeliverFn({
             fetchChannel:       channelId => discordCapability.fetchChannel(channelId),
-            notify:             notificationBridge.notify,
             emailApprovalCards: emailSetup?.approvalCards,
         });
     }
@@ -620,13 +620,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const outboxDrainer: OutboxDrainer = createOutboxDrainer({
         outboxBackend,
         registry:          healthRegistry,
-        // notify tells Izzy when a queued reply is dropped because the message it answered was deleted.
         deliverFn:         createDiscordOutboxDelivery(),
         // Jev classifies known Discord send rejections as retry/abandon when TYPESAFE_API_KEY
         // is configured; an absent/empty key leaves the classifier on the deterministic retry fallback.
         failureClassifier: createJevOutboxFailureClassifier({ apiKey: config.typesafe?.apiKey }),
-        // Tells Izzy about every other discard of one of their queued messages (#141).
-        reportDiscard:     createOutboxDiscardReporter(notificationBridge.notify),
+        // Tells Izzy about the discard of one of their queued messages (#141).
+        reportDiscard:     createOutboxDiscardReporter(pendingNotices.discard),
         logger,
     });
     registerCleanup({ name: 'outbox drainer', run: () => outboxDrainer.stop() });
@@ -647,7 +646,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             // and give up on the card for good.
             fetchChannel:   channelId => discordInfra.discordClient.channels.fetch(channelId),
             isDiscordReady: () => discordCapability.isReady(),
-            notify:         notificationBridge.notify,
+            queueOutcome:   pendingNotices.queueOutcome,
             backend:        approvedOutboundActionBackend,
             // #125: an outcome still unknown after 24 h pings the admin here, once per row.
             adminChannelId: config.adminDiscordChannelId,
@@ -1150,6 +1149,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // for the bot's first clientReady. The conversation conductor is always built (P13b), so it
     // is always supervised; perch only when enabled.
     const sessionSupervisor = createSessionSupervisor({
+        replayNotices: () => pendingNotices.start(),
         joinProducers: producerDrain.finish,
         conversation:  { conductor: conversationConductor, journal: conversationJournal },
         perch:         perchConductor && perchJournal ? { conductor: perchConductor, journal: perchJournal } : undefined,

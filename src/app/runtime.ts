@@ -70,6 +70,8 @@ export interface CreateSessionSupervisorParams {
     turnWaitMs:     number
     /** Bounds the whole cross-session shutdown — `config.session.shutdownDeadlineMs`. */
     deadlineMs:     number
+    /** Replay durable notices through the live bridge after the conversation handshake. */
+    replayNotices?: () => void
     /** Wait for the host's already-stopped producers before flushing the shared journal. */
     joinProducers?: () => Promise<void>
     /** Stops live ingress; the shutdown's first step. */
@@ -207,6 +209,17 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
         }
     }
 
+    function replayPendingNotices(signal: AbortSignal): void {
+        if(signal.aborted) {
+            return;
+        }
+        try {
+            params.replayNotices?.();
+        } catch (err) {
+            logger.error({ error: errorText(err), msg: 'Pending notice replay failed; continuing startup' });
+        }
+    }
+
     async function doOpen(signal: AbortSignal): Promise<SessionOpenOutcome> {
         const opened: { name: string, session: SupervisedSession }[] = [];
 
@@ -223,6 +236,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
             openedConversation = conversation;
             // Stryker disable next-line ArrayMethodSwap: opened is newly allocated and empty here, so either insertion makes conversation its sole first entry.
             opened.push({ name: 'conversation', session: conversation });
+            replayPendingNotices(signal);
         }
 
         let perchState: SessionOpenOutcome['perch'] = 'absent';

@@ -1,12 +1,11 @@
 import { afterEach, describe, test, expect, mock } from 'bun:test';
 import type { Client, Message, TextChannel } from 'discord.js';
-import type { NotifyFn } from '../../../../src/agent';
 import { createChannelId } from '../../../../src/agent/types';
 import { DiscordCapabilityImpl, type DiscordCapabilityLogger } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { boundNoticeText, createOutboxReplayDeliverFn, deliveryTokenFor, describeDroppedReply, DISCARD_NOTICE_TEXT_LIMIT, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, textPartPayload } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
-import { OutboxDeliveryDeferredError, OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxBackend, type OutboxItem } from '../../../../src/services/outbox';
+import { OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxBackend, type OutboxItem } from '../../../../src/services/outbox';
 import { outboxItemSchema } from '../../../../src/services/outbox/types';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, maxContentLengthForDeliveryCode } from '../../../../src/utils/delivery-code';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
@@ -61,8 +60,8 @@ function sentPayloads(channel: TextChannel): unknown[] {
     return (channel.send as ReturnType<typeof mock>).mock.calls.map(call => call[0]);
 }
 
-function replay(channel: TextChannel, notify: NotifyFn = mock(() => true)): (item: OutboxItem) => Promise<void> {
-    return createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), notify });
+function replay(channel: TextChannel): (item: OutboxItem) => Promise<void> {
+    return createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel) });
 }
 
 const ok = async (): Promise<Message> => ({ id: 'sent' } as Message);
@@ -308,7 +307,7 @@ describe('outbox replay resumes after partial delivery', () => {
         const failure = Object.assign(new Error('Missing Access'), { status: 403 });
         const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => {
             throw failure;
-        }), notify: mock(() => true) });
+        }) });
 
         await expect(deliver(item)).rejects.toBe(failure);
         expect(item.progress.outcome).toBe('unknown');
@@ -363,50 +362,31 @@ describe('outbox replay of a queued reply', () => {
         expect(channel.messages.fetch).not.toHaveBeenCalled();
     });
 
-    test('notifies Izzy with the full text and requests a discard when the target was deleted', async () => {
+    test('requests a discard without a notification dependency when the target was deleted', async () => {
         const item = makeItem({ payload: { text: 'Queued words', replyToMessageId: REPLY_ID } });
-        const notify = mock(() => true);
         const channel = makeReplayChannel(async () => {
             throw Object.assign(new Error('Invalid Form Body'), { code: 50_035, status: 400 });
         }, async () => {
             throw Object.assign(new Error('Unknown Message'), { code: 10_008, status: 404 });
         });
 
-        const rejection = replay(channel, notify)(item);
+        const rejection = replay(channel)(item);
 
         await expect(rejection).rejects.toBeInstanceOf(OutboxDiscardRequestedError);
         await expect(rejection).rejects.toMatchObject({ reason: 'reply_target_deleted' });
         expect(channel.messages.fetch).toHaveBeenCalledWith({ message: REPLY_ID, force: true });
-        expect(notify).toHaveBeenCalledTimes(1);
-        expect(notify).toHaveBeenCalledWith(describeDroppedReply(item, REPLY_ID));
         expect(channel.send).toHaveBeenCalledTimes(1);
-    });
-
-    test('defers instead of discarding while Izzy cannot be told', async () => {
-        const item = makeItem({ payload: { text: 'Queued words', replyToMessageId: REPLY_ID } });
-        const channel = makeReplayChannel(async () => {
-            throw Object.assign(new Error('Invalid Form Body'), { code: 50_035, status: 400 });
-        }, async () => {
-            throw Object.assign(new Error('Unknown Message'), { code: 10_008, status: 404 });
-        });
-
-        const rejection = replay(channel, mock(() => false))(item);
-
-        await expect(rejection).rejects.toBeInstanceOf(OutboxDeliveryDeferredError);
-        await expect(rejection).rejects.toThrow('Reply target deleted; Izzy not yet notified');
     });
 
     test('rethrows the original rejection when the target still exists', async () => {
         const item = makeItem({ payload: { text: 'Queued words', replyToMessageId: REPLY_ID } });
         const failure = Object.assign(new Error('Invalid Form Body'), { code: 50_035, status: 400 });
-        const notify = mock(() => true);
         const channel = makeReplayChannel(async () => {
             throw failure;
         }, async () => ({ id: REPLY_ID }));
 
-        await expect(replay(channel, notify)(item)).rejects.toBe(failure);
+        await expect(replay(channel)(item)).rejects.toBe(failure);
         expect(channel.messages.fetch).toHaveBeenCalledWith({ message: REPLY_ID, force: true });
-        expect(notify).not.toHaveBeenCalled();
     });
 
     test.each([
@@ -417,15 +397,13 @@ describe('outbox replay of a queued reply', () => {
     ])('rethrows the original rejection when the target check fails with %s', async (_description, checkError) => {
         const item = makeItem({ payload: { text: 'Queued words', replyToMessageId: REPLY_ID } });
         const failure = Object.assign(new Error('Missing Permissions'), { code: 50_013, status: 403 });
-        const notify = mock(() => true);
         const channel = makeReplayChannel(async () => {
             throw failure;
         }, async () => {
             throw checkError;
         });
 
-        await expect(replay(channel, notify)(item)).rejects.toBe(failure);
-        expect(notify).not.toHaveBeenCalled();
+        await expect(replay(channel)(item)).rejects.toBe(failure);
     });
 
     test('keeps the outcome open when the target check itself is indeterminate', async () => {
@@ -536,8 +514,8 @@ describe('outbox replay of an email approval card', () => {
         return { inspectQueuedCard: mock(async () => inspection ?? { obsolete: false }), reconcileQueuedCard: mock(async () => undefined), retirePreviousCard: mock(async () => undefined) };
     }
 
-    function replayWith(channel: TextChannel, cards: ReturnType<typeof makeCards> | undefined, notify: NotifyFn = mock(() => true)): (item: OutboxItem) => Promise<void> {
-        return createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), notify, ...(cards === undefined ? {} : { emailApprovalCards: cards }) });
+    function replayWith(channel: TextChannel, cards: ReturnType<typeof makeCards> | undefined): (item: OutboxItem) => Promise<void> {
+        return createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), ...(cards === undefined ? {} : { emailApprovalCards: cards }) });
     }
 
     const unknownProgress = { attemptCount: 1, outcome: 'unknown', deliveryToken: BUDGET_TOKEN } as const;

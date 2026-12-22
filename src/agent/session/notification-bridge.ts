@@ -87,8 +87,10 @@ export interface NotifyParams {
  * cannot accept work (see `createNotificationBridge`'s module doc) — so a caller with its own
  * retry memory (e.g. {@link import('./health-notification').createHealthOutageCoalescer}) knows
  * to try again on the next occurrence instead of treating a dropped notification as delivered.
+ * For durable sources, onConsumed fires on a completed turn (even a quiet append must reach one),
+ * not at handoff. Repeating a deduped call does not register another callback.
  */
-export type NotifyFn = (params: NotifyParams) => boolean;
+export type NotifyFn = (params: NotifyParams, onConsumed?: () => void) => boolean;
 
 /** Dependencies for {@link createNotificationBridge}. */
 export interface CreateNotificationBridgeParams {
@@ -155,7 +157,7 @@ export function createNotificationBridge(params: CreateNotificationBridgeParams)
         }
     }
 
-    function notify(notifyParams: NotifyParams): boolean {
+    function notify(notifyParams: NotifyParams, onConsumed?: () => void): boolean {
         const { source, text, wake, key, at } = notifyParams;
         // The dedupe identity (and the form every log line prints): a JSON tuple rather than a
         // `${source}:${key}` join, because both halves are open strings — a join would let
@@ -198,7 +200,11 @@ export function createNotificationBridge(params: CreateNotificationBridgeParams)
                     logger.warn({ err, source, namespacedKey }, 'Failed to submit wake notification');
                     return;
                 }
-                if(result.status !== 'completed' || replyDelivery === undefined) {
+                if(result.status !== 'completed') {
+                    return;
+                }
+                onConsumed?.();
+                if(replyDelivery === undefined) {
                     return;
                 }
                 try {
@@ -217,7 +223,7 @@ export function createNotificationBridge(params: CreateNotificationBridgeParams)
         // for the whole epoch) would then never retry it.
         let accepted: boolean;
         try {
-            accepted = conductor.appendWithoutTurn(envelope);
+            accepted = conductor.appendWithoutTurn(envelope, onConsumed);
         } catch (err) {
             logger.warn({ err, source, namespacedKey }, 'Failed to append accumulate notification');
             return false;

@@ -190,6 +190,8 @@ describe('SQLite on a real file', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const db = track(openDatabase(file));
         db.run("INSERT INTO session_resume (role, session_id, updated_at) VALUES ('conversation', 's', ?)", [ISO]);
+        db.run('DROP TABLE pending_notices');
+        db.run('PRAGMA user_version = 2');
         const earlier = mock(() => undefined);
         const steps: SchemaStep[] = [
             { version: 1, apply: earlier },
@@ -229,7 +231,7 @@ describe('SQLite on a real file', () => {
         expect(strayFiles(dir)).toEqual([]);
     }, REAL_FILE_TIMEOUT_MS);
 
-    test('a populated version 1 file, keyword index and all, migrates to version 2 in place, leaving no copy of the old file', () => {
+    test('a populated version 1 file, keyword index and all, migrates to version 3 in place, leaving no copy of the old file', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const raw = track(new Database(file));
         raw.run(SCHEMA_V1_SQL);
@@ -241,7 +243,7 @@ describe('SQLite on a real file', () => {
         chmodSync(file, 0o600);
 
         const db = track(openExistingDatabase(file));
-        expect(readUserVersion(db)).toBe(2);
+        expect(readUserVersion(db)).toBe(3);
         expect(db.query('SELECT path, content FROM memories').all()).toEqual([{ path: '/state/old', content: 'glacier trip' }]);
         expect(db.query('SELECT tag FROM memory_tags').all()).toEqual([{ tag: 'keep' }]);
         expect(inspectMemoryFts(db).missing).toEqual([]);
@@ -281,7 +283,7 @@ describe('SQLite on a real file', () => {
         const file = path.join(dir, 'existing.sqlite');
         writeFileSync(file, '', { mode: 0o600 });
         const db = track(openExistingDatabase(file));
-        expect(readUserVersion(db)).toBe(2);
+        expect(readUserVersion(db)).toBe(3);
         expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
         expect(db.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
         expect(() => db.query('SELECT $x AS x').get({})).toThrow('Missing parameter "x"');

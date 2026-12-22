@@ -14,7 +14,7 @@ export class OutboxVerificationPendingError extends Error {
 
 /**
  * Raised by a delivery function that has settled an item's fate itself (for example after
- * telling Izzy that a queued reply's target was deleted): the drainer discards the item with
+ * finding that a queued reply's target was deleted): the drainer discards the item with
  * `reason` and never classifies the error, so it cannot be retried or silently abandoned.
  */
 export class OutboxDiscardRequestedError extends Error {
@@ -24,31 +24,17 @@ export class OutboxDiscardRequestedError extends Error {
     }
 }
 
-/** How long {@link OutboxDeliveryDeferredError} postpones an item. */
+/** Delay before retrying a pending discard without resending its message. */
 export const OUTBOX_DEFERRED_RETRY_DELAY_MS = 30_000;
 
 /**
- * Raised by a delivery function that cannot finish an item yet for a reason that is not a
- * delivery failure (for example Izzy cannot be told about a dropped reply until the conductor
- * accepts work). The drainer postpones the item by {@link OUTBOX_DEFERRED_RETRY_DELAY_MS}
- * without spending one of its attempts.
- */
-export class OutboxDeliveryDeferredError extends Error {
-    constructor(message = 'Outbox delivery deferred') {
-        super(message);
-        this.name = 'OutboxDeliveryDeferredError';
-    }
-}
-
-/**
- * Reports that the drainer is about to discard `item` undelivered. It is called before every
- * discard the drainer decides itself (stale_epoch, permanent_error, classified_abandon) and never
- * for an {@link OutboxDiscardRequestedError}, whose delivery function already settled and reported
- * its item, so a reply_target_deleted discard is never reported twice. A `false` return means the
+ * A 'discarded' result means the reporter already deleted the source atomically with its notice.
+ * Called before discarding a message, including when replay found its reply target deleted.
+ * A vanished approval card needs no notice. A `false` return means the
  * loss cannot be reported yet: the drainer keeps the row as a pending discard, never resends it,
  * and reports it again after {@link OUTBOX_DEFERRED_RETRY_DELAY_MS}.
  */
-export type OutboxDiscardReporter = (item: OutboxItem, reason: DrainerDiscardReason) => boolean;
+export type OutboxDiscardReporter = (item: OutboxItem, reason: DrainerDiscardReason) => boolean | 'discarded';
 
 export interface OutboxDrainerDeps {
     outboxBackend:      OutboxBackend
@@ -169,12 +155,20 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     }
 
     /**
-     * Reports a drainer-decided discard, then deletes the row. Returns false, keeping the row as
+     * Reports a discard, then deletes the row. Returns false, keeping the row as
      * a pending discard, while the loss cannot be reported yet. A failed delete rethrows after
      * marking the row as a pending discard.
      */
-    async function reportThenDiscard(service: OutboxService, item: OutboxItem, reason: DrainerDiscardReason): Promise<boolean> {
-        if(deps.reportDiscard?.(item, reason) === false) {
+    async function reportThenDiscard(service: OutboxService, item: OutboxItem, reason: OutboxDiscardReason): Promise<boolean> {
+        if(reason === 'card_target_gone') {
+            await outboxBackend.discard(item, reason);
+            return true;
+        }
+        const reported = deps.reportDiscard?.(item, reason);
+        if(reported === 'discarded') {
+            return true;
+        }
+        if(reported === false) {
             logger.info({ service, itemId: item.id, reason }, 'Outbox discard waits until Izzy can be told');
             await keepPendingDiscard(service, item, reason);
             return false;
@@ -252,24 +246,13 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 const message = err instanceof Error ? err.message : String(err);
                 if(err instanceof OutboxDiscardRequestedError) {
                     try {
-                        // eslint-disable-next-line no-await-in-loop -- discard must complete before continuing with later work
-                        await outboxBackend.discard(item, err.reason);
-                        result.discarded += 1;
+                        // eslint-disable-next-line no-await-in-loop -- record the discard and any notice before later work
+                        if(await reportThenDiscard(service, item, err.reason)) {
+                            result.discarded += 1;
+                        }
                     } catch (error: unknown) {
                         dispositionError = true;
                         logger.error({ service, itemId: item.id, reason: err.reason, error }, 'Failed to discard outbox item');
-                    }
-                    continue;
-                }
-                if(err instanceof OutboxDeliveryDeferredError) {
-                    const deferredUntil = deferredRetryAt();
-                    try {
-                        // eslint-disable-next-line no-await-in-loop -- persist the deferral before processing later work
-                        await outboxBackend.defer(item, message, deferredUntil);
-                        scheduleAt(service, deferredUntil);
-                    } catch (error: unknown) {
-                        dispositionError = true;
-                        logger.error({ service, itemId: item.id, error }, 'Failed to defer outbox item');
                     }
                     continue;
                 }
@@ -311,7 +294,13 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 logger.error({ service, itemId: item.id, error: message }, 'Failed to deliver outbox item');
                 // The loss is reported before a final failure is discarded. While it cannot be,
                 // the row is kept as an exhausted marker that a later pass reports and discards.
-                const unreported = !retryable && deps.reportDiscard?.(rejected, 'permanent_error') === false;
+                const reported = retryable ? undefined : deps.reportDiscard?.(rejected, 'permanent_error');
+                if(reported === 'discarded') {
+                    result.discarded += 1;
+                    result.failed += 1;
+                    continue;
+                }
+                const unreported = reported === false;
                 const keep = retryable || unreported;
                 const keepUntil = unreported ? deferredRetryAt() : nextAttemptAt;
                 try {

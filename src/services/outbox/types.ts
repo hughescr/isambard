@@ -25,11 +25,8 @@ export type OutboxService = z.infer<typeof outboxServiceSchema>;
 export const outboxDiscardReasonSchema = z.enum(['stale_epoch', 'permanent_error', 'classified_abandon', 'reply_target_deleted', 'card_target_gone']);
 export type OutboxDiscardReason = z.infer<typeof outboxDiscardReasonSchema>;
 
-/**
- * Discard reasons the drainer decides itself. `reply_target_deleted` and `card_target_gone` are
- * excluded: the delivery function settles (and reports) those discards before the drainer sees them.
- */
-export const drainerDiscardReasonSchema = outboxDiscardReasonSchema.exclude(['reply_target_deleted', 'card_target_gone']);
+/** Discards the drainer can report. A vanished approval card is settled entirely by replay. */
+export const drainerDiscardReasonSchema = outboxDiscardReasonSchema.exclude(['card_target_gone']);
 export type DrainerDiscardReason = z.infer<typeof drainerDiscardReasonSchema>;
 
 const outboxProgressSchema = z.object({

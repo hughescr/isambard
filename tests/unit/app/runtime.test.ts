@@ -183,6 +183,19 @@ describe('shutdown producer join', () => {
 });
 
 describe('createSessionSupervisor.openSessions: cancellation', () => {
+    test('a stop during the conversation handshake leaves pending notices for the next start', async () => {
+        const controller = new AbortController();
+        const ready = deferred<OpenResult>();
+        const replayNotices = mock(() => undefined);
+        const { supervisor } = build({ replayNotices, conversation: { conductor: makeConductor(() => ready.promise), journal: makeJournal() } });
+        const opening = supervisor.openSessions(controller.signal);
+        await flush();
+        controller.abort();
+        ready.resolve({ sessionId: 'conversation', resumed: true });
+        expect(await opening).toEqual({ conversation: 'open', perch: 'absent' });
+        expect(replayNotices).not.toHaveBeenCalled();
+    });
+
     test('an aborted supervisor open cannot begin either session', async () => {
         const { supervisor, conversation, perch } = build();
         const controller = new AbortController();
@@ -277,6 +290,29 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
 });
 
 describe('createSessionSupervisor.openSessions: success and perch failure', () => {
+    test('replays pending notices once after the conversation handshake and before opening perch', async () => {
+        const ready = deferred<OpenResult>();
+        const replayNotices = mock(() => undefined);
+        const h = build({ replayNotices, conversation: { conductor: makeConductor(() => ready.promise), journal: makeJournal() } });
+        const opening = h.supervisor.openSessions();
+        await flush();
+        expect(replayNotices).not.toHaveBeenCalled();
+        ready.resolve({ sessionId: 'conversation', resumed: true });
+        await opening;
+        await h.supervisor.openSessions();
+        expect(replayNotices).toHaveBeenCalledTimes(1);
+        expect(replayNotices.mock.invocationCallOrder[0]).toBeLessThan(h.perch.conductor.open.mock.invocationCallOrder[0]);
+    });
+
+    test('a notice replay error does not fail the open or prevent perch starting', async () => {
+        const { supervisor, exit, logger } = build({ replayNotices: () => {
+            throw new Error('database busy');
+        } });
+        expect(await supervisor.openSessions()).toEqual({ conversation: 'open', perch: 'open' });
+        expect(exit).not.toHaveBeenCalled();
+        expect(logger.error).toHaveBeenCalledWith({ error: 'database busy', msg: 'Pending notice replay failed; continuing startup' });
+    });
+
     test('both sessions opening report open/open, never exit and leave no pending timer', async () => {
         const { supervisor, clock, exit, logger } = build();
 

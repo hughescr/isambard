@@ -890,31 +890,20 @@ describe('ApprovedOutboundActionBackend', () => {
         });
     });
 
-    const markers: [string, (action: ApprovedOutboundAction) => Promise<boolean>, (row: Row) => Row][] = [
-        [
-            'markOutcomeNotified',
-            async (action: ApprovedOutboundAction): Promise<boolean> => backend.markOutcomeNotified(action),
-            (row: Row): Row => ({ ...row, outcome_notified: 1 }),
-        ],
-        [
-            'markOutcomeReported',
-            async (action: ApprovedOutboundAction): Promise<boolean> => backend.markOutcomeReported(action),
-            (row: Row): Row => ({ ...row, outcome_report_pending: null, outcome_notified: null }),
-        ],
-    ];
-    describe.each(markers)('%s', (_method, mark, marked) => {
+    describe('markOutcomeReported', () => {
+        const marked = (row: Row): Row => ({ ...row, outcome_report_pending: null, outcome_notified: null });
         test('guard held: returns true and changes only its marker columns, leaving updatedAt', async () => {
             const row = rowFor({ ...EXECUTED_ROW, outcome_notified: 0, last_error: 'x', ambiguous_sends: 2 });
             insertRaw(row);
 
-            expect(await mark({ ...EXECUTED, outcomeNotified: false, lastError: 'x', ambiguousSends: 2 })).toBe(true);
+            expect(await backend.markOutcomeReported({ ...EXECUTED, outcomeNotified: false, lastError: 'x', ambiguousSends: 2 })).toBe(true);
             expect(rawRow()).toEqual(marked(row));
         });
 
         test('guard held for an unverified row with its interim report pending', async () => {
             insertRaw(UNVERIFIED_ROW);
 
-            expect(await mark(UNVERIFIED)).toBe(true);
+            expect(await backend.markOutcomeReported(UNVERIFIED)).toBe(true);
             expect(rawRow()).toEqual(marked(UNVERIFIED_ROW));
         });
 
@@ -928,12 +917,12 @@ describe('ApprovedOutboundActionBackend', () => {
             insertRaw(rowFor({ ...EXECUTED_ROW, ...change }));
             const before = rawRow();
 
-            expect(await mark(EXECUTED)).toBe(false);
+            expect(await backend.markOutcomeReported(EXECUTED)).toBe(false);
             expect(rawRow()).toEqual(before);
         });
 
         test('returns false, writing nothing, when the row does not exist', async () => {
-            expect(await mark(EXECUTED)).toBe(false);
+            expect(await backend.markOutcomeReported(EXECUTED)).toBe(false);
             expect(rowCount('approved_actions')).toBe(0);
         });
     });
@@ -1222,7 +1211,6 @@ describe('ApprovedOutboundActionBackend', () => {
             ['settleClaim', async () => backend.settleClaim(SENDING, { state: 'executed' })],
             ['resolveUnverified', async () => backend.resolveUnverified(UNVERIFIED, 'executed')],
             ['escalate', async () => backend.escalate(REPORTED)],
-            ['markOutcomeNotified', async () => backend.markOutcomeNotified(EXECUTED)],
             ['markOutcomeReported', async () => backend.markOutcomeReported(EXECUTED)],
             ['markAdminNotified', async () => backend.markAdminNotified(UNVERIFIED)],
             ['resetForRetry', async () => backend.resetForRetry(ACTION_UUID)],

@@ -336,11 +336,6 @@ describe('OutboxBackend', () => {
         progress: OutboxItem['progress']
     }[] = [
         {
-            name:     'defer',
-            run:      async (store, value) => store.defer(value, 'postponed', LATER),
-            progress: { ...REPLAY_PROGRESS, lastError: 'postponed', nextAttemptAt: LATER },
-        },
-        {
             name:     'markPendingDiscard',
             run:      async (store, value) => store.markPendingDiscard(value, 'stale_epoch', LATER),
             progress: { ...REPLAY_PROGRESS, pendingDiscard: 'stale_epoch', nextAttemptAt: LATER },

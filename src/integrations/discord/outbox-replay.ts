@@ -1,23 +1,18 @@
 import { logger } from '@hughescr/logger';
 import { RESTJSONErrorCodes } from 'discord-api-types/v10';
 import type { GuildTextBasedChannel, Message, MessageCreateOptions, TextChannel } from 'discord.js';
-import type { NotifyFn, NotifyParams } from '@/agent';
+import type { NotifyParams } from '@/agent';
 import type { ChannelId } from '@/config';
 import { ChannelNotFoundByIdError } from '@/errors';
 import { currentCardDraftUid } from '@/integrations/discord/approvals/email-approval-card';
 import type { DeliveredCard, EmailApprovalCardPresenter, QueuedCardInspection } from '@/integrations/discord/approvals/email-approval-cards';
 import { DISCORD_MAX_LENGTH, splitMessage } from '@/integrations/discord/messages';
 import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
-import { OutboxDeliveryDeferredError, OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxCompletion, type OutboxItem } from '@/services';
+import { OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxCompletion, type OutboxItem } from '@/services';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '@/utils';
 
 export interface OutboxReplayDeps {
     fetchChannel(channelId: ChannelId): Promise<TextChannel | null>
-    /**
-     * Tells Izzy that a queued reply was dropped because the message it answered was deleted.
-     * A `false` return (Izzy cannot be told yet) defers the item instead of discarding it.
-     */
-    notify:              NotifyFn
     /**
      * Settles rows that carry an `email_approval_card` completion: before sending, whether the
      * card already exists or its draft has moved on; after delivery, the link and repaint the
@@ -196,18 +191,15 @@ async function sendWithOutcomeVerification(channel: TextChannel, payload: Parame
 
 /**
  * After Discord definitively rejected a reply, checks (bypassing the message cache) whether its
- * target was deleted. If so, tells Izzy and requests a discard, or defers while Izzy cannot be
- * told. Returns normally when the rejection had another cause, so the caller rethrows it.
+ * target was deleted. The drainer records the notice with the discard; for other causes the
+ * caller rethrows the original rejection.
  */
-async function settleIfReplyTargetDeleted(channel: TextChannel, item: OutboxItem, replyToMessageId: string, notify: NotifyFn): Promise<void> {
+async function settleIfReplyTargetDeleted(channel: TextChannel, replyToMessageId: string): Promise<void> {
     try {
         await channel.messages.fetch({ message: replyToMessageId, force: true });
     } catch (error: unknown) {
         if(isUnknownMessageError(error)) {
-            if(notify(describeDroppedReply(item, replyToMessageId))) {
-                throw new OutboxDiscardRequestedError('reply_target_deleted');
-            }
-            throw new OutboxDeliveryDeferredError('Reply target deleted; Izzy not yet notified');
+            throw new OutboxDiscardRequestedError('reply_target_deleted');
         }
         if(isIndeterminateDiscordError(error)) {
             throw new OutboxVerificationPendingError('Reply target check indeterminate after a rejected reply');
@@ -215,13 +207,13 @@ async function settleIfReplyTargetDeleted(channel: TextChannel, item: OutboxItem
     }
 }
 
-async function sendTextPart(channel: TextChannel, item: OutboxItem, part: number, chunk: string, notify: NotifyFn): Promise<Message> {
+async function sendTextPart(channel: TextChannel, item: OutboxItem, part: number, chunk: string): Promise<Message> {
     try {
         return await sendWithOutcomeVerification(channel, textPartPayload(item, part, chunk));
     } catch (error: unknown) {
         const replyTo = item.payload.replyToMessageId;
         if(part === 0 && replyTo !== undefined && !(error instanceof OutboxVerificationPendingError)) {
-            await settleIfReplyTargetDeleted(channel, item, replyTo, notify);
+            await settleIfReplyTargetDeleted(channel, replyTo);
         }
         throw error;
     }
@@ -307,7 +299,7 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): (item: Outb
         let finalMessage: Message | undefined;
         for(let part = resume; part < chunks.length; part++) {
             // eslint-disable-next-line no-await-in-loop -- chunks must be sent sequentially to preserve message order
-            finalMessage = await sendTextPart(channel, item, part, chunks[part]!, deps.notify);
+            finalMessage = await sendTextPart(channel, item, part, chunks[part]!);
             // The drainer persists this on any later failure, so a replay never resends this part.
             // eslint-disable-next-line eslint-core/require-atomic-updates -- the drainer hands this item to one delivery at a time and reads its progress only after it settles
             item.progress.deliveredParts = part + 1;

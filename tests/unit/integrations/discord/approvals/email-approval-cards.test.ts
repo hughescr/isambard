@@ -244,7 +244,6 @@ describe('EmailApprovalCardPresenter', () => {
             const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
             const deliver = createOutboxReplayDeliverFn({
                 fetchChannel:       mock(async () => channel),
-                notify:             mock(() => true),
                 emailApprovalCards: h.presenter,
             });
             const row: OutboxItem = {
@@ -295,7 +294,7 @@ describe('EmailApprovalCardPresenter', () => {
             const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), cardMessage(NEW_UID, 'our-bot', null));
             const send = mock(async () => ({ id: DELIVERED.messageId }));
             const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
-            const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), notify: mock(() => true), emailApprovalCards: h.presenter });
+            const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
             const row: OutboxItem = {
                 id:          'card-outbox-row',
                 createdAt:   '2026-11-17T00:00:00.000Z',
@@ -548,7 +547,7 @@ describe('EmailApprovalCardPresenter', () => {
                     return { id: DELIVERED.messageId };
                 });
                 const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
-                const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), notify: mock(() => true), emailApprovalCards: h.presenter });
+                const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
                 const row = (): OutboxItem => ({
                     id:          'card-outbox-row',
                     createdAt:   '2026-11-17T00:00:00.000Z',
@@ -683,7 +682,7 @@ describe('EmailApprovalCardPresenter', () => {
                 h.getMessage.mockImplementation(async (_folder, uid) => (uid === OLD_UID ? Promise.reject(new Error('WildDuck unavailable')) : null));
                 const send = mock(async () => ({ id: DELIVERED.messageId }));
                 const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
-                const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), notify: mock(() => true), emailApprovalCards: h.presenter });
+                const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
 
                 await expect(deliver({
                     id:          'card-outbox-row',

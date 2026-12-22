@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest, mock, spyOn } from 'bun:test';
 import type { ButtonInteraction, Channel } from 'discord.js';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
+import { PendingNotices } from '@/app/pending-notices';
 import type { ChannelId } from '@/config';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { ApprovedActionEscalationHandler } from '@/integrations/discord/approvals/escalation-interaction-handler';
@@ -148,12 +149,10 @@ describe('approved outbound action executor and outcome reporter, driven against
         // Step 2: the outcome reporter's delivery notifies Izzy and persists the marker, frozen
         // mid-report (the card edit and `markOutcomeReported` have not happened yet).
         const notify = mock((): boolean => true);
+        const pending = new PendingNotices(db, notify, makeLogger());
+        pending.start();
         async function deliver(action: ApprovedOutboundAction): Promise<boolean> {
-            const notified = action.outcomeNotified === true || notify();
-            if(notified && action.outcomeNotified !== true && !await backend.markOutcomeNotified(action)) {
-                return false;
-            }
-            return notified;
+            return action.outcomeNotified === true || pending.queueOutcome(action, { source: 'test', key: action.id, text: 'sent', wake: true }) === true;
         }
 
         expect(await deliver(afterLostResponse!)).toBe(true);
@@ -773,10 +772,11 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
         const send = mock(async (_options: unknown): Promise<unknown> => ({ channelId: PING.channelId, id: PING.messageId }));
         const channel = { isTextBased: () => true, isSendable: () => true, messages: { edit }, send } as unknown as Channel;
         const notify = mock((): boolean => true);
+        const pending = new PendingNotices(db, () => true, makeLogger());
         const deliver = createApprovedActionOutcomeDelivery({
             fetchChannel:   async () => channel,
             isDiscordReady: () => true,
-            notify,
+            queueOutcome:   (action, notice) => notify() && pending.queueOutcome(action, notice),
             backend,
             cardEdits,
             adminChannelId: 'admin-review' as ChannelId,

@@ -16,7 +16,7 @@ export { createReconnectionLoop } from './reconnection-loop';
 export type { OutboxItem, OutboxItemType, OutboxPriority, OutboxService, OutboxDiscardReason, DrainerDiscardReason, OutboxCompletion, PreviousApprovalCard } from './outbox';
 export { serializedDiscordPayloadSchema, outboxServiceSchema, OutboxBackend } from './outbox';
 export type { OutboxDrainer, OutboxDiscardReporter, DrainResult, OutboxFailure, OutboxFailureClassification, OutboxFailureClassifier } from './outbox';
-export { createOutboxDrainer, createOutboxDrainListener, OutboxVerificationPendingError, OutboxDiscardRequestedError, OutboxDeliveryDeferredError, OUTBOX_DEFERRED_RETRY_DELAY_MS, OUTBOX_FAILURE_FALLBACK } from './outbox';
+export { createOutboxDrainer, createOutboxDrainListener, OutboxVerificationPendingError, OutboxDiscardRequestedError, OUTBOX_DEFERRED_RETRY_DELAY_MS, OUTBOX_FAILURE_FALLBACK } from './outbox';
 
 // Approved outbound actions
 export type {

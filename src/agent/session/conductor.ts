@@ -438,7 +438,7 @@ export interface Conductor {
      * instead would open a turn that bare result settles with an empty reply — which is why the
      * two seams take disjoint envelope contracts.
      */
-    appendWithoutTurn:             (envelope: AccumulationEnvelope) => boolean
+    appendWithoutTurn:             (envelope: AccumulationEnvelope, onConsumed?: () => void) => boolean
     /**
      * Asks for a controlled close-and-resume of the live session.
      *
@@ -619,6 +619,8 @@ interface ActiveTurn {
      * but does not name it answers some other message and must not settle this turn.
      */
     wireUuid?:        string
+    /** Durable quiet appends ahead of this query in the same transcript. */
+    quietBefore?:     string[]
 }
 
 /**
@@ -779,7 +781,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * dedupe key is burned the moment it hands one over (see `notification-bridge.ts`), so a
      * silent drop here is a permanently lost notification.
      */
-    let bufferedAppends: SDKUserMessage[] = [];
+    let bufferedAppends: { message: SDKUserMessage, onConsumed?: () => void }[] = [];
+    /** Only durable quiet notices have callbacks, indexed by the wire id of this particular push. */
+    let quietReceipts = new Map<string, { message: SDKUserMessage, consume: () => void, acknowledged: boolean }>();
     /**
      * The most recent reopen, so {@link shutdown} can await it instead of racing a replacement
      * child into existence.
@@ -1094,6 +1098,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         journal.append({
             type: 'envelope_submitted', at, envelopeId: item.envelope.id, kind: item.envelope.kind, ...(item.envelope.channelId === undefined ? {} : { channelId: item.envelope.channelId }),
         });
+        currentTurn.quietBefore = [...quietReceipts.keys()];
         currentTurn.wireUuid = queue.push(toSdkUserMessage(item.envelope));
     }
 
@@ -1288,6 +1293,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         if(frame.subtype === 'success') {
+            settleQuiet(frame, turn);
             item.deferred.resolve({ ...settled, status: 'completed', response: frame.result });
             return;
         }
@@ -1690,6 +1696,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
                     }
                 },
                 onAcknowledgement: (frame) => {
+                    if(handle === currentHandleRef) {
+                        acknowledgeQuiet(frame);
+                    }
                     noteAcknowledgedCost(handle, frame.total_cost_usd, echoedUserMessageUuids(frame).includes(handshakeUuid));
                 },
                 onClosed: (error) => {
@@ -1823,7 +1832,74 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return paragraphs.join('\n\n');
     }
 
-    function appendWithoutTurn(envelope: AccumulationEnvelope): boolean {
+    function pushQuiet(queue: InputQueue, message: SDKUserMessage, onConsumed?: () => void): void {
+        const uuid = queue.push(message);
+        if(onConsumed) {
+            quietReceipts.set(uuid, { message, consume: onConsumed, acknowledged: false });
+        }
+    }
+
+    /** Restore drained notices first, then unread appends in queue order, then arrivals during reopen. */
+    function restoreQuietAppends(queue: InputQueue, carryOver: SDKUserMessage[], keepAcknowledged: boolean): void {
+        const previousReceipts = quietReceipts;
+        quietReceipts = new Map();
+        const unread = new Set<string>(carryOver.map(message => message.uuid!));
+        for(const [uuid, receipt] of previousReceipts) {
+            if(unread.has(uuid)) {
+                continue;
+            }
+            // Only a controlled resume of this transcript can rely on an acknowledged append.
+            if(keepAcknowledged && receipt.acknowledged) {
+                quietReceipts.set(uuid, receipt);
+            } else {
+                pushQuiet(queue, receipt.message, receipt.consume);
+            }
+        }
+        // A querying message belongs to the crashed turn; re-queueing that turn pushes it once.
+        for(const message of carryOver.filter(carried => carried.shouldQuery === false)) {
+            pushQuiet(queue, message, previousReceipts.get(message.uuid!)?.consume);
+        }
+        for(const { message, onConsumed } of bufferedAppends) {
+            pushQuiet(queue, message, onConsumed);
+        }
+        bufferedAppends = [];
+    }
+
+    /** An acknowledgement proves an append, not that a model turn has read it or that resume will recover it. */
+    function acknowledgeQuiet(frame: ResultFrame): void {
+        for(const uuid of echoedUserMessageUuids(frame)) {
+            const receipt = quietReceipts.get(uuid);
+            if(frame.is_error || frame.subtype !== 'success') {
+                quietReceipts.delete(uuid);
+            } else if(receipt) {
+                receipt.acknowledged = true;
+            }
+        }
+    }
+
+    /** A completed query consumes earlier acknowledged appends, or ones explicitly folded into its result. */
+    function settleQuiet(frame: ResultFrame, turn: ActiveTurn): void {
+        if(turn.kind === 'compact') {
+            return;
+        }
+        const echoed = echoedUserMessageUuids(frame);
+        for(const uuid of turn.quietBefore ?? []) {
+            if(quietReceipts.get(uuid)?.acknowledged) {
+                consumeQuiet(uuid);
+            }
+        }
+        for(const uuid of echoed) {
+            consumeQuiet(uuid);
+        }
+    }
+
+    function consumeQuiet(uuid: string): void {
+        const receipt = quietReceipts.get(uuid);
+        quietReceipts.delete(uuid);
+        receipt?.consume();
+    }
+
+    function appendWithoutTurn(envelope: AccumulationEnvelope, onConsumed?: () => void): boolean {
         // Tested BEFORE `reopening`: a shutting-down conductor must refuse rather than buffer,
         // because the buffer a reopen unwinding into `shutdown` discards is exactly the
         // "reported accepted, then silently dropped" loss the boolean exists to prevent.
@@ -1834,7 +1910,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             // Held, not dropped, and reported as accepted: the caller burns its dedupe key on a
             // `true`, and a session being replaced is a transient state the envelope should
             // survive. Flushed onto the replacement queue by `reopenReplacementSession`.
-            bufferedAppends.push(toSdkUserMessage(envelope));
+            bufferedAppends.push({ message: toSdkUserMessage(envelope), onConsumed });
             return true;
         }
         // Stryker disable llm: currentQueue is InputQueue | undefined and never null, so === undefined and == null match the same values
@@ -1846,7 +1922,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // balanced by `turn_submitted` (see `enqueue`/`beginTurn`), and this seam by construction
         // never opens a turn — dispatching it here would permanently inflate `ledger.queued.other`
         // for the life of the process (see Q5 review finding).
-        currentQueue.push(toSdkUserMessage(envelope));
+        pushQuiet(currentQueue, toSdkUserMessage(envelope), onConsumed);
         return true;
     }
 
@@ -2009,11 +2085,14 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * @param cause Which of the two paths this is, journaled on the replacement's `session_opened`.
      */
     async function reopenReplacementSession(handshake: ReopenHandshake, inFlightItem: QueuedItem | undefined, carryOver: SDKUserMessage[], cause: 'crash_reopen' | 'requested_reopen'): Promise<void> {
+        const previousSessionId = currentSessionId;
+        let resumedSameSession = false;
         try {
             try {
                 const { handle, sessionId } = await openWithHandle(currentSessionId, reopenHandshakeText(handshake, true), cause);
                 try {
                     await finishOpen(sessionId, { outcome: 'resumed', cause });
+                    resumedSameSession = sessionId === previousSessionId;
                 } catch (finishError) {
                     discardHandle(handle);
                     throw finishError;
@@ -2065,16 +2144,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         reopening = false;
-        // Only the carried-over shouldQuery:false messages are replayed. A querying message can
-        // only have been pushed by beginTurn — the one place that pushes one — for the turn then in
-        // flight, so an unread one is the crashed turn's own prompt, which re-queuing inFlightItem
-        // below pushes again (under a fresh wire uuid); replaying it too would run that turn twice.
-        // (An adopted turn in flight pushed nothing, so it leaves no querying message behind.)
-        // A requested reopen only starts while idle, so its carry-over never holds one.
-        for(const message of [...carryOver.filter(carried => carried.shouldQuery === false), ...bufferedAppends]) {
-            currentQueue?.push(message);
-        }
-        bufferedAppends = [];
+        restoreQuietAppends(currentQueue!, carryOver, cause === 'requested_reopen' && resumedSameSession);
         if(inFlightItem !== undefined) {
             pendingQueue.unshift(inFlightItem);
         }

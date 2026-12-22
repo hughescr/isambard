@@ -43,7 +43,7 @@ interface Harness {
     send:                ReturnType<typeof mock<(options: unknown) => Promise<unknown>>>
     ready:               { value: boolean }
     cardEdits:           ApprovalCardEditGate
-    markOutcomeNotified: ReturnType<typeof mock<(action: ApprovedOutboundAction) => Promise<boolean>>>
+    markOutcomeNotified: ReturnType<typeof mock<(action: ApprovedOutboundAction) => boolean>>
     markAdminNotified:   ReturnType<typeof mock<(action: ApprovedOutboundAction, message?: ApprovalCardRef) => Promise<void>>>
     getAdminPing:        ReturnType<typeof mock<(id: string) => Promise<AdminPing | undefined>>>
     get:                 ReturnType<typeof mock<(id: string) => Promise<ApprovedOutboundAction | undefined>>>
@@ -57,15 +57,15 @@ function makeHarness(): Harness {
     const notify = mock((_params: NotifyParams): boolean => true);
     const ready = { value: true };
     const cardEdits = new ApprovalCardEditGate();
-    const markOutcomeNotified = mock(async (_action: ApprovedOutboundAction): Promise<boolean> => true);
+    const markOutcomeNotified = mock((_action: ApprovedOutboundAction): boolean => true);
     const markAdminNotified = mock(async (_action: ApprovedOutboundAction, _message?: ApprovalCardRef): Promise<void> => undefined);
     const getAdminPing = mock(async (_id: string): Promise<AdminPing | undefined> => undefined);
     const get = mock(async (_id: string): Promise<ApprovedOutboundAction | undefined> => undefined);
     const deliver = createApprovedActionOutcomeDelivery({
         fetchChannel,
         isDiscordReady: () => ready.value,
-        notify,
-        backend:        { markOutcomeNotified, markAdminNotified, getAdminPing, get },
+        queueOutcome:   (action, notice) => notify(notice) && (markOutcomeNotified(action) || 'stale'),
+        backend:        { markAdminNotified, getAdminPing, get },
         cardEdits,
         adminChannelId: ADMIN_CHANNEL,
         adminUserId:    ADMIN_USER,
@@ -224,7 +224,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
     test('persists notification acceptance before editing the card', async () => {
         const h = makeHarness();
         const events: string[] = [];
-        h.markOutcomeNotified.mockImplementation(async () => {
+        h.markOutcomeNotified.mockImplementation(() => {
             events.push('persist');
             return true;
         });
@@ -248,7 +248,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
     test('a stale marker write skips the stale card edit and leaves the report pending', async () => {
         const h = makeHarness();
-        h.markOutcomeNotified.mockImplementation(async () => false);
+        h.markOutcomeNotified.mockImplementation(() => false);
         expect(await h.deliver(row())).toBe(false);
         expect(h.edit).not.toHaveBeenCalled();
         expect(h.notify).toHaveBeenCalledTimes(1);
@@ -256,7 +256,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
     test('a failed marker write leaves the report retryable without editing the card', async () => {
         const h = makeHarness();
-        h.markOutcomeNotified.mockImplementation(async () => {
+        h.markOutcomeNotified.mockImplementation(() => {
             throw new Error('ddb unavailable');
         });
         await expect(h.deliver(row())).rejects.toThrow('ddb unavailable');
@@ -267,13 +267,13 @@ describe('createApprovedActionOutcomeDelivery', () => {
     test('a restarted reporter and fresh bridge retry only the card then clear both markers', async () => {
         let persisted = row();
         const first = makeHarness();
-        first.markOutcomeNotified.mockImplementation(async () => {
+        first.markOutcomeNotified.mockImplementation(() => {
             persisted = { ...persisted, outcomeNotified: true };
             return true;
         });
         first.ready.value = false;
         const second = makeHarness();
-        second.markOutcomeNotified.mockImplementation(async () => {
+        second.markOutcomeNotified.mockImplementation(() => {
             throw new Error('must not mark twice');
         });
         const markOutcomeReported = mock(async () => {

@@ -93,19 +93,31 @@ describe('describeDiscardedMessage', () => {
 
 describe('createOutboxDiscardReporter', () => {
     test('notifies Izzy of a discarded agent response and returns whether they could be told', () => {
-        const notify = mock((_params: NotifyParams): boolean => false);
+        const notify = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): false | 'discarded' => false);
         const report = createOutboxDiscardReporter(notify);
         const item = makeItem();
 
         expect(report(item, 'permanent_error')).toBe(false);
-        expect(notify).toHaveBeenCalledWith(describeDiscardedMessage(item, 'permanent_error'));
-        notify.mockImplementation((): boolean => true);
-        expect(report(item, 'stale_epoch')).toBe(true);
-        expect(notify).toHaveBeenLastCalledWith(describeDiscardedMessage(item, 'stale_epoch'));
+        expect(notify).toHaveBeenCalledWith(item, describeDiscardedMessage(item, 'permanent_error'), 'permanent_error');
+        notify.mockImplementation(() => 'discarded');
+        expect(report(item, 'stale_epoch')).toBe('discarded');
+        expect(notify).toHaveBeenLastCalledWith(item, describeDiscardedMessage(item, 'stale_epoch'), 'stale_epoch');
     });
 
-    test('discards other outbox types without a notice', () => {
-        const notify = mock((_params: NotifyParams): boolean => false);
+    test.each(['agent_response', 'email_notification'] as const)('records the original waking dropped-reply notice with its target for %s', (type) => {
+        const discard = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): 'discarded' => 'discarded');
+        const item = makeItem({ type, origin: type === 'agent_response' ? 'notification' : undefined, payload: { text: 'Queued words', replyToMessageId: '1400000000000000001' } });
+        expect(createOutboxDiscardReporter(discard)(item, 'reply_target_deleted')).toBe('discarded');
+        expect(discard.mock.calls).toEqual([[item, {
+            source: 'discord-outbox',
+            key:    ITEM_ID,
+            wake:   true,
+            text:   'A queued Discord reply was dropped and NOT posted: the message it replied to (1400000000000000001) in channel ch-1 was deleted before the reply could be delivered. Undelivered text:\n\nQueued words',
+        }, 'reply_target_deleted']]);
+    });
+
+    test('other discard reasons skip non-agent outbox types', () => {
+        const notify = mock((_item: OutboxItem, _params: NotifyParams, _reason: string): false | 'discarded' => false);
         const report = createOutboxDiscardReporter(notify);
 
         for(const type of ['perch_output', 'catch_up_output', 'email_notification', 'email_approval', 'bsky_approval', 'contact_approval'] as const) {

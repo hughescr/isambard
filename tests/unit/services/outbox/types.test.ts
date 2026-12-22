@@ -84,14 +84,14 @@ describe('outboxItemSchema', () => {
         expect(outboxItemSchema.safeParse({ ...validItem, epoch: 0, payload: { text: 'Hi', replyToMessageId: '1' } }).success).toBe(true);
     });
 
-    test('progress.pendingDiscard keeps each drainer-decided discard reason', () => {
-        for(const reason of ['stale_epoch', 'permanent_error', 'classified_abandon'] as const) {
+    test('progress.pendingDiscard keeps each reportable discard reason', () => {
+        for(const reason of ['stale_epoch', 'permanent_error', 'classified_abandon', 'reply_target_deleted'] as const) {
             expect(outboxItemSchema.parse({ ...validItem, epoch: 0, progress: { pendingDiscard: reason } }).progress.pendingDiscard).toBe(reason);
         }
     });
 
-    test('progress.pendingDiscard rejects reply_target_deleted and unknown reasons', () => {
-        expect(outboxItemSchema.safeParse({ ...validItem, epoch: 0, progress: { pendingDiscard: 'reply_target_deleted' } }).success).toBe(false);
+    test('progress.pendingDiscard rejects card_target_gone and unknown reasons', () => {
+        expect(outboxItemSchema.safeParse({ ...validItem, epoch: 0, progress: { pendingDiscard: 'card_target_gone' } }).success).toBe(false);
         expect(outboxItemSchema.safeParse({ ...validItem, epoch: 0, progress: { pendingDiscard: 'bogus' } }).success).toBe(false);
     });
 
@@ -143,9 +143,9 @@ describe('outboxItemSchema', () => {
 });
 
 describe('outboxDiscardReasonSchema', () => {
-    test('lists every discard reason and the drainer schema excludes reply_target_deleted and card_target_gone', () => {
+    test('lists every discard reason and the drainer schema excludes only card_target_gone', () => {
         expect(outboxDiscardReasonSchema.options).toEqual(['stale_epoch', 'permanent_error', 'classified_abandon', 'reply_target_deleted', 'card_target_gone']);
-        expect(drainerDiscardReasonSchema.options).toEqual(['stale_epoch', 'permanent_error', 'classified_abandon']);
+        expect(drainerDiscardReasonSchema.options).toEqual(['stale_epoch', 'permanent_error', 'classified_abandon', 'reply_target_deleted']);
     });
 });
 

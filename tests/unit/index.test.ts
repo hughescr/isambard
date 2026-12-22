@@ -1747,7 +1747,10 @@ describe('createApp', () => {
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
             });
-            spies.push(createBridgeSpy, createConversationConductorSpy, createBotSpy);
+            const supervisor = spyOn(staticRuntimeModule, 'createSessionSupervisor');
+            const discardReporter = spyOn(staticDiscordIndexModule, 'createOutboxDiscardReporter');
+            const outcomeDelivery = spyOn(staticDiscordIndexModule, 'createApprovedActionOutcomeDelivery');
+            spies.push(createBridgeSpy, createConversationConductorSpy, createBotSpy, supervisor, discardReporter, outcomeDelivery);
 
             const { createApp } = staticIndexModule;
             await createApp();
@@ -1763,6 +1766,49 @@ describe('createApp', () => {
             botOptions.notify!({ source: 'post-boot', text: 'post-boot text', wake: true, key: 'post-boot-key' });
             expect(conductor.submit).toHaveBeenCalledTimes(1);
             expect(conductor.submit.mock.calls[0]?.[1]).toEqual({ priority: 'normal' });
+
+            const db = openAppDatabase.mock.results[0].value as ReturnType<typeof createTestDatabase>;
+            // Both producers must commit a row, even before the supervisor starts replay.
+            const id = 'aaaaaaaa-1111-4222-8333-444444444444';
+            const createdAt = '2026-09-25T12:00:00.000Z';
+            const item: staticServicesModule.OutboxItem = {
+                id,
+                createdAt,
+                type:        'agent_response',
+                service:     'discord',
+                destination: ADMIN_REVIEW_CHANNEL_ID,
+                payload:     { text: 'queued' },
+                priority:    'high',
+                dedupeKey:   'queued',
+                progress:    { attemptCount: 1 },
+                epoch:       1,
+            };
+            const action: staticServicesModule.ApprovedOutboundAction = {
+                id,
+                createdAt,
+                firstClaimedAt:       createdAt,
+                updatedAt:            createdAt,
+                state:                'executed',
+                type:                 'email_send',
+                params:               { uid: 42 },
+                approvalCard:         { channelId: '111', messageId: '222' },
+                outcomeReportPending: true,
+            };
+            await new staticServicesModule.OutboxBackend(db).enqueue(item);
+            await new staticServicesModule.ApprovedOutboundActionBackend(db).create(action);
+            jest.setSystemTime(new Date('2026-09-25T12:34:00Z'));
+            const discard = discardReporter.mock.calls[0][0];
+            const { queueOutcome } = outcomeDelivery.mock.calls[0][0];
+            discard(item, { source: 'discord-outbox', key: id, text: 'saved notice', wake: true }, 'permanent_error');
+            expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices").values()).toEqual([['saved notice']]);
+            queueOutcome(action, { source: 'email-approval', key: id, text: 'saved outcome', wake: true });
+            expect(db.query("SELECT json_extract(notice, '$.text') FROM pending_notices ORDER BY id").values()).toEqual([['saved notice'], ['saved outcome']]);
+            jest.setSystemTime(new Date('2026-10-25T01:00:00Z'));
+            supervisor.mock.calls[0][0].replayNotices!();
+            expect(conductor.submit).toHaveBeenCalledTimes(3);
+            expect(conductor.submit.mock.calls[1][0].text).toContain('saved notice');
+            expect(conductor.submit.mock.calls[2][0].text).toContain('[NOTIFICATION · email-approval · 2026-09-25 12:34 UTC]');
+            expect(conductor.submit.mock.calls[2][0].text).toContain('saved outcome');
         });
 
         test('app.stop() detaches the notification bridge from the conductor', async () => {

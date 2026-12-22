@@ -1,6 +1,6 @@
 # Storage operations
 
-Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, the channel and calendar registries, the session journal, the outbox, approvals, the revision history of the `identity`, `state` and `users` memories, the keyword indexes that serve keyword search, and the vector index that serves semantic search) lives in one SQLite file. [architecture.md](architecture.md) ("Data Layer") describes how the code uses it; this page covers what you do with the file.
+Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, the channel and calendar registries, the session journal, the outbox, approvals, pending notices, the revision history of the `identity`, `state` and `users` memories, the keyword indexes that serve keyword search, and the vector index that serves semantic search) lives in one SQLite file. [architecture.md](architecture.md) ("Data Layer") describes how the code uses it; this page covers what you do with the file.
 
 ## How to read the procedures
 
@@ -58,7 +58,7 @@ The message has this form: `Refusing to open the database <path> (<reason>): <de
 
 Two related errors:
 
-- A schema change: a newer build that finds the file at an older schema version changes it in place and makes no copy of it; the backup is Time Machine. All pending schema steps and the version change run together in one transaction, so a step that fails leaves the file at its old version and Izzy does not start. After a successful migration an older build refuses the file as `schema-too-new`, so going back to older code means restoring the database from a Time Machine backup made before the migration. (The shipped schema is version 2. A file of version 1 becomes version 2 the first time this build opens it; a Time Machine copy from before that is a version 1 file, and `restore-memory` reads it as it reads any backup.)
+- A schema change: a newer build that finds the file at an older schema version changes it in place and makes no copy of it; the backup is Time Machine. All pending schema steps and the version change run together in one transaction, so a step that fails leaves the file at its old version and Izzy does not start. The first read-write open upgrades a version 1 or 2 file to version 3. The previous build refuses a version 3 database as `schema-too-new`; to roll back, follow “Restore the whole file” with that build and a Time Machine snapshot made before migration.
 - `TransactionRollbackFailedError` in the log: a write failed and rolling it back failed too, so the connection's state is unknown. Restart Izzy; the startup checks run again.
 
 A `quick_check` or `foreign_key_check` problem that arises while Izzy is running is not noticed until the next start.
@@ -128,6 +128,8 @@ DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's IS
 bun --no-env-file tools/storage-check.ts "$DB" [--model "$MODEL"]
 ```
 
+Schema version 3 adds `pending_notices` without changing any existing table. Its row count includes discard and approved-action notices waiting for Izzy, not new outgoing sends. A read-only check never migrates the file.
+
 It prints the schema version, the result of `PRAGMA integrity_check`, the number of `foreign_key_check` violations, a row count per table, the state of the two keyword indexes (over the memories and over their revisions), whether the revision history table and the two permanent revision triggers exist, and the vector bookkeeping figures. `--model` is the active embedding model's file name. Take it from Izzy's start log line `Vector store ready` (its `activeModel` field), for example `MODEL=local_pplx-embed-v1-0.6b_q8_0-noncausal.gguf`. Without it, the check reports pending embeddings for each model it finds in the bookkeeping table.
 
 Sample ending (a sound file with nothing left to embed):
@@ -158,7 +160,7 @@ The revision keyword index has its own line with the same four forms, `Revision 
 
 The line before the revision index, `Revision history table: present`, becomes `Revision history table: MISSING` when the ordinary table `memory_revisions` does not exist. That is its own problem, and the other two checks do not catch it: the capture triggers live on `memories` and survive the table being dropped, so without this line the check would report CLEAN while the history is gone and every change or delete of an identity, state or users memory fails. Restore the whole file rather than carry on.
 
-A file of schema version 1 (for example a Time Machine copy from before the version 2 migration) has no revision history yet. The three lines then read `Revision history table: not applicable (schema version 1)`, `Revision keyword index: not applicable (schema version 1)` and `Revision capture triggers: not applicable (schema version 1)`, and none of them is a problem. The check still gives its usual verdict on the version: `NOT CLEAN:` with `user_version: 1, but this code expects 2` and exit code 1. That is the only problem a healthy version 1 copy has, and such a copy is a valid source for the single-memory restore script ("Restore one memory"). The same applies to any file below version 2.
+A file of schema version 1 (for example a Time Machine copy from before the version 2 migration) has no revision history yet. The three lines then read `Revision history table: not applicable (schema version 1)`, `Revision keyword index: not applicable (schema version 1)` and `Revision capture triggers: not applicable (schema version 1)`, and none of them is a problem. The check still gives its usual verdict on the version: `NOT CLEAN:` with `user_version: 1, but this code expects 3` and exit code 1. That is the only problem a healthy version 1 copy has, and such a copy is a valid source for the single-memory restore script ("Restore one memory"). A healthy version 2 copy has revision history and only the version mismatch (`user_version: 2, but this code expects 3`).
 
 ## Backup and restore (Time Machine only)
 
@@ -173,7 +175,7 @@ Time Machine is the only backup. It copies from a point-in-time snapshot of the 
 
 ### Restore the whole file
 
-**What this loses:** the restored file replaces every write made after the backup's snapshot (memories, contacts, journal, approvals, reading positions). The current file is set aside, never deleted. Restoring rewinds Izzy's own records of deliveries and approvals, but not what already happened outside: a Discord message, email or Bluesky post sent after the snapshot stays sent, and the restored file may say it is still to be sent. Step 9 deals with that before Izzy starts.
+**What this loses:** the restored file replaces every write made after the backup's snapshot (memories, contacts, journal, approvals, reading positions). The current file is set aside, never deleted. Restoring rewinds Izzy's own records of deliveries and approvals, but not what already happened outside: a Discord message, email or Bluesky post sent after the snapshot stays sent, and the restored file may say it is still to be sent. Step 9 deals with that before Izzy starts. A snapshot also rewinds `pending_notices`: Izzy can see a notice twice or miss one queued after the snapshot. Treat notices as sensitive message content.
 
 ```sh
 DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's ISAMBARD_DB_PATH
@@ -187,7 +189,7 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 5. Move each current side file that exists, one command each, stopping at the first non-zero exit code: `[ ! -e "$DB-wal" ] || mv "$DB-wal" "$Q/"`, then the same for `"$DB-shm"` and `"$DB-journal"`. Check with `ls -la "$Q" "$(dirname "$DB")"`: the database directory holds no `isambard.sqlite*` file.
 6. Make a private directory for the restored copy: `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`.
 7. In Time Machine, pick the backup, select `isambard.sqlite` and, if that backup has it, `isambard.sqlite-wal`, and choose "Restore to…" `$R`. Both files must come from the same backup. Do not restore `-shm`.
-8. Check the restored copy: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`. Then confirm it holds what you expect, for example a memory you know: `"$S" -readonly "$R/isambard.sqlite" "SELECT count(*), max(updated_at) FROM memories;"`. If it is not CLEAN or not the content you want, pick another backup (a fresh `$R`).
+8. Check the restored copy: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Accept `CLEAN` (exit 0), or `NOT CLEAN:` (exit 1) **only** when the sole problem is `user_version: N, but this code expects 3` for N = 1 or 2. Izzy upgrades that copy at the next start. If rolling back, use a backup no newer than the build you will start and run its check. With the version 2 build and a version 1 copy, `user_version: 1, but this code expects 2` as the only problem is also acceptable: that build upgrades version 1 at startup. Then confirm it holds what you expect, for example a memory you know: `"$S" -readonly "$R/isambard.sqlite" "SELECT count(*), max(updated_at) FROM memories;"`. For any other problem or unexpected content, pick another backup (a fresh `$R`).
 9. Reconcile outbound work. List what the restored file would still send, beside what the current file says about the same rows:
    ```sh
    "$S" -readonly "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; SELECT r.id, r.type, r.state AS restored, c.state AS current FROM approved_actions r LEFT JOIN cur.approved_actions c USING (id) WHERE r.state IN ('approved', 'sending', 'unverified') OR (r.state = 'failed' AND r.failure_kind = 'transient') ORDER BY r.id; SELECT r.seq, r.dedupe_key, c.seq IS NOT NULL AS still_queued_now FROM outbox r LEFT JOIN cur.outbox c USING (service, priority, dedupe_key) ORDER BY r.seq;"
@@ -199,15 +201,16 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
    Check every listed row by hand (its destination, as the last bullet below describes), then go to step 11; the bullets below and step 10 do not apply to this case.
 
    Nothing listed: go to step 11. Otherwise:
-   - If the set-aside file passes `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"` (exit 0, `CLEAN`), it is the better record of what was sent after the snapshot. Step 10 copies its newer approval rows and drops the outbox items it no longer holds (they were delivered or dropped since the snapshot).
+   - Use the checker from the build that wrote the set-aside file. If that file passes `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"` (exit 0, `CLEAN`), it is the better record of what was sent after the snapshot. Step 10 copies its newer approval rows and drops the outbox items it no longer holds (they were delivered or dropped since the snapshot).
+   - On rollback the older checker reports a version 3 set-aside file as `NOT CLEAN`. Check it with the version 3 build instead. Use step 10 only if that check says `CLEAN`; if you cannot verify it, skip step 10 and check every destination by hand. Never lower `user_version` to force a match.
    - A row whose `current` column is empty, or any row when the set-aside file is not readable or not CLEAN: check its destination by hand (the email's Sent folder, the Bluesky profile, the Discord channel). Do not start Izzy until you have decided each one; this guide has no tool that marks one sent.
 10. Only if the set-aside file is CLEAN, copy its newer state into the restored copy (one transaction):
     ```sh
     "$S" -cmd ".timeout 5000" "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; BEGIN IMMEDIATE; INSERT OR REPLACE INTO approved_actions SELECT c.* FROM cur.approved_actions c JOIN approved_actions r USING (id) WHERE c.updated_at > r.updated_at; DELETE FROM outbox WHERE NOT EXISTS (SELECT 1 FROM cur.outbox c WHERE c.service = outbox.service AND c.priority = outbox.priority AND c.dedupe_key = outbox.dedupe_key); COMMIT;"; echo "exit code: $?"
     ```
-    Success: `exit code: 0`. Run the listing of step 9 again; only rows you decided by hand, approved-action rows whose `current` equals `restored`, and outbox rows with `still_queued_now` = 1 may remain.
+    Success: `exit code: 0`. If the exit code is not 0, stop: none of the corrections were committed. Run the listing of step 9 again; only rows you decided by hand, approved-action rows whose `current` equals `restored`, and outbox rows with `still_queued_now` = 1 may remain.
 11. Install the restored copy: `mv "$R/isambard.sqlite" "$DB"; echo "exit code: $?"`, then, only if the backup had one, `[ ! -e "$R/isambard.sqlite-wal" ] || mv "$R/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`. Leave any `-shm` in `$R`. Each must print `exit code: 0`.
-12. Check modes and content: `ls -ld "$(dirname "$DB")" "$DB"` must show `drwx------` and `-rw-------` (and the `-wal`, if present, `-rw-------`). Fix with `chmod 700 "$(dirname "$DB")"`, `chmod 600 "$DB"` and, only if it exists, `chmod 600 "$DB-wal"`. Then `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"` must end `CLEAN` with `exit code: 0`.
+12. Check modes and content: `ls -ld "$(dirname "$DB")" "$DB"` must show `drwx------` and `-rw-------` (and the `-wal`, if present, `-rw-------`). Fix with `chmod 700 "$(dirname "$DB")"`, `chmod 600 "$DB"` and, only if it exists, `chmod 600 "$DB-wal"`. Then `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"` must meet the same criteria as step 8 (the upgrade has not run yet).
 13. Start Izzy and check the `Memory system initialized with SQLite:` line names `$DB`. Reading positions are as of the snapshot, so Izzy reads some inbound messages again and may answer some a second time on Discord. At the first embedding pass the worker removes vector rows whose memory is gone and re-embeds every memory whose text or model differs, so semantic search catches up on its own.
 
 Keep `$Q` (and `$R`) until you are sure; both hold calendar passwords, so delete them with `rm -r` when you no longer need them.
@@ -224,7 +227,7 @@ MEM=/identity/example            # the memory's path; one without a single quote
 
 1. Make a private directory for the backup copy: `C=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$C"`. The script must read a detached copy, never the live file or a link to it (its same-file guard compares paths only).
 2. In Time Machine, select `isambard.sqlite` (and `isambard.sqlite-wal` from the same backup, if present) and choose "Restore to…" `$C`.
-3. Check the copy: `bun --no-env-file tools/storage-check.ts "$C/isambard.sqlite"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`. A copy of schema version 1 (a Time Machine copy from before the version 2 migration) ends in `NOT CLEAN:` and `  user_version: 1, but this code expects 2`, with `exit code: 1`: that one problem alone is fine for this restore, because the script reads version 1 and 2 files; any other problem line is not.
+3. Check the copy: `bun --no-env-file tools/storage-check.ts "$C/isambard.sqlite"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`. For a version 1 or 2 copy the check ends in `NOT CLEAN:` and `  user_version: N, but this code expects 3`, with `exit code: 1`: that one problem alone is fine for this restore, because the script reads versions 1, 2 and 3; any other problem line is not.
 4. Check the record in the copy: `"$S" -readonly "$C/isambard.sqlite" "SELECT path, updated_at, expires_at, unixepoch() AS now FROM memories WHERE path = '$MEM';"`. Success: one row, with `expires_at` empty or greater than `now`. No row: pick another backup. An expired row would be restored and deleted again by the next hourly pass: create the memory afresh instead.
 5. Check whether the live database has the path: `"$S" -readonly "$DB" "SELECT path, updated_at FROM memories WHERE path = '$MEM';"`. No row: go to step 8.
 6. The live database has a version, and the script never overwrites. Save the whole current database first, as a consistent copy: `"$S" -readonly "$DB" ".backup '$C/current-before-restore.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. (That copy is in your private `$C`; the script can restore the current version from it later if needed.)
@@ -242,7 +245,7 @@ The script copies the memory (content, content type, metadata, access counters, 
 | 1 | `Memory <path> is not in the backup <file>; nothing was changed.` | The path is not in that backup. |
 | 1 | `Memory <path> in the backup <file> has an expiry (<n> epoch seconds) that is not a valid time; nothing was changed.` | The backup row is unusable. |
 | 1 | `Memory <path> already exists in the live database <file>; nothing was changed. Delete it there first if you want the backup's version.` | Steps 6 and 7 first. |
-| 1 | `The backup <file> has schema version N, but this code reads versions 1 and 2; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. A backup of version 1 or 2 is read; the script reads only `memories` and `memory_tags` columns that both versions share. |
+| 1 | `The backup <file> has schema version N, but this code reads versions 1, 2 and 3; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. The script reads only `memories` and `memory_tags` columns shared by versions 1, 2 and 3. |
 | 1 | `Cannot open the backup <file>: <error>`, a `Refusing to open the database …` message, or `Unexpected error: <error>` | The backup cannot be read, the live database fails its open checks (see "When Izzy refuses to start"), or the write failed (nothing was written). |
 | 2 | `Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-path>`, `The backup must be a plain filesystem path, not ':memory:' or a file: URI: <arg>`, an `Invalid memory path …` line, or `The backup and the live database are the same file: …` | Bad arguments; nothing was opened. |
 
@@ -362,6 +365,8 @@ Changing `VECTOR_INDEX_MODEL_SLUG` or `VECTOR_INDEX_MODEL_QUANT` re-embeds every
 3. Start Izzy with vector indexing enabled. The worker re-embeds every memory in the background; watch the pending count fall with `bun --no-env-file tools/storage-check.ts "$DB" --model "$MODEL"`. Search returns only re-embedded memories meanwhile.
 
 ## Expiry
+
+`pending_notices` has no expiry. After the conversation handshake Izzy receives pending notices again with their original timestamps, including ones whose approval or outbox row is gone. A successful turn clears the corresponding row; a quiet SDK acknowledgement alone does not. A crash before that write may repeat the notice. `Dropping malformed pending notice` identifies an unreadable row by ID; the app deletes it instead of retrying it on every start.
 
 The expiry job deletes rows whose `expires_at` has passed, in seven tables: `session_journal`, `outbox`, `allowlist_sagas`, `approved_actions`, `approved_action_admin_pings`, `bsky_rejections` and `memories`. It runs once when Izzy starts and then every hour (the timer does not keep an idle process alive). The first pass runs before anything can drain the outbox or send an approved action.
 

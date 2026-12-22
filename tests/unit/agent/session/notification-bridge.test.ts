@@ -407,6 +407,22 @@ describe('createNotificationBridge', () => {
             ['withdrawn', { ...base, status: 'withdrawn', response: null, cancellationSource: 'caller_signal' }],
         ];
 
+        test('acknowledges a wake only on completion even without reply delivery', async () => {
+            const consumed = mock(() => undefined);
+            conductor.submit.mockResolvedValueOnce(completed(''));
+            expect(bridge.notify(baseParams({ wake: true }), consumed)).toBe(true);
+            expect(consumed).not.toHaveBeenCalled();
+            await Promise.resolve();
+            expect(consumed).toHaveBeenCalledTimes(1);
+        });
+
+        test('passes the quiet acknowledgement to the conductor without calling it on acceptance', () => {
+            const consumed = mock(() => undefined);
+            expect(bridge.notify(baseParams(), consumed)).toBe(true);
+            expect(conductor.appendWithoutTurn).toHaveBeenCalledWith(expect.anything(), consumed);
+            expect(consumed).not.toHaveBeenCalled();
+        });
+
         test('is called with the envelope and result once a wake submit() resolves with status completed', async () => {
             const delivery = mock((_envelope: Envelope, _result: TurnResult) => Promise.resolve());
             bridge.attachReplyDelivery(delivery);
@@ -426,10 +442,12 @@ describe('createNotificationBridge', () => {
             bridge.attachReplyDelivery(delivery);
             conductor.submit.mockImplementationOnce(() => Promise.resolve(result));
 
-            bridge.notify(baseParams({ wake: true, key: 'not-completed-key' }));
+            const consumed = mock(() => undefined);
+            bridge.notify(baseParams({ wake: true, key: 'not-completed-key' }), consumed);
             await Promise.resolve();
             await Promise.resolve();
 
+            expect(consumed).not.toHaveBeenCalled();
             expect(delivery).not.toHaveBeenCalled();
         });
 

@@ -241,6 +241,14 @@ BEGIN
 END;
 `;
 
+/** Durable until a successful notification result, independent of source expiry and journal retention. */
+export const SCHEMA_V3_SQL = `
+CREATE TABLE pending_notices (
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  notice TEXT NOT NULL
+) STRICT;
+`;
+
 /** The shipped schema steps, oldest first. */
 export const SCHEMA_STEPS: readonly SchemaStep[] = [
     {
@@ -255,10 +263,16 @@ export const SCHEMA_STEPS: readonly SchemaStep[] = [
             db.run(SCHEMA_V2_SQL);
         },
     },
+    {
+        version: 3,
+        apply:   (db) => {
+            db.run(SCHEMA_V3_SQL);
+        },
+    },
 ];
 
 /** The newest schema version the code knows. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Reads `PRAGMA user_version`. */
 export function readUserVersion(db: Database): number {

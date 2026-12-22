@@ -5,7 +5,7 @@ import { createChannelId } from '@/agent/types';
 import { ChannelNotFoundByIdError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { OutboxBackend } from '@/services/outbox/backend';
-import { createOutboxDrainer, OutboxDeliveryDeferredError, OutboxDiscardRequestedError, OutboxVerificationPendingError, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainerDeps, type OutboxDrainer } from '@/services/outbox/drainer';
+import { createOutboxDrainer, OutboxDiscardRequestedError, OutboxVerificationPendingError, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainerDeps, type OutboxDrainer } from '@/services/outbox/drainer';
 import type { OutboxItem } from '@/services/outbox/types';
 import type { ServiceName } from '@/services/types';
 
@@ -53,7 +53,6 @@ describe('createOutboxDrainer', () => {
         discard:              ReturnType<typeof mock>
         markFailed:           ReturnType<typeof mock>
         markUnknown:          ReturnType<typeof mock>
-        defer:                ReturnType<typeof mock>
         markPendingDiscard:   ReturnType<typeof mock>
     };
     let registry: {
@@ -77,7 +76,6 @@ describe('createOutboxDrainer', () => {
             discard:              mock(async (): Promise<void> => undefined),
             markFailed:           mock(async (): Promise<void> => undefined),
             markUnknown:          mock(async (): Promise<void> => undefined),
-            defer:                mock(async (): Promise<void> => undefined),
             markPendingDiscard:   mock(async (): Promise<void> => undefined),
         };
         registry = {
@@ -933,57 +931,7 @@ describe('createOutboxDrainer', () => {
 
             expect(await drainer.drain(SERVICE)).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
             expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: items[0].id, reason: 'reply_target_deleted', error: failure }, 'Failed to discard outbox item');
-            expect(jest.getTimerCount()).toBe(0);
-        });
-
-        test('defers an item for thirty seconds without counting it or spending an attempt', async () => {
-            const item = makeItem();
-            const classify = mock(async () => ({ disposition: 'abandon' as const, confidence: 0.9 }));
-            outboxBackend.dequeue
-                .mockImplementationOnce(async (): Promise<OutboxItem[]> => [item])
-                .mockImplementation(async (): Promise<OutboxItem[]> => []);
-            deliverFn.mockImplementationOnce(async (): Promise<void> => {
-                throw new OutboxDeliveryDeferredError('Izzy not yet notified');
-            });
-            const deferring = createOutboxDrainer({ ...deps, failureClassifier: { classify }, now: () => 1000 });
-
-            expect(await deferring.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
-            expect(outboxBackend.defer).toHaveBeenCalledWith(item, 'Izzy not yet notified', '1970-01-01T00:00:31.000Z');
-            expect(outboxBackend.markFailed).not.toHaveBeenCalled();
-            expect(outboxBackend.markUnknown).not.toHaveBeenCalled();
-            expect(outboxBackend.discard).not.toHaveBeenCalled();
-            expect(classify).not.toHaveBeenCalled();
-            jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
-            await Promise.resolve();
-            expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
-            jest.advanceTimersByTime(1);
-            await Promise.resolve();
-            expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-            await deferring.stop();
-        });
-
-        test('deferral has a default message and a thirty-second delay', () => {
-            const error = new OutboxDeliveryDeferredError();
-
-            expect(error.message).toBe('Outbox delivery deferred');
-            expect(error.name).toBe('OutboxDeliveryDeferredError');
-            expect(OUTBOX_DEFERRED_RETRY_DELAY_MS).toBe(30_000);
-        });
-
-        test('logs a failed deferral and still resolves the drain without continuing a full batch', async () => {
-            const items = [makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000001' }), makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000002' }), makeItem({ id: 'aaaaaaaa-0000-4000-8000-000000000003' })];
-            const failure = new Error('put failed');
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => items);
-            outboxBackend.defer.mockImplementationOnce(async (): Promise<void> => {
-                throw failure;
-            });
-            deliverFn.mockImplementationOnce(async (): Promise<void> => {
-                throw new OutboxDeliveryDeferredError();
-            });
-
-            expect(await drainer.drain(SERVICE)).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
-            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: items[0].id, error: failure }, 'Failed to defer outbox item');
-            expect(jest.getTimerCount()).toBe(0);
+            expect(jest.getTimerCount()).toBe(1);
         });
 
         test('re-arms a deferred row\'s retry after a full-batch continuation displaced its timer', async () => {
@@ -1135,6 +1083,16 @@ describe('createOutboxDrainer', () => {
             await reporting.stop();
         });
 
+        test.each([9, 10])('does not delete a row twice when the reporter committed its discard at attempt %i', async (attemptCount) => {
+            outboxBackend.dequeue.mockResolvedValueOnce([makeItem({ progress: { attemptCount } })]);
+            deliverFn.mockRejectedValueOnce(new Error('Channel unavailable'));
+            reportDiscard.mockReturnValueOnce('discarded');
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: attemptCount === 9 ? 1 : 0, discarded: 1, unacknowledged: 0 });
+            expect(reportDiscard).toHaveBeenCalledTimes(1);
+            expect(outboxBackend.discard).not.toHaveBeenCalled();
+            expect(outboxBackend.markFailed).not.toHaveBeenCalled();
+        });
+
         test('reports an exhausted row with its unconfirmed outcome before discarding it', async () => {
             const item = makeItem({ progress: { attemptCount: 10, outcome: 'unknown', lastError: 'Discord delivery verification remains indeterminate' } });
             outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
@@ -1217,16 +1175,42 @@ describe('createOutboxDrainer', () => {
             expect(reportDiscard).not.toHaveBeenCalled();
         });
 
-        test('never reports a discard its delivery function requested, so reply_target_deleted is told once', async () => {
+        test('a deleted reply target is reported and discarded once, not deleted again', async () => {
             const item = makeItem();
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
-            deliverFn.mockImplementationOnce(async (): Promise<void> => {
-                throw new OutboxDiscardRequestedError('reply_target_deleted');
-            });
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('reply_target_deleted'));
+            reportDiscard.mockReturnValueOnce('discarded');
+
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
+            expect(reportDiscard.mock.calls).toEqual([[item, 'reply_target_deleted']]);
+            expect(outboxBackend.discard).not.toHaveBeenCalled();
+        });
+
+        test('a failed deleted-reply notice retries the discard, never the send', async () => {
+            const item = makeItem();
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('reply_target_deleted'));
+            reportDiscard.mockReturnValueOnce(false);
+
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
+            expect(outboxBackend.markPendingDiscard).toHaveBeenCalledWith(item, 'reply_target_deleted', DEFERRED_AT);
+            expect(outboxBackend.discard).not.toHaveBeenCalled();
+            const pending = { ...item, progress: { ...item.progress, pendingDiscard: 'reply_target_deleted' as const } };
+            outboxBackend.dequeue.mockResolvedValueOnce([pending]);
+            reportDiscard.mockReturnValueOnce('discarded');
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
+            expect(reportDiscard).toHaveBeenLastCalledWith(pending, 'reply_target_deleted');
+            expect(deliverFn).toHaveBeenCalledTimes(1);
+        });
+
+        test('a vanished approval card is discarded without reporting', async () => {
+            const item = makeItem();
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('card_target_gone'));
 
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
             expect(reportDiscard).not.toHaveBeenCalled();
-            expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'reply_target_deleted');
+            expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'card_target_gone');
         });
 
         test('keeps an exhausted row as a pending discard for thirty seconds while Izzy cannot be told', async () => {
@@ -1482,18 +1466,17 @@ describe('createOutboxDrainer', () => {
             expect(stopped).toBe(true);
         });
 
-        test('a deferral recorded after stop() arms no retry timer', async () => {
+        test('a pending discard recorded after stop() arms no retry timer', async () => {
             const deferring = Promise.withResolvers<undefined>();
             outboxBackend.dequeue.mockImplementationOnce(async (): Promise<OutboxItem[]> => [makeItem()]);
-            deliverFn.mockImplementationOnce(async (): Promise<void> => {
-                throw new OutboxDeliveryDeferredError();
-            });
-            outboxBackend.defer.mockImplementationOnce(async (): Promise<undefined> => deferring.promise);
-            const draining = drainer.drain(SERVICE);
+            deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('reply_target_deleted'));
+            outboxBackend.markPendingDiscard.mockImplementationOnce(async (): Promise<undefined> => deferring.promise);
+            const reporting = createOutboxDrainer({ ...deps, reportDiscard: () => false });
+            const draining = reporting.drain(SERVICE);
             await flush();
-            expect(outboxBackend.defer).toHaveBeenCalledTimes(1);
+            expect(outboxBackend.markPendingDiscard).toHaveBeenCalledTimes(1);
 
-            const stopping = drainer.stop();
+            const stopping = reporting.stop();
             deferring.resolve(undefined);
             await stopping;
             expect(await draining).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });

@@ -42,7 +42,7 @@ describe('openDatabase', () => {
 
     test('applies the full schema by default', () => {
         db = openDatabase(MEMORY_DATABASE_PATH);
-        expect(readUserVersion(db)).toBe(2);
+        expect(readUserVersion(db)).toBe(3);
         expect(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('bsky_rejections', 'memory_revisions')").get()).toEqual({ n: 2 });
     });
 
