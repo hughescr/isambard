@@ -5,7 +5,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createBrowserIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import {
@@ -19,8 +19,7 @@ import {
     checkBskyReplyDelivery,
     type BskyReplyInput
 } from '@/integrations/bsky';
-import { CalDAVClient, CalendarRegistryBackend } from '@/integrations/caldav';
-import { createDiscordBot, setupEmail, setupBsky, CalendarCommandHandler, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
+import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, checkEmailSendDelivery, createBoundedRunner, startDraftPreview, submitApprovedDraft } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
@@ -191,9 +190,9 @@ function buildZoteroDeps(config: Config): ZoteroDeps | undefined {
 const noop = (): void => undefined;
 
 async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void): Promise<App> {
-    // Load configuration (required)
-
-    const config = loadConfig();
+    // Load configuration (required). The database key then leaves the environment, before anything
+    // below can start a child process; globalThis keeps it across hot reloads.
+    const config = withholdDatabaseKey(globalThis, process.env, () => loadConfig());
     const gateway = configureAgentGateway(config);
     // Create health registry for service lifecycle tracking
     const healthRegistry = new ServiceHealthRegistryImpl({ logger });
@@ -782,17 +781,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // Build bsky DM service from bskyClient (if available and safety rails active)
     const bskyDMService = bskyClient ? { client: bskyClient } : undefined;
 
-    // Create CalDAV components (always available — the database is required)
-    const caldavClient = new CalDAVClient({ healthRegistry });
-    healthRegistry.sendEvent('caldav', { type: 'CONFIGURE' });
-    healthRegistry.sendEvent('caldav', { type: 'CONNECT_SUCCESS' });
-    const caldavRegistry = new CalendarRegistryBackend(storage.db);
-    const calendarService = { client: caldavClient, registry: caldavRegistry };
-    const calendarHandler = new CalendarCommandHandler(
-        caldavClient,
-        caldavRegistry,
-        config.adminDiscordUserId
-    );
+    // Calendars: off, with everything else running, when the database encryption key is not usable
+    const { calendarService, calendarHandler } = createCalendarIntegration(storage.db, config.storage.encryptionKey, healthRegistry, config.adminDiscordUserId);
 
     // Set up Contacts approval handler (always available — the database is required)
     const contactApprovalHandler = new ContactApprovalHandler(storage.contactBackend, personAllowlist);
@@ -842,8 +832,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             bskySendApprovalRequest:   bskySetup?.sendApprovalRequest,
             bskySendDMApprovalRequest: bskySetup?.sendDMApprovalRequest,
             bskyRejectionBackend:      bskySetup?.rejectionBackend,
-            caldavClient,
-            caldavRegistry,
+            caldavClient:              calendarService?.client,
+            caldavRegistry:            calendarService?.registry,
             contacts:                  { backend: storage.contactBackend, sendApprovalRequest: sendContactApprovalRequest },
             historyCoordinator,
             healthRegistry,

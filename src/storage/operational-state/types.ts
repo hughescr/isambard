@@ -5,9 +5,12 @@
  *
  * Key scheme (the `operational_state` table, primary key `(owner, name)`):
  *
- * - `owner` — the owning integration (`discord`, `bsky`).
+ * - `owner` — the owning integration (`discord`, `bsky`, `caldav`).
  * - `name` — the key's name, e.g. `channels/<channelId>/checkpoint`,
  *   `feeds/<sanitizedFeed>/checkpoint`, `notifications/checkpoint`, `dm/checkpoint`.
+ *   `caldav` has one, `password-encryption`: how far the encryption of the stored passwords has
+ *   come. The calendar registry reads and writes it with its own SQL, in the transaction that
+ *   encrypts them.
  * - `content` holds the JSON-encoded value and `updated_at` the ISO write time.
  *
  * These rows are not memories: they carry no tags and no embedding, so a replay cursor never
@@ -18,7 +21,7 @@
  */
 
 /** The integration that owns a key (the `owner` column). */
-export type OperationalStateOwner = 'discord' | 'bsky';
+export type OperationalStateOwner = 'discord' | 'bsky' | 'caldav';
 
 /** Addresses one operational-state value: its owner plus its name. */
 export interface OperationalStateKey {

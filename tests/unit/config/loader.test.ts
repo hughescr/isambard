@@ -531,6 +531,12 @@ describe('loadConfig - vector index', () => {
     });
 });
 
+describe('storage.encryptionKey (#218)', () => {
+    test.each([undefined, '', 'not a key', 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc='])('passes %p on as it is, without a check that could stop the start', (key) => {
+        expect(loadConfig(makeEnv({ DATABASE_ENCRYPTION_KEY: key })).storage.encryptionKey).toBe(key);
+    });
+});
+
 describe('storage.dbPath (#155)', () => {
     const defaultPath = path.join(homedir(), 'Library', 'Application Support', 'Isambard', 'isambard.sqlite');
 
@@ -905,6 +911,7 @@ describe('the environment variable lists (SECRET_ENV_VAR_NAMES, PLAIN_ENV_VAR_NA
         BSKY_APP_PASSWORD:       'xxxx-xxxx-xxxx-xxxx',
         TYPESAFE_API_KEY:        'test-typesafe-key',
         ZOTERO_API_KEY:          'test-zotero-key',
+        DATABASE_ENCRYPTION_KEY: 'test-database-key',
         UTRAQUE_LOCAL_TOKEN:     'local-secret',
     };
 
@@ -943,7 +950,7 @@ describe('the environment variable lists (SECRET_ENV_VAR_NAMES, PLAIN_ENV_VAR_NA
         return [...read];
     }
 
-    test('the secret list is exactly the six secrets of the 1Password item and the raw gateway token', () => {
+    test('the secret list is exactly the seven secrets of the 1Password item and the raw gateway token', () => {
         expect([...SECRET_ENV_VAR_NAMES]).toEqual([
             'CLAUDE_CODE_OAUTH_TOKEN',
             'DISCORD_BOT_TOKEN',
@@ -951,6 +958,7 @@ describe('the environment variable lists (SECRET_ENV_VAR_NAMES, PLAIN_ENV_VAR_NA
             'BSKY_APP_PASSWORD',
             'TYPESAFE_API_KEY',
             'ZOTERO_API_KEY',
+            'DATABASE_ENCRYPTION_KEY',
             'UTRAQUE_LOCAL_TOKEN',
         ]);
     });

@@ -10,13 +10,15 @@ import {
     ContactLastIdentifierError,
     ContactNoIdentifiersError,
     DatabaseOpenRefusedError,
-    TransactionRollbackFailedError
+    TransactionRollbackFailedError,
+    ColumnDecryptionError
 } from '@/errors/storage';
 import * as storageErrors from '@/errors/storage';
 
 describe('storage error module surface', () => {
     test('exports exactly the live storage error classes (the DynamoDB-era classes are retired)', () => {
         expect(Object.keys(storageErrors).toSorted((a, b) => a.localeCompare(b))).toEqual([
+            'ColumnDecryptionError',
             'ContactLastIdentifierError',
             'ContactNoIdentifiersError',
             'ContactNotFoundError',
@@ -92,6 +94,18 @@ describe('TransactionRollbackFailedError', () => {
         );
         expect(error.cause).toBe(failure);
         expect(error.context).toEqual({ rollbackError: rollbackFailure });
+    });
+});
+
+describe('ColumnDecryptionError', () => {
+    test('names the cell and carries its own code', () => {
+        const error = new ColumnDecryptionError({ table: 'accounts', column: 'token', row: ['alice', '1'] });
+        expect(error).toBeInstanceOf(StorageError);
+        expect(error.name).toBe('ColumnDecryptionError');
+        expect(error.code).toBe(ErrorCode.COLUMN_DECRYPTION_FAILED);
+        expect(error.message).toBe('The value stored in accounts.token cannot be decrypted with the configured key');
+        expect(error.context).toEqual({ table: 'accounts', column: 'token', row: ['alice', '1'] });
+        expect(errorsBarrel.ColumnDecryptionError).toBe(ColumnDecryptionError);
     });
 });
 

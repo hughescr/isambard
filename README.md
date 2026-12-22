@@ -68,7 +68,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 - **Runtime**: Bun + TypeScript
 - **LLM**: Claude Agent SDK (OAuth via Max subscription)
-- **Secrets and settings**: environment variables, supplied at start by `op run` (`bun run start`, which runs `scripts/start.sh`) from two files: the committed `isambard.op.env`, which holds six 1Password references to the item `Isambard` in the vault `Agent Services` and never values, and `isambard.local.env`, which holds the plain (non-secret) settings, is never committed, and exists once per checkout
+- **Secrets and settings**: environment variables, supplied at start by `op run` (`bun run start`, which runs `scripts/start.sh`) from two files: the committed `isambard.op.env`, which holds seven 1Password references to the item `Isambard` in the vault `Agent Services` and never values, and `isambard.local.env`, which holds the plain (non-secret) settings, is never committed, and exists once per checkout
 - **Database**: one local SQLite file (`bun:sqlite`) holding all of Izzy's storage, with sqlite-vec for the vector index; see [docs/storage-operations.md](docs/storage-operations.md)
 - **Interface**: Discord.js
 
@@ -91,7 +91,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 2. **Create the 1Password item `Isambard`**
 
-   Izzy reads its secrets from environment variables. `bun run start` runs [scripts/start.sh](scripts/start.sh), which runs `op run --env-file=isambard.op.env --env-file=isambard.local.env`. That fills each secret variable from the field of the 1Password item `Isambard` (vault `Agent Services`) that the committed [isambard.op.env](isambard.op.env) names. That file holds six references, one per secret, and never values. Create the item once, in the vault `Agent Services`, with one field per secret; the field name is the variable name in lower-case with hyphens (`DISCORD_BOT_TOKEN` is `discord-bot-token`). A reference to a field that does not exist makes `op run` fail before Izzy starts.
+   Izzy reads its secrets from environment variables. `bun run start` runs [scripts/start.sh](scripts/start.sh), which runs `op run --env-file=isambard.op.env --env-file=isambard.local.env`. That fills each secret variable from the field of the 1Password item `Isambard` (vault `Agent Services`) that the committed [isambard.op.env](isambard.op.env) names. That file holds seven references, one per secret, and never values. Create the item once, in the vault `Agent Services`, with one field per secret; the field name is the variable name in lower-case with hyphens (`DISCORD_BOT_TOKEN` is `discord-bot-token`). A reference to a field that does not exist makes `op run` fail before Izzy starts.
 
    `scripts/start.sh` authenticates `op` with a 1Password service account that has read access to the vault `Agent Services`, so no desktop-app approval prompt appears and Izzy can be started by launchd at login. Store the service account token once in the login keychain:
    ```bash
@@ -107,8 +107,9 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    | `bsky-app-password` | `BSKY_APP_PASSWORD` | Bluesky integration, needed with `BSKY_HANDLE` (otherwise see the note below the table) |
    | `typesafe-api-key` | `TYPESAFE_API_KEY` | Optional. When set, Jev classifies known Discord send rejections from the outbox drainer as retry or abandon; without it the drainer always retries (the deterministic fallback) |
    | `zotero-api-key` | `ZOTERO_API_KEY` | Optional. When set, both sessions get the `zotero` MCP server for the shared group library. See [docs/zotero.md](docs/zotero.md) |
+   | `database-encryption-key` | `DATABASE_ENCRYPTION_KEY` | Calendars. Encrypts the CalDAV passwords in the database: 32 random bytes in base64. Without a usable key calendars are off and everything else runs. Keep it: a restored database needs it. See [The database encryption key](docs/storage-operations.md#the-database-encryption-key) |
 
-   Every reference in `isambard.op.env` must resolve, so create all six fields in the 1Password item, even for an integration you do not use. To switch off email, leave `EMAIL_USER` empty in `isambard.local.env`. To switch off Bluesky, leave `BSKY_HANDLE` empty there. TypeSafe and Zotero are switched off only by their key. Leave their field empty in 1Password; the loader treats an empty value as not configured. Whether `op run` accepts a reference to a field that exists but is empty is unverified. If `op run` refuses to start, remove that integration's reference line from `isambard.op.env` in this checkout. That is a local edit of a tracked file. It blocks the fast-forward deploy when that file changes upstream, so never commit it. `NODE_ENV`, `LOG_LEVEL` and `PORT` are in neither file: unset, they are `development`, `debug` and `3000`.
+   Every reference in `isambard.op.env` must resolve, so create all seven fields in the 1Password item, even for an integration you do not use, and before you deploy a version that names a new one. To switch off email, leave `EMAIL_USER` empty in `isambard.local.env`. To switch off Bluesky, leave `BSKY_HANDLE` empty there. TypeSafe and Zotero are switched off only by their key. Leave their field empty in 1Password; the loader treats an empty value as not configured. Whether `op run` accepts a reference to a field that exists but is empty is unverified. If `op run` refuses to start, remove that integration's reference line from `isambard.op.env` in this checkout. That is a local edit of a tracked file. It blocks the fast-forward deploy when that file changes upstream, so never commit it. `NODE_ENV`, `LOG_LEVEL` and `PORT` are in neither file: unset, they are `development`, `debug` and `3000`.
 
    **Other optional environment variables** (export them in the shell that runs `bun run start`; `bun --no-env-file` does not read `.env`):
    ```bash
@@ -121,7 +122,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
    PERCH_TEST_MODE_TRIGGER_ON_STARTUP=false
    ```
 
-   **CalDAV calendar** credentials are managed per-user via Discord `/calendar` slash commands (stored in the SQLite database's calendar tables, in plain text), not in the 1Password item.
+   **CalDAV calendar** credentials are managed per-user via Discord `/calendar` slash commands (stored in the SQLite database's calendar tables, the passwords encrypted with `DATABASE_ENCRYPTION_KEY`), not in the 1Password item.
 
    **Planned integrations (not yet implemented):**
    - Box Documents
@@ -502,6 +503,8 @@ src/
 │   │   ├── index.ts                     # Public exports (error hierarchy lives in src/errors/caldav.ts)
 │   │   └── calendar-registry/           # Per-user/shared calendar registry in SQLite
 │   │       ├── backend.ts               # SQLite CRUD for calendar credentials (three calendar tables)
+│   │       ├── open.ts                  # openCalendarRegistry: checks the encryption key at start; the registry, or why calendars are off
+│   │       ├── password-encryption.ts   # Encrypts plain-text passwords at start and removes their remains from the file
 │   │       ├── resolve.ts               # Resolves a server identifier to a CalendarServerEntry
 │   │       ├── types.ts                 # CalendarRegistryScope and registry record types
 │   │       └── index.ts                 # Public exports
@@ -522,6 +525,8 @@ src/
 │   │   ├── open.ts                  # openDatabase / openExistingDatabase / openDatabaseReadOnly; pragmas, permission and start checks
 │   │   ├── schema.ts                # The schema (SCHEMA_V1_SQL), PRAGMA user_version steps, each migration one transaction
 │   │   ├── transaction.ts           # immediateTransaction: BEGIN IMMEDIATE, COMMIT, ROLLBACK on any failure
+│   │   ├── column-cipher.ts         # ColumnCipher: AES-256-GCM encryption of single column values
+│   │   ├── rewrite.ts               # rewriteDatabaseFile: VACUUM and an emptied WAL, to remove deleted text from the file
 │   │   ├── expiry-job.ts            # createExpiryJob: deletes expired rows at start and hourly, then wakes the embedding worker
 │   │   ├── content-hash.ts          # contentHash: sha256 of path + newline + content, shared by memories and vector bookkeeping
 │   │   └── index.ts                 # Public exports
@@ -566,6 +571,8 @@ src/
 │   │   └── index.ts                 # Public exports
 │   └── index.ts                     # Public exports
 ├── app/                             # Application composition root
+│   ├── calendar-integration.ts      # createCalendarIntegration: the calendar service and /calendar handler, or the reason why calendars are off
+│   ├── database-key.ts              # withholdDatabaseKey: takes the database encryption key out of process.env before a child process can start
 │   ├── storage-layer.ts             # createStorageLayer: opens the SQLite database, builds every store on it, the expiry job and the vector worker
 │   ├── discord-infrastructure.ts    # createDiscordInfrastructure: client, registry, history, inbox
 │   ├── context-layer.ts             # createContextLayer: context builder for memory-aware agent operation

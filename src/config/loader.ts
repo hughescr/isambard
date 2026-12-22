@@ -10,7 +10,7 @@ import { resolveTimezone } from '@/utils';
 export type EnvSource = Readonly<Record<string, string | undefined>>;
 
 /**
- * The environment variables that hold secrets and are read by the loader: the six secrets of the
+ * The environment variables that hold secrets and are read by the loader: the seven secrets of the
  * `op run` environment file plus the raw gateway token. Anything that passes the environment on
  * to a subprocess uses this list to keep these values out of it. Every variable the loader reads
  * is on exactly one of this list and `PLAIN_ENV_VAR_NAMES`: the reader's `secret` accessor only
@@ -23,6 +23,7 @@ export const SECRET_ENV_VAR_NAMES = [
     'BSKY_APP_PASSWORD',
     'TYPESAFE_API_KEY',
     'ZOTERO_API_KEY',
+    'DATABASE_ENCRYPTION_KEY',
     'UTRAQUE_LOCAL_TOKEN',
 ] as const;
 
@@ -276,8 +277,8 @@ export function loadConfig(source: EnvSource = process.env): Config {
             modelSlug:  reader.plain('VECTOR_INDEX_MODEL_SLUG').asString() as '0.6b' | '4b' | undefined,
             modelQuant: reader.plain('VECTOR_INDEX_MODEL_QUANT').asString() as 'Q8_0' | 'Q4_K_M' | undefined,
         },
-        storage: rawStorageConfig(reader),
-        // Planned integrations (not read yet): CalDAV and Box would add their own variable names here.
+        storage: { ...rawStorageConfig(reader), encryptionKey: reader.secret('DATABASE_ENCRYPTION_KEY') },
+        // Planned integrations (not read yet): Box would add its own variable names here.
     };
 
     const result = configSchema.safeParse(rawConfig);

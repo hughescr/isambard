@@ -2,7 +2,7 @@
 /**
  * The few SQLite checks that need a real file: WAL, file and directory modes, a second
  * connection's lock, the open-time foreign-key check, a migration that leaves no other file beside
- * the database, and the read-only open.
+ * the database, the rewrite that removes deleted text from the file, and the read-only open.
  * They are the only tests of the sqlite module allowed above 1 ms (real file creation and an fsync
  * per commit), so each carries an explicit timeout; every other test uses an in-memory database.
  * Each test works in its own fresh directory under $TMPDIR, removed afterwards.
@@ -13,9 +13,10 @@ import * as fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseOpenRefusedError } from '@/errors';
+import { DatabaseOpenRefusedError, StorageError } from '@/errors';
 import { checkMemoryFtsIntegrity, ensureMemoryFts, inspectMemoryFts } from '@/storage/memory-fts/fts-index';
 import { openDatabase, openDatabaseReadOnly, openExistingDatabase } from '@/storage/sqlite/open';
+import { rewriteDatabaseFile } from '@/storage/sqlite/rewrite';
 import { SCHEMA_V1_SQL, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
 import { immediateTransaction } from '@/storage/sqlite/transaction';
 
@@ -330,6 +331,31 @@ describe('SQLite on a real file', () => {
 
         expect(() => track(openDatabase(file, { exclusive: true, onFileReserved, steps: [{ version: 1, apply }] }))).toThrow('migration failed');
         expect(order).toEqual(['notify', 'close reservation', 'apply schema']);
+    }, REAL_FILE_TIMEOUT_MS);
+
+    test('a rewrite removes deleted text from the file and the WAL, and says so when a reader prevents it', () => {
+        const file = path.join(dir, 'isambard.sqlite');
+        const remains = () => [file, `${file}-wal`].filter(name => readFileSync(name).includes('old-plain-text'));
+        const db = track(openDatabase(file));
+        db.run('PRAGMA secure_delete = OFF');
+        db.run('PRAGMA busy_timeout = 0');
+        db.run("INSERT INTO session_resume (role, session_id, updated_at) VALUES ('conversation', 'old-plain-text', ?)", [ISO]);
+        db.run('PRAGMA wal_checkpoint(TRUNCATE)');
+        const reader = track(openDatabaseReadOnly(file));
+        reader.run('BEGIN');
+        reader.query('SELECT session_id FROM session_resume').all();
+        db.run('DELETE FROM session_resume');
+
+        expect(remains()).toEqual([file, `${file}-wal`]);
+        expect(() => {
+            rewriteDatabaseFile(db);
+        }).toThrow(new StorageError('The WAL could not be emptied: another connection still uses the database'));
+
+        reader.run('COMMIT');
+        rewriteDatabaseFile(db);
+        expect(remains()).toEqual([]);
+        expect(statSync(`${file}-wal`).size).toBe(0);
+        expect(readUserVersion(db)).toBe(3);
     }, REAL_FILE_TIMEOUT_MS);
 
     test('a read-only open never creates a missing file, and cannot write an existing one', () => {

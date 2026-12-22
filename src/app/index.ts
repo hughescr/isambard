@@ -5,6 +5,8 @@ export { PendingNotices } from './pending-notices';
 export { createStorageLayer } from './storage-layer';
 export { createContextLayer } from './context-layer';
 export { createBrowserIntegration, type BrowserIntegration } from './browser-integration';
+export { createCalendarIntegration, type CalendarIntegration } from './calendar-integration';
+export { withholdDatabaseKey } from './database-key';
 export { createDiscordInfrastructure } from './discord-infrastructure';
 export { createMcpSharedDeps, createMcpServerInstances } from './mcp-servers';
 export type { McpSharedDeps, CreateMcpServerInstancesOptions } from './mcp-servers';

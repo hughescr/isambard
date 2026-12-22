@@ -24,6 +24,7 @@ classDiagram
     StorageError <|-- ContactNoIdentifiersError
     StorageError <|-- DatabaseOpenRefusedError
     StorageError <|-- TransactionRollbackFailedError
+    StorageError <|-- ColumnDecryptionError
     StorageError <|-- VectorIndexError
 
     DiscordError <|-- ChannelNotFoundByIdError

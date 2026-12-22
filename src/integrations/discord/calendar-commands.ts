@@ -89,6 +89,15 @@ export function buildCalendarCommand(): SlashCommandBuilder {
         ) as SlashCommandBuilder;
 }
 
+/** Answers every /calendar command with the reason why calendars are off. */
+export class UnavailableCalendarCommandHandler {
+    constructor(private readonly reason: string) {}
+
+    async handle(interaction: ChatInputCommandInteraction): Promise<void> {
+        await interaction.reply({ content: `Calendars are off: ${this.reason}.`, flags: MessageFlags.Ephemeral });
+    }
+}
+
 /**
  * Handles /calendar slash command interactions.
  * Any user may manage their own calendars.

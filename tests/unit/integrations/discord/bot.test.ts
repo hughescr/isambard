@@ -5510,7 +5510,7 @@ describe('createDiscordBot', () => {
                 emailSetup:                  { outboundApprovalHandler: { handleButton: emailSendButton.handler, handleModalSubmit: emailModal.handler, handleSelectMenu: emailSelect.handler }, reviewHandler: { handleButton: emailReviewButton.handler } } as unknown as EmailSetupResult,
                 contactApprovalHandler:      { handleButton: contactButton.handler } as unknown as DiscordBotOptions['contactApprovalHandler'],
                 allowlistInteractionHandler: { handleButton: allowlistButton.handler, handleModalSubmit: allowlistModal.handler } as unknown as DiscordBotOptions['allowlistInteractionHandler'],
-                calendarHandler:             { handle: calendarCommand.handler } as unknown as DiscordBotOptions['calendarHandler'],
+                calendarHandler:             { handle: calendarCommand.handler },
                 contactHandler:              { handle: contactCommand.handler } as unknown as DiscordBotOptions['contactHandler'],
             });
             const onInteraction = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;

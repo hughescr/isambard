@@ -4,7 +4,7 @@ import { mockLogger } from '../../../setup';
 import type { CalendarRegistryBackend } from '@/integrations/caldav/calendar-registry/backend';
 import type { CalendarRegistryRecord } from '@/integrations/caldav/calendar-registry/types';
 import type { CalDAVClient } from '@/integrations/caldav/client';
-import { buildCalendarCommand, CalendarCommandHandler } from '@/integrations/discord/calendar-commands';
+import { buildCalendarCommand, CalendarCommandHandler, UnavailableCalendarCommandHandler } from '@/integrations/discord/calendar-commands';
 
 // Admin Discord user ID used in tests
 const ADMIN_USER_ID = '423276934781468692';
@@ -60,6 +60,26 @@ function createMockInteraction(
         deferUpdate:    deferUpdateMock,
     };
 }
+
+describe('UnavailableCalendarCommandHandler', () => {
+    test('answers any subcommand with the reason, visible only to the caller', async () => {
+        const { asChatInput, reply, deferReply } = createMockInteraction(USER_ID, null, 'add-server', { password: 'typed-password' });
+
+        await new UnavailableCalendarCommandHandler('the key is not set').handle(asChatInput);
+
+        expect(reply.mock.calls).toEqual([[{ content: 'Calendars are off: the key is not set.', flags: MessageFlags.Ephemeral }]]);
+        expect(deferReply).not.toHaveBeenCalled();
+    });
+
+    test('a reply that fails is a failure of the command', async () => {
+        const { asChatInput, reply } = createMockInteraction(USER_ID, null, 'list');
+        reply.mockImplementation(async () => {
+            throw new Error('Unknown interaction');
+        });
+
+        await expect(new UnavailableCalendarCommandHandler('the key is not set').handle(asChatInput)).rejects.toThrow('Unknown interaction');
+    });
+});
 
 function createMockRegistry(): {
     getUserRecord:        ReturnType<typeof mock>

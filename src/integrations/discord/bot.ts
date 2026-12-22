@@ -202,9 +202,9 @@ export interface DiscordBotOptions {
 
     /**
      * Optional calendar command handler for the /calendar slash command.
-     * If provided, handles /calendar interactions for CalDAV calendar management.
+     * If provided, handles /calendar interactions for CalDAV calendar management, or says why calendars are off.
      */
-    calendarHandler?: CalendarCommandHandler
+    calendarHandler?: Pick<CalendarCommandHandler, 'handle'>
 
     /**
      * Optional contact command handler for the /contact slash command.

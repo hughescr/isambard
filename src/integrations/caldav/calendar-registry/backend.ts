@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
+import { passwordCell } from './password-encryption';
 import {
     type CalendarRegistryRecord,
     type CalendarServerEntry,
@@ -8,7 +9,7 @@ import {
     calendarServerEntrySchema
 } from './types';
 import { InvariantViolationError, ValidationError } from '@/errors';
-import { immediateTransaction } from '@/storage';
+import { immediateTransaction, type ColumnCipher } from '@/storage';
 
 const SHARED_SCOPE = 'SHARED';
 
@@ -37,11 +38,17 @@ type JoinedServer = Pick<RegistrationRow, 'serverId' | 'description' | 'serverUr
     calendars: Pick<RegistrationRow, 'calendarPath' | 'label'>[]
 };
 
-/** Stores CalDAV credentials and ordered calendar registrations in SQLite. */
+/**
+ * Stores CalDAV credentials and ordered calendar registrations in SQLite. Passwords are encrypted
+ * on write and decrypted on read (#218); every other column is plain text. A stored password that
+ * does not decrypt makes the read or the edit throw ColumnDecryptionError, and an edit then changes
+ * nothing. `openCalendarRegistry` builds the application's registry, after it checked the key.
+ */
 export class CalendarRegistryBackend {
     constructor(
-        private readonly db:  Database,
-        private readonly now: () => Date = () => new Date()
+        private readonly db:     Database,
+        private readonly cipher: ColumnCipher,
+        private readonly now:    () => Date = () => new Date()
     ) {}
 
     async getAllCalendars(userId: string): Promise<CalendarServerEntry[]> {
@@ -119,7 +126,8 @@ export class CalendarRegistryBackend {
                     description: row.description,
                     serverUrl:   row.serverUrl,
                     username:    row.username,
-                    password:    row.password,
+                    // A joined server row has every one of its columns: they are all NOT NULL.
+                    password:    this.cipher.decrypt(row.password!, passwordCell(scope, row.serverId!)),
                     calendars:   [],
                 };
                 servers.set(row.serverPosition, server);
@@ -214,7 +222,8 @@ export class CalendarRegistryBackend {
             VALUES ($scope, $serverPosition, $position, $calendarPath, $label)
         `);
         for(const [serverPosition, server] of servers.entries()) {
-            const { serverId, description, serverUrl, username, password } = server;
+            const { serverId, description, serverUrl, username } = server;
+            const password = this.cipher.encrypt(server.password, passwordCell(scope, serverId));
             insertServer.run({ scope, position: serverPosition, serverId, description, serverUrl, username, password });
             for(const [position, { calendarPath, label }] of server.calendars.entries()) {
                 insertCalendar.run({ scope, serverPosition, position, calendarPath, label });

@@ -45,6 +45,7 @@ import * as staticConfigModule from '@/config/loader';
 import type { App } from '@/index';
 import * as staticIndexModule from '@/index';
 import * as staticBskyModule from '@/integrations/bsky';
+import { CalendarCommandHandler, UnavailableCalendarCommandHandler } from '@/integrations/discord';
 import * as staticDiscordIndexModule from '@/integrations/discord';
 import * as staticDiscordModule from '@/integrations/discord/bot';
 import { DiscordCapabilityImpl } from '@/integrations/discord/capability';
@@ -376,6 +377,40 @@ describe('createApp', () => {
         expect(discordOptions).not.toHaveProperty('tableName');
         expect(reconnect.mock.calls.map(([options]) => options.service)).toEqual(['email', 'discord']);
         expect(events.mock.calls.map(([service]) => service)).not.toContain('dynamodb');
+    });
+
+    test.each([
+        ['on with the database encryption key', Buffer.alloc(32, 7).toString('base64'), CalendarCommandHandler],
+        ['off without it, and the application still starts', undefined, UnavailableCalendarCommandHandler],
+    ])('calendars are %s', async (_name, key, handler) => {
+        const { createBotSpy } = wireHappyPath(spies);
+        const contextLayer = spyOn(staticAppModule, 'createContextLayer');
+        const mcpDeps = spyOn(staticAppModule, 'createMcpSharedDeps');
+        const loaded = staticConfigModule.loadConfig();
+        const config = spyOn(staticConfigModule, 'loadConfig').mockReturnValue({ ...loaded, storage: { ...loaded.storage, encryptionKey: key } });
+        spies.push(contextLayer, mcpDeps, config);
+
+        await staticIndexModule.createApp();
+
+        expect(createBotSpy.mock.calls[0][0].calendarHandler).toBeInstanceOf(handler);
+        const service = contextLayer.mock.calls[0][3];
+        expect(service === undefined).toBe(key === undefined);
+        expect(mcpDeps.mock.calls[0][0].caldavClient).toBe(service?.client);
+        expect(mcpDeps.mock.calls[0][0].caldavRegistry).toBe(service?.registry);
+    });
+
+    test('takes the database encryption key out of the environment before anything can start a child process', async () => {
+        wireHappyPath(spies);
+        const withhold = spyOn(staticAppModule, 'withholdDatabaseKey');
+        spies.push(withhold);
+
+        const app = await staticIndexModule.createApp();
+
+        expect(withhold.mock.calls).toHaveLength(1);
+        // Compared as booleans: a failed comparison of the objects would print the environment.
+        expect(withhold.mock.calls[0][0] === globalThis).toBe(true);
+        expect(withhold.mock.calls[0][1] === process.env).toBe(true);
+        expect(withhold.mock.results[0].value === app.config).toBe(true);
     });
 
     test('continues cleanup after a best-effort failure and propagates a later fatal failure', async () => {

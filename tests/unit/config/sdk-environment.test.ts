@@ -143,7 +143,7 @@ describe('the builders with no source argument read the process environment', ()
 });
 
 describe('the committed environment files', () => {
-    const EXPECTED_SECRET_NAMES = ['CLAUDE_CODE_OAUTH_TOKEN', 'DISCORD_BOT_TOKEN', 'EMAIL_PASSWORD', 'BSKY_APP_PASSWORD', 'TYPESAFE_API_KEY', 'ZOTERO_API_KEY'];
+    const EXPECTED_SECRET_NAMES = ['CLAUDE_CODE_OAUTH_TOKEN', 'DISCORD_BOT_TOKEN', 'EMAIL_PASSWORD', 'BSKY_APP_PASSWORD', 'TYPESAFE_API_KEY', 'ZOTERO_API_KEY', 'DATABASE_ENCRYPTION_KEY'];
     const REFERENCE_LINE = /^([A-Z][A-Z0-9_]*)=op:\/\/Agent Services\/Isambard\/[a-z0-9-]+$/u;
     const EMPTY_ASSIGNMENT_LINE = /^([A-Z][A-Z0-9_]*)=$/u;
 
@@ -153,7 +153,7 @@ describe('the committed environment files', () => {
         expect(contentLines(OP_ENV_LINES).filter(line => !REFERENCE_LINE.test(line))).toStrictEqual([]);
     });
 
-    test('every name in isambard.op.env is a secret, none is repeated, and the set is exactly the six', () => {
+    test('every name in isambard.op.env is a secret, none is repeated, and the set is exactly the seven', () => {
         expect(referenceNames.every(name => name !== undefined && (SECRET_ENV_VAR_NAMES as readonly string[]).includes(name))).toBe(true);
         expect(new Set(referenceNames).size).toBe(referenceNames.length);
         expect(new Set(referenceNames)).toStrictEqual(new Set(EXPECTED_SECRET_NAMES));

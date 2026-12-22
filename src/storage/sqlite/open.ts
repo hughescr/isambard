@@ -4,7 +4,7 @@
  * `openDatabase` creates the parent directory (mode 0700) and the file (mode 0600, exclusively)
  * when absent; SQLite gives the `-wal` and `-shm` files the database file's mode. It then refuses
  * to open when the directory, the file or an existing `-wal`/`-shm` file has any group or other
- * permission bit set (the file holds CalDAV passwords), naming the `chmod` that fixes
+ * permission bit set (the file holds private data), naming the `chmod` that fixes
  * it; it never changes the mode of anything that already existed. Every connection then sets,
  * in this order: `busy_timeout = 5000`, `journal_mode = WAL`, `synchronous = FULL`,
  * `fullfsync = ON` (a real disk flush per commit on macOS), `foreign_keys = ON`. The open fails

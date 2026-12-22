@@ -33,6 +33,8 @@ export {
     type SchemaStep
 } from './schema';
 export { immediateTransaction, type NotPromise } from './transaction';
+export { ColumnCipher, isEncryptedColumnValue, type ColumnCell } from './column-cipher';
+export { rewriteDatabaseFile } from './rewrite';
 export {
     EXPIRING_TABLES,
     EXPIRY_INTERVAL_MS,

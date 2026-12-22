@@ -104,7 +104,8 @@ export {
 // Calendar slash command (moved from integrations/caldav, #40)
 export {
     buildCalendarCommand,
-    CalendarCommandHandler
+    CalendarCommandHandler,
+    UnavailableCalendarCommandHandler
 } from './calendar-commands';
 
 // Consolidated slash command registration

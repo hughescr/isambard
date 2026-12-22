@@ -103,6 +103,24 @@ export class TransactionRollbackFailedError extends StorageError {
     }
 }
 
+/**
+ * Error thrown when an encrypted column value does not decrypt: the key is not the one that
+ * encrypted it, the value is damaged or was moved from another cell, or it is not encrypted. The
+ * error names the cell only; it never holds the value, the key or the underlying error.
+ */
+export class ColumnDecryptionError extends StorageError {
+    declare public readonly context: { table: string, column: string, row: readonly string[] };
+
+    constructor({ table, column, row }: { readonly table: string, readonly column: string, readonly row: readonly string[] }) {
+        super(
+            `The value stored in ${table}.${column} cannot be decrypted with the configured key`,
+            ErrorCode.COLUMN_DECRYPTION_FAILED,
+            { table, column, row }
+        );
+        this.name = 'ColumnDecryptionError';
+    }
+}
+
 // ============================================================================
 // Contact Errors
 // ============================================================================

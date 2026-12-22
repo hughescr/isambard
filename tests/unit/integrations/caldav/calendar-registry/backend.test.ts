@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:
 import { logger } from '@hughescr/logger';
 import { ZodError } from 'zod';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
-import { InvariantViolationError, ValidationError } from '@/errors';
+import { ColumnDecryptionError, InvariantViolationError, ValidationError } from '@/errors';
 import { CalendarRegistryBackend } from '@/integrations/caldav/calendar-registry/backend';
 import { createCalendarServerId, type CalendarServerEntry } from '@/integrations/caldav/calendar-registry/types';
+import { ColumnCipher } from '@/storage';
 
 const CREATED = '2026-01-01T00:00:00.000Z';
 const UPDATED = '2026-01-02T00:00:00.000Z';
@@ -34,11 +35,16 @@ describe('CalendarRegistryBackend', () => {
     let db: Database;
     let backend: CalendarRegistryBackend;
     let now: string;
+    const cipher = ColumnCipher.fromBase64Key(Buffer.alloc(32, 7).toString('base64'))!;
+
+    function storedPasswords(): string[] {
+        return db.query<{ password: string }, []>('SELECT password FROM calendar_servers ORDER BY scope, position').all().map(row => row.password);
+    }
 
     beforeEach(() => {
         db = createTestDatabase();
         now = CREATED;
-        backend = new CalendarRegistryBackend(db, () => new Date(now));
+        backend = new CalendarRegistryBackend(db, cipher, () => new Date(now));
     });
 
     afterEach(() => {
@@ -59,8 +65,9 @@ describe('CalendarRegistryBackend', () => {
             description: other.description,
             server_url:  other.serverUrl,
             username:    other.username,
-            password:    other.password,
+            password:    expect.stringMatching(/^enc:v1:/u),
         }]);
+        expect(storedPasswords().map(stored => cipher.decrypt(stored, { table: 'calendar_servers', column: 'password', row: ['alice', other.serverId] }))).toEqual([other.password]);
         expect(db.query('SELECT * FROM calendar_entries ORDER BY position').all()).toStrictEqual([
             { scope: 'alice', server_position: 0, position: 0, calendar_path: middle.calendarPath, label: middle.label },
             { scope: 'alice', server_position: 0, position: 1, calendar_path: last.calendarPath, label: last.label },
@@ -68,10 +75,39 @@ describe('CalendarRegistryBackend', () => {
         expect(await backend.getAllCalendars('alice')).toStrictEqual([other]);
     });
 
+    test('encrypts a password again with a new nonce on each edit of its scope, whatever it begins with', async () => {
+        const prefixed = { ...server, password: 'enc:v1:my-password' };
+        await backend.addServer('alice', prefixed);
+        const before = storedPasswords();
+        await backend.addServer('alice', other);
+        await backend.addSharedServer(prefixed);
+
+        expect(await backend.getAllCalendars('alice')).toStrictEqual([prefixed, other, prefixed]);
+        const after = storedPasswords();
+        expect(new Set([...before, ...after]).size).toBe(4);
+        expect(after.filter(stored => stored.includes('password'))).toEqual([]);
+    });
+
+    test('a password that does not decrypt fails reads and edits of its scope, and no edit changes a row', async () => {
+        await backend.addServer('alice', server);
+        await backend.addServer('alice', other);
+        await backend.addServer('bob', other);
+        const dump = () => db.query('SELECT * FROM calendar_servers').all();
+        db.run("UPDATE calendar_servers SET password = 'enc:v1:damaged' WHERE scope = 'alice' AND position = 0");
+        const before = dump();
+
+        await expect(backend.getUserRecord('alice')).rejects.toEqual(new ColumnDecryptionError({ table: 'calendar_servers', column: 'password', row: ['alice', server.serverId] }));
+        await expect(backend.addServer('alice', other)).rejects.toBeInstanceOf(ColumnDecryptionError);
+        await expect(backend.removeServer('alice', server.serverId)).rejects.toBeInstanceOf(ColumnDecryptionError);
+        await expect(backend.removeCalendar('alice', other.serverId, middle.calendarPath)).rejects.toBeInstanceOf(ColumnDecryptionError);
+        expect(dump()).toStrictEqual(before);
+        expect(await backend.getAllCalendars('bob')).toStrictEqual([other]);
+    });
+
     test('uses the system clock by default', async () => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(CREATED));
-        await new CalendarRegistryBackend(db).addServer('alice', server);
+        await new CalendarRegistryBackend(db, cipher).addServer('alice', server);
         expect(db.query('SELECT created_at, updated_at FROM calendar_registrations').get()).toStrictEqual({
             created_at: CREATED, updated_at: CREATED,
         });

@@ -213,7 +213,9 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 12. Check modes and content: `ls -ld "$(dirname "$DB")" "$DB"` must show `drwx------` and `-rw-------` (and the `-wal`, if present, `-rw-------`). Fix with `chmod 700 "$(dirname "$DB")"`, `chmod 600 "$DB"` and, only if it exists, `chmod 600 "$DB-wal"`. Then `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"` must meet the same criteria as step 8 (the upgrade has not run yet).
 13. Start Izzy and check the `Memory system initialized with SQLite:` line names `$DB`. Reading positions are as of the snapshot, so Izzy reads some inbound messages again and may answer some a second time on Discord. At the first embedding pass the worker removes vector rows whose memory is gone and re-embeds every memory whose text or model differs, so semantic search catches up on its own.
 
-Keep `$Q` (and `$R`) until you are sure; both hold calendar passwords, so delete them with `rm -r` when you no longer need them.
+Calendars need the encryption key that was in use when the backup was made (see "The database encryption key"). Passwords that the restored file holds in plain text are encrypted at the next start.
+
+Keep `$Q` (and `$R`) until you are sure; both hold private data, and calendar passwords in plain text if they date from before those were encrypted, so delete them with `rm -r` when you no longer need them.
 
 ### Restore one memory
 
@@ -235,7 +237,7 @@ MEM=/identity/example            # the memory's path; one without a single quote
    `"$S" -cmd ".timeout 5000" "$DB" "PRAGMA foreign_keys = ON; DELETE FROM memories WHERE path = '$MEM'; SELECT changes();"`. Success: prints `1`. `PRAGMA foreign_keys = ON` is required: without it the memory's tags stay behind as foreign-key violations, and Izzy refuses to start on the next start. The vector row of the deleted memory stays as an orphan that search never returns; the next start removes it. For an `identity`, `state` or `users` memory the delete is also kept as a revision (see "Memory revisions"), whoever makes it.
 8. Restore: `ISAMBARD_DB_PATH="$DB" bun --no-env-file scripts/restore-memory.ts "$C/isambard.sqlite" "$MEM"; echo "exit code: $?"`. Success: a line beginning `Restored <path> from <copy> into <DB>:` and `exit code: 0`. Other outcomes: the table below.
 9. A restored `/identity/` memory reaches a running Izzy only after a restart: the identity text is loaded at session start and a running session is not rewritten.
-10. Delete `$C` with `rm -r "$C"` when you no longer need the backup copy (it holds calendar passwords).
+10. Delete `$C` with `rm -r "$C"` when you no longer need the backup copy (it holds private data, and calendar passwords in plain text if it dates from before those were encrypted).
 
 The script copies the memory (content, content type, metadata, access counters, timestamps, expiry) and its tags into the live database in one transaction, under a new row id. It never overwrites: if the path already exists in the live database (even as an expired row that the hourly pass has not yet deleted), nothing changes and the script says so. It validates and formats everything it prints before it writes, so once the transaction commits nothing can fail but closing the databases. It does not write a vector: when vector indexing is on and the model loaded, the embedding worker embeds the restored (non-expired) memory at its next wake (the next memory write, or the hourly expiry pass).
 
@@ -248,6 +250,66 @@ The script copies the memory (content, content type, metadata, access counters, 
 | 1 | `The backup <file> has schema version N, but this code reads versions 1, 2 and 3; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. The script reads only `memories` and `memory_tags` columns shared by versions 1, 2 and 3. |
 | 1 | `Cannot open the backup <file>: <error>`, a `Refusing to open the database …` message, or `Unexpected error: <error>` | The backup cannot be read, the live database fails its open checks (see "When Izzy refuses to start"), or the write failed (nothing was written). |
 | 2 | `Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-path>`, `The backup must be a plain filesystem path, not ':memory:' or a file: URI: <arg>`, an `Invalid memory path …` line, or `The backup and the live database are the same file: …` | Bad arguments; nothing was opened. |
+
+## The database encryption key
+
+The CalDAV passwords in `calendar_servers.password` are encrypted (AES-256-GCM). Everything else in the file is plain text, the CalDAV user names included. The key is 32 random bytes in base64, in the environment variable `DATABASE_ENCRYPTION_KEY`. `op run` fills it from the field `database-encryption-key` of the 1Password item `Isambard` in the vault `Agent Services`. No tool in this guide needs the key.
+
+### Create the key
+
+Do this **before you deploy a build whose `isambard.op.env` names the field**: `op run` refuses to start Izzy when a reference does not resolve, so without the field nothing starts, not only calendars.
+
+1. Put a new key on the clipboard: `openssl rand -base64 32 | tr -d '\n' | pbcopy`. It prints nothing, so the key does not stay in the terminal.
+2. In the 1Password app, add the field `database-encryption-key` (type password) to the item `Isambard`, and paste the key into it. Success: 44 characters that end in `=`. Save the item, then clear the clipboard: `pbcopy < /dev/null`. A clipboard-history program can keep the key: delete it there too.
+3. Deploy and start Izzy. At its first start with the key, Izzy encrypts the passwords that are in plain text and logs `Plain-text calendar passwords encrypted` with their number (no such line when there are none). It then rewrites the file (see below) and logs `Database file rewritten: no plain-text calendar password remains in it`.
+
+Keep the key for as long as you keep the database or a backup of it: 1Password holds the only copy. A restored file needs the key that was in use when the backup was made. Do not replace the key: there is no key rotation, and a new key does not decrypt the old values.
+
+### When calendars are off
+
+Izzy checks the key at start, by decrypting every stored password. When the key is not usable, or a database error stops the check, calendars are off and everything else runs: Izzy has no calendar tools and no calendar context, one error line says `Calendars are off: <reason>`, and `/calendar` answers with the same reason. No new password can be stored. A key that is not usable changes nothing in the database.
+
+| Reason | What to do |
+|---|---|
+| `DATABASE_ENCRYPTION_KEY is not set` | Put the key in the 1Password field and restart Izzy. |
+| `DATABASE_ENCRYPTION_KEY is not 32 bytes in base64` | Correct the field: 44 characters, no space or line break around them. Restart Izzy. |
+| `a stored calendar password cannot be decrypted with DATABASE_ENCRYPTION_KEY (nothing was changed)` | The field holds another key than the one that encrypted the values, or a value is damaged. Put the right key back (1Password keeps earlier values of a field) and restart Izzy. If the key is lost, follow the next section. |
+| `a database error stopped the check of the stored calendar passwords` | The log line holds the error. For `database is locked`, close the program that writes to the file (a `sqlite3` shell, for example) and restart Izzy. For any other error, follow "Checking a database". |
+
+### Recover from a lost key
+
+The passwords cannot be recovered: enter them again. Everything else in the file is unaffected.
+
+```sh
+DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's ISAMBARD_DB_PATH
+S=/opt/homebrew/opt/sqlite3/bin/sqlite3
+```
+
+1. Stop Izzy, and confirm with `pgrep -lf 'src/index.ts'` (nothing listed, exit code 1). Do not start Izzy again until step 6.
+2. Save a copy, in case the key turns up after all: `C=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$C"`, then `"$S" -readonly "$DB" ".backup '$C/isambard.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`.
+3. List what you must enter again, one line for each server: `"$S" -readonly "$DB" "SELECT s.scope, s.description, s.server_url, s.username, group_concat(e.label || ' = ' || e.calendar_path, '; ') FROM calendar_servers s LEFT JOIN calendar_entries e ON e.scope = s.scope AND e.server_position = s.position GROUP BY s.scope, s.position;"`. The scope is a Discord user id, or `SHARED`. Keep the output, and check that it names every server you expect.
+4. Create a new key and put it in the field (steps 1 and 2 of "Create the key").
+5. Delete the servers, whose passwords nobody can read: `"$S" -cmd ".timeout 5000" "$DB" "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE; DELETE FROM operational_state WHERE owner = 'caldav' AND name = 'password-encryption'; DELETE FROM calendar_servers; SELECT changes(); COMMIT;"`. Success: prints the number of lines of step 3. `PRAGMA foreign_keys = ON` is required: it removes their calendars too. The `operational_state` row records that the file was rewritten; without it, Izzy rewrites the file again, which removes any plain-text password that a build without encryption left. Never delete that row while servers remain: their encrypted passwords would be encrypted a second time.
+6. Start Izzy. Success: the line `Database file rewritten: no plain-text calendar password remains in it`, and no `Calendars are off` line.
+7. Add each server again with `/calendar add-server` (the admin can name another user), or `/calendar shared add-server` for scope `SHARED`. When all of them work, delete the copy with `rm -r "$C"`.
+
+### What happens to the old plain text
+
+SQLite leaves deleted text in the file and in the `-wal` file. So once passwords were encrypted at start, Izzy rewrites the whole file (`VACUUM`) and empties the `-wal` file. The start waits for this (about half a second for a 128 MB file), and it needs free disk space of up to twice the size of the file. If it fails, for example because another program has the file open, Izzy logs `Could not rewrite the database file; …`, calendars work, and the next start tries again.
+
+This cannot remove the plain text from:
+
+- Time Machine backups and local snapshots made before the passwords were encrypted, and copies of the file that you set aside or restored;
+- disk blocks that the file no longer uses, until the disk reuses or erases them.
+
+To make those copies worthless, change the passwords at the calendar provider (an app-specific password is easy to replace), then remove and add each server with `/calendar`.
+
+### Going back to a build without encryption
+
+The schema version is the same, so such a build opens the file and runs. It reads the encrypted text as if it were the password, so every calendar read fails with an authentication error at the calendar server; repeated failures can lock an account there. Everything else works. To use calendars with that build, remove and add each server again with `/calendar`; it stores those passwords in plain text. Other `/calendar` edits copy the encrypted values unchanged. When a build with encryption starts again with the same key, it reads the encrypted values, encrypts the plain-text ones and rewrites the file. Two limits:
+
+- A password that was added and removed again while the build without encryption ran leaves no plain-text value to encrypt, so the file is not rewritten and its text can remain. Stop Izzy and run `"$S" "$DB" "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"` (success: `0|0|0`).
+- A password that begins with `enc:v` and a number and was added with that build is taken for an encrypted one, so calendars are off. Remove that server with the build that added it.
 
 ## Keyword index
 
