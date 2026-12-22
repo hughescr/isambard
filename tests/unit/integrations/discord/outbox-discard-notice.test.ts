@@ -115,7 +115,7 @@ describe('describeDiscardedMessage', () => {
     test('an expired message of unknown outcome says it may have been posted, and keeps its partial delivery', () => {
         const item = makeItem({ payload: { text: textOfParts(2) }, progress: { attemptCount: 3, deliveryToken: 'budgettoken', deliveredParts: 1, outcome: 'unknown', lastError: 'socket hang up' } });
 
-        expect(describeDiscardedMessage(item, 'expired').text).toBe(`${UNCONFIRMED_HEAD}it expired 24 hours after it was queued or last tried (last error: socket hang up). Check the channel before sending it again. The first 1 of 2 parts were already posted; only the rest is shown. Unconfirmed text:\n\na`);
+        expect(describeDiscardedMessage(item, 'expired').text).toBe(`${UNCONFIRMED_HEAD}it expired 24 hours after it was queued or last tried (last error: socket hang up). Check the channel before sending it again. At least the first 1 of 2 parts were posted; only the rest is shown. Unconfirmed text:\n\na`);
     });
 
     test.each([

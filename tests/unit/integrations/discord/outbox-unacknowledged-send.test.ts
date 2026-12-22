@@ -76,10 +76,14 @@ function fakeChannel(steps: SendStep[] = []) {
             // A look for one message is the check of a reply's target, which is always deleted here.
             throw Object.assign(new Error('Unknown Message'), { status: 404, code: 10_008 });
         }
-        return new Map(posted.map(message => [message.id, message]));
+        return new Map(posted.slice(-100).map(message => [message.id, message]));
     });
+    /** Pushes everything posted so far out of the newest 100 messages. */
+    const bury = (): void => {
+        posted.push(...Array.from({ length: 100 }, (_, index) => ({ id: `other${index}`, content: 'chatter', author: { id: 'someone-else' }, components: [] })));
+    };
     const channel = { id: 'ch-1', client: { user: { id: BOT_ID } }, send, messages: { fetch: fetchHistory } } as unknown as TextChannel;
-    return { channel, send, fetchHistory, nextDeath: async () => death.promise, codes: () => posted.map(({ content }) => decodeDeliveryCode(content)) };
+    return { channel, send, fetchHistory, bury, nextDeath: async () => death.promise, codes: () => posted.map(({ content }) => decodeDeliveryCode(content)) };
 }
 
 function rejection(): Error {
@@ -106,8 +110,11 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
     const logger = { debug: mock(), info: mock(), warn: mock(), error: mock() };
 
     /** A drainer as a fresh process would build it, on the same database. */
-    function startProcess(channel: TextChannel, deps: Partial<OutboxReplayDeps> & { epoch?: number, maxAttempts?: number, abandon?: boolean } = {}): OutboxDrainer {
+    function startProcess(channel: TextChannel, deps: Partial<OutboxReplayDeps> & { epoch?: number, maxAttempts?: number, abandon?: boolean, untold?: boolean } = {}): OutboxDrainer {
         const report = (item: OutboxItem, reason: Parameters<typeof describeDiscardedMessage>[1]): boolean => {
+            if(deps.untold === true) {
+                return false;
+            }
             notices.push(describeDiscardedMessage(item, reason).text);
             return true;
         };
@@ -468,19 +475,6 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(codes()).toEqual([deliveryTokenFor(item, 0), deliveryTokenFor(item, 1), deliveryTokenFor(item, 2)]);
         });
 
-        test('on the last attempt, it is reported as possibly posted', async () => {
-            await backend.enqueue(makeItem());
-            const drainer = startProcess(fakeChannel(['post then time out', rejection()]).channel, { maxAttempts: 1 });
-            retrySend();
-            await drainer.drain('discord');
-            expect(notices).toEqual([]);
-            jest.setSystemTime(new Date(LATER));
-
-            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
-
-            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it ran out of delivery attempts (last error: Discord delivery verification remains indeterminate). Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
-        });
-
         test('a posted reply whose target was then deleted counts as delivered', async () => {
             const { channel, send, fetchHistory } = fakeChannel(['post then time out', rejection()]);
             await backend.enqueue(makeItem({ payload: { text: 'Hello', replyToMessageId: '42' } }));
@@ -512,6 +506,234 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(rows()).toEqual([]);
             expect(notices).toEqual(['A queued Discord reply was dropped and NOT posted: the message it replied to (42) in channel ch-1 was deleted before the reply could be delivered. Undelivered text:\n\nHello']);
         });
+    });
+
+    describe('when the last allowed attempt ends unclear (#257)', () => {
+        const LOOK = { limit: 100 };
+        const TARGET_CHECK = { message: '42', force: true };
+        const unconfirmed = (lastError: string, text = ' Unconfirmed text:\n\nHello'): string => `${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it ran out of delivery attempts (last error: ${lastError}). Check the channel before sending it again.${text}`;
+        const NOT_FOUND = 'a last look did not find it among the newest 100 messages of its channel, but an earlier post would not show there';
+        const NOT_FOUND_NOTICE = unconfirmed(NOT_FOUND);
+        const TARGET_GONE_NOTICE = unconfirmed(`${NOT_FOUND}; the message it replied to no longer exists`);
+        const UNREADABLE_NOTICE = unconfirmed('timed out');
+        const REPLY = { text: 'Hello', replyToMessageId: '42' };
+
+        function spent(overrides: Partial<OutboxItem> = {}): OutboxItem {
+            return makeItem({ ...overrides, progress: { attemptCount: 10, outcome: 'unknown', lastError: 'timed out' } });
+        }
+
+        test('a posted message is found by one look when the retry falls due, and no loss is reported', async () => {
+            const { channel, send, fetchHistory } = fakeChannel(['post then time out', rejection()]);
+            await backend.enqueue(makeItem());
+            const drainer = startProcess(channel, { maxAttempts: 1 });
+            retrySend();
+            expect(await drainer.drain('discord')).toEqual(NOTHING);
+            expect(fetchHistory).not.toHaveBeenCalled();
+            expect(rows().map(({ progress }) => [progress.attemptCount, progress.outcome])).toEqual([[1, 'unknown']]);
+            jest.setSystemTime(new Date(LATER));
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual([[LOOK]]);
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([]);
+        });
+
+        test('a posted approval card is linked to its action', async () => {
+            const { channel, send } = fakeChannel(['post then time out']);
+            const completion = { kind: 'email_approval_card', draftUid: 7, edits: 0 } as const;
+            const cards = {
+                inspectQueuedCard:   mock(async () => ({ obsolete: false })),
+                reconcileQueuedCard: mock(async () => undefined),
+                retirePreviousCard:  mock(async () => undefined),
+            };
+            await backend.enqueue(makeItem({ type: 'email_approval', payload: { embeds: [{ title: 'Approve?' }] }, completion }));
+            const drainer = startProcess(channel, { maxAttempts: 1, emailApprovalCards: cards as unknown as EmailApprovalCardPresenter });
+            await drainer.drain('discord');
+            expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
+            jest.setSystemTime(new Date(LATER));
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+
+            expect(cards.reconcileQueuedCard.mock.calls as unknown[]).toEqual([[completion, { channelId: 'ch-1', messageId: 'm0' }]]);
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(rows()).toEqual([]);
+        });
+
+        test.each<[string, OutboxItem['payload'], object[], string]>([
+            ['message', { text: 'Hello' }, [LOOK], NOT_FOUND_NOTICE],
+            ['reply whose target was deleted afterwards', REPLY, [LOOK, TARGET_CHECK], TARGET_GONE_NOTICE],
+        ])('a posted %s that 100 newer messages have hidden is not said to be undelivered', async (_name, payload, reads, notice) => {
+            const { channel, send, fetchHistory, bury } = fakeChannel(['post then time out']);
+            await backend.enqueue(makeItem({ payload }));
+            const drainer = startProcess(channel, { maxAttempts: 1 });
+            await drainer.drain('discord');
+            bury();
+            jest.setSystemTime(new Date(LATER));
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual(reads.map(read => [read]));
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([notice]);
+        });
+
+        test('a loss that cannot be reported yet stays unconfirmed, and a new process reports it without another look', async () => {
+            const { channel, fetchHistory } = fakeChannel();
+            const item = spent({ payload: REPLY });
+            await backend.enqueue(item);
+            expect(await startProcess(channel, { untold: true }).drain('discord')).toEqual(NOTHING);
+            expect(notices).toEqual([]);
+            expect(rows()).toEqual([{
+                ...item,
+                progress: {
+                    attemptCount:   10,
+                    deliveryToken:  'token',
+                    outcome:        'unknown',
+                    deliveredParts: 0,
+                    lastError:      `${NOT_FOUND}; the message it replied to no longer exists`,
+                    pendingDiscard: 'permanent_error',
+                    nextAttemptAt:  '2026-12-01T12:00:30.000Z',
+                },
+            }]);
+            jest.setSystemTime(new Date('2026-12-01T12:00:30.000Z'));
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual([[LOOK], [TARGET_CHECK]]);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([TARGET_GONE_NOTICE]);
+        });
+
+        test('a message that is not there is reported as not found, and not sent', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            await backend.enqueue(spent());
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual([[LOOK]]);
+            expect(send).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([NOT_FOUND_NOTICE]);
+        });
+
+        test('a partly posted message is reported with only the parts that were not found, and a posted reply part needs no target check', async () => {
+            const { channel, send, fetchHistory } = fakeChannel(['post', 'post then time out']);
+            const text = `${threeParts().slice(0, -1)}z`;
+            await backend.enqueue(makeItem({ payload: { ...REPLY, text } }));
+            const drainer = startProcess(channel, { maxAttempts: 1 });
+            await drainer.drain('discord');
+            jest.setSystemTime(new Date(LATER));
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual([[LOOK]]);
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([unconfirmed(
+                'a last look did not find the rest of it among the newest 100 messages of its channel, but an earlier post would not show there',
+                ' At least the first 2 of 3 parts were posted; only the rest is shown. Unconfirmed text:\n\nz'
+            )]);
+        });
+
+        test.each<[string, () => Promise<Map<string, never>>]>([
+            ['still exists', async () => new Map<string, never>()],
+            ['cannot be checked', async () => {
+                throw timeout();
+            }],
+        ])('a reply that is not there and whose target %s is reported as not found', async (_name, checkTarget) => {
+            const { channel, fetchHistory } = fakeChannel();
+            fetchHistory.mockImplementationOnce(async () => new Map()).mockImplementationOnce(checkTarget);
+            await backend.enqueue(spent({ payload: REPLY }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual([[LOOK], [TARGET_CHECK]]);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([NOT_FOUND_NOTICE]);
+        });
+
+        test('an unreadable history is not read again, and the message is reported as possibly posted', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            fetchHistory.mockImplementationOnce(async () => {
+                throw rejection();
+            });
+            await backend.enqueue(spent({ payload: REPLY }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual([[LOOK]]);
+            expect(send).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([UNREADABLE_NOTICE]);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('an unreachable channel is not tried again, and the message is reported as possibly posted', async () => {
+            const fetchChannel = mock(async () => null);
+            await backend.enqueue(spent());
+
+            expect(await startProcess(fakeChannel().channel, { fetchChannel }).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchChannel).toHaveBeenCalledTimes(1);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([UNREADABLE_NOTICE]);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('a crash during the look leaves the row as it was, and a new process looks again', async () => {
+            const { channel, send, fetchHistory } = fakeChannel(['post then time out']);
+            await backend.enqueue(makeItem());
+            await startProcess(channel, { maxAttempts: 1 }).drain('discord');
+            const before = rows();
+            jest.setSystemTime(new Date(LATER));
+            const looking = Promise.withResolvers<undefined>();
+            fetchHistory.mockImplementationOnce(async () => {
+                looking.resolve(undefined);
+                return Promise.withResolvers<Map<string, never>>().promise;
+            });
+            void startProcess(channel, { maxAttempts: 1 }).drain('discord');
+            await looking.promise;
+            expect(rows()).toEqual(before);
+
+            expect(await startProcess(channel, { maxAttempts: 1 }).drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([]);
+        });
+
+        test('a found message whose row cannot be deleted is looked for again by the next drain, and never reported lost', async () => {
+            const { channel, send, fetchHistory } = fakeChannel(['post then time out']);
+            await backend.enqueue(makeItem());
+            const drainer = startProcess(channel, { maxAttempts: 1 });
+            await drainer.drain('discord');
+            jest.setSystemTime(new Date(LATER));
+            fail('DELETE');
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, unacknowledged: 1 });
+            repair();
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+
+            expect(fetchHistory).toHaveBeenCalledTimes(2);
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(notices).toEqual([]);
+        });
+    });
+
+    test('a reply whose send could not be recorded has no target check', async () => {
+        const { channel, send, fetchHistory } = fakeChannel();
+        const item = makeItem({ payload: { text: 'Hello', replyToMessageId: '42' } });
+        await backend.enqueue(item);
+        fail('UPDATE');
+
+        expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, failed: 1 });
+
+        expect(fetchHistory).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+        expect(rows()).toEqual([item]);
     });
 
     describe('when the channel cannot be fetched', () => {

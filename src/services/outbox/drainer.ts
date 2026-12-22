@@ -28,6 +28,18 @@ export class OutboxDiscardRequestedError extends Error {
 class SendNotRecordedError extends Error {}
 
 /**
+ * Raised by the `beforeSend` of a final look: the item has no attempt left, so the delivery function
+ * may only find out what became of it. Before it passes this on, it may raise
+ * `OutboxDiscardRequestedError` instead if it can tell, without a send, why the item cannot be posted.
+ */
+export class OutboxSendRefusedError extends Error {
+    constructor() {
+        super('No delivery attempt is left: this item may be looked for, but not sent');
+        this.name = 'OutboxSendRefusedError';
+    }
+}
+
+/**
  * Delay before the drainer wakes itself for a pending discard, a send that could not be recorded
  * and so never started, or a sent row that could not be deleted. For the last two it is a fallback,
  * not a deadline on the row: any earlier drain takes the row too.
@@ -43,6 +55,10 @@ export const OUTBOX_DEFERRED_RETRY_DELAY_MS = 30_000;
  * leaves a row whose next replay checks history first. The item in memory keeps the outcome
  * delivery gave it, so a definitive rejection is still recorded and reported as a known
  * non-delivery.
+ *
+ * An item whose attempts are spent and whose outcome is still `unknown` is passed once more, with a
+ * `beforeSend` that always rejects with `OutboxSendRefusedError`: a final look, which must not
+ * resolve unless the whole item is confirmed as posted.
  */
 export type OutboxDeliverFn = (item: OutboxItem, beforeSend: () => Promise<void>) => Promise<void>;
 
@@ -131,7 +147,14 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         return new Date(now() + OUTBOX_DEFERRED_RETRY_DELAY_MS).toISOString();
     }
 
-    /** A discard already decided on (a stale epoch, spent attempts, or one recorded earlier). */
+    function attemptsSpent(item: OutboxItem): boolean {
+        return item.progress.attemptCount >= maxAttempts;
+    }
+
+    /**
+     * A discard already decided on (a stale epoch, spent attempts, or one recorded earlier). Spent
+     * attempts with an unknown outcome decide nothing yet: such a row gets its final look first.
+     */
     function terminalReason(item: OutboxItem, currentEpoch: number): DrainerDiscardReason | undefined {
         if(item.progress.pendingDiscard !== undefined) {
             return item.progress.pendingDiscard;
@@ -139,7 +162,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         if(item.epoch > currentEpoch) {
             return 'stale_epoch';
         }
-        if(item.progress.attemptCount >= maxAttempts) {
+        if(attemptsSpent(item) && item.progress.outcome !== 'unknown') {
             return 'permanent_error';
         }
         return undefined;
@@ -197,6 +220,36 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
             await outboxBackend.markSending(item);
         } catch (error: unknown) {
             throw new SendNotRecordedError(undefined, { cause: error });
+        }
+    }
+
+    /**
+     * Looks once, without sending, for an item that has no attempt left and an unknown outcome.
+     * Resolves when the whole item was posted; otherwise it always requests a discard, so the row
+     * leaves the queue or becomes a pending discard, and neither is looked for again. Only a crash,
+     * or a failed write of that result, leaves the row for another look.
+     *
+     * A miss proves nothing, because history covers only the newest 100 messages and Discord never
+     * rejected the send. So the outcome stays unknown, `lastError` says what the look found, and a
+     * reply whose target is gone is not reported as `reply_target_deleted`, which claims a non-delivery.
+     */
+    async function finalLook(service: OutboxService, item: OutboxItem): Promise<void> {
+        try {
+            await deliverFn(item, async () => {
+                throw new OutboxSendRefusedError();
+            });
+        } catch (error: unknown) {
+            const targetGone = error instanceof OutboxDiscardRequestedError && error.reason === 'reply_target_deleted';
+            if(error instanceof OutboxDiscardRequestedError && !targetGone) {
+                throw error;
+            }
+            logger.warn({ service, itemId: item.id, error }, 'Final look did not confirm the outbox item as delivered');
+            // Still unknown when the look could not read the history: then the last send's error stands.
+            if(item.progress.outcome !== 'unknown') {
+                item.progress.outcome = 'unknown';
+                item.progress.lastError = `a last look did not find ${item.progress.deliveredParts ? 'the rest of it' : 'it'} among the newest 100 messages of its channel, but an earlier post would not show there${targetGone ? '; the message it replied to no longer exists' : ''}`;
+            }
+            throw new OutboxDiscardRequestedError('permanent_error');
         }
     }
 
@@ -268,7 +321,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
             }
             try {
                 // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
-                await deliverFn(item, async () => recordSend(item));
+                await (attemptsSpent(item) ? finalLook(service, item) : deliverFn(item, async () => recordSend(item)));
             } catch (err: unknown) {
                 if(err instanceof SendNotRecordedError) {
                     // Nothing was sent, so no attempt is counted and the row stays as it was: still
@@ -325,7 +378,8 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                     result.failed += 1;
                     continue;
                 }
-                const retryable = item.progress.attemptCount + 1 < maxAttempts;
+                // A final failure that left the outcome unknown is kept, exhausted, for its final look.
+                const retryable = item.progress.attemptCount + 1 < maxAttempts || item.progress.outcome === 'unknown';
                 logger.error({ service, itemId: item.id, error: message }, 'Failed to deliver outbox item');
                 // The loss is reported before a final failure is discarded. While it cannot be,
                 // the row is kept as an exhausted marker that a later pass reports and discards.

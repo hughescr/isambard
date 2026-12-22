@@ -8,7 +8,7 @@ import { currentCardDraftUid } from '@/integrations/discord/approvals/email-appr
 import type { DeliveredCard, EmailApprovalCardPresenter, QueuedCardInspection } from '@/integrations/discord/approvals/email-approval-cards';
 import { DISCORD_MAX_LENGTH, splitMessage } from '@/integrations/discord/messages';
 import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
-import { OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxCompletion, type OutboxDeliverFn, type OutboxItem } from '@/services';
+import { OutboxDiscardRequestedError, OutboxSendRefusedError, OutboxVerificationPendingError, type OutboxCompletion, type OutboxDeliverFn, type OutboxItem } from '@/services';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '@/utils';
 
 export interface OutboxReplayDeps {
@@ -207,12 +207,12 @@ export async function sendWithOutcomeVerification(channel: TextChannel, payload:
 }
 
 /**
- * After Discord definitively rejected a reply on every try, checks (bypassing the message cache)
- * whether its target was deleted. The drainer records the notice with the discard; for other
- * causes the caller rethrows the original rejection. A reply that may be posted does not come
- * here: the next replay looks for it in history first, and only if it is missing sends it again,
- * so a deleted target is then found by that send's clear rejection. After the last allowed attempt
- * there is no next replay: the drainer discards the row as possibly posted, without that check.
+ * After Discord definitively rejected a reply on every try, or after a final look did not find it,
+ * checks (bypassing the message cache) whether its target was deleted. The drainer records the
+ * notice with the discard; for other causes the caller rethrows its original error. Before a final
+ * look, a reply that may be posted does not come here: the next replay looks for it in history
+ * first, and only if it is missing sends it again, so a deleted target is then found by that send's
+ * clear rejection.
  */
 async function settleIfReplyTargetDeleted(channel: TextChannel, replyToMessageId: string): Promise<void> {
     try {
@@ -224,6 +224,22 @@ async function settleIfReplyTargetDeleted(channel: TextChannel, replyToMessageId
         if(isIndeterminateDiscordError(error)) {
             throw new OutboxVerificationPendingError('Reply target check indeterminate after a rejected reply');
         }
+    }
+}
+
+/**
+ * Awaits `beforeSend` for an item that resumes at part `resume`. A final look is refused the send;
+ * a reply of which nothing was found then still has its target checked, which needs no send.
+ */
+async function awaitBeforeSend(channel: TextChannel, item: OutboxItem, resume: number, beforeSend: () => Promise<void>): Promise<void> {
+    try {
+        await beforeSend();
+    } catch (error: unknown) {
+        const replyTo = item.payload.replyToMessageId;
+        if(error instanceof OutboxSendRefusedError && resume === 0 && replyTo !== undefined) {
+            await settleIfReplyTargetDeleted(channel, replyTo);
+        }
+        throw error;
     }
 }
 
@@ -318,7 +334,7 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliv
         if(resume < parts) {
             // Once for the whole item: parts go out in order, so a later replay resumes after the
             // last one it finds in history (the newest 100 messages).
-            await beforeSend();
+            await awaitBeforeSend(channel, item, resume, beforeSend);
         }
 
         let finalMessage: Message | undefined;

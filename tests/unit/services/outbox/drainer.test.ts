@@ -5,7 +5,7 @@ import { createChannelId } from '@/agent/types';
 import { ChannelNotFoundByIdError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 import { OutboxBackend } from '@/services/outbox/backend';
-import { createOutboxDrainer, OutboxDiscardRequestedError, OutboxVerificationPendingError, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainerDeps, type OutboxDrainer } from '@/services/outbox/drainer';
+import { createOutboxDrainer, OutboxDiscardRequestedError, OutboxSendRefusedError, OutboxVerificationPendingError, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainerDeps, type OutboxDrainer } from '@/services/outbox/drainer';
 import type { OutboxDiscardReporter, OutboxItem } from '@/services/outbox/types';
 import type { ServiceName } from '@/services/types';
 import { createEpochSeconds } from '@/storage';
@@ -1118,15 +1118,76 @@ describe('createOutboxDrainer', () => {
             expect(outboxBackend.markFailed).not.toHaveBeenCalled();
         });
 
-        test('reports an exhausted row with its unconfirmed outcome before discarding it', async () => {
-            const item = makeItem({ progress: { attemptCount: 10, outcome: 'unknown', lastError: 'Discord delivery verification remains indeterminate' } });
-            outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
+        test.each([10, 11])('an unknown row with %i attempts is looked for before it is reported, and refused a send', async (attemptCount) => {
+            const error = new OutboxVerificationPendingError();
+            const item = makeItem({ progress: { attemptCount, outcome: 'unknown', lastError: 'timed out' } });
+            const unconfirmed = structuredClone(item);
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            deliverFn.mockRejectedValueOnce(error);
 
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
-            expect(reportDiscard).toHaveBeenCalledWith(item, 'permanent_error');
-            expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'permanent_error');
+
+            expect(deliverFn.mock.calls).toEqual([[item, expect.any(Function)]]);
+            expect(reportDiscard.mock.calls).toEqual([[unconfirmed, 'permanent_error']]);
+            expect(outboxBackend.discard.mock.calls).toEqual([[unconfirmed, 'permanent_error']]);
             expect(reportDiscard.mock.invocationCallOrder[0]).toBeLessThan(outboxBackend.discard.mock.invocationCallOrder[0]);
+            expect(outboxBackend.markUnknown).not.toHaveBeenCalled();
+            expect(logger.warn.mock.calls).toEqual([[{ service: SERVICE, itemId: item.id, error }, 'Final look did not confirm the outbox item as delivered']]);
+        });
+
+        test('a final look that would have to send is refused, and what it found is kept as unconfirmed while Izzy cannot be told', async () => {
+            const item = makeItem({ progress: { attemptCount: 10, outcome: 'unknown', lastError: 'timed out' } });
+            const refusals: unknown[] = [];
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            reportDiscard.mockReturnValueOnce(false);
+            deliverFn.mockImplementationOnce(async (looking: OutboxItem, beforeSend: () => Promise<void>): Promise<void> => {
+                // As the replay does once history shows part of the message.
+                looking.progress.outcome = 'retryable';
+                looking.progress.deliveredParts = 1;
+                await beforeSend().catch((error: unknown) => {
+                    refusals.push(error);
+                    throw error;
+                });
+            });
+
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
+
+            expect(refusals).toEqual([expect.any(OutboxSendRefusedError)]);
+            expect((refusals[0] as Error).name).toBe('OutboxSendRefusedError');
+            expect((refusals[0] as Error).message).toBe('No delivery attempt is left: this item may be looked for, but not sent');
+            expect(outboxBackend.markSending).not.toHaveBeenCalled();
+            const unconfirmed = {
+                ...item,
+                progress: { attemptCount: 10, outcome: 'unknown', deliveredParts: 1, lastError: 'a last look did not find the rest of it among the newest 100 messages of its channel, but an earlier post would not show there' },
+            };
+            expect(outboxBackend.markPendingDiscard.mock.calls).toEqual([[unconfirmed, 'permanent_error', DEFERRED_AT]]);
+        });
+
+        test('a final look that settles the discard itself keeps its reason', async () => {
+            const item = makeItem({ progress: { attemptCount: 10, outcome: 'unknown', lastError: 'timed out' } });
+            const unchanged = structuredClone(item);
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('card_target_gone'));
+
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
+
+            expect(outboxBackend.discard.mock.calls).toEqual([[unchanged, 'card_target_gone']]);
+            expect(reportDiscard).not.toHaveBeenCalled();
+            expect(logger.warn).not.toHaveBeenCalled();
+        });
+
+        test.each<[string, Partial<OutboxItem>, string]>([
+            ['a known outcome', { progress: { attemptCount: 10, outcome: 'retryable' } }, 'permanent_error'],
+            ['a pending discard', { progress: { attemptCount: 10, outcome: 'unknown', pendingDiscard: 'permanent_error' } }, 'permanent_error'],
+            ['a future epoch', { epoch: 2, progress: { attemptCount: 10, outcome: 'unknown' } }, 'stale_epoch'],
+        ])('an exhausted row with %s is reported without a final look', async (_name, overrides, reason) => {
+            const item = makeItem(overrides);
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 0, discarded: 1, unacknowledged: 0 });
+
             expect(deliverFn).not.toHaveBeenCalled();
+            expect(reportDiscard.mock.calls).toEqual([[item, reason]]);
         });
 
         test('reports a future-epoch row as stale without delivering it', async () => {
@@ -1169,18 +1230,31 @@ describe('createOutboxDrainer', () => {
             expect(outboxBackend.discard).toHaveBeenCalledWith(unconfirmed, 'classified_abandon');
         });
 
-        test('reports a final failed attempt with its error and unsettled outcome before recording it as terminal', async () => {
-            const item = makeItem({ progress: { attemptCount: 9, outcome: 'unknown' } });
+        test('reports a final failed attempt with its error before recording it as terminal', async () => {
+            const item = makeItem({ progress: { attemptCount: 9, outcome: 'retryable' } });
             outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
             deliverFn.mockImplementationOnce(async (): Promise<void> => {
                 throw new Error('Channel unavailable');
             });
 
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 1, unacknowledged: 0 });
-            expect(reportDiscard).toHaveBeenCalledWith({ ...item, progress: { attemptCount: 9, outcome: 'unknown', lastError: 'Channel unavailable' } }, 'permanent_error');
+            expect(reportDiscard).toHaveBeenCalledWith({ ...item, progress: { attemptCount: 9, outcome: 'retryable', lastError: 'Channel unavailable' } }, 'permanent_error');
             expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'Channel unavailable', { retryable: false });
             expect(reportDiscard.mock.invocationCallOrder[0]).toBeLessThan(outboxBackend.markFailed.mock.invocationCallOrder[0]);
             expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('keeps a row whose final attempt failed with its outcome still unknown, for the final look', async () => {
+            const item = makeItem({ progress: { attemptCount: 9, outcome: 'unknown' } });
+            outboxBackend.dequeue.mockResolvedValueOnce([item]);
+            deliverFn.mockRejectedValueOnce(new Error('Channel unavailable'));
+
+            expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
+
+            expect(reportDiscard).not.toHaveBeenCalled();
+            // The usual backoff: 100 ms doubled nine times, from the injected clock's 1 s.
+            expect(outboxBackend.markFailed.mock.calls).toEqual([[item, 'Channel unavailable', { retryable: true, nextAttemptAt: '1970-01-01T00:00:52.200Z' }]]);
+            expect(jest.getTimerCount()).toBe(1);
         });
 
         test('does not report a retryable failure, an unknown outcome or a delivery', async () => {

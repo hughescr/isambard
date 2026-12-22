@@ -22,7 +22,8 @@ const QUIET_OUTPUT_KIND: Partial<Record<OutboxItemType, string>> = {
 /**
  * The notification Izzy receives when a queued message is discarded or expires. An item whose last
  * outcome is `unknown` may already have been posted, so the notice says so rather than claiming
- * it was not delivered; that covers a post whose row was never deleted. Nor does any other expired
+ * it was not delivered, and counts the confirmed parts as "at least"; that covers a post whose row
+ * was never deleted, and one that the drainer's final look did not find. Nor does any other expired
  * item prove non-delivery (a post may have dropped out of the history that was searched, or have
  * landed on a try that discord.js retried inside its request and did not report), so that notice
  * only says there is no record of a post. After a partial delivery only the parts not yet posted are quoted. A
@@ -43,7 +44,8 @@ export function describeDiscardedMessage(item: OutboxItem, reason: ReportedDisca
     // deliveredParts is validated as a nonnegative integer; absent and zero both mean none posted.
     if(posted) {
         const chunks = messageChunksFor(item);
-        partial = ` The first ${posted} of ${chunks.length} parts were already posted; only the rest is shown.`;
+        const confirmed = `first ${posted} of ${chunks.length} parts were`;
+        partial = ` ${item.progress.outcome === 'unknown' ? `At least the ${confirmed}` : `The ${confirmed} already`} posted; only the rest is shown.`;
         unrecorded = 'the rest';
         remainder = chunks.slice(posted).join('\n\n');
     }
