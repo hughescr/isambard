@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import { ButtonStyle, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
+import { ButtonStyle, MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
 import { mockLogger } from '../../../setup';
 import { AllowlistInteractionHandler, type AllowlistInteractionHandlerDeps } from '@/integrations/discord/allowlist-interaction-handler';
 import { BLUE, BRIGHT_GREEN } from '@/integrations/discord/colors';
@@ -172,8 +172,8 @@ describe('AllowlistInteractionHandler', () => {
             expect(deps.executor.submitName).not.toHaveBeenCalled();
             expect(followUp).toHaveBeenCalledTimes(1);
             expect(followUp).toHaveBeenCalledWith({
-                content:   'A display name is required. Click "Set up allowlist entry" again and enter one.',
-                ephemeral: true,
+                content: 'A display name is required. Click "Set up allowlist entry" again and enter one.',
+                flags:   MessageFlags.Ephemeral,
             });
             // The original message (with its button) is left alone, so the admin can retry.
             expect(editReply).not.toHaveBeenCalled();
@@ -408,9 +408,9 @@ describe('AllowlistInteractionHandler', () => {
             const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com', DISPLAY_NAME);
 
             expect(followUp).toHaveBeenCalledTimes(1);
-            const followUpArgs = followUp.mock.calls[0]?.[0] as { content: string, ephemeral: boolean };
+            const followUpArgs = followUp.mock.calls[0]?.[0] as { content: string, flags: MessageFlags };
             expect(followUpArgs.content).toContain(DISPLAY_NAME);
-            expect(followUpArgs.ephemeral).toBe(true);
+            expect(followUpArgs.flags).toBe(MessageFlags.Ephemeral);
             expect(allowlistSuffix).toContain(DISPLAY_NAME);
         });
 
@@ -421,8 +421,8 @@ describe('AllowlistInteractionHandler', () => {
             const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com', DISPLAY_NAME);
 
             expect(followUp).toHaveBeenCalledTimes(1);
-            const followUpArgs = followUp.mock.calls[0]?.[0] as { content: string, components: { components: { data: { custom_id?: string, style?: ButtonStyle, label?: string } }[] }[], ephemeral: boolean };
-            expect(followUpArgs.ephemeral).toBe(true);
+            const followUpArgs = followUp.mock.calls[0]?.[0] as { content: string, components: { components: { data: { custom_id?: string, style?: ButtonStyle, label?: string } }[] }[], flags: MessageFlags };
+            expect(followUpArgs.flags).toBe(MessageFlags.Ephemeral);
             expect(followUpArgs.content).toBe('Add to allowlist:');
             const btn = followUpArgs.components[0]?.components[0];
             expect(btn.data.custom_id).toBe(`allowlist-startmodal:${SAGA_ID}`);

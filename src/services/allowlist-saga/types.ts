@@ -34,8 +34,8 @@ const pendingReviewAllowlistSagaSchema = allowlistSagaBaseSchema.extend({
     fuzzyMatches:     z.array(personIdSchema).nonempty(),
     matchIndex:       z.number().int().nonnegative(),
 }).refine(saga => saga.matchIndex < saga.fuzzyMatches.length, {
-    message: 'matchIndex must address a fuzzy match',
-    path:    ['matchIndex'],
+    error: 'matchIndex must address a fuzzy match',
+    path:  ['matchIndex'],
 });
 
 /** Person added to the allowlist (terminal). */

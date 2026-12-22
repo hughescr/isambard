@@ -64,7 +64,7 @@ export const personIdSchema = z
     .refine(
         id => PERSON_ID_REGEX.test(id),
         {
-            message: 'personId must be lowercase alphanumeric with hyphens (kebab-case)',
+            error: 'personId must be lowercase alphanumeric with hyphens (kebab-case)',
         }
     )
     .brand<'PersonId'>();

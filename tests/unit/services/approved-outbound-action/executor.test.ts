@@ -1292,7 +1292,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             const executor = build({ pollIntervalMs: 1000 });
             executor.start();
 
-            jest.advanceTimersByTime(1000);
+            await jest.advanceTimersByTimeAsync(1000);
             expect(listOpen).toHaveBeenCalledTimes(2);
             expect(jest.getTimerCount()).toBe(0);
 
@@ -1382,11 +1382,11 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             try {
                 executor.start();
-                jest.advanceTimersByTime(1000);
+                await jest.advanceTimersByTimeAsync(1000);
                 void executor.stop();
                 executor.start();
                 expect(jest.getTimerCount()).toBe(2);
-                jest.advanceTimersByTime(1000);
+                await jest.advanceTimersByTimeAsync(1000);
                 expect(listOpen).toHaveBeenCalledTimes(2);
                 expect(jest.getTimerCount()).toBe(0);
                 void executor.stop();

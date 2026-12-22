@@ -187,7 +187,7 @@ describe('ChannelRegistryManager — self-healing hydration via ReconnectionLoop
             expect(raceResult).toBe('timeout');
 
             // Advance past the first retry delay (100ms with DETERMINISTIC_POLICY)
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
 
             // Second attempt fires and succeeds — flush it
             await Promise.resolve();

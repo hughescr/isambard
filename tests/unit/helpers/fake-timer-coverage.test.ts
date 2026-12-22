@@ -6,8 +6,9 @@ import * as promiseTimers from 'node:timers/promises';
 
 /**
  * Pins the runtime fact tests/setup.ts's leaked-timer guard is configured around: under
- * `jest.useFakeTimers()` every timeout/interval creator is FAKE (it lands on the fake clock) and
- * every setImmediate is REAL (it does not). The guard stops tracking only the faked kinds, so if a
+ * `jest.useFakeTimers()` the global timeout/interval creators, `AbortSignal.timeout` and `Bun.sleep`
+ * are FAKE (they land on the fake clock), while every setImmediate and everything on `node:timers`
+ * and `node:timers/promises` is REAL (it does not). The guard stops tracking only the faked kinds, so if a
  * Bun upgrade changes either list this file fails and `realInFakeMode` in tests/setup.ts must be
  * updated to match; otherwise a real timer created under fake timers would slip past the guard.
  */
@@ -23,12 +24,8 @@ describe('which creators jest.useFakeTimers() really fakes', () => {
     const faked: readonly [string, () => unknown][] = [
         ['global setTimeout', () => setTimeout(() => undefined, 60_000)],
         ['global setInterval', () => setInterval(() => undefined, 60_000)],
-        ['node:timers setTimeout', () => nodeTimers.setTimeout(() => undefined, 60_000)],
-        ['node:timers setInterval', () => nodeTimers.setInterval(() => undefined, 60_000)],
         ['AbortSignal.timeout', () => AbortSignal.timeout(60_000)],
         ['Bun.sleep', async () => Bun.sleep(60_000)],
-        ['timers/promises setTimeout', async () => promiseTimers.setTimeout(60_000)],
-        ['timers/promises setInterval', () => promiseTimers.setInterval(60_000)],
     ];
 
     it.each(faked)('%s lands on the fake clock', (_name, create) => {
@@ -47,6 +44,44 @@ describe('which creators jest.useFakeTimers() really fakes', () => {
         ['node:timers setImmediate', () => nodeTimers.setImmediate(() => undefined)],
         ['timers/promises setImmediate', async () => promiseTimers.setImmediate()],
     ];
+
+    // Cancelled in the test that creates them: being real, they would otherwise be leaks
+    const realAndCancelled: readonly [string, () => () => unknown][] = [
+        ['node:timers setTimeout', () => {
+            const handle = nodeTimers.setTimeout(() => undefined, 60_000);
+            return () => {
+                nodeTimers.clearTimeout(handle);
+            };
+        }],
+        ['node:timers setInterval', () => {
+            const handle = nodeTimers.setInterval(() => undefined, 60_000);
+            return () => {
+                nodeTimers.clearInterval(handle);
+            };
+        }],
+        ['timers/promises setTimeout', () => {
+            const controller = new AbortController();
+            const pending = promiseTimers.setTimeout(60_000, undefined, { signal: controller.signal });
+            pending.catch(() => undefined);
+            return () => {
+                controller.abort();
+            };
+        }],
+        ['timers/promises setInterval', () => {
+            const ticks = promiseTimers.setInterval(60_000)[Symbol.asyncIterator]();
+            void ticks.next();
+            return async () => ticks.return?.();
+        }],
+    ];
+
+    it.each(realAndCancelled)('%s stays real: it never reaches the fake clock', async (_name, create) => {
+        const before = jest.getTimerCount();
+
+        const cancel = create();
+
+        expect(jest.getTimerCount()).toBe(before);
+        await cancel();
+    });
 
     it.each(real)('%s stays real: it never reaches the fake clock', async (_name, create) => {
         const before = jest.getTimerCount();

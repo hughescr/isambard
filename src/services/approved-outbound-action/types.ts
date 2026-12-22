@@ -126,11 +126,11 @@ export const approvedOutboundActionSchema = z.object({
     createdAt:            z.iso.datetime(),
     updatedAt:            z.iso.datetime(),
 }).refine(row => row.state !== 'failed' || row.failureKind !== undefined, {
-    message: 'a failed row records its failureKind',
-    path:    ['failureKind'],
+    error: 'a failed row records its failureKind',
+    path:  ['failureKind'],
 }).refine(row => row.state === 'approved' || row.firstClaimedAt !== undefined, {
-    message: 'a row past approved records its first claim',
-    path:    ['firstClaimedAt'],
+    error: 'a row past approved records its first claim',
+    path:  ['firstClaimedAt'],
 });
 export type ApprovedOutboundAction = z.infer<typeof approvedOutboundActionSchema>;
 

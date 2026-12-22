@@ -5,6 +5,7 @@ import {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
+    MessageFlags,
     TextInputStyle,
     type ButtonInteraction,
     type ModalSubmitInteraction
@@ -61,7 +62,7 @@ export class AllowlistInteractionHandler {
                 // A blank name would match every contact as a prefix. Tell the admin privately and
                 // leave the flow's own message (with its "Set up allowlist entry" button) as it is,
                 // so they can retry; the saga is untouched.
-                await interaction.followUp({ content: 'A display name is required. Click "Set up allowlist entry" again and enter one.', ephemeral: true });
+                await interaction.followUp({ content: 'A display name is required. Click "Set up allowlist entry" again and enter one.', flags: MessageFlags.Ephemeral });
                 return;
             }
             const result = await this.deps.executor.submitName(sagaId, displayName);
@@ -124,7 +125,7 @@ export class AllowlistInteractionHandler {
      * Shows a followUp if a name is needed, or records success inline.
      */
     async startFromApproval(
-        interaction: { followUp: (options: { content: string, components?: ActionRowBuilder<ButtonBuilder>[], ephemeral: true }) => Promise<unknown> },
+        interaction: { followUp: (options: { content: string, components?: ActionRowBuilder<ButtonBuilder>[], flags: MessageFlags.Ephemeral }) => Promise<unknown> },
         platform: 'email' | 'bsky',
         identifierValue: string,
         displayNameHint?: string
@@ -135,7 +136,7 @@ export class AllowlistInteractionHandler {
             // Stryker disable next-line llm: result.action is a string-literal union, so loose and strict comparison to this literal are equivalent.
             if(result.action === 'completed') {
                 // Contact already exists — add a note in a followUp
-                await interaction.followUp({ content: `✓ **${result.displayName}** added to allowlist.`, ephemeral: true });
+                await interaction.followUp({ content: `✓ **${result.displayName}** added to allowlist.`, flags: MessageFlags.Ephemeral });
                 return { allowlistSuffix: ` + ${result.displayName} allowlisted` };
             }
 
@@ -148,7 +149,7 @@ export class AllowlistInteractionHandler {
                         .setLabel('Set up allowlist entry')
                         .setStyle(ButtonStyle.Primary)
                 );
-                await interaction.followUp({ content: 'Add to allowlist:', components: [row], ephemeral: true });
+                await interaction.followUp({ content: 'Add to allowlist:', components: [row], flags: MessageFlags.Ephemeral });
             }
         } catch (err) {
             logger.error({ err, platform, identifierValue, msg: 'Allowlist saga: failed to start from approval' });

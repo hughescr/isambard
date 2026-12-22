@@ -11,7 +11,8 @@
  * (`jest.useFakeTimers()`) are out of scope for the creators they really fake: while they are
  * active those wrappers pass straight through without recording anything. That is decided PER
  * CREATOR KIND, not once for everything: a kind listed in `extras.realInFakeMode` (on Bun,
- * `setImmediate`, which the fake clock leaves real) keeps being tracked while fake timers are on.
+ * `setImmediate` and everything on `node:timers` and `node:timers/promises`, which the fake clock
+ * leaves real) keeps being tracked while fake timers are on.
  *
  * Ownership: a timer belongs to the test during which it was created. Concurrent tests
  * (`test.concurrent`) are NOT supported: the runner gives no per-test context, so a timer created
@@ -82,8 +83,9 @@ export interface TimerGuardExtras {
     captureStack?:   () => string[]
     /**
      * Creator kinds whose timers stay REAL while fake timers are active, so they are still tracked
-     * then. Default: none (every creator is faked). On Bun the fake clock covers every timeout and
-     * interval creator but leaves `setImmediate` real.
+     * then. Default: none (every creator is faked). On Bun the fake clock covers the global timeout
+     * and interval creators, `Bun.sleep` and `AbortSignal.timeout`, but leaves `setImmediate`,
+     * `node:timers` and `node:timers/promises` real.
      */
     realInFakeMode?: ReadonlySet<LeakedTimerKind>
     /**
@@ -116,7 +118,9 @@ function isStrykerPreloadFrame(frame: string | undefined): boolean {
 
 const DEFAULT_OWN_CODE_FRAMES: readonly string[] = ['/tests/', '/src/'];
 
-export type LeakedTimerKind = 'setTimeout' | 'setInterval' | 'setImmediate' | 'Bun.sleep' | 'AbortSignal.timeout' | 'timers/promises.setTimeout' | 'timers/promises.setImmediate' | 'timers/promises.setInterval' | 'running-owner';
+type CreatorName = 'setTimeout' | 'setInterval' | 'setImmediate';
+
+export type LeakedTimerKind = CreatorName | `node:timers.${CreatorName}` | 'Bun.sleep' | 'AbortSignal.timeout' | 'timers/promises.setTimeout' | 'timers/promises.setImmediate' | 'timers/promises.setInterval' | 'running-owner';
 
 /** One timer (or running owner) found still live at the end of its test. */
 export interface LeakedTimer {
@@ -289,7 +293,7 @@ export function createTimerGuard(host: TimerGuardHost, isFakeTimers: () => boole
         return cancel;
     }
 
-    function wrapCreator(kind: Exclude<LeakedTimerKind, 'Bun.sleep' | 'AbortSignal.timeout' | 'running-owner' | `timers/promises.${string}`>, original: TimerCreator, cancel: TimerCanceller): TimerCreator {
+    function wrapCreator(kind: CreatorName | `node:timers.${CreatorName}`, original: TimerCreator, cancel: TimerCanceller): TimerCreator {
         return (callback, delay, ...rest) => {
             const handle = original(callback, delay, ...rest);
             if(!isFaked(kind)) {
@@ -304,11 +308,11 @@ export function createTimerGuard(host: TimerGuardHost, isFakeTimers: () => boole
         };
     }
 
-    function patchCreators(target: TimerGuardHost): void {
+    function patchCreators(target: TimerGuardHost, prefix: '' | 'node:timers.'): void {
         const originals = { setTimeout: target.setTimeout, setInterval: target.setInterval, setImmediate: target.setImmediate };
-        target.setTimeout = wrapCreator('setTimeout', originals.setTimeout, target.clearTimeout);
-        target.setInterval = wrapCreator('setInterval', originals.setInterval, target.clearInterval);
-        target.setImmediate = wrapCreator('setImmediate', originals.setImmediate, target.clearImmediate);
+        target.setTimeout = wrapCreator(`${prefix}setTimeout`, originals.setTimeout, target.clearTimeout);
+        target.setInterval = wrapCreator(`${prefix}setInterval`, originals.setInterval, target.clearInterval);
+        target.setImmediate = wrapCreator(`${prefix}setImmediate`, originals.setImmediate, target.clearImmediate);
         patches.push(() => {
             target.setTimeout = originals.setTimeout;
             target.setInterval = originals.setInterval;
@@ -510,9 +514,9 @@ export function createTimerGuard(host: TimerGuardHost, isFakeTimers: () => boole
                 return;
             }
             installed = true;
-            patchCreators(host);
+            patchCreators(host, '');
             if(extras.nodeTimers !== undefined) {
-                patchCreators(extras.nodeTimers);
+                patchCreators(extras.nodeTimers, 'node:timers.');
             }
             if(sleepHost !== undefined) {
                 const { sleep: originalSleep } = sleepHost;

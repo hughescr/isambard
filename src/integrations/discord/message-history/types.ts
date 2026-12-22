@@ -142,8 +142,8 @@ const summarizedOverflowSchema = z
     })
     .strict()
     .refine(value => value.summarizedCount <= value.count, {
-        message: 'Summarized count cannot exceed overflow count',
-        path:    ['summarizedCount'],
+        error: 'Summarized count cannot exceed overflow count',
+        path:  ['summarizedCount'],
     });
 
 /**

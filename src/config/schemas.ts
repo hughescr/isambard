@@ -295,7 +295,7 @@ export function defaultStorageDbPath(home: string = homedir()): string {
 // Storage config schema (#155): the one SQLite file that holds all of Izzy's storage
 export const storageConfigSchema = z.object({
     /** The database file; must be absolute (Izzy's working directory is not the repository). Env: ISAMBARD_DB_PATH. */
-    dbPath: z.string().refine(value => path.isAbsolute(value), { message: 'storage.dbPath must be an absolute path' }).default(() => defaultStorageDbPath()),
+    dbPath: z.string().refine(value => path.isAbsolute(value), { error: 'storage.dbPath must be an absolute path' }).default(() => defaultStorageDbPath()),
 });
 
 export type StorageConfig = z.infer<typeof storageConfigSchema>;

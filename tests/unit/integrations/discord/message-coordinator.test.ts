@@ -156,7 +156,7 @@ describe('MessageCoordinator', () => {
 
             coordinator.handleMessage(mockContext, mockMessage);
 
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -170,7 +170,7 @@ describe('MessageCoordinator', () => {
 
             coordinator.handleMessage(mockContext, mockMessage);
 
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -206,7 +206,7 @@ describe('MessageCoordinator', () => {
             // Next message should be processed
             coordinator.handleMessage(mockContext, mockMessage);
 
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -224,7 +224,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(mockContext, mockMessage);
 
             // Wait for async processing to start
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -260,7 +260,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -273,7 +273,7 @@ describe('MessageCoordinator', () => {
             expect(abortSignalReceived!.aborted).toBe(false);
 
             // Wait for debounce timer to expire
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -323,7 +323,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Interrupt with second message (starts debounce timer)
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'New message' };
@@ -331,7 +331,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(secondContext, secondMessage);
 
             // Wait for debounce (100ms) to trigger interruption + first call completion (200ms) + second processing
-            jest.advanceTimersByTime(400);
+            await jest.advanceTimersByTimeAsync(400);
 
             expect(callCount).toBe(2);
             expect(resumedContinuations).toHaveLength(1);
@@ -378,7 +378,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Interrupt with second message (starts debounce timer)
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'New message' };
@@ -386,7 +386,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(secondContext, secondMessage);
 
             // Wait for debounce (100ms) to trigger interruption + first call completion (200ms) + second processing
-            jest.advanceTimersByTime(400);
+            await jest.advanceTimersByTimeAsync(400);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -422,7 +422,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -432,7 +432,7 @@ describe('MessageCoordinator', () => {
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
             const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -481,7 +481,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message interrupts first (starts debounce)
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -489,7 +489,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for debounce (100ms) + first processing (200ms) + second processing to start
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -501,7 +501,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for second debounce (100ms) + second processing (200ms) + third processing
-            jest.advanceTimersByTime(450);
+            await jest.advanceTimersByTimeAsync(450);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -565,7 +565,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message interrupts first (starts debounce)
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -575,7 +575,7 @@ describe('MessageCoordinator', () => {
             // Wait for debounce (100ms) + first processing (200ms) + second processing to start
             // t=0: msg1 → call1 starts; t=10: msg2 → debounce@t=110; t=110: abort call1
             // t=200: call1 returns → call2 starts; at t=360 call2 is mid-flight (160ms of 300ms)
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -588,7 +588,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for second debounce (100ms) + second processing remaining (300ms total, ~140ms left) + third processing
-            jest.advanceTimersByTime(550);
+            await jest.advanceTimersByTimeAsync(550);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -660,7 +660,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message interrupts first (starts debounce)
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -670,7 +670,7 @@ describe('MessageCoordinator', () => {
             // Wait for debounce (100ms) + first processing (200ms) + second processing to start
             // t=0: msg1 → call1 starts; t=10: msg2 → debounce@t=110; t=110: abort call1
             // t=200: call1 returns → call2 starts; at t=360 call2 is mid-flight (160ms of 300ms)
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -683,7 +683,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for second debounce (100ms) + second processing remaining (300ms total, ~140ms left) + third processing
-            jest.advanceTimersByTime(550);
+            await jest.advanceTimersByTimeAsync(550);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -750,7 +750,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message interrupts first (starts debounce)
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -760,7 +760,7 @@ describe('MessageCoordinator', () => {
             // Wait for debounce (100ms) + first processing (200ms) + second processing to start
             // t=0: msg1 → call1 starts; t=10: msg2 → debounce@t=110; t=110: abort call1
             // t=200: call1 returns → call2 starts; at t=360 call2 is mid-flight (160ms of 300ms)
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -773,7 +773,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for second debounce (100ms) + second processing remaining (300ms total, ~140ms left) + third processing
-            jest.advanceTimersByTime(550);
+            await jest.advanceTimersByTimeAsync(550);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -825,7 +825,7 @@ describe('MessageCoordinator', () => {
 
             // First message - starts slow processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message - triggers debounce interrupt
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -833,7 +833,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for debounce (100ms) + first processing (200ms) + second call
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -882,7 +882,7 @@ describe('MessageCoordinator', () => {
 
             // First message - starts slow processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message - triggers debounce interrupt
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -890,7 +890,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for debounce (100ms) + first processing (200ms) + second call
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -939,7 +939,7 @@ describe('MessageCoordinator', () => {
 
             // First message - starts slow processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message - triggers debounce interrupt
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -947,7 +947,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for debounce (100ms) + first processing (200ms) + second call
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -988,7 +988,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -998,7 +998,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(secondContext, secondMessage);
 
             // Advance time for first processing to complete (50ms) + debounce (100ms) + second processing
-            jest.advanceTimersByTime(200);
+            await jest.advanceTimersByTimeAsync(200);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1030,7 +1030,7 @@ describe('MessageCoordinator', () => {
 
             // Send first message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1039,7 +1039,7 @@ describe('MessageCoordinator', () => {
             const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2);
 
-            jest.advanceTimersByTime(30);
+            await jest.advanceTimersByTimeAsync(30);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1048,7 +1048,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for debounce + processing to complete
-            jest.advanceTimersByTime(300);
+            await jest.advanceTimersByTimeAsync(300);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1069,7 +1069,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage, typingChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1079,7 +1079,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait less than debounce time
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1089,7 +1089,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for full debounce from last message + processing
-            jest.advanceTimersByTime(250);
+            await jest.advanceTimersByTimeAsync(250);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1133,7 +1133,7 @@ describe('MessageCoordinator', () => {
 
             // Original message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // New message during processing
             const newContext = { ...mockContext, messageId: 'msg-002', content: 'New info' };
@@ -1141,7 +1141,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(newContext, newMessage);
 
             // Wait for debounce + processing
-            jest.advanceTimersByTime(300);
+            await jest.advanceTimersByTimeAsync(300);
 
             // Check resume context includes the interrupted partial work and the new message
             expect(continuationContextsReceived).toHaveLength(2);
@@ -1181,7 +1181,7 @@ describe('MessageCoordinator', () => {
             const channel2Message = { ...mockMessage, channelId: 'channel-2' } as unknown as Message;
             coordinator.handleMessage(channel2Context, channel2Message);
 
-            jest.advanceTimersByTime(150);
+            await jest.advanceTimersByTimeAsync(150);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1200,7 +1200,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(processorMock);
 
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -1236,7 +1236,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message during processing
             const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
@@ -1245,7 +1245,7 @@ describe('MessageCoordinator', () => {
 
             // Wait for processing and debounce
             // Timeline: first processing (150ms) + debounce (100ms) + second processing (150ms) = 400ms
-            jest.advanceTimersByTime(450);
+            await jest.advanceTimersByTimeAsync(450);
 
             // onResponse should be called with the first message in the batch
             expect(onResponseMock).toHaveBeenCalled();
@@ -1277,7 +1277,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Interrupt
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -1286,7 +1286,7 @@ describe('MessageCoordinator', () => {
 
             // Wait for first processing to complete (interrupted) + debounce + second processing
             // Timeline: first processing (200ms interrupted) + debounce (100ms) + second processing (200ms) = 500ms
-            jest.advanceTimersByTime(550);
+            await jest.advanceTimersByTimeAsync(550);
 
             // onResponse should not be called for interrupted processing
             // Only called when the debounced processing completes
@@ -1300,7 +1300,7 @@ describe('MessageCoordinator', () => {
             mockLogger.error.mockClear();
 
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1318,7 +1318,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(processorMock);
 
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -1351,13 +1351,13 @@ describe('MessageCoordinator', () => {
 
             // First (original) message — will be re-queued with discordMessage: null on interrupt
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message arrives during processing (Case 1)
             const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Third message arrives before the debounce timer fires (still Case 1, resets debounce)
             const msg3Context = { ...mockContext, messageId: 'msg-003', content: 'Third' };
@@ -1367,7 +1367,7 @@ describe('MessageCoordinator', () => {
             // Timeline: first processing finishes at 200ms (interrupted), debounce started fresh
             // at t=20ms so fires at t=120ms (already elapsed by the time processing finishes),
             // then resumed processing runs another 200ms.
-            jest.advanceTimersByTime(450);
+            await jest.advanceTimersByTimeAsync(450);
 
             expect(onResponseMock).toHaveBeenCalledTimes(1);
             const callArgs = onResponseMock.mock.calls[0] as unknown[];
@@ -1391,7 +1391,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Interrupt with second message
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -1400,7 +1400,7 @@ describe('MessageCoordinator', () => {
 
             // Wait for processing and debounce
             // Timeline: first processing (150ms interrupted) + debounce (100ms) + second processing (150ms) = 400ms
-            jest.advanceTimersByTime(450);
+            await jest.advanceTimersByTimeAsync(450);
 
             // Second call (after debounce) should have first message (re-queued original)
             expect(onResponseMock).toHaveBeenCalledTimes(1);
@@ -1420,7 +1420,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1433,7 +1433,7 @@ describe('MessageCoordinator', () => {
             coordinator.stop();
 
             // Wait to ensure no processing happens
-            jest.advanceTimersByTime(250);
+            await jest.advanceTimersByTimeAsync(250);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1460,7 +1460,7 @@ describe('MessageCoordinator', () => {
             processorMock.mockImplementation(abortTestProcessor);
 
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1507,7 +1507,7 @@ describe('MessageCoordinator', () => {
 
             // First message - completes without interruption
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -1515,7 +1515,7 @@ describe('MessageCoordinator', () => {
             const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -1561,7 +1561,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Interrupt
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -1569,7 +1569,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for first processing (150ms) + debounce (100ms) + second call
-            jest.advanceTimersByTime(300);
+            await jest.advanceTimersByTimeAsync(300);
 
             expect(callCount).toBe(2);
             // Resume context should have partial work from interrupted call
@@ -1651,7 +1651,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Second message interrupts first
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
@@ -1660,7 +1660,7 @@ describe('MessageCoordinator', () => {
 
             // Wait for debounce (100ms) to trigger interrupt + first processing (150ms) + call 2 to start
             // Timeline: msg2 arrives at t=10, debounce at t=110, first completes at ~260, call 2 starts at ~260
-            jest.advanceTimersByTime(260);
+            await jest.advanceTimersByTimeAsync(260);
 
             // Now call 2 is in progress. Send message 3 DURING call 2
             const msg3Context = { ...mockContext, messageId: 'msg-003' };
@@ -1669,7 +1669,7 @@ describe('MessageCoordinator', () => {
 
             // Advance just a bit to ensure message 3 is queued but call 2 hasn't finished yet
             // Call 2 takes 150ms and we're only 10ms in
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             expect(callCount).toBe(2);
             // Call 2 should receive partialWork from first call (first call was interrupted)
@@ -1678,7 +1678,7 @@ describe('MessageCoordinator', () => {
 
             // Now wait for call 2 to complete + debounce for msg3 + call 3 to start and complete
             // Call 2 remaining: ~140ms, debounce: 100ms
-            jest.advanceTimersByTime(250);
+            await jest.advanceTimersByTimeAsync(250);
 
             expect(callCount).toBe(3);
             // Critical: Call 3 goes through processWithContinuation (because msg3 arrived during call 2)
@@ -1737,7 +1737,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -1747,7 +1747,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for debounce (100ms) to trigger interruption + first processing completion (200ms) + second processing to start
-            jest.advanceTimersByTime(250);
+            await jest.advanceTimersByTimeAsync(250);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -1757,7 +1757,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for second debounce (100ms) + second processing completion (300ms) + third processing
-            jest.advanceTimersByTime(500);
+            await jest.advanceTimersByTimeAsync(500);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -1802,7 +1802,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1812,7 +1812,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for debounce + processing
-            jest.advanceTimersByTime(300);
+            await jest.advanceTimersByTimeAsync(300);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1844,7 +1844,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1854,7 +1854,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Third message during active processing (resets debounce)
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
             const msg3Context = { ...mockContext, messageId: 'msg-003', content: 'Third' };
@@ -1862,7 +1862,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Wait for debounce from last message (100ms) + interruption + first processing completion (200ms) + resume processing
-            jest.advanceTimersByTime(400);
+            await jest.advanceTimersByTimeAsync(400);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -1888,7 +1888,7 @@ describe('MessageCoordinator', () => {
 
             // First message completes
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -1896,7 +1896,7 @@ describe('MessageCoordinator', () => {
             const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -1968,7 +1968,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Interrupt with a second message (starts debounce timer)
             const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'New message' };
@@ -1976,7 +1976,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Debounce (100ms) triggers the interruption, first call completes (200ms), resume runs
-            jest.advanceTimersByTime(400);
+            await jest.advanceTimersByTimeAsync(400);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -2015,14 +2015,14 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(noSessionIdProcessor);
 
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
             const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2046,21 +2046,21 @@ describe('MessageCoordinator', () => {
         // and inspects a genuinely populated resume context.
         it('should pass a null resume context on every initial (non-resumed) processing call', async () => {
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
             const msg2Context = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const msg2 = { ...mockMessage, id: 'msg-002', content: 'Second' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
             const msg3Context = { ...mockContext, messageId: 'msg-003', content: 'Third' };
             const msg3 = { ...mockMessage, id: 'msg-003', content: 'Third' } as unknown as Message;
             coordinator.handleMessage(msg3Context, msg3);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2113,7 +2113,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2123,7 +2123,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for debounce + first processing + resume
-            jest.advanceTimersByTime(350);
+            await jest.advanceTimersByTimeAsync(350);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2164,7 +2164,7 @@ describe('MessageCoordinator', () => {
 
             coordinator.setProcessor(processorCallSpy);
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -2201,7 +2201,7 @@ describe('MessageCoordinator', () => {
 
             coordinator.setProcessor(processorSpy);
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -2230,7 +2230,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2262,7 +2262,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2309,7 +2309,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2353,7 +2353,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2363,7 +2363,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Wait for first processing to complete (50ms) - debounce hasn't expired yet
-            jest.advanceTimersByTime(60);
+            await jest.advanceTimersByTimeAsync(60);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2397,7 +2397,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2436,7 +2436,7 @@ describe('MessageCoordinator', () => {
             coordinator['startTypingIndicator'](state);
             coordinator['startTypingIndicator'](state);
             expect(sendTyping).toHaveBeenCalledTimes(1);
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             await Promise.resolve();
             expect(sendTyping).toHaveBeenCalledTimes(2);
         });
@@ -2446,7 +2446,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
             // Wait for processing to start
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2469,7 +2469,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(processorMock);
 
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2477,19 +2477,19 @@ describe('MessageCoordinator', () => {
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // After 8 seconds, should refresh
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // After another 8 seconds, should refresh again
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(3);
 
             // Complete processing
-            jest.advanceTimersByTime(4000);
+            await jest.advanceTimersByTimeAsync(4000);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(3); // No more refreshes
@@ -2506,12 +2506,12 @@ describe('MessageCoordinator', () => {
 
             coordinator.setProcessor(processorMock);
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
             // Wait for processing to complete
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2544,7 +2544,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(processorMock);
 
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2554,12 +2554,12 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2, mockChannel);
 
             // Expire debounce to trigger interrupt
-            jest.advanceTimersByTime(2000);
+            await jest.advanceTimersByTimeAsync(2000);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
             // Complete the interrupted query
-            jest.advanceTimersByTime(5100);
+            await jest.advanceTimersByTimeAsync(5100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2577,7 +2577,7 @@ describe('MessageCoordinator', () => {
             // Should not throw
             expect(() => coordinator.handleMessage(mockContext, mockMessage, mockChannel)).not.toThrow();
 
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2602,7 +2602,7 @@ describe('MessageCoordinator', () => {
 
             // First message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
@@ -2613,7 +2613,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2, mockChannel);
 
             // Typing should continue during debounce
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
@@ -2636,7 +2636,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(processorMock);
 
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2648,12 +2648,12 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2, mockChannel);
 
             // Expire debounce to trigger interrupt
-            jest.advanceTimersByTime(2000);
+            await jest.advanceTimersByTimeAsync(2000);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
             // Complete the interrupted query
-            jest.advanceTimersByTime(5100);
+            await jest.advanceTimersByTimeAsync(5100);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve();
 
@@ -2688,11 +2688,11 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
             // Initial typing call
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Advance past the 8-second refresh interval - this call will throw
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             await Promise.resolve();
 
             // The error should be caught, processing should continue
@@ -2700,7 +2700,7 @@ describe('MessageCoordinator', () => {
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // Complete processing
-            jest.advanceTimersByTime(12_000);
+            await jest.advanceTimersByTimeAsync(12_000);
             await Promise.resolve();
 
             // Verify processor completed successfully despite typing error
@@ -2724,7 +2724,7 @@ describe('MessageCoordinator', () => {
             // (catch handler uses noop - verified by processing not crashing)
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
 
             // sendTyping was called but threw - processing should continue
@@ -2755,7 +2755,7 @@ describe('MessageCoordinator', () => {
                 // Call handleMessage without channel parameter
                 coordinator.handleMessage(mockContext, mockMessage);
 
-                jest.advanceTimersByTime(10);
+                await jest.advanceTimersByTimeAsync(10);
                 await Promise.resolve();
 
                 // Processing should complete without error
@@ -2790,7 +2790,7 @@ describe('MessageCoordinator', () => {
             // First message: WITH a channel - this sets state.typingChannel = mockChannel
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
 
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
 
             // Verify typing started for first message
@@ -2804,15 +2804,15 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2, undefined);
 
             // Complete first message processing
-            jest.advanceTimersByTime(150);
+            await jest.advanceTimersByTimeAsync(150);
             await Promise.resolve();
 
             // Trigger debounce for second message
-            jest.advanceTimersByTime(2000);
+            await jest.advanceTimersByTimeAsync(2000);
             await Promise.resolve();
 
             // Advance to allow typing indicator for resumed processing
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
 
             // If mutant survived, sendTyping would NOT be called again (state.typingChannel was overwritten with undefined)
@@ -2826,7 +2826,7 @@ describe('MessageCoordinator', () => {
             // Should not throw when channel is undefined
             expect(() => coordinator.handleMessage(mockContext, mockMessage)).not.toThrow();
 
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve(); // Flush microtasks
             await Promise.resolve(); // Flush again to ensure completion
 
@@ -2853,7 +2853,7 @@ describe('MessageCoordinator', () => {
 
             // First message - starts typing indicator with first interval
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -2861,11 +2861,11 @@ describe('MessageCoordinator', () => {
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Wait 8 seconds - first interval should fire (still during first message processing)
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // Complete first message processing
-            jest.advanceTimersByTime(2000);
+            await jest.advanceTimersByTimeAsync(2000);
 
             // Reset call count for clarity
             mockChannel.sendTyping.mockClear();
@@ -2886,7 +2886,7 @@ describe('MessageCoordinator', () => {
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
             const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -2894,7 +2894,7 @@ describe('MessageCoordinator', () => {
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Wait 8 seconds - new interval should fire once
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // If the bug exists (old interval not cleared), we'd see extra calls here
@@ -2920,7 +2920,7 @@ describe('MessageCoordinator', () => {
 
             // Send first message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
 
             // Initial typing call
@@ -2932,7 +2932,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2, mockChannel);
 
             // Trigger debounce interrupt
-            jest.advanceTimersByTime(2100);
+            await jest.advanceTimersByTimeAsync(2100);
             await Promise.resolve();
 
             // The interrupt should have stopped the old typing and started a new one
@@ -2940,11 +2940,11 @@ describe('MessageCoordinator', () => {
             mockChannel.sendTyping.mockClear();
 
             // Wait 8 seconds - should see exactly ONE interval fire
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Wait another 8 seconds - should see exactly ONE more interval fire
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // If intervals weren't properly cleared, we'd see more than 2 calls
@@ -2973,7 +2973,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message - this creates a typing interval
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Send second message to trigger interruption
@@ -2982,16 +2982,16 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2, mockChannel);
 
             // Expire debounce timer to trigger interrupt
-            jest.advanceTimersByTime(2000);
+            await jest.advanceTimersByTimeAsync(2000);
             await Promise.resolve();
 
             // Complete interrupted query (finally block should clear interval)
             // and wait for resume to start
-            jest.advanceTimersByTime(25_100);
+            await jest.advanceTimersByTimeAsync(25_100);
             await Promise.resolve();
 
             // Give resume processing a moment to start
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
 
             // Resume processing should have started a new typing indicator
@@ -3003,11 +3003,11 @@ describe('MessageCoordinator', () => {
             // If the early return guard is broken (line 142: if(false)),
             // and startTypingIndicator were somehow called twice during resume,
             // we'd have TWO intervals running, causing sendTyping to be called TWICE here
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Advance another 8 seconds - should see exactly ONE more call (total 2)
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // Verify we saw the expected typing behavior during initial processing
@@ -3033,17 +3033,17 @@ describe('MessageCoordinator', () => {
 
             // First message ever - no existing interval
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Should call sendTyping immediately
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Wait 8 seconds - interval should fire
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // Wait another 8 seconds - interval should fire again
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(3);
 
             // This confirms the interval is working properly from a fresh start
@@ -3102,7 +3102,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3110,7 +3110,7 @@ describe('MessageCoordinator', () => {
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(1);
 
             // Wait 8 seconds - first interval tick
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             // Should be 2 now (initial + 1 tick)
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
@@ -3118,15 +3118,15 @@ describe('MessageCoordinator', () => {
             const msg2Context = { ...mockContext, messageId: 'msg-002' };
             const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
             coordinator.handleMessage(msg2Context, msg2, mockChannel);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
 
             // Advance to expire debounce (2000ms total from msg2)
-            jest.advanceTimersByTime(1950);
+            await jest.advanceTimersByTimeAsync(1950);
             // Still 2 calls (debounce doesn't trigger sendTyping)
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(2);
 
             // Let first processing complete (18000ms total - 8050ms elapsed = 9950ms remaining)
-            jest.advanceTimersByTime(9950);
+            await jest.advanceTimersByTimeAsync(9950);
             await Promise.resolve();
 
             // First processing's finally block has run: stopTypingIndicator called
@@ -3134,7 +3134,7 @@ describe('MessageCoordinator', () => {
             // This should create ONE new interval (old was cleared)
             // If guard is broken, we'd have a leaked interval + new interval
 
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             // The startTypingIndicator call from processWithContinuation adds 1 more sendTyping
             // Total: 1 (initial) + 1 (tick @8050) + 1 (tick @16050) + 1 (resume initial) = 4
             expect(mockChannel.sendTyping).toHaveBeenCalledTimes(4);
@@ -3143,7 +3143,7 @@ describe('MessageCoordinator', () => {
             // With correct code: exactly 1 call (one interval firing)
             // With mutant: 2 calls (leaked interval + new interval both firing)
             const callsBeforeTick = mockChannel.sendTyping.mock.calls.length;
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             const callsAfterTick = mockChannel.sendTyping.mock.calls.length;
             const callsFromTick = callsAfterTick - callsBeforeTick;
 
@@ -3152,7 +3152,7 @@ describe('MessageCoordinator', () => {
 
             // Advance another 8 seconds to confirm the pattern holds
             const callsBeforeSecondTick = mockChannel.sendTyping.mock.calls.length;
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             const callsAfterSecondTick = mockChannel.sendTyping.mock.calls.length;
             const callsFromSecondTick = callsAfterSecondTick - callsBeforeSecondTick;
 
@@ -3181,7 +3181,7 @@ describe('MessageCoordinator', () => {
 
             // First message with channel
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Verify debug was called with correct object showing 'present' and hasExisting
             expect(loggerDebugSpy).toHaveBeenCalledWith({
@@ -3226,7 +3226,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
 
             // Verify hasExisting is logged for first call (should be false)
             const debugCalls = loggerDebugSpy.mock.calls.filter((call) => {
@@ -3350,7 +3350,7 @@ describe('MessageCoordinator', () => {
                 });
                 // Start processing with typing indicator
                 coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-                jest.advanceTimersByTime(10);
+                await jest.advanceTimersByTimeAsync(10);
                 await Promise.resolve(); // Flush microtasks
                 await Promise.resolve(); // Flush again to ensure completion
 
@@ -3363,7 +3363,7 @@ describe('MessageCoordinator', () => {
                 expect((coordinator as unknown as { channelStates: Map<string, unknown> }).channelStates.has(mockContext.channelId)).toBe(false);
 
                 // Clean up processing
-                jest.advanceTimersByTime(100);
+                await jest.advanceTimersByTimeAsync(100);
                 await Promise.resolve(); // Flush microtasks
                 await Promise.resolve();
             } finally {
@@ -3396,7 +3396,7 @@ describe('MessageCoordinator', () => {
 
                 // Start first message
                 coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-                jest.advanceTimersByTime(10);
+                await jest.advanceTimersByTimeAsync(10);
                 await Promise.resolve(); // Flush microtasks
                 await Promise.resolve(); // Flush again to ensure completion
 
@@ -3415,7 +3415,7 @@ describe('MessageCoordinator', () => {
                 expect(timerCleared).toBe(true);
 
                 // Clean up
-                jest.advanceTimersByTime(10_000);
+                await jest.advanceTimersByTimeAsync(10_000);
                 await Promise.resolve(); // Flush microtasks
                 await Promise.resolve();
             } finally {
@@ -3445,7 +3445,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing
             coordinator.handleMessage(mockContext, mockMessage, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3456,7 +3456,7 @@ describe('MessageCoordinator', () => {
             expect(abortCalled).toBe(true);
 
             // Clean up
-            jest.advanceTimersByTime(5100);
+            await jest.advanceTimersByTimeAsync(5100);
             await Promise.resolve();
         });
 
@@ -3495,7 +3495,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(context1, message1, mockChannel);
             coordinator.handleMessage(context2, message2, mockChannel);
             coordinator.handleMessage(context3, message3, mockChannel);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3506,7 +3506,7 @@ describe('MessageCoordinator', () => {
             expect(abortCount).toBe(2);
 
             // Clean up
-            jest.advanceTimersByTime(5100);
+            await jest.advanceTimersByTimeAsync(5100);
             await Promise.resolve();
         });
 
@@ -3542,7 +3542,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(processorMock);
 
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -3574,7 +3574,7 @@ describe('MessageCoordinator', () => {
 
             // First message starts processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3584,7 +3584,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Advance past debounce (50ms) — this aborts the first query
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3604,7 +3604,7 @@ describe('MessageCoordinator', () => {
 
             // Should not throw
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -3625,7 +3625,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(throwingProcessor);
 
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -3664,7 +3664,7 @@ describe('MessageCoordinator', () => {
 
             // Message 1 → startProcessing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3674,7 +3674,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Advance past debounce → aborts first query
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -3715,7 +3715,7 @@ describe('MessageCoordinator', () => {
 
             // Message 1 → startProcessing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3725,7 +3725,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Advance past debounce → aborts first query → processWithContinuation starts and throws
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -3788,7 +3788,7 @@ describe('MessageCoordinator', () => {
 
             // Message 1 → startProcessing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -3798,7 +3798,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg2Context, msg2);
 
             // Advance past debounce → interrupts first query → processWithContinuation (call 2) starts
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -3812,7 +3812,7 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(msg3Context, msg3);
 
             // Advance past debounce for message 3 → aborts processWithContinuation (call 2)
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -3887,7 +3887,7 @@ describe('MessageCoordinator', () => {
             coordinator.setProcessor(processor);
             coordinator.handleMessage(mockContext, mockMessage, channel);
             coordinator.handleMessage({ ...mockContext, messageId: 'msg-002' }, { ...mockMessage, id: 'msg-002' } as Message);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4123,7 +4123,7 @@ describe('MessageCoordinator', () => {
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const secondMessage = { ...mockMessage, id: 'msg-002' } as Message;
             coordinator.handleMessage(secondContext, secondMessage);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4176,7 +4176,7 @@ describe('MessageCoordinator', () => {
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const secondMessage = { ...mockMessage, id: 'msg-002' } as Message;
             coordinator.handleMessage(secondContext, secondMessage);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4217,7 +4217,7 @@ describe('MessageCoordinator', () => {
                 const message = { ...mockMessage, id } as Message;
                 coordinator.handleMessage(context, message);
             }
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4285,13 +4285,13 @@ describe('MessageCoordinator', () => {
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const secondMessage = { ...mockMessage, id: 'msg-002' } as Message;
             coordinator.handleMessage(secondContext, secondMessage);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
 
             const thirdContext = { ...mockContext, messageId: 'msg-003', content: 'Third' };
             const thirdMessage = { ...mockMessage, id: 'msg-003' } as Message;
             coordinator.handleMessage(thirdContext, thirdMessage);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
             expect(processor).toHaveBeenCalledTimes(1);
 
@@ -4334,7 +4334,7 @@ describe('MessageCoordinator', () => {
             const secondContext = { ...mockContext, messageId: 'msg-002', content: 'Second' };
             const secondMessage = { ...mockMessage, id: 'msg-002' } as Message;
             coordinator.handleMessage(secondContext, secondMessage);
-            jest.advanceTimersByTime(100);
+            await jest.advanceTimersByTimeAsync(100);
             await Promise.resolve();
             expect(processor).toHaveBeenCalledTimes(1);
 
@@ -4413,7 +4413,7 @@ describe('MessageCoordinator', () => {
             await Promise.resolve();
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: typingError, msg: 'MessageCoordinator: initial typing indicator failed' });
 
-            jest.advanceTimersByTime(8000);
+            await jest.advanceTimersByTimeAsync(8000);
             await Promise.resolve();
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: typingError, msg: 'MessageCoordinator: typing indicator refresh failed' });
             expect(processor).toHaveBeenCalledTimes(1);
@@ -4503,7 +4503,7 @@ describe('MessageCoordinator', () => {
 
             // Start first message processing
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -4519,7 +4519,7 @@ describe('MessageCoordinator', () => {
             }
 
             // Advance past debounce (100ms) — aborts first call and triggers processWithContinuation
-            jest.advanceTimersByTime(150);
+            await jest.advanceTimersByTimeAsync(150);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4580,7 +4580,7 @@ describe('MessageCoordinator', () => {
 
             // Start processing with the first message (this becomes the "original" that gets re-queued on interrupt)
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -4596,7 +4596,7 @@ describe('MessageCoordinator', () => {
             // 1. Aborts the first call
             // 2. Unshifts re-queued original (msg-001) at front: [msg-001] + [msg-012..msg-056] = 51 total
             // 3. Truncates to 50: drops msg-056 (newest), keeps msg-001 (original at front)
-            jest.advanceTimersByTime(150);
+            await jest.advanceTimersByTimeAsync(150);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4665,7 +4665,7 @@ describe('MessageCoordinator', () => {
 
             // Step 1: First message → startProcessing (first query starts)
             coordinator.handleMessage(mockContext, mockMessage);
-            jest.advanceTimersByTime(10);
+            await jest.advanceTimersByTimeAsync(10);
             await Promise.resolve();
             await Promise.resolve();
 
@@ -4676,7 +4676,7 @@ describe('MessageCoordinator', () => {
 
             // Step 3: Advance 50ms → first query completes naturally (state.activeQuery cleared)
             // Debounce (200ms) is still ticking
-            jest.advanceTimersByTime(50);
+            await jest.advanceTimersByTimeAsync(50);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4694,7 +4694,7 @@ describe('MessageCoordinator', () => {
 
             // Step 5: Advance past debounce (200ms from msg-002 arrival = t=210 from msg-002)
             // msg-002 arrived at t=10, debounce fires at t=210, so need 150ms more from t=60
-            jest.advanceTimersByTime(200);
+            await jest.advanceTimersByTimeAsync(200);
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -4751,9 +4751,9 @@ describe('MessageCoordinator', () => {
                 { ...mockMessage, id: 'queued-boundary' } as Message
             );
 
-            jest.advanceTimersByTime(1999);
+            await jest.advanceTimersByTimeAsync(1999);
             expect(firstSignal?.aborted).toBe(false);
-            jest.advanceTimersByTime(1);
+            await jest.advanceTimersByTimeAsync(1);
             expect(firstSignal?.aborted).toBe(true);
             await firstFinished.promise;
             await resumed.promise;
@@ -4772,9 +4772,9 @@ describe('MessageCoordinator', () => {
             coordinator.handleMessage(mockContext, mockMessage, { sendTyping });
             try {
                 expect(sendTyping).toHaveBeenCalledTimes(1);
-                jest.advanceTimersByTime(7999);
+                await jest.advanceTimersByTimeAsync(7999);
                 expect(sendTyping).toHaveBeenCalledTimes(1);
-                jest.advanceTimersByTime(1);
+                await jest.advanceTimersByTimeAsync(1);
                 expect(sendTyping).toHaveBeenCalledTimes(2);
             } finally {
                 processingGate.resolve();

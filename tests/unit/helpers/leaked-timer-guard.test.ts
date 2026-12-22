@@ -120,7 +120,7 @@ describe('createTimerGuard', () => {
     it('keeps tracking the creator kinds that stay real while fake timers are active, and ignores the faked ones', () => {
         const { host } = makeHost();
         const { host: nodeTimers } = makeHost();
-        const guard = createTimerGuard(host, () => true, undefined, { nodeTimers, realInFakeMode: new Set<LeakedTimerKind>(['setImmediate']) });
+        const guard = createTimerGuard(host, () => true, undefined, { nodeTimers, realInFakeMode: new Set<LeakedTimerKind>(['setImmediate', 'node:timers.setTimeout', 'node:timers.setImmediate']) });
         guard.install();
         guard.markTestStart();
 
@@ -128,9 +128,10 @@ describe('createTimerGuard', () => {
         host.setInterval(() => undefined, 5);
         host.setImmediate(() => undefined);
         nodeTimers.setTimeout(() => undefined, 5);
+        nodeTimers.setInterval(() => undefined, 5);
         nodeTimers.setImmediate(() => undefined);
 
-        expect(guard.collectLeaks('test').map(leak => leak.kind)).toEqual(['setImmediate', 'setImmediate']);
+        expect(guard.collectLeaks('test').map(leak => leak.kind)).toEqual(['setImmediate', 'node:timers.setTimeout', 'node:timers.setImmediate']);
     });
 
     it('tracks a real Bun.sleep, AbortSignal.timeout and promise timers while fake timers are on when told they stay real', async () => {
@@ -291,7 +292,7 @@ describe('createTimerGuard', () => {
         expect(guard.collectLeaks('test').map(leak => leak.delayMs)).toEqual([4]);
     });
 
-    it('tracks node:timers creators the same way as the global ones', () => {
+    it('tracks node:timers creators the same way as the global ones, under kinds of their own', () => {
         const { host } = makeHost();
         const { host: nodeTimers, handles } = makeHost();
         const guard = createTimerGuard(host, () => false, undefined, { nodeTimers });
@@ -302,7 +303,7 @@ describe('createTimerGuard', () => {
         nodeTimers.setInterval(() => undefined, 8);
         nodeTimers.setImmediate(() => undefined);
 
-        expect(guard.collectLeaks('test').map(leak => leak.kind)).toEqual(['setTimeout', 'setInterval', 'setImmediate']);
+        expect(guard.collectLeaks('test').map(leak => leak.kind)).toEqual(['node:timers.setTimeout', 'node:timers.setInterval', 'node:timers.setImmediate']);
         expect(handles.every(handle => handle._destroyed)).toBe(true);
     });
 

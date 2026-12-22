@@ -14,19 +14,19 @@ export const memoryPathSchema = z
     .string()
     .min(1, 'Path cannot be empty')
     .refine(path => path.startsWith('/'), {
-        message: 'Path must start with /',
+        error: 'Path must start with /',
     })
     .refine(path => !path.includes('//'), {
-        message: 'Path cannot contain double slashes (//)',
+        error: 'Path cannot contain double slashes (//)',
     })
     .refine(path => path !== '/', {
-        message: 'Root path / is not a memory item',
+        error: 'Root path / is not a memory item',
     })
     .refine(path => !path.endsWith('/'), {
-        message: 'Path cannot end with /',
+        error: 'Path cannot end with /',
     })
     .refine(path => !path.includes('\u0000'), {
-        message: 'Path cannot contain a NUL character (U+0000)',
+        error: 'Path cannot contain a NUL character (U+0000)',
     })
     .brand<'MemoryPath'>();
 

@@ -327,7 +327,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
         const result = await setupBsky(options);
 
         result.dmPoller.start();
-        jest.advanceTimersByTime(1000);
+        await jest.advanceTimersByTimeAsync(1000);
         for(let i = 0; i < 5; i++) {
             // eslint-disable-next-line no-await-in-loop -- sequential microtask flush by design
             await Promise.resolve();

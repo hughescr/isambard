@@ -492,7 +492,7 @@ class MockDateTimeFormat implements Intl.DateTimeFormat {
         return d.toISOString().replace('Z', '');
     }
 
-    private formatToPartsImpl(date?: Date | number): Intl.DateTimeFormatPart[] {
+    formatToPartsImpl(date?: Date | number): Intl.DateTimeFormatPart[] {
         const d = this.applyOffset(date);
 
         // Handle weekday formatting
@@ -654,10 +654,14 @@ const timerGuard = createTimerGuard(
         promiseTimers:  nodeTimerPromises,
         abortSignal:    AbortSignal as unknown as AbortSignalHost,
         liveOwners:     () => listRunningReconnectionLoops().map(({ id, service, stop }) => ({ id, label: service, stop })),
-        // On Bun 1.4.2 jest.useFakeTimers() fakes every timeout/interval creator (global, node:timers,
-        // AbortSignal.timeout, Bun.sleep, node:timers/promises) but leaves setImmediate REAL; those must
-        // stay tracked while fake timers are on. tests/unit/helpers/fake-timer-coverage.test.ts pins this.
-        realInFakeMode: new Set<LeakedTimerKind>(['setImmediate', 'timers/promises.setImmediate']),
+        // Since Bun 1.5.0 jest.useFakeTimers() fakes the global setTimeout/setInterval, AbortSignal.timeout
+        // and Bun.sleep, but leaves setImmediate and everything on node:timers and node:timers/promises REAL;
+        // those must stay tracked while fake timers are on. tests/unit/helpers/fake-timer-coverage.test.ts pins this.
+        realInFakeMode: new Set<LeakedTimerKind>([
+            'setImmediate',
+            'node:timers.setTimeout', 'node:timers.setInterval', 'node:timers.setImmediate',
+            'timers/promises.setTimeout', 'timers/promises.setInterval', 'timers/promises.setImmediate',
+        ]),
     }
 );
 timerGuard.install();
