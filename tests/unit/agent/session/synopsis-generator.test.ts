@@ -389,12 +389,12 @@ describe('SynopsisGenerator', () => {
 
                 const system = (mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[])[0];
                 expect(system).toContain('"Question being answered"');
-                expect(system).toContain('"Most recent thinking"');
+                expect(system).toContain('"Most recent thinking": the tail of the latest available summaries of Izzy\'s private reasoning');
+                expect(system).toContain('Weight it most. It can be older than "Doing right now"');
                 expect(system).toContain('"Doing right now"');
                 expect(system).toContain('"Recent tools"');
                 expect(system).toContain('"Background work"');
                 expect(system).toContain('"Previous status"');
-                expect(system).toContain('Weight it most.');
             });
 
             it('should describe the "Doing right now" section exactly as the user prompt builds it', async () => {

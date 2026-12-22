@@ -406,9 +406,9 @@ describe('buildSessionQueryOptions', () => {
         expect(opts.agentProgressSummaries).toBe(true);
     });
 
-    test('thinking is adaptive, not disabled', () => {
+    test('thinking is adaptive and returns summaries, which the turn synopsis reads', () => {
         const opts: Options = buildSessionQueryOptions(baseParams());
-        expect(opts.thinking).toEqual({ type: 'adaptive' });
+        expect(opts.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     });
 
     describe('stderr classifier', () => {

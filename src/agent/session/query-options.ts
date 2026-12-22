@@ -330,7 +330,9 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         disallowedTools:        DISALLOWED_CRON_TOOLS,
         perTaskStopAffordance:  true,
         allowedTools:           buildAllowedTools(mcpServers),
-        thinking:               { type: 'adaptive' as const },
+        // Current models return empty thinking blocks unless a display is requested. The turn synopsis and the idle
+        // status feed on that text, so ask for summaries. The SDK's display type has no 'titles' value.
+        thinking:               { type: 'adaptive' as const, display: 'summarized' as const },
         effort:                 'high' as const,
         // 'project' is what discovers Izzy's agents and skills in scratch/.claude. It would also pull in CLAUDE.md files;
         // see CLAUDE_CODE_DISABLE_CLAUDE_MDS in env below.

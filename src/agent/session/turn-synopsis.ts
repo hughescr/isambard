@@ -139,7 +139,7 @@ export function attachTurnSynopsis(deps: AttachTurnSynopsisDeps): () => void {
             userMessage:      seed ?? '',
             // A seedless turn (a bare notification: no envelope, so no seed) gets no
             // pre-generation at all — `buildUserPrompt` would just omit its "Question being
-            // answered" section, and the synopsis comes from live thinking content instead.
+            // answered" section, and the synopsis comes from the turn's thinking summaries instead.
             thinkingSynopsis: seed === undefined ? undefined : buildSeed(generator, budget, seed),
             onThinkingContentUpdate,
         });

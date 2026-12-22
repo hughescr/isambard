@@ -40,7 +40,7 @@ export interface SynopsisContext {
     toolDescription?: string
     /** Recent response text Izzy has been composing; its tail is the "Reply so far" line */
     accumulatedText?: string
-    /** Content from thinking blocks (truncated to 500 chars) */
+    /** Summarized text of the thinking blocks completed so far; the last 500 characters are used */
     thinkingContent?: string
     /** Recent tool calls (last 3 tools, most recent first) */
     recentToolCalls?: string[]
@@ -191,7 +191,7 @@ ${identityContext}
 ## What you are given
 A snapshot of Izzy's current turn, in labelled sections. A section with nothing to show is left out.
 - "Question being answered": the message from the person Izzy is replying to.
-- "Most recent thinking": the newest slice of Izzy's private reasoning, cut mid-stream. This is the freshest signal of what Izzy is doing right now. Weight it most.
+- "Most recent thinking": the tail of the latest available summaries of Izzy's private reasoning; the start may be cut off. Weight it most. It can be older than "Doing right now": when the two disagree, go by "Doing right now".
 - "Doing right now": the current phase. For a tool call, also the tool, what it does, and the arguments. When any reply text has been written, also the newest part of it.
 - "Recent tools": tools Izzy used just before this moment, newest first.
 - "Background work": what sub-agents Izzy launched are doing.
@@ -254,7 +254,7 @@ function formatToolInputSummary(toolInput: unknown): string {
  * except "Doing right now" which always carries at least the phase label. {@link CLOSING_ASK} is
  * always the last line, whatever the sections are.
  *
- * Two deliberate tail-slices (P14b): the newest thinking and the newest reply text are what the
+ * Two deliberate tail-slices (P14b): the newest thinking summaries and the newest reply text are what the
  * status should reflect, so both are cut from the END of the accumulated string, not the head.
  *
  * Kept pure: the previous status is passed in rather than read from the generator's own state, so
@@ -279,8 +279,8 @@ function buildUserPrompt(context: SynopsisContext, previousStatus: string | null
     }
 
     if(thinkingContent) {
-        // TAIL, not head: the handler already keeps a rolling window, so the newest reasoning
-        // is at the end. Taking the head would show Haiku thoughts from ~1000 chars ago.
+        // TAIL, not head: the handler already keeps a rolling window of thinking summaries, so the
+        // newest is at the end. Taking the head would show Haiku thoughts from ~1000 chars ago.
         sections.push(`## Most recent thinking\n${thinkingContent.slice(-MAX_THINKING_CONTENT_LENGTH)}`);
     }
 

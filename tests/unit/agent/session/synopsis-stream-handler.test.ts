@@ -587,7 +587,7 @@ describe('createSynopsisStreamHandler', () => {
         expect(last).toBe('z'.repeat(1500));
     });
 
-    it('passes accumulated thinking content to live thinking synopsis generation', () => {
+    it('passes accumulated thinking content to mid-turn thinking synopsis generation', () => {
         const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
 
         onStreamEvent({
@@ -1063,7 +1063,7 @@ describe('createSynopsisStreamHandler', () => {
             }));
         });
 
-        it('captures an isolated snapshot of recentToolCalls for live thinking regeneration, unaffected by a later tool call', async () => {
+        it('captures an isolated snapshot of recentToolCalls for mid-turn thinking regeneration, unaffected by a later tool call', async () => {
             const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
 
             onStreamEvent({
@@ -1083,7 +1083,7 @@ describe('createSynopsisStreamHandler', () => {
             expect(thinkingCallArgs.recentToolCalls).toEqual(['Read']);
         });
 
-        it('carries the latest sub-agent summary into a live thinking regeneration synopsis', async () => {
+        it('carries the latest sub-agent summary into a mid-turn thinking regeneration synopsis', async () => {
             const { onStreamEvent } = createSynopsisStreamHandler(baseDeps);
 
             onStreamEvent({
