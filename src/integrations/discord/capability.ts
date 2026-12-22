@@ -1,8 +1,8 @@
 import type { Client, Message, TextChannel, EmbedBuilder, ActionRowBuilder } from 'discord.js';
 import type { ChannelId } from '@/config';
-import { deliveryTokenFor, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, textPartPayload } from '@/integrations/discord/outbox-replay';
+import { deliveryTokenFor, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, sendWithOutcomeVerification, textPartPayload } from '@/integrations/discord/outbox-replay';
 import { withDiscordRetry } from '@/integrations/discord/retry';
-import { serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxPriority, type OutboxItemType } from '@/services';
+import { OutboxVerificationPendingError, serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxPriority, type OutboxItemType } from '@/services';
 import { appendDeliveryCode } from '@/utils';
 
 /**
@@ -48,9 +48,10 @@ export interface TextSendOptions extends SendOptions {
  * Result of {@link DiscordCapability.sendText}. `sentMessageIds` lists the parts Discord confirmed
  * before the send stopped, in order.
  * - sent: every part was delivered
- * - queued: Discord was unavailable, the outcome was indeterminate, or a definitive rejection
- *   was queued with queueOnDefinitiveFailure; the whole message (with the confirmed prefix
- *   recorded) is in the outbox for history-verified replay, but may be discarded rather than delivered
+ * - queued: Discord was unavailable, a try had an indeterminate outcome (even if its retry was
+ *   then definitively rejected), or a definitive rejection was queued with
+ *   queueOnDefinitiveFailure; the whole message (with the confirmed prefix recorded) is in the
+ *   outbox for history-verified replay, but may be discarded rather than delivered
  * - failed: Discord definitively rejected a part (unless queueOnDefinitiveFailure was set), or
  *   the channel cannot receive messages; nothing was queued
  * - unavailable: Discord was unavailable and no outbox is configured (or skipOutbox was set)
@@ -189,8 +190,9 @@ function canAttemptImmediateSend(content: ChannelContent, item: OutboxItem | und
     return (item === undefined || !exceedsOutboxDeliveryBudget(content, item)) && ready;
 }
 
+/** A part that may be posted arrives as `OutboxVerificationPendingError`; an unclear channel fetch as its own error. */
 function shouldQueueTextFailure(err: unknown, options?: TextSendOptions): boolean {
-    return isIndeterminateDiscordError(err) || options?.queueOnDefinitiveFailure === true;
+    return err instanceof OutboxVerificationPendingError || isIndeterminateDiscordError(err) || options?.queueOnDefinitiveFailure === true;
 }
 
 export class DiscordCapabilityImpl implements DiscordCapability {
@@ -287,18 +289,19 @@ export class DiscordCapabilityImpl implements DiscordCapability {
                 }
                 for(const [part, chunk] of chunks.entries()) {
                     // eslint-disable-next-line no-await-in-loop -- parts are sent in order; each must be confirmed before the next
-                    const message = await withDiscordRetry(() => channel.send(textPartPayload(item, part, chunk)));
+                    const message = await sendWithOutcomeVerification(channel, textPartPayload(item, part, chunk));
                     sentMessageIds.push(message.id);
                 }
                 return { status: 'sent', messageIds: sentMessageIds, chunkCount };
             } catch (err: unknown) {
-                const error = err instanceof Error ? err.message : String(err);
+                const failure = err instanceof OutboxVerificationPendingError ? err.cause : err;
+                const error = failure instanceof Error ? failure.message : String(failure);
                 this.deps.logger.warn({ error, channelId, sentParts: sentMessageIds.length }, 'Discord text send failed');
                 if(!shouldQueueTextFailure(err, options)) {
                     return { status: 'failed', error, sentMessageIds, chunkCount };
                 }
-                // A retry may have delivered a part before the final definitive error.
-                // Keep the outcome unknown so replay checks history before resending.
+                // The part that failed may be posted. Keep the outcome unknown so replay checks
+                // history before resending.
                 item.progress = { ...item.progress, outcome: 'unknown', lastError: error, lastAttemptAt: new Date().toISOString(), deliveredParts: sentMessageIds.length };
             }
         }

@@ -985,6 +985,66 @@ describe('DiscordCapabilityImpl.sendText', () => {
         expect(outbox.enqueue).not.toHaveBeenCalled();
     });
 
+    describe('when a request times out and its retry is definitively rejected (#254)', () => {
+        const refused = Object.assign(new Error('Missing Permissions'), { code: 50_013, status: 403 });
+        const timedOut = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+
+        /** Production's retry for the next request, without its pause. */
+        function retryRequest(): void {
+            mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
+        }
+
+        /** Rejects with, or posts for, each step in turn. */
+        function scripted(steps: (Error | 'post')[]): () => Promise<Message> {
+            return async () => {
+                const step = steps.shift();
+                if(step instanceof Error) {
+                    throw step;
+                }
+                return { id: 'm0' } as Message;
+            };
+        }
+
+        test('a part that may be posted queues the whole message for a history check, with the rejection as its error', async () => {
+            const channel = makeSendChannel(scripted(['post', timedOut, refused]));
+            const outbox = makeOutbox();
+            const { cap, logger } = makeTextCapability({ ready: true, channel, outbox });
+            // The channel fetch, the first part and the second part each go through the retry.
+            retryRequest();
+            retryRequest();
+            retryRequest();
+
+            const result = await cap.sendText(createChannelId('ch-1'), 'g'.repeat(2500));
+
+            const item = enqueued(outbox);
+            expect(channel.send).toHaveBeenCalledTimes(3);
+            expect(result).toEqual({ status: 'queued', outboxId: item.id, sentMessageIds: ['m0'], chunkCount: 2 });
+            expect(item.progress).toEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Missing Permissions', lastAttemptAt: expect.any(String), deliveredParts: 1 });
+            expect(logger.warn).toHaveBeenCalledWith({ error: 'Missing Permissions', channelId: 'ch-1', sentParts: 1 }, 'Discord text send failed');
+        });
+
+        test('an earlier part that was confirmed after a timeout does not make a later rejection uncertain', async () => {
+            const channel = makeSendChannel(scripted([timedOut, 'post', refused]));
+            const outbox = makeOutbox();
+            const { cap } = makeTextCapability({ ready: true, channel, outbox });
+            retryRequest();
+            retryRequest();
+            retryRequest();
+
+            expect(await cap.sendText(createChannelId('ch-1'), 'g'.repeat(2500))).toEqual({ status: 'failed', error: 'Missing Permissions', sentMessageIds: ['m0'], chunkCount: 2 });
+            expect(outbox.enqueue).not.toHaveBeenCalled();
+        });
+
+        test('a channel fetch posts nothing, so its rejection stays a definite failure', async () => {
+            const outbox = makeOutbox();
+            const { cap } = makeTextCapability({ ready: true, outbox, fetch: scripted([timedOut, refused]) });
+            retryRequest();
+
+            expect(await cap.sendText(createChannelId('ch-1'), 'Hello')).toEqual({ status: 'failed', error: 'Missing Permissions', sentMessageIds: [], chunkCount: 1 });
+            expect(outbox.enqueue).not.toHaveBeenCalled();
+        });
+    });
+
     test('response-only definitive failure queues one whole row and replays after the confirmed prefix', async () => {
         let calls = 0;
         const channel = makeSendChannel(async () => {

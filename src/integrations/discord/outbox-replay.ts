@@ -180,21 +180,38 @@ async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, part
     return { part: resume, delivered };
 }
 
-async function sendWithOutcomeVerification(channel: TextChannel, payload: Parameters<TextChannel['send']>[0]): Promise<Message> {
+/**
+ * Sends one message, retrying transient failures. When any try may have been applied, it rejects
+ * with `OutboxVerificationPendingError` (the last error as its `cause`), even if a later try was
+ * definitively rejected: the message may be posted, so history must be checked before a resend.
+ * Otherwise it rejects with Discord's own error. discord.js also retries inside one request, and
+ * an unclear try that it hides there cannot be seen here.
+ */
+export async function sendWithOutcomeVerification(channel: TextChannel, payload: Parameters<TextChannel['send']>[0]): Promise<Message> {
+    const attempts = { ambiguous: false };
     try {
-        return await withDiscordRetry(() => channel.send(payload));
+        return await withDiscordRetry(async () => {
+            try {
+                return await channel.send(payload);
+            } catch (error: unknown) {
+                attempts.ambiguous ||= isIndeterminateDiscordError(error);
+                throw error;
+            }
+        });
     } catch (error: unknown) {
-        if(isIndeterminateDiscordError(error)) {
-            throw new OutboxVerificationPendingError();
+        if(attempts.ambiguous) {
+            throw new OutboxVerificationPendingError(undefined, { cause: error });
         }
         throw error;
     }
 }
 
 /**
- * After Discord definitively rejected a reply, checks (bypassing the message cache) whether its
- * target was deleted. The drainer records the notice with the discard; for other causes the
- * caller rethrows the original rejection.
+ * After Discord definitively rejected a reply on every try, checks (bypassing the message cache)
+ * whether its target was deleted. The drainer records the notice with the discard; for other
+ * causes the caller rethrows the original rejection. A reply that may be posted does not come
+ * here: the next replay looks for it in history first, and only if it is missing sends it again,
+ * so a deleted target is then found by that send's clear rejection.
  */
 async function settleIfReplyTargetDeleted(channel: TextChannel, replyToMessageId: string): Promise<void> {
     try {

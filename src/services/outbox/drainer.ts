@@ -4,10 +4,10 @@ import type { OutboxBackend } from './backend';
 import { OUTBOX_FAILURE_FALLBACK, type OutboxFailureClassifier } from './failure-classifier';
 import type { DrainerDiscardReason, OutboxDiscardReporter, OutboxItem, OutboxService, OutboxDiscardReason } from './types';
 
-/** Raised by the replay adapter when an unknown result could not be verified safely. */
+/** Raised when an unknown result could not be verified safely. A failed send is its `cause`. */
 export class OutboxVerificationPendingError extends Error {
-    constructor(message = 'Discord delivery verification remains indeterminate') {
-        super(message);
+    constructor(message = 'Discord delivery verification remains indeterminate', options?: ErrorOptions) {
+        super(message, options);
         this.name = 'OutboxVerificationPendingError';
     }
 }

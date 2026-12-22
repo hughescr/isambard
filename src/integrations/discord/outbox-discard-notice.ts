@@ -23,9 +23,9 @@ const QUIET_OUTPUT_KIND: Partial<Record<OutboxItemType, string>> = {
  * The notification Izzy receives when a queued message is discarded or expires. An item whose last
  * outcome is `unknown` may already have been posted, so the notice says so rather than claiming
  * it was not delivered; that covers a post whose row was never deleted. Nor does any other expired
- * item prove non-delivery (its last send may have landed on a try whose retry was then rejected, or
- * have dropped out of the history that was searched), so that notice only says there is no record of
- * a post. After a partial delivery only the parts not yet posted are quoted. A
+ * item prove non-delivery (a post may have dropped out of the history that was searched, or have
+ * landed on a try that discord.js retried inside its request and did not report), so that notice
+ * only says there is no record of a post. After a partial delivery only the parts not yet posted are quoted. A
  * deleted reply target retains its own waking notice. For other reasons perch and catch-up output
  * is reported without waking Izzy, and so is a message sent during a notification turn, to avoid
  * a notification loop.

@@ -7,6 +7,7 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import type { Message, MessageCreateOptions, TextChannel } from 'discord.js';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
+import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import { createChannelId } from '@/agent/types';
 import type { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { describeDiscardedMessage } from '@/integrations/discord/outbox-discard-notice';
@@ -44,7 +45,7 @@ function threeParts(): string {
     return 'a'.repeat(2 * maxPartTextLengthFor(makeItem()) + 1);
 }
 
-type SendStep = 'post' | 'post then die' | 'die' | Error;
+type SendStep = 'post' | 'post then time out' | 'post then die' | 'die' | Error;
 
 /** A channel that keeps what it accepted. `steps` scripts its first sends; later ones just post. */
 function fakeChannel(steps: SendStep[] = []) {
@@ -59,6 +60,9 @@ function fakeChannel(steps: SendStep[] = []) {
         if(step !== 'die') {
             posted.push({ id, content: payload.content ?? '', author: { id: BOT_ID }, components: [] });
         }
+        if(step === 'post then time out') {
+            throw timeout();
+        }
         if(step !== 'post') {
             // The process dies here: this request is never answered.
             death.resolve(undefined);
@@ -67,13 +71,31 @@ function fakeChannel(steps: SendStep[] = []) {
         }
         return { id } as Message;
     });
-    const fetchHistory = mock(async (_options: unknown) => new Map(posted.map(message => [message.id, message])));
+    const fetchHistory = mock(async (options: object) => {
+        if('message' in options) {
+            // A look for one message is the check of a reply's target, which is always deleted here.
+            throw Object.assign(new Error('Unknown Message'), { status: 404, code: 10_008 });
+        }
+        return new Map(posted.map(message => [message.id, message]));
+    });
     const channel = { id: 'ch-1', client: { user: { id: BOT_ID } }, send, messages: { fetch: fetchHistory } } as unknown as TextChannel;
     return { channel, send, fetchHistory, nextDeath: async () => death.promise, codes: () => posted.map(({ content }) => decodeDeliveryCode(content)) };
 }
 
 function rejection(): Error {
     return Object.assign(new Error('Missing Access'), { status: 403, code: 50_001 });
+}
+
+function timeout(): Error {
+    return Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+}
+
+/** Lets one coming send, after `clearSends` ordinary ones, retry as in production but without the pause. */
+function retrySend(clearSends = 0): void {
+    for(let send = 0; send < clearSends; send++) {
+        mockWithDiscordRetry.mockImplementationOnce(async operation => operation());
+    }
+    mockWithDiscordRetry.mockImplementationOnce(async operation => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
 }
 
 describe('an outbox row whose send may have gone unacknowledged', () => {
@@ -385,6 +407,110 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
 
             expect(rows()).toEqual([]);
             expect(notices).toEqual([`${NOTICE_SUBJECT} and NOT delivered: ${cause} (last error: Missing Access). Undelivered text:\n\nHello`]);
+        });
+    });
+
+    describe('when a try times out and its retry is definitively rejected (#254)', () => {
+        const UNCERTAIN = { attemptCount: 1, deliveryToken: 'token', outcome: 'unknown', lastError: 'Discord delivery verification remains indeterminate', lastAttemptAt: CREATED, nextAttemptAt: '2026-12-01T12:00:01.000Z' } as const;
+
+        test.each<[string, OutboxItem['payload']]>([
+            ['text', { text: 'Hello' }],
+            ['an embed', { embeds: [{ title: 'Rich' }] }],
+        ])('posted %s is found in history by the next replay, not posted again or reported lost', async (_name, payload) => {
+            const { channel, send, codes } = fakeChannel(['post then time out', rejection()]);
+            const item = makeItem({ payload });
+            await backend.enqueue(item);
+            const drainer = startProcess(channel, { abandon: true });
+            retrySend();
+
+            expect(await drainer.drain('discord')).toEqual(NOTHING);
+
+            expect(rows()).toEqual([{ ...item, progress: UNCERTAIN }]);
+            jest.setSystemTime(new Date(LATER));
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(codes()).toEqual([deliveryTokenFor(item, 0)]);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([]);
+        });
+
+        test('a message missing from history is sent again, and a clear rejection then settles the outcome', async () => {
+            const { channel, send, fetchHistory, codes } = fakeChannel([timeout(), rejection(), rejection()]);
+            const item = makeItem();
+            await backend.enqueue(item);
+            const drainer = startProcess(channel);
+            retrySend();
+            await drainer.drain('discord');
+            jest.setSystemTime(new Date(LATER));
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, failed: 1 });
+
+            expect(rows()).toEqual([{ ...item, progress: { attemptCount: 2, deliveryToken: 'token', outcome: 'retryable', lastError: 'Missing Access', lastAttemptAt: LATER, nextAttemptAt: '2026-12-01T12:00:07.000Z', deliveredParts: 0 } }]);
+            jest.setSystemTime(new Date('2026-12-01T12:00:07.000Z'));
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+            expect(send).toHaveBeenCalledTimes(4);
+            expect(fetchHistory).toHaveBeenCalledTimes(1);
+            expect(codes()).toEqual([deliveryTokenFor(item, 0)]);
+        });
+
+        test('on a later part, the parts before it stay confirmed and only the missing ones are posted', async () => {
+            const { channel, codes } = fakeChannel(['post', 'post then time out', rejection()]);
+            const item = makeItem({ payload: { text: threeParts() } });
+            await backend.enqueue(item);
+            const drainer = startProcess(channel);
+            retrySend(1);
+
+            expect(await drainer.drain('discord')).toEqual(NOTHING);
+
+            expect(rows()).toEqual([{ ...item, progress: { ...UNCERTAIN, deliveredParts: 1 } }]);
+            jest.setSystemTime(new Date(LATER));
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+            expect(codes()).toEqual([deliveryTokenFor(item, 0), deliveryTokenFor(item, 1), deliveryTokenFor(item, 2)]);
+        });
+
+        test('on the last attempt, it is reported as possibly posted', async () => {
+            await backend.enqueue(makeItem());
+            const drainer = startProcess(fakeChannel(['post then time out', rejection()]).channel, { maxAttempts: 1 });
+            retrySend();
+            await drainer.drain('discord');
+            expect(notices).toEqual([]);
+            jest.setSystemTime(new Date(LATER));
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and it ran out of delivery attempts (last error: Discord delivery verification remains indeterminate). Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
+        });
+
+        test('a posted reply whose target was then deleted counts as delivered', async () => {
+            const { channel, send, fetchHistory } = fakeChannel(['post then time out', rejection()]);
+            await backend.enqueue(makeItem({ payload: { text: 'Hello', replyToMessageId: '42' } }));
+            const drainer = startProcess(channel);
+            retrySend();
+
+            expect(await drainer.drain('discord')).toEqual(NOTHING);
+
+            expect(fetchHistory).not.toHaveBeenCalled();
+            jest.setSystemTime(new Date(LATER));
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
+            expect(fetchHistory.mock.calls).toEqual([[{ limit: 100 }]]);
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(notices).toEqual([]);
+        });
+
+        test('a reply missing from history whose target was deleted is dropped with its own notice', async () => {
+            const { channel, send, fetchHistory } = fakeChannel([timeout(), rejection(), rejection()]);
+            await backend.enqueue(makeItem({ payload: { text: 'Hello', replyToMessageId: '42' } }));
+            const drainer = startProcess(channel);
+            retrySend();
+            await drainer.drain('discord');
+            jest.setSystemTime(new Date(LATER));
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(fetchHistory.mock.calls).toEqual([[{ limit: 100 }], [{ message: '42', force: true }]]);
+            expect(send).toHaveBeenCalledTimes(3);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual(['A queued Discord reply was dropped and NOT posted: the message it replied to (42) in channel ch-1 was deleted before the reply could be delivered. Undelivered text:\n\nHello']);
         });
     });
 
