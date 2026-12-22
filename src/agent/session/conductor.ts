@@ -210,9 +210,10 @@ export interface SubmitOptions {
     requestingChannelId?: ChannelId
     /**
      * Ties this submission to the caller's abort contract (P9, design section 6): aborting while
-     * the envelope is still held host-side (queued behind another turn) withdraws it — `submit()`
-     * resolves `{ status: 'withdrawn', cancellationSource: 'caller_signal' }` and nothing ever
-     * reaches the SDK; aborting while this envelope's own turn is already running interrupts it,
+     * the envelope is still held host-side (queued behind another turn, or waiting for a retry or
+     * a session reopen) withdraws it — `submit()` resolves
+     * `{ status: 'withdrawn', cancellationSource: 'caller_signal' }` and no further attempt is
+     * sent; aborting while this envelope's own turn is already running interrupts it,
      * scoped to `requestingChannelId` like {@link Conductor.interruptCurrent}, and resolves
      * `{ status: 'interrupted', cancellationSource: 'caller_signal' }` (unless another source had
      * already interrupted that turn — the first source wins); aborting while a DIFFERENT
@@ -280,10 +281,12 @@ type TurnResultArm
  * - `'failed'` — an error result that was not (or could no longer be) retried, or a non-success
  *   result the SDK did not flag `is_error`; `error` describes it.
  * - `'interrupted'` — the turn reached the SDK and was interrupted, or was cut off when
- *   {@link Conductor.shutdown} closed its session before its result frame arrived (#120);
- *   `cancellationSource` says who asked. An interrupted turn never carries a reply.
- * - `'withdrawn'` — the envelope was still held host-side when the caller's signal aborted, so
- *   it never reached the SDK and has no partial work.
+ *   {@link Conductor.shutdown} closed its session before its result frame arrived (#120), or when
+ *   the session crashed after its caller had aborted it; `cancellationSource` says who asked.
+ *   An interrupted turn never carries a reply.
+ * - `'withdrawn'` — the envelope was held host-side when the caller's signal aborted, so no
+ *   further attempt is sent. No partial work is returned, but an envelope held for a retry or a
+ *   crash reopen had already been attempted, and that attempt may have done some.
  *
  * Every arm keeps `response`, so a reader that only wants "the reply, if any" can read it
  * without switching on `status`.
@@ -578,12 +581,13 @@ interface QueuedItem {
     abortCleanup?:          () => void
     /**
      * True once `handleSubmitAbort` withdrew this item while it was neither the running turn nor
-     * in `pendingQueue` — i.e. waiting out a `scheduleRetry` backoff timer between attempts.
-     * `submit()`'s abort contract withdraws an envelope that is merely "held" regardless of why
-     * it's held, but the backoff window has no queue entry to remove it from, so the item's own
-     * `deferred` is resolved immediately here and this flag tells {@link routeIncoming} (the
-     * retry timer's eventual callback) to drop the item instead of resubmitting a stale envelope
-     * whose caller has already been told it was withdrawn.
+     * in `pendingQueue` — i.e. waiting out a `scheduleRetry` backoff timer between attempts, or
+     * held by a crash reopen that will re-queue it. `submit()`'s abort contract withdraws an
+     * envelope that is merely "held" regardless of why it's held, but neither place has a queue
+     * entry to remove it from, so the item's own `deferred` is resolved immediately here and this
+     * flag tells {@link routeIncoming} (the retry timer's eventual callback) and
+     * `reopenReplacementSession` to drop the item instead of resubmitting a stale envelope whose
+     * caller has already been told it was withdrawn.
      */
     withdrawnWhileWaiting?: boolean
 }
@@ -610,6 +614,8 @@ interface ActiveTurn {
     tracker:          StreamTracker
     /** Who first asked for this turn to be interrupted; `undefined` while nobody has. Set once by {@link interruptCurrentTurnInternal}. */
     interruptSource?: CancellationSource
+    /** True once the submitter's own signal aborted during this turn, whoever interrupted it first: a crash must not re-send it. */
+    callerAborted?:   boolean
     escalationArmed:  boolean
     escalationTimer?: TimerHandle
     /**
@@ -745,6 +751,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * reported only while no session handle is current, and a successful open always leaves one.
      */
     let bootPhase: Extract<ConductorLifecycle, 'new' | 'opening' | 'failed'> = 'new';
+    /** True for the whole of an {@link open} call: gates {@link processQueue}, so no submitted turn runs on a session the open may still discard. */
+    let booting: boolean | undefined;
     /** True once {@link shutdown} has made its final close. */
     let closed = false;
     /** Populated once by {@link runBootRecovery} at the start of {@link open}; guards {@link deliver} against re-sending an envelope a prior process already delivered. */
@@ -808,6 +816,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** True only for the span of {@link afterResult} between nulling `currentTurn` and `guard.onTurnEnd()` resolving — blocks {@link onFrame} from spontaneously opening a notification turn for a frame that arrives in that window, which `submitCompact`'s `beginTurn` (driven by that very `onTurnEnd` call) would otherwise silently clobber. */
     let awaitingTurnEnd = false;
     const pendingQueue: QueuedItem[] = [];
+    /** Items waiting out a {@link scheduleRetry} backoff: owned by neither `currentTurn` nor `pendingQueue`, so {@link rejectAllHeld} settles them from here. */
+    let pendingRetries: { item: QueuedItem, timer: TimerHandle }[] = [];
     const turnSubscribers = new Set<(turnId: string, frame: SDKMessage) => void>();
     const turnEndedWaiters: (() => void)[] = [];
     let previousTasks = new Map(ledgerStore.get().tasks.map(task => [task.id, task] as const));
@@ -1107,7 +1117,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // twice would narrow it to `false` for the rest of this function, hiding the fact that
         // `maybeStartRequestedReopen()` can flip it (TypeScript does not reset a `let`'s narrowing
         // across a call). `maybeStartRequestedReopen` is itself a no-op while `reopening`.
-        if(currentTurn !== null || shuttingDown) {
+        if(currentTurn !== null || shuttingDown || booting) {
             return;
         }
         // A controlled reopen the host is owed outranks starting anything new: the reopen is what
@@ -1217,9 +1227,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Retries `item` after `delayMs` on the injected clock (immediately when `delayMs` is `0`). */
     function scheduleRetry(item: QueuedItem, delayMs: number): void {
         if(delayMs > 0) {
-            clock.setTimer(() => {
+            const timer = clock.setTimer(() => {
+                pendingRetries = pendingRetries.filter(retry => retry.item !== item);
                 routeIncoming(item);
             }, delayMs);
+            pendingRetries.push({ item, timer });
             return;
         }
         routeIncoming(item);
@@ -1240,13 +1252,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
         });
     }
 
-    /** An `is_error` result: retries per `retryPolicy` when the classified error is transient/rate-limited and attempts remain, else fails the turn. */
+    /** An `is_error` result: retries per `retryPolicy` when the classified error is transient/rate-limited, attempts remain and shutdown has not begun (no retry could ever run after that), else fails the turn. */
     function settleErroredTurn(turn: ActiveTurn, item: QueuedItem, frame: ResultFrame, contextUsagePercent: number): void {
         const error = resultFrameToError(frame);
         const classification = classifyError(error);
         // Stryker disable next-line llm: attempts and maxAttempts are both integers (attempts starts at 1 and is only incremented; maxAttempts is z.int()), so `< maxAttempts` and `<= maxAttempts - 1` are the same comparison
         const canRetry = (classification.category === 'transient' || classification.category === 'rate_limited') && item.attempts < retryPolicy.maxAttempts;
-        if(!canRetry) {
+        if(!canRetry || shuttingDown) {
             failTurn(turn, item, error, contextUsagePercent);
             return;
         }
@@ -1330,9 +1342,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // awaitingTurnEnd blocks onFrame's spontaneous-notification-turn branch for exactly this
         // span, so a frame arriving in the window is not clobbered when beginTurn overwrites
         // currentTurn moments later (the one-turn invariant would otherwise be silently violated).
+        // A host turn CAN begin in the window (a submit, or a retry with no delay), so the guard
+        // reads idleness once its usage poll has resolved and leaves the compaction to that turn's end.
         awaitingTurnEnd = true;
         try {
-            await guard.onTurnEnd({ queueEmpty: pendingQueue.length === 0 });
+            await guard.onTurnEnd({ isIdle: () => currentTurn === null && pendingQueue.length === 0 });
         } finally {
             awaitingTurnEnd = false;
         }
@@ -1349,8 +1363,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * Without this the turn never settles: on the real SDK, shutdown's interrupt is acknowledged
      * and the close runs ~2 ms later, before the interrupted turn's result frame arrives (#41
      * Part A, case A6); {@link handleMidLifeClosed} ignores closes while shutting down; and
-     * {@link rejectAllQueued} only drains `pendingQueue`. The submitter's promise (or an adopted
-     * wake's {@link CreateConductorParams.onWakeTurnSettled}) would stay pending forever.
+     * {@link rejectAllHeld} only settles items that are not running. The submitter's promise (or
+     * an adopted wake's {@link CreateConductorParams.onWakeTurnSettled}) would stay pending forever.
      *
      * Journals the same reply-less `turn_completed` row an interrupted turn gets when its result
      * arrives in time. Also clears the turn's human-wait escalation timer and releases shutdown's
@@ -1372,7 +1386,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(turn.item === undefined) {
             return;
         }
-        const { item } = turn;
+        settleWithoutResult(turn, turn.item, cancellationSource);
+    }
+
+    /** Settles a turn whose session ended before its result frame as `interrupted`, journaling the same reply-less `turn_completed` row an in-time interrupt gets. */
+    function settleWithoutResult(turn: ActiveTurn, item: QueuedItem, cancellationSource: CancellationSource): void {
         clearAbortListener(item);
         journal.append({ type: 'turn_completed', at: now(), envelopeId: item.envelope.id, kind: turn.kind });
         item.deferred.resolve({
@@ -1397,7 +1415,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * would leave the queue wedged with no replacement session (#99 challenge).
      *
      * `reject` is a no-op because nothing ever calls it for this item: an adopted item is never
-     * in `pendingQueue` (so `rejectAllQueued` cannot reach it), never retried, and never the
+     * in `pendingQueue` and never retried (so `rejectAllHeld` cannot reach it), and never the
      * `inFlightItem` a crash reopen re-queues or rejects — a crash settles it as failed instead.
      */
     function buildWakeSettledDeferred(envelope: TaskQueryEnvelope): Deferred {
@@ -2031,10 +2049,15 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    /** Rejects and drains every item still waiting in `pendingQueue`, in queue order. */
-    function rejectAllQueued(error: Error): void {
+    /** Rejects and drains every item no turn is running for: those in `pendingQueue`, in queue order, then those waiting out a retry backoff, whose timers it cancels so none fires with no session left to run on. */
+    function rejectAllHeld(error: Error): void {
         const queued = pendingQueue.splice(0);
-        for(const item of queued) {
+        const retries = pendingRetries;
+        pendingRetries = [];
+        for(const { timer } of retries) {
+            clock.clearTimer(timer);
+        }
+        for(const item of [...queued, ...retries.map(retry => retry.item)]) {
             clearAbortListener(item);
             item.deferred.reject(error);
         }
@@ -2057,8 +2080,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     /**
      * Opens the replacement for a session that has gone away — resuming the old id, falling back
-     * to a fresh session when the resume fails, and giving up (rejecting the in-flight and queued
-     * work) when both fail. Shared by the crash path ({@link handleMidLifeClosed}) and the
+     * to a fresh session when the resume fails, and giving up (rejecting the in-flight, queued and
+     * retrying work) when both fail. Shared by the crash path ({@link handleMidLifeClosed}) and the
      * controlled path ({@link startRequestedReopen}); the caller has already set `reopening` and
      * cleared any running turn.
      *
@@ -2077,10 +2100,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
      *   Only the fresh fallback builds a boot bundle (#98), after the resume has failed, and
      *   appends it to its handshake; if shutdown began during that build, nothing is spawned.
      * @param inFlightItem The host-pushed turn a crash interrupted, re-queued ahead of
-     *   everything else on success and rejected if the reopen is abandoned or shutdown overtakes
-     *   it (shutdown's own `rejectAllQueued` cannot reach it); `undefined` for an adopted or
-     *   spontaneous turn (the SDK started those itself, so they are never re-sent — #99), when
-     *   nothing was running, and on the controlled path, which only ever runs while idle.
+     *   everything else on success, unless its caller withdrew it meanwhile, and rejected if the
+     *   reopen is abandoned or shutdown overtakes it (shutdown's own `rejectAllHeld` cannot reach
+     *   it); `undefined` for an adopted or spontaneous turn (the SDK started those itself, so they
+     *   are never re-sent — #99), for a turn its caller had already aborted, when nothing was
+     *   running, and on the controlled path, which only ever runs while idle.
      * @param carryOver Messages the dying queue never delivered, taken by the CALLER: the
      *   controlled path has to `discardHandle` the old handle first (so its `onClosed` is not read
      *   as a crash), and `discardHandle` clears `currentQueue`, so by the time this function runs
@@ -2124,7 +2148,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             const failure = toError(reopenError, 'Conductor failed to reopen the session');
             logger.error({ error: failure }, 'Conductor could not reopen the session after it closed unexpectedly; giving up');
             rejectInFlightItem(inFlightItem, failure);
-            rejectAllQueued(failure);
+            rejectAllHeld(failure);
             logger.warn({ dropped: carryOver.length + bufferedAppends.length }, 'Giving up on a reopen; dropping input the dead session never delivered');
             bufferedAppends = [];
             return;
@@ -2137,7 +2161,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 discardHandle(currentHandleRef);
             }
             // The interrupted turn was taken out of currentTurn by the crash and is not in
-            // pendingQueue, so shutdown()'s rejectAllQueued never reached it: settle it here, or
+            // pendingQueue, so shutdown()'s rejectAllHeld never reached it: settle it here, or
             // its submit() promise stays pending for the life of the process.
             rejectInFlightItem(inFlightItem, new Error('Conductor is shutting down'));
             // `reopening` is deliberately NOT cleared: `shuttingDown` is terminal, and every
@@ -2148,7 +2172,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         reopening = false;
         restoreQuietAppends(currentQueue!, carryOver, cause === 'requested_reopen' && resumedSameSession);
-        if(inFlightItem !== undefined) {
+        if(inFlightItem !== undefined && !inFlightItem.withdrawnWhileWaiting) {
             pendingQueue.unshift(inFlightItem);
         }
         // Stryker disable next-line llm: processQueue is a local function declaration and is always defined at this call site.
@@ -2159,11 +2183,28 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * The item a crash reopen re-queues from the turn it interrupted: only a turn the host pushed
      * itself (`beginTurn` set its {@link ActiveTurn.wireUuid}), whose input the replacement
      * session must be sent again. `undefined` when nothing was running, for a bare spontaneous
-     * turn, and for an adopted wake/peer turn (#99) — `mode`/`kind` cannot tell these apart, since
-     * an adopted wake's envelope is a `mode: 'query'`, `kind: 'task'` one like a submitted task's.
+     * turn, for a turn {@link settleCrashedAbortedTurn} settles instead, and for an adopted
+     * wake/peer turn (#99) — `mode`/`kind` cannot tell these apart, since an adopted wake's
+     * envelope is a `mode: 'query'`, `kind: 'task'` one like a submitted task's.
      */
-    function hostPushedItem(turn: ActiveTurn | null): QueuedItem | undefined {
-        return turn?.wireUuid === undefined ? undefined : turn.item;
+    function itemToResend(turn: ActiveTurn | null): QueuedItem | undefined {
+        return turn?.wireUuid === undefined || turn.callerAborted ? undefined : turn.item;
+    }
+
+    /**
+     * Settles a turn whose caller had already aborted it when the session crashed, as the
+     * `interrupted` result the crash pre-empted: its caller no longer wants the reply, so
+     * re-sending the prompt would only repeat its side effects. A no-op for any other turn.
+     */
+    function settleCrashedAbortedTurn(turn: ActiveTurn | null): void {
+        if(turn?.item === undefined || !turn.callerAborted) {
+            return;
+        }
+        // The abort itself asked for an interrupt, and a submitted turn only ever runs on a live
+        // session (`booting` and `reopening` hold it otherwise), so some source is always recorded.
+        const cancellationSource = turn.interruptSource!;
+        logger.info({ envelopeId: turn.item.envelope.id, kind: turn.kind, cancellationSource }, 'A session crash cut off a turn its caller had already aborted; settling it as interrupted instead of re-sending it');
+        settleWithoutResult(turn, turn.item, cancellationSource);
     }
 
     /**
@@ -2172,7 +2213,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * (journaled `turn_failed`; an adopted wake's delivery sees a reply-less failure and sends
      * nothing), and the returned description goes into the reopen handshake. A no-op returning
      * `undefined` when nothing was running, for a bare spontaneous turn (no item to settle), and
-     * for a host-pushed turn, which {@link hostPushedItem} re-queues instead.
+     * for a host-pushed turn, which {@link itemToResend} re-queues instead.
      */
     function settleCutOffAdoptedTurn(turn: ActiveTurn | null): CutOffAdoptedTurn | undefined {
         if(turn?.item === undefined || turn.wireUuid !== undefined) {
@@ -2207,7 +2248,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
             backgroundTasks: runningBackgroundTaskDescriptions(),
             cutOffTurn:      settleCutOffAdoptedTurn(interrupted),
         };
-        reopenInFlight = reopenReplacementSession(handshake, hostPushedItem(interrupted), carryOver, 'crash_reopen');
+        settleCrashedAbortedTurn(interrupted);
+        reopenInFlight = reopenReplacementSession(handshake, itemToResend(interrupted), carryOver, 'crash_reopen');
         // Stryker disable next-line AwaitDrop: onClosed discards this wrapper promise, while lifecycle synchronization observes the separately assigned reopenInFlight promise directly.
         await reopenInFlight;
     }
@@ -2324,8 +2366,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     /**
      * Starts a pending controlled reopen if the session is idle and still needs one. Called from
-     * {@link requestReopen}, from the end of {@link open}, from {@link processQueue} — which is
-     * where every turn end and every completed reopen lands — and from the recheck timer.
+     * {@link requestReopen}, from {@link processQueue} — which is where the end of {@link open},
+     * every turn end and every completed reopen land — and from the recheck timer.
      *
      * An idle session can still hold the reopen for its background work (#97; see
      * {@link reopenHoldUntil}): the recheck timer is then armed for the next boundary, and no new
@@ -2404,7 +2446,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
                     discardHandle(handle);
                     throw finishError;
                 }
-                maybeStartRequestedReopen();
                 return { sessionId, resumed: true };
             } catch (error) {
                 if(shuttingDown) {
@@ -2416,22 +2457,36 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const bundle = await buildBoundedBundle({ kind: 'fresh', cause: 'boot', ...recovery });
         const { sessionId } = await openForBoot(undefined, openHandshakeText(false, bundle));
         await finishOpen(sessionId, stored === undefined ? { outcome: 'fresh', cause: 'boot' } : { outcome: 'resume_fallback', cause: 'boot' });
-        maybeStartRequestedReopen();
         return { sessionId, resumed: false };
     }
 
-    /** {@link openBoot}, bracketed by the {@link bootPhase} bookkeeping {@link currentLifecycle} reads; the open itself is unchanged. */
+    /**
+     * {@link openBoot}, bracketed by the {@link bootPhase} bookkeeping {@link currentLifecycle}
+     * reads and by {@link booting}. `submit()` accepts work once `finishOpen` sets `opened`, before
+     * the session id is saved, but if that save fails a resumed session is discarded for a fresh
+     * one. So nothing submitted starts until the open has settled: it then runs on whichever
+     * session is current, stays held for a crash reopen still in flight, or, when neither is
+     * left, is rejected with the open's error.
+     */
     async function open(): Promise<{ sessionId: string, resumed: boolean }> {
         bootPhase = 'opening';
+        booting = true;
         try {
             return await openBoot();
         } catch (error) {
             bootPhase = 'failed';
+            if(currentLifecycle() === 'failed') {
+                rejectAllHeld(toError(error, 'Conductor failed to open a session'));
+            }
             throw error;
+        } finally {
+            booting = false;
+            // Also starts a reopen requested during the open.
+            processQueue();
         }
     }
 
-    /** The `status: 'withdrawn'` {@link TurnResult} for an envelope that never reached the SDK because its `signal` aborted while it was still held — so it has no partial work, and only the caller's signal can have withdrawn it. */
+    /** The `status: 'withdrawn'` {@link TurnResult} for an envelope whose `signal` aborted while it was held: no further attempt is sent, and only the caller's signal can have withdrawn it. */
     function withdrawnResult(item: QueuedItem): TurnResult {
         return {
             status:              'withdrawn',
@@ -2451,13 +2506,14 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * then stays the reported source; otherwise `item` is still only queued (whether idle, behind
      * this envelope's own channel's prior turn, or behind an unrelated channel's turn — the abort
      * contract withdraws rather than interrupting in every one of those cases) — removed from
-     * `pendingQueue` and resolved `status: 'withdrawn'` without ever reaching `beginTurn`/the SDK.
+     * `pendingQueue` and resolved `status: 'withdrawn'`, with no further attempt sent.
      * A no-op if `item` has already settled by some other path (its listener is removed the
      * moment it does, so this only runs for an item still genuinely in flight).
      */
     function handleSubmitAbort(item: QueuedItem): void {
         clearAbortListener(item);
         if(currentTurn?.item === item) {
+            currentTurn.callerAborted = true;
             void interruptCurrentTurnInternal('caller_signal', 'submit() signal aborted');
             return;
         }
@@ -2470,10 +2526,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         // Neither the running turn nor queued: either already settled by some other path (a
-        // harmless no-op — resolving an already-settled deferred a second time is a no-op) or
-        // waiting out a scheduleRetry backoff timer between attempts. Mark it so routeIncoming
-        // (the timer's eventual callback) drops it instead of resubmitting a stale envelope whose
-        // caller has already been told it was withdrawn.
+        // harmless no-op — resolving an already-settled deferred a second time is a no-op),
+        // waiting out a scheduleRetry backoff timer between attempts, or held by a crash reopen.
+        // Mark it so routeIncoming (the timer's eventual callback) or the reopen drops it instead
+        // of resubmitting a stale envelope whose caller has already been told it was withdrawn.
         item.withdrawnWhileWaiting = true;
         item.deferred.resolve(withdrawnResult(item));
     }
@@ -2641,10 +2697,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // A requested reopen still waiting for background work (#97) never starts now; drop its
         // recheck so no timer outlives the conductor. Nothing re-arms it once shuttingDown is set.
         clearReopenRecheck();
-        // Nothing still waiting in pendingQueue will ever be dequeued — processQueue() now
+        // Nothing still waiting in pendingQueue or for a retry will ever run — processQueue() now
         // early-returns on shuttingDown forever — so settle those submit() promises now rather
         // than leaving them pending for the life of the process.
-        rejectAllQueued(new Error('Conductor is shutting down'));
+        rejectAllHeld(new Error('Conductor is shutting down'));
 
         let deadlineTimer!: TimerHandle;
         const deadline = new Promise<void>((resolve) => {

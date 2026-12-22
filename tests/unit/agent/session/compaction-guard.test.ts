@@ -61,7 +61,7 @@ describe('createCompactionGuard', () => {
     });
 
     it('below threshold: does not submit, but still polls and logs the percentage', async () => {
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(submitCompact).not.toHaveBeenCalled();
         expect(logger.info).toHaveBeenCalledWith({ percentage: 59 }, expect.any(String));
@@ -70,10 +70,10 @@ describe('createCompactionGuard', () => {
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'context_usage_polled' }));
     });
 
-    it('at threshold with an empty queue: submits /compact once and reports compactionStarted(auto)', async () => {
+    it('at threshold while the session is idle: submits /compact once and reports compactionStarted(auto)', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(submitCompact).toHaveBeenCalledTimes(1);
         expect(compactionStarted.mock.calls).toEqual([['auto']]);
@@ -83,7 +83,7 @@ describe('createCompactionGuard', () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
         submitCompact.mockRejectedValueOnce(new Error('CLI refused /compact'));
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(compactionStarted).toHaveBeenCalledTimes(1);
         expect(compactionFailed).toHaveBeenCalledTimes(1);
@@ -93,7 +93,7 @@ describe('createCompactionGuard', () => {
     it('context_usage_polled carries the exact clock time, not wall-clock time', async () => {
         clock.advance(654_321);
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'context_usage_polled', at: new Date(654_321) }));
     });
@@ -101,7 +101,7 @@ describe('createCompactionGuard', () => {
     it('a NaN percentage (a degenerate maxTokens=0 SDK response) is treated as below threshold, not at/above it', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: Number.NaN }));
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(submitCompact).toHaveBeenCalledTimes(1);
     });
@@ -114,7 +114,7 @@ describe('createCompactionGuard', () => {
         }));
 
         let settled = false;
-        const onTurnEndPromise = guard.onTurnEnd({ queueEmpty: true }).then(() => {
+        const onTurnEndPromise = guard.onTurnEnd({ isIdle: () => true }).then(() => {
             settled = true;
             return undefined;
         });
@@ -129,32 +129,46 @@ describe('createCompactionGuard', () => {
         expect(settled).toBe(true);
     });
 
-    it('at threshold with a non-empty queue: deferred to the next turn end', async () => {
+    it('reads whether the session is idle after the usage poll resolves, not when the turn ended', async () => {
+        const usage = Promise.withResolvers<ReturnType<typeof frames.contextUsage>>();
+        getContextUsage.mockReturnValue(usage.promise);
+        let idle = true;
+
+        const turnEnd = guard.onTurnEnd({ isIdle: () => idle });
+        idle = false; // a turn begins while the poll is in flight
+        usage.resolve(frames.contextUsage({ percentage: 60 }));
+        await turnEnd;
+
+        expect(submitCompact).not.toHaveBeenCalled();
+        expect(compactionStarted).not.toHaveBeenCalled();
+    });
+
+    it('at threshold while the session is not idle: deferred to the next turn end', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
 
-        await guard.onTurnEnd({ queueEmpty: false });
+        await guard.onTurnEnd({ isIdle: () => false });
         expect(submitCompact).not.toHaveBeenCalled();
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(1);
     });
 
     it('a second turn end while a compaction is already in flight does not submit again', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(submitCompact).toHaveBeenCalledTimes(1);
     });
 
     it('a compact_boundary frame releases the hold, allowing a later submit', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         guard.onFrame(frames.compactBoundary());
         expect(clock.pending()).toBe(0);
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(submitCompact).toHaveBeenCalledTimes(2);
         expect(compactionFailed).not.toHaveBeenCalled();
@@ -162,10 +176,10 @@ describe('createCompactionGuard', () => {
 
     it('onCompactionFinished (PostCompact) releases the hold, allowing a later submit', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         guard.onCompactionFinished();
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(submitCompact).toHaveBeenCalledTimes(2);
         expect(compactionFailed).not.toHaveBeenCalled();
@@ -173,7 +187,7 @@ describe('createCompactionGuard', () => {
 
     it('the /compact turn\'s own result with no boundary seen releases and reports compactionFailed(no-boundary)', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         guard.onFrame(frames.resultSuccess());
 
@@ -184,10 +198,10 @@ describe('createCompactionGuard', () => {
     it('a stray success signal after a failed attempt does not erase the armed backoff', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
         submitCompact.mockRejectedValueOnce(new Error('CLI refused /compact'));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         guard.onCompactionFinished();
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(submitCompact).toHaveBeenCalledTimes(1);
     });
@@ -210,7 +224,7 @@ describe('createCompactionGuard', () => {
 
     it('the error-compacting-conversation notification releases and reports compactionFailed(notification)', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         guard.onFrame(notificationFrame('error-compacting-conversation'));
 
@@ -219,18 +233,18 @@ describe('createCompactionGuard', () => {
 
     it('other notification keys are ignored — the guard stays in flight', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         guard.onFrame(notificationFrame('some-other-key'));
 
         expect(compactionFailed).not.toHaveBeenCalled();
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(1);
     });
 
     it('no release within the ceiling: 299999ms does not fire, the 300000th ms does, reason timeout', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         clock.advance(299_999);
         expect(compactionFailed).not.toHaveBeenCalled();
@@ -241,7 +255,7 @@ describe('createCompactionGuard', () => {
 
     it('a release before the ceiling cancels the timer — no failure fires later', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         guard.onFrame(frames.compactBoundary());
 
         clock.advance(300_000);
@@ -252,7 +266,7 @@ describe('createCompactionGuard', () => {
     it('honours a custom ceilingMs', async () => {
         guard = build({ ceilingMs: 1000 });
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         clock.advance(1000);
 
@@ -263,35 +277,35 @@ describe('createCompactionGuard', () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
 
         // Attempt 1 fails on the ceiling -> skip the next 1 turn end.
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         clock.runAll();
         expect(submitCompact).toHaveBeenCalledTimes(1);
 
-        await guard.onTurnEnd({ queueEmpty: true }); // consumes the 1 skip
+        await guard.onTurnEnd({ isIdle: () => true }); // consumes the 1 skip
         expect(submitCompact).toHaveBeenCalledTimes(1);
 
         // Attempt 2 fails -> skip the next 2 turn ends.
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(2);
         clock.runAll();
 
-        await guard.onTurnEnd({ queueEmpty: true }); // skip 1 of 2
-        await guard.onTurnEnd({ queueEmpty: true }); // skip 2 of 2
+        await guard.onTurnEnd({ isIdle: () => true }); // skip 1 of 2
+        await guard.onTurnEnd({ isIdle: () => true }); // skip 2 of 2
         expect(submitCompact).toHaveBeenCalledTimes(2);
 
         // Attempt 3 succeeds -> backoff resets.
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(3);
         guard.onFrame(frames.compactBoundary());
 
         // Attempt 4 fails -> only 1 turn end is skipped this time (reset, not capped at 4).
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(4);
         clock.runAll();
 
-        await guard.onTurnEnd({ queueEmpty: true }); // consumes the single skip
+        await guard.onTurnEnd({ isIdle: () => true }); // consumes the single skip
         expect(submitCompact).toHaveBeenCalledTimes(4);
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(5);
     });
 
@@ -300,25 +314,25 @@ describe('createCompactionGuard', () => {
         // Fail four times in a row: skip sequence becomes 1, 2, 4, 8.
         for(let i = 0; i < 4; i += 1) {
             // eslint-disable-next-line no-await-in-loop -- sequential by construction: each iteration must observe the previous failure's backoff before continuing
-            await guard.onTurnEnd({ queueEmpty: true });
+            await guard.onTurnEnd({ isIdle: () => true });
             clock.runAll();
             for(let skip = 0; skip < 2 ** i; skip += 1) {
                 // eslint-disable-next-line no-await-in-loop -- draining exactly the skip window this failure armed
-                await guard.onTurnEnd({ queueEmpty: true });
+                await guard.onTurnEnd({ isIdle: () => true });
             }
         }
         expect(submitCompact).toHaveBeenCalledTimes(4);
 
         // A 5th failure would arm another skip of 8 (not 16) — verified by 8 skipped calls then one that submits.
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         clock.runAll();
         expect(submitCompact).toHaveBeenCalledTimes(5);
         for(let skip = 0; skip < 8; skip += 1) {
             // eslint-disable-next-line no-await-in-loop -- draining exactly the capped 8-call skip window
-            await guard.onTurnEnd({ queueEmpty: true });
+            await guard.onTurnEnd({ isIdle: () => true });
         }
         expect(submitCompact).toHaveBeenCalledTimes(5);
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(6);
     });
 
@@ -326,7 +340,7 @@ describe('createCompactionGuard', () => {
         const failure = new Error('context usage unavailable');
         getContextUsage.mockRejectedValue(failure);
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(logger.warn).toHaveBeenCalledWith({ error: failure }, 'Compaction guard: getContextUsage rejected');
         expect(dispatch).not.toHaveBeenCalled();
@@ -338,7 +352,7 @@ describe('createCompactionGuard', () => {
         const failure = new Error('CLI refused /compact');
         submitCompact.mockRejectedValue(failure);
 
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
 
         expect(logger.warn).toHaveBeenCalledWith({ error: failure }, 'Compaction guard: submitCompact rejected');
         expect(compactionFailed.mock.calls).toEqual([['submit-rejected']]);
@@ -355,7 +369,7 @@ describe('createCompactionGuard', () => {
         // (skipRemaining=1, nextBackoffSkips doubles from 1 to 2).
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
         submitCompact.mockRejectedValueOnce(new Error('CLI refused /compact'));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(1);
 
         // Lower the threshold BELOW the fixed usage (60), deliberately -- not above it. If the
@@ -369,24 +383,24 @@ describe('createCompactionGuard', () => {
         // The armed skip is untouched by the setter: still skipped even though usage (60) is
         // already past the NEW threshold (50) -- if the setter had cleared skipRemaining, this
         // would submit.
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(1);
 
         // The skip is now consumed (a live cell read, not one cached at construction): usage (60)
         // is past the new threshold (50), so this turn end submits -- and fails, to arm a second
         // backoff cycle for the nextBackoffSkips assertion below.
         submitCompact.mockRejectedValueOnce(new Error('CLI refused /compact'));
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(2);
 
         // nextBackoffSkips must also survive untouched: if the setter had reset it to 1, only one
         // turn end would be skipped here instead of two, and the third call below would submit
         // one turn early.
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(2);
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(2);
-        await guard.onTurnEnd({ queueEmpty: true });
+        await guard.onTurnEnd({ isIdle: () => true });
         expect(submitCompact).toHaveBeenCalledTimes(3);
     });
 });

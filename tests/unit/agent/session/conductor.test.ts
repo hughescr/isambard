@@ -513,7 +513,7 @@ describe('createConductor', () => {
             await expect(openPromise).rejects.toThrow(new Error('Session closed before it opened'));
         });
 
-        it('a submit() arriving in the gap after a failed resume\'s finishOpen discarded its handle, before the fresh fallback settles, trips the beginTurn invariant', async () => {
+        it('a submit() after a failed resume\'s finishOpen discarded its handle and the fresh fallback failed too trips the beginTurn invariant', async () => {
             const h = build();
             await h.resumeStore.save('conversation', 'sess-old');
             h.resumeStore.scriptSaveRejection(new Error('database throttled'));
@@ -525,17 +525,15 @@ describe('createConductor', () => {
 
             // ...but finishOpen's resumeStore.save() rejects, discarding the resumed handle — opened
             // is already true (set synchronously inside finishOpen before its rejecting await), so
-            // submit() no longer rejects with "not open", yet currentQueue/currentHandleRef are now
-            // undefined until the fresh fallback settles below.
+            // submit() no longer rejects with "not open", yet currentQueue/currentHandleRef stay
+            // undefined once the fresh fallback has failed as well.
             expect(h.instances[0].closeCalls).toBe(1);
+            h.instances[1].fail(new Error('fresh fallback failed'));
+            await expect(openPromise).rejects.toThrow('fresh fallback failed');
 
             await expect(h.conductor.submit(discordEnvelope(), { priority: 'urgent' })).rejects.toThrow(
                 new Error('Invariant violated in conductor.beginTurn: called before open() assigned currentQueue — every call site (processQueue, submitCompact) only runs once opened is true')
             );
-
-            h.resumeStore.scriptSaveRejection(undefined);
-            h.instances[1].emit(frames.init('sess-new'));
-            await openPromise;
         });
 
         it('a result frame arriving on the discarded handle during the resume-fallback gap surfaces "Conductor has no active session" from getContextUsage via the compaction guard', async () => {
@@ -2877,6 +2875,66 @@ describe('createConductor', () => {
             h.instances[0].emit(frames.resultSuccess());
             await flush();
         });
+
+        it('a turn submitted while the turn-end usage poll is in flight keeps running, and the skipped compaction starts at that turn\'s end', async () => {
+            const h = build();
+            await openWith(h);
+            const usage = h.instances[0].deferContextUsage();
+            const first = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess(frames.echoOf(turnPrompts(h.instances[0])[0])));
+            await first;
+
+            const followUp = discordEnvelope();
+            const second = h.conductor.submit(followUp, { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            usage.resolve(frames.contextUsage({ percentage: 60 }));
+            await flush();
+
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'discord', envelopeId: followUp.id });
+            expect(h.journal.byKind('compaction_started')).toEqual([]);
+
+            h.instances[0].emit(frames.resultSuccess({ result: 'second answer', ...frames.echoOf(turnPrompts(h.instances[0])[1]) }));
+            await expect(second).resolves.toMatchObject({ status: 'completed', envelopeId: followUp.id, response: 'second answer' });
+            await flush();
+
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'compact' });
+            expect(h.journal.byKind('compaction_started')).toHaveLength(1);
+        });
+
+        it('an envelope held behind a requested reopen during the turn-end usage poll also defers the compaction', async () => {
+            const h = build();
+            await openWith(h);
+            const usage = h.instances[0].deferContextUsage();
+            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess());
+            await flush();
+            h.conductor.requestReopen('an identity change');
+            void h.conductor.submit(discordEnvelope(), { priority: 'normal' });
+
+            usage.resolve(frames.contextUsage({ percentage: 60 }));
+            await flush();
+
+            expect(h.journal.byKind('compaction_started')).toEqual([]);
+            expect(h.conductor.status()).toMatchObject({ lifecycle: 'reopening', queueLength: 1 });
+        });
+
+        it('a turn resubmitted at once after a retryable error is not overwritten by the turn-end compaction', async () => {
+            const h = build({ classifyError: () => ({ category: 'transient', retryAfterMs: 0, message: 'retry at once' }) });
+            await openWith(h);
+            h.instances[0].scriptContextUsage(frames.contextUsage({ percentage: 60 }));
+            const envelope = discordEnvelope();
+            const outcome = h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded' }));
+            await flush();
+
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'discord', envelopeId: envelope.id });
+            h.instances[0].emit(frames.resultSuccess({ result: 'recovered' }));
+            await expect(outcome).resolves.toMatchObject({ status: 'completed', response: 'recovered' });
+        });
     });
 
     describe('getCompactionThresholdPercent()/setCompactionThresholdPercent()', () => {
@@ -3082,6 +3140,289 @@ describe('createConductor', () => {
             await flush();
             expect(turnPrompts(h.instances[0])).toHaveLength(1);
         });
+
+        /** Submits an envelope and ends its turn with a retryable error, leaving it waiting out its backoff. `outcome` is its result, or the error it was rejected with. */
+        async function submitIntoBackoff(h: Harness, signal?: AbortSignal): Promise<{ outcome: Promise<unknown> }> {
+            const outcome = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1'), signal })
+                .catch((error: unknown) => error);
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529 }));
+            await flush();
+            return { outcome };
+        }
+
+        it('shutdown rejects every turn waiting out its retry backoff in order, clears its abort listener and leaves no retry timer', async () => {
+            const h = build();
+            await openWith(h);
+            const controller = new AbortController();
+            const removeSpy = jest.spyOn(controller.signal, 'removeEventListener');
+            const settled: string[] = [];
+            const first = await submitIntoBackoff(h, controller.signal);
+            const second = await submitIntoBackoff(h);
+            void second.outcome.then(() => settled.push('second'));
+            void first.outcome.then(() => settled.push('first'));
+            expect(h.clock.pending()).toBe(2);
+
+            await h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
+
+            expect(await first.outcome).toEqual(new Error('Conductor is shutting down'));
+            expect(await second.outcome).toEqual(new Error('Conductor is shutting down'));
+            expect(settled).toEqual(['first', 'second']);
+            expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+            expect(h.clock.pending()).toBe(0);
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
+        });
+
+        it('an abandoned reopen rejects a turn waiting out its retry backoff and cancels the timer, which would otherwise throw with no session to run on', async () => {
+            const h = build();
+            await openWith(h);
+            const { outcome } = await submitIntoBackoff(h);
+
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].fail(new Error('resume also failed'));
+            await flush();
+            h.instances[2].fail(new Error('fresh open also failed'));
+            await flush();
+
+            expect(await outcome).toEqual(new Error('fresh open also failed'));
+            expect(h.clock.pending()).toBe(0);
+            expect(() => {
+                h.clock.advance(FAST_RETRY_POLICY.baseDelayMs);
+            }).not.toThrow();
+            // Nothing of the abandoned retry is left for a later shutdown to settle.
+            await h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
+            expect(h.conductor.status()).toMatchObject({ lifecycle: 'closed', queueLength: 0 });
+        });
+
+        it('a retryable error that arrives during the shutdown grace period fails the turn with that error instead of scheduling a retry', async () => {
+            const h = build();
+            await openWith(h);
+            const envelope = discordEnvelope();
+            const outcome = h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            const shutdown = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
+            await flush();
+
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529 }));
+            await shutdown;
+
+            await expect(outcome).resolves.toMatchObject({
+                status: 'failed', envelopeId: envelope.id, response: null, error: expect.objectContaining({ message: 'overloaded' }),
+            });
+            expect(h.journal.byKind('turn_failed')).toEqual([
+                { type: 'turn_failed', at: expect.any(Date), envelopeId: envelope.id, kind: 'discord', error: 'overloaded' },
+            ]);
+            expect(h.clock.pending()).toBe(0);
+        });
+
+        it('a retry already running when shutdown begins still settles with its own reply, while one still in backoff is rejected', async () => {
+            const h = build();
+            await openWith(h);
+            const running = await submitIntoBackoff(h);
+            h.clock.advance(FAST_RETRY_POLICY.baseDelayMs - 1);
+            // Submitted behind it, so its own backoff ends later than the first one's.
+            const waiting = await submitIntoBackoff(h);
+            h.clock.advance(1);
+            await flush();
+            expect(turnPrompts(h.instances[0])).toHaveLength(3);
+
+            const shutdown = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess({ result: 'recovered' }));
+            await shutdown;
+
+            expect(await running.outcome).toMatchObject({ status: 'completed', response: 'recovered' });
+            expect(await waiting.outcome).toEqual(new Error('Conductor is shutting down'));
+            expect(h.clock.pending()).toBe(0);
+        });
+
+        it('a retry whose backoff ends while the session is being reopened runs on the replacement', async () => {
+            const h = build();
+            await openWith(h);
+            const { outcome } = await submitIntoBackoff(h);
+
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.clock.advance(FAST_RETRY_POLICY.baseDelayMs);
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            expect(turnPrompts(h.instances[1])).toHaveLength(1);
+
+            h.instances[1].emit(frames.resultSuccess({ result: 'recovered' }));
+            expect(await outcome).toMatchObject({ status: 'completed', response: 'recovered' });
+        });
+    });
+
+    describe('work submitted while open() is still saving the session id', () => {
+        /** Resumes `sess-1` at boot as far as `system/init`, with the save of its id still pending. Later saves succeed. */
+        async function resumeWithSavePending(): Promise<{ h: Harness, opening: Promise<unknown>, save: ReturnType<typeof deferred<undefined>> }> {
+            const h = build();
+            await h.resumeStore.save('conversation', 'sess-1');
+            const save = deferred<undefined>();
+            jest.spyOn(h.resumeStore, 'save').mockReturnValueOnce(save.promise);
+            const opening = h.conductor.open().catch((error: unknown) => error);
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await flush();
+            return { h, opening, save };
+        }
+
+        function submitText(h: Harness, text: string, signal?: AbortSignal): Promise<unknown> {
+            return h.conductor.submit(discordEnvelope({ text }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1'), signal })
+                .catch((error: unknown) => error);
+        }
+
+        function promptTexts(instance: FakeQuery): unknown[] {
+            return turnPrompts(instance).map(prompt => prompt.message.content);
+        }
+
+        it('is held until the save succeeds, then runs on the opened session', async () => {
+            const { h, opening, save } = await resumeWithSavePending();
+            const outcome = submitText(h, 'message A');
+            await flush();
+            expect(promptTexts(h.instances[0])).toEqual([]);
+            expect(h.conductor.status()).toMatchObject({ lifecycle: 'open', turn: null, queueLength: 1 });
+
+            save.resolve(undefined);
+            await opening;
+            await flush();
+
+            expect(promptTexts(h.instances[0])).toEqual([[{ type: 'text', text: 'message A' }]]);
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer A' }));
+            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer A' });
+        });
+
+        it('runs once each, in order, on the fresh session when the save fails and the resume is discarded', async () => {
+            const { h, opening, save } = await resumeWithSavePending();
+            const first = submitText(h, 'message A');
+            const second = submitText(h, 'message B');
+            await flush();
+            save.reject(new Error('database is locked'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-2'));
+            expect(await opening).toEqual({ sessionId: 'sess-2', resumed: false });
+            await flush();
+
+            expect(promptTexts(h.instances[1])).toEqual([[{ type: 'text', text: 'message A' }]]);
+            h.instances[1].emit(frames.resultSuccess({ result: 'answer A' }));
+            expect(await first).toMatchObject({ status: 'completed', response: 'answer A', sessionId: 'sess-2' });
+            await flush();
+            h.instances[1].emit(frames.resultSuccess({ result: 'answer B' }));
+            expect(await second).toMatchObject({ status: 'completed', response: 'answer B' });
+
+            expect(promptTexts(h.instances[0])).toEqual([]);
+            expect(promptTexts(h.instances[1])).toEqual([[{ type: 'text', text: 'message A' }], [{ type: 'text', text: 'message B' }]]);
+        });
+
+        it('is withdrawn by an abort between the discarded resume and the fresh session, and later submits still run', async () => {
+            const { h, save } = await resumeWithSavePending();
+            const controller = new AbortController();
+            const withdrawn = submitText(h, 'message A', controller.signal);
+            await flush();
+            save.reject(new Error('database is locked'));
+            await flush();
+            controller.abort();
+            const later = submitText(h, 'message B');
+            h.instances[1].emit(frames.init('sess-2'));
+            await flush();
+
+            expect(await withdrawn).toMatchObject({ status: 'withdrawn', cancellationSource: 'caller_signal' });
+            expect(promptTexts(h.instances[1])).toEqual([[{ type: 'text', text: 'message B' }]]);
+            h.instances[1].emit(frames.resultSuccess({ result: 'answer B' }));
+            expect(await later).toMatchObject({ status: 'completed', response: 'answer B' });
+        });
+
+        it('is rejected with the open\'s own error, clearing its abort listener, when the fresh session cannot open either', async () => {
+            const { h, opening, save } = await resumeWithSavePending();
+            const controller = new AbortController();
+            const removeSpy = jest.spyOn(controller.signal, 'removeEventListener');
+            const outcome = submitText(h, 'message A', controller.signal);
+            save.reject(new Error('database is locked'));
+            await flush();
+            h.instances[1].fail(new Error('fresh open failed'));
+
+            expect(await opening).toEqual(new Error('fresh open failed'));
+            expect(await outcome).toEqual(new Error('fresh open failed'));
+            expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+            expect(h.conductor.status()).toMatchObject({ lifecycle: 'failed', queueLength: 0 });
+        });
+
+        it('is rejected with a fallback error when the fresh open throws something that is not an Error', async () => {
+            const h = build({
+                buildOptions: (resume) => {
+                    if(resume === undefined) {
+                        throw { nonError: true };
+                    }
+                    return { resume };
+                },
+            });
+            await h.resumeStore.save('conversation', 'sess-1');
+            const save = deferred<undefined>();
+            jest.spyOn(h.resumeStore, 'save').mockReturnValueOnce(save.promise);
+            const opening = h.conductor.open().catch((error: unknown) => error);
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await flush();
+            const outcome = submitText(h, 'message A');
+            save.reject(new Error('database is locked'));
+
+            expect(await opening).toEqual({ nonError: true });
+            expect(await outcome).toEqual(new Error('Conductor failed to open a session'));
+        });
+
+        it('runs on a fresh session that stayed live although saving its own id failed', async () => {
+            const h = build();
+            const save = deferred<undefined>();
+            jest.spyOn(h.resumeStore, 'save').mockReturnValueOnce(save.promise);
+            const opening = h.conductor.open().catch((error: unknown) => error);
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await flush();
+            const outcome = submitText(h, 'message A');
+            save.reject(new Error('database is locked'));
+            expect(await opening).toEqual(new Error('database is locked'));
+            await flush();
+
+            h.instances[0].emit(frames.resultSuccess({ result: 'answer A' }));
+            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer A' });
+        });
+
+        it('survives a crash of the resumed session followed by the failed save, and runs exactly once', async () => {
+            const { h, opening, save } = await resumeWithSavePending();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            const outcome = submitText(h, 'message B');
+            save.reject(new Error('database is locked'));
+            await flush();
+            // Both the crash's own resume (1) and open()'s fresh fallback (2) are now in flight.
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            h.instances[2].emit(frames.init('sess-2'));
+            await opening;
+            await flush();
+
+            h.instances[2].emit(frames.resultSuccess({ result: 'answer B' }));
+            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer B' });
+            expect(h.instances.map(instance => promptTexts(instance))).toEqual([[], [], [[{ type: 'text', text: 'message B' }]]]);
+        });
+
+        it('stays held for a crash reopen still in flight when the open itself gives up', async () => {
+            const { h, opening, save } = await resumeWithSavePending();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            const outcome = submitText(h, 'message B');
+            save.reject(new Error('database is locked'));
+            await flush();
+            h.instances[2].fail(new Error('fresh open failed'));
+            expect(await opening).toEqual(new Error('fresh open failed'));
+            expect(h.conductor.status()).toMatchObject({ lifecycle: 'reopening', queueLength: 1 });
+
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            h.instances[1].emit(frames.resultSuccess({ result: 'answer B' }));
+            expect(await outcome).toMatchObject({ status: 'completed', response: 'answer B' });
+        });
     });
 
     describe('mid-life generator throw', () => {
@@ -3221,7 +3562,7 @@ describe('createConductor', () => {
                 { dropped: 2 },
                 'Giving up on a reopen; dropping input the dead session never delivered'
             );
-            // rejectAllQueued/the in-flight-item rejection path both clear their AbortSignal
+            // rejectAllHeld/the in-flight-item rejection path both clear their AbortSignal
             // listener — a long-lived signal must not keep retaining a settled item's callback.
             expect(inFlightRemoveSpy).toHaveBeenCalledWith('abort', expect.any(Function));
             expect(queuedRemoveSpy).toHaveBeenCalledWith('abort', expect.any(Function));
@@ -6608,6 +6949,93 @@ describe('createConductor', () => {
             expect(JSON.stringify(turnPrompts(h.instances[1])[1])).toContain('queued B');
             h.instances[1].emit(frames.resultSuccess());
             await queuedResult;
+        });
+
+        it('does not re-send a crashed turn its caller withdrew while the session was being reopened', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const controller = new AbortController();
+            const original = h.conductor.submit(discordEnvelope({ text: 'message A' }), { priority: 'urgent', requestingChannelId: createChannelId('A'), signal: controller.signal });
+            await flush();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+
+            controller.abort();
+            await expect(original).resolves.toMatchObject({ status: 'withdrawn', response: null, cancellationSource: 'caller_signal' });
+            const followUp = h.conductor.submit(discordEnvelope({ text: 'both messages' }), { priority: 'urgent', requestingChannelId: createChannelId('A') });
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+
+            expect(turnPrompts(h.instances[1]).map(prompt => prompt.message.content)).toEqual([[{ type: 'text', text: 'both messages' }]]);
+            h.instances[1].emit(frames.resultSuccess({ result: 'one answer' }));
+            await expect(followUp).resolves.toMatchObject({ status: 'completed', response: 'one answer' });
+        });
+
+        it('settles a turn its caller had already aborted when the session crashed as interrupted, and does not re-send it', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const controller = new AbortController();
+            const envelope = discordEnvelope({ text: 'message A' });
+            const original = h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: createChannelId('chan-1'), signal: controller.signal });
+            await flush();
+            h.instances[0].emit(frames.assistantText('half an answer'));
+            await flush();
+            controller.abort();
+            h.instances[0].fail(new Error('worker crashed'));
+
+            // Settled at the crash, before the replacement has opened.
+            await expect(original).resolves.toEqual({
+                status:              'interrupted',
+                envelopeId:          envelope.id,
+                response:            null,
+                sessionId:           'sess-1',
+                contextUsagePercent: 0,
+                partialWork:         expect.objectContaining({ text: 'half an answer' }),
+                cancellationSource:  'caller_signal',
+            });
+            expect(h.journal.byKind('turn_completed')).toEqual([
+                { type: 'turn_completed', at: expect.any(Date), envelopeId: envelope.id, kind: 'discord' },
+            ]);
+            expect(h.logger.info).toHaveBeenCalledWith(
+                { envelopeId: envelope.id, kind: 'discord', cancellationSource: 'caller_signal' },
+                'A session crash cut off a turn its caller had already aborted; settling it as interrupted instead of re-sending it'
+            );
+
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            expect(turnPrompts(h.instances[1])).toEqual([]);
+            expect(h.conductor.status()).toMatchObject({ lifecycle: 'open', turn: null, queueLength: 0 });
+        });
+
+        it('a crashed turn that was pre-empted before its caller aborted is not re-sent either, and still reports the pre-emption', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const controller = new AbortController();
+            const original = h.conductor.submit(discordEnvelope({ text: 'message A' }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1'), signal: controller.signal });
+            await flush();
+            void h.conductor.submit(discordEnvelope({ text: 'message B' }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            controller.abort();
+            h.instances[0].fail(new Error('worker crashed'));
+
+            await expect(original).resolves.toMatchObject({ status: 'interrupted', cancellationSource: 'human_preempt' });
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            expect(turnPrompts(h.instances[1]).map(prompt => prompt.message.content)).toEqual([[{ type: 'text', text: 'message B' }]]);
+        });
+
+        it('a crashed turn that was pre-empted but never aborted by its caller is still re-sent', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            void h.conductor.submit(discordEnvelope({ text: 'message A' }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            void h.conductor.submit(discordEnvelope({ text: 'message B' }), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+
+            expect(turnPrompts(h.instances[1]).map(prompt => prompt.message.content)).toEqual([[{ type: 'text', text: 'message A' }]]);
         });
 
         it('keeps open pending until the fresh session id is persisted and propagates persistence failure', async () => {

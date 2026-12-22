@@ -1,6 +1,6 @@
 /**
  * Host-driven compaction guard (design doc section 6). Watches context-usage percentage after
- * every turn and, once it crosses `thresholdPercent` with an empty queue and no compaction
+ * every turn and, once it crosses `thresholdPercent` with the session idle and no compaction
  * already in flight, submits a `/compact` turn and holds until the compaction is observably
  * over — a `compact_boundary` frame, a PostCompact report, the `/compact` turn's own result with
  * no boundary seen (the CLI's "not enough messages to compact" path), the CLI's
@@ -49,10 +49,12 @@ export interface CreateCompactionGuardParams {
 /** Host-driven compaction guard returned by {@link createCompactionGuard}. */
 export interface CompactionGuard {
     /**
-     * Call after every turn ends (a `result` frame processed), with whether the input queue is
-     * now empty. Always polls and logs context usage; may submit a `/compact` turn.
+     * Call after every turn ends (a `result` frame processed). Always polls and logs context
+     * usage; may submit a `/compact` turn. `isIdle` says whether no turn is running and none is
+     * queued. It is read only after the poll resolves, because a turn can begin while the poll is
+     * in flight; the compaction then waits for that turn's own end.
      */
-    onTurnEnd:            (args: { queueEmpty: boolean }) => Promise<void>
+    onTurnEnd:            (args: { isIdle: () => boolean }) => Promise<void>
     /**
      * Call for every raw SDK frame observed, in order. Only has an effect while a compaction is
      * in flight: releases on `compact_boundary` (success), on the `error-compacting-conversation`
@@ -121,7 +123,7 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
     }
 
     return {
-        async onTurnEnd({ queueEmpty }: { queueEmpty: boolean }): Promise<void> {
+        async onTurnEnd({ isIdle }: { isIdle: () => boolean }): Promise<void> {
             let usage: ContextUsageSummary;
             try {
                 usage = await getContextUsage({ detail: 'summary' });
@@ -139,8 +141,7 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
                 skipRemaining -= 1;
                 return;
             }
-            // Stryker disable next-line llm: `queueEmpty == false` and `!queueEmpty` coincide for the boolean-typed parameter.
-            if(usage.percentage < thresholdPercentCell || !queueEmpty) {
+            if(usage.percentage < thresholdPercentCell || !isIdle()) {
                 return;
             }
             await submit();
