@@ -41,7 +41,8 @@ export interface BskyDmPollerOptions {
 /** An idempotently start/stoppable DM poller — see the module doc for the tick contract. */
 export interface BskyDmPoller {
     start(): void
-    stop(): void
+    /** Cancel the interval immediately and join all overlapping ticks. */
+    stop(): Promise<void>
 }
 
 /** A {@link BskyConversation} narrowed to guarantee it carries a `lastMessage`. */
@@ -67,6 +68,7 @@ export function createBskyDmPoller(options: BskyDmPollerOptions): BskyDmPoller {
     const intervalMs = options.intervalMs ?? DEFAULT_DM_POLL_INTERVAL_MS;
     const log = options.logger ?? defaultLogger;
 
+    const ticks = new Set<Promise<void>>();
     let intervalHandle: ReturnType<typeof setInterval> | null = null;
 
     /**
@@ -119,15 +121,20 @@ export function createBskyDmPoller(options: BskyDmPollerOptions): BskyDmPoller {
                 return;
             }
             intervalHandle = setInterval(() => {
-                // Stryker disable next-line LlmMethod: an added .catch on the returned promise is an equivalent mutant: tick() never rejects, because every failure inside it (the health check, the Bluesky calls, the logger itself) is contained, so the handler can never run. Being the same kind, this also hides the proposal that drops the call (`void tick`), which the start tests would otherwise measure.
-                void tick();
+                // Never retain a completed poll behind a hung sibling. tick contains all errors.
+                const current = tick();
+                ticks.add(current);
+                void current.finally(() => {
+                    ticks.delete(current);
+                });
             }, intervalMs);
         },
-        stop(): void {
+        async stop(): Promise<void> {
             if(intervalHandle) {
                 clearInterval(intervalHandle);
                 intervalHandle = null;
             }
+            await Promise.all(ticks);
         },
     };
 }

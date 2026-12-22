@@ -195,6 +195,8 @@ function shouldQueueTextFailure(err: unknown, options?: TextSendOptions): boolea
 
 export class DiscordCapabilityImpl implements DiscordCapability {
     private client: Client | undefined;
+    private stopped = false;
+    private readonly sends = new Set<Promise<unknown>>();
 
     constructor(private readonly deps: DiscordCapabilityDeps) {}
 
@@ -206,7 +208,29 @@ export class DiscordCapabilityImpl implements DiscordCapability {
         return this.client !== undefined && this.deps.registry.isAvailable('discord');
     }
 
+    /** Refuse new sends, then let accepted sends finish through any outbox fallback. */
+    async stop(): Promise<void> {
+        this.stopped = true;
+        await Promise.allSettled(this.sends);
+    }
+
+    private async track<T>(send: Promise<T>): Promise<T> {
+        this.sends.add(send);
+        try {
+            return await send;
+        } finally {
+            this.sends.delete(send);
+        }
+    }
+
     async sendToChannel(channelId: ChannelId, content: ChannelContent, options?: SendOptions): Promise<SendResult> {
+        if(this.stopped) {
+            return { status: 'unavailable' };
+        }
+        return this.track(this.sendContent(channelId, content, options));
+    }
+
+    private async sendContent(channelId: ChannelId, content: ChannelContent, options?: SendOptions): Promise<SendResult> {
         const outboxItem = this.deps.outboxBackend !== undefined && options?.skipOutbox !== true
             ? buildOutboxItem(channelId, content, options)
             : undefined;
@@ -242,6 +266,13 @@ export class DiscordCapabilityImpl implements DiscordCapability {
     }
 
     async sendText(channelId: ChannelId, text: string, options?: TextSendOptions): Promise<TextSendResult> {
+        if(this.stopped) {
+            return { status: 'unavailable', sentMessageIds: [], chunkCount: 0 };
+        }
+        return this.track(this.sendParts(channelId, text, options));
+    }
+
+    private async sendParts(channelId: ChannelId, text: string, options?: TextSendOptions): Promise<TextSendResult> {
         // The item is built even for an immediate send: its token sizes and tags every part.
         const item = buildOutboxItem(channelId, text, options);
         const chunks = messageChunksFor(item);

@@ -64,6 +64,7 @@ describe('bsky-dm-poller', () => {
 
     afterEach(() => {
         jest.useRealTimers();
+        jest.restoreAllMocks();
     });
 
     it('skips the tick entirely when bsky is unavailable', async () => {
@@ -194,35 +195,63 @@ describe('bsky-dm-poller', () => {
         await flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(3);
-        poller.stop();
+        await poller.stop();
+    });
+
+    it('joins overlapping ticks through their checkpoint writes on shutdown', async () => {
+        const first = Promise.withResolvers<void>();
+        const last = Promise.withResolvers<void>();
+        processDirectMessages.mockImplementationOnce(async () => {
+            await first.promise;
+            return { newConvos: [makeConvo()] };
+        }).mockImplementationOnce(async () => {
+            await last.promise;
+            return { newConvos: [makeConvo()] };
+        });
+        const poller = createBskyDmPoller(options);
+        poller.start();
+        jest.advanceTimersByTime(2000);
+        const close = mock(() => undefined);
+        const stopping = Promise.resolve(poller.stop()).then(close);
+        jest.advanceTimersByTime(1000);
+        last.resolve();
+        await flushMicrotasks();
+        expect(listConversations).toHaveBeenCalledTimes(2);
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+        first.resolve();
+        await stopping;
+        expect(notify).toHaveBeenCalledTimes(2);
+        expect(close).toHaveBeenCalledTimes(1);
+        // A completed poll must not remain in the next join, even behind a stuck sibling.
+        const join = jest.spyOn(Promise, 'all');
+        await poller.stop();
+        expect([...join.mock.calls[0][0]]).toHaveLength(0);
     });
 
     it('start() after stop() begins polling again', async () => {
         const poller = createBskyDmPoller(options);
 
         poller.start();
-        poller.stop();
+        await poller.stop();
         poller.start();
         jest.advanceTimersByTime(1000);
         await flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(1);
-        poller.stop();
+        await poller.stop();
     });
 
-    it('stop() before any start() is a no-op', () => {
+    it('stop() before any start() is a no-op', async () => {
         const poller = createBskyDmPoller(options);
-
-        expect(() => {
-            poller.stop();
-        }).not.toThrow();
+        await expect(poller.stop()).resolves.toBeUndefined();
     });
 
     it('stop() clears the interval so no further ticks fire', async () => {
         const poller = createBskyDmPoller(options);
 
         poller.start();
-        poller.stop();
+        await poller.stop();
         jest.advanceTimersByTime(5000);
         await flushMicrotasks();
 

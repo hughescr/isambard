@@ -341,7 +341,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
         expect((options.operationalStateStore as FakeOperationalStateStore).stored({ owner: 'bsky', name: 'dm/checkpoint' }))
             .toMatchObject({ processedMessageIds: ['msg-1'] });
 
-        result.dmPoller.stop();
+        await result.dmPoller.stop();
     });
 
     it('honours an explicit poll interval of 0 instead of falling back to the default', async () => {
@@ -354,7 +354,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
 
         expect(options.bskyClient.listConversations).toHaveBeenCalledTimes(1);
 
-        result.dmPoller.stop();
+        await result.dmPoller.stop();
     });
 
     it('threads options.notify into the Bluesky approval operations behind the adapter', async () => {

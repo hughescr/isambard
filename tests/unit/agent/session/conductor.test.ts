@@ -3782,10 +3782,9 @@ describe('createConductor', () => {
             await flush();
             h.instances[0].emit(frames.resultSuccess());
 
-            // Drain exactly the reader, waiter-race, graceful-shutdown, and flush-call turns. If
-            // shutdown awaits interruptCurrentTurnInternal after the turn is already null, the
-            // flush is delayed by one more microtask and can lose the deadline race.
-            for(let step = 0; step < 5; step += 1) {
+            // Drain the reader, turn waiter, delivery join and winning shutdown race through
+            // the flush call. Awaiting an unnecessary interrupt adds one more microtask.
+            for(let step = 0; step < 7; step += 1) {
                 // eslint-disable-next-line no-await-in-loop -- each turn is the behavior asserted
                 await Promise.resolve();
             }
@@ -3808,6 +3807,70 @@ describe('createConductor', () => {
             await shutdownPromise;
         });
 
+        it('joins deliveries that register while draining, then refuses new sends after the terminal cut', async () => {
+            const h = build();
+            await openWith(h);
+            const gate = deferred<void>();
+            const send = jest.fn(async () => {
+                await gate.promise;
+                return { kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['one'] };
+            });
+            const failure = deferred<never>();
+            const rejected = h.conductor.deliver('failed', () => failure.promise);
+            const accepted = h.conductor.deliver('first', send);
+            const drains = jest.spyOn(Promise, 'allSettled');
+            const stopping = h.conductor.shutdown({ turnWaitMs: 1, deadlineMs: 5000 });
+            failure.reject(new Error('Discord offline'));
+            await expect(rejected).rejects.toThrow('Discord offline');
+            await flush();
+            // The live set passed to the drain now holds only the pending delivery.
+            expect([...drains.mock.calls[0][0]]).toHaveLength(1);
+            expect(h.journal.flushCount).toBe(0);
+            expect(h.instances[0].closeCalls).toBe(0);
+            expect(h.journal.byKind('shutdown')).toHaveLength(0);
+            const secondGate = deferred<void>();
+            const second = h.conductor.deliver('second', async () => {
+                await secondGate.promise;
+                return { kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-1'), messageIds: ['two'] };
+            });
+            gate.resolve();
+            await expect(accepted).resolves.toEqual({ outcome: 'committed', disposition: 'sent' });
+            await flush();
+            expect(h.journal.byKind('shutdown')).toHaveLength(0);
+            secondGate.resolve();
+            await stopping;
+            await expect(second).resolves.toEqual({ outcome: 'committed', disposition: 'sent' });
+            expect(h.journal.entries().slice(-4).map(entry => entry.type)).toEqual(['response_delivered', 'response_delivered', 'session_ended', 'shutdown']);
+            expect(h.journal.flushCount).toBe(3);
+            await expect(h.conductor.deliver('late', send)).resolves.toEqual({ outcome: 'skipped' });
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(h.logger.warn).toHaveBeenCalledWith({ envelopeId: 'late' }, 'Conductor.deliver: shutdown closed delivery; no marker recorded');
+        });
+
+        it('a delivery that outlives the deadline cannot append after the terminal flush', async () => {
+            const h = build();
+            await openWith(h);
+            const gate = deferred<void>();
+            const delivery = h.conductor.deliver('stuck', async () => {
+                await gate.promise;
+                return { kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-1'), messageIds: ['one'] };
+            });
+            const stopping = h.conductor.shutdown({ turnWaitMs: 1, deadlineMs: 5000 });
+            await flush();
+            expect(h.journal.flushCount).toBe(0);
+            h.clock.advance(5000);
+            await stopping;
+            expect(h.journal.byKind('session_ended')).toHaveLength(1);
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
+            gate.resolve();
+            await expect(delivery).resolves.toEqual({ outcome: 'skipped' });
+            expect(h.logger.warn).toHaveBeenCalledWith({ envelopeId: 'stuck' }, 'Conductor.deliver: shutdown closed delivery; no marker recorded');
+            await flush();
+            expect(h.journal.byKind('response_delivered')).toHaveLength(0);
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
+            expect(h.journal.flushCount).toBe(1);
+        });
+
         it('a hard deadline forces close even if the turn never ends and interrupt never resolves', async () => {
             const h = build();
             await openWith(h);
@@ -3827,6 +3890,12 @@ describe('createConductor', () => {
             await flush();
 
             expect(h.instances[0].closeCalls).toBe(1);
+            expect(h.journal.byKind('session_ended')).toHaveLength(1);
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
+            h.instances[0].resolveInterrupt();
+            await flush();
+            expect(h.journal.flushCount).toBe(1);
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
             expect(outcome.value).toMatchObject({ status: 'interrupted', cancellationSource: 'shutdown' });
         });
 
@@ -3871,6 +3940,23 @@ describe('createConductor', () => {
 
             expect(h.journal.flushCount).toBe(1);
             expect(h.instances[0].closeCalls).toBe(1);
+        });
+
+        it('a stuck terminal flush cannot postpone close beyond the original deadline', async () => {
+            const h = build();
+            await openWith(h);
+            const blocked = deferred<void>();
+            const journalFlush = jest.spyOn(h.journal, 'flush').mockReturnValue(blocked.promise);
+            const stopping = h.conductor.shutdown({ turnWaitMs: 1, deadlineMs: 5000 });
+            await flush();
+            expect(journalFlush).toHaveBeenCalledTimes(1);
+            expect(h.instances[0].closeCalls).toBe(0);
+            h.clock.advance(5000);
+            await flush();
+            expect(h.instances[0].closeCalls).toBe(1);
+            blocked.resolve();
+            await stopping;
+            expect(h.journal.byKind('shutdown')).toHaveLength(1);
         });
 
         it('a rejecting journal.flush() still closes the handle and lets shutdown() resolve', async () => {

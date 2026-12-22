@@ -69,7 +69,7 @@ describe('bsky-dm-poller tick guard', () => {
 
         expect(isAvailable).toHaveBeenCalledTimes(2);
         expect(mockLogger.error).toHaveBeenCalledTimes(2);
-        poller.stop();
+        await poller.stop();
     });
 
     it('a throwing logger does not turn a failed poll into an unhandled rejection, and the poller keeps ticking', async () => {
@@ -95,7 +95,7 @@ describe('bsky-dm-poller tick guard', () => {
 
         expect(listConversations).toHaveBeenCalledTimes(2);
         expect(injectedError).toHaveBeenCalledTimes(2);
-        poller.stop();
+        await poller.stop();
     });
 
     it('a throwing health check and a throwing logger together do not reject the tick, and the poller keeps ticking', async () => {
@@ -120,7 +120,7 @@ describe('bsky-dm-poller tick guard', () => {
         expect(injectedError).toHaveBeenCalledWith({ err: healthError, msg: 'Bluesky DM poll tick failed' });
         expect(listConversations).not.toHaveBeenCalled();
         expect(mockLogger.error).not.toHaveBeenCalled();
-        poller.stop();
+        await poller.stop();
     });
 
     it('a throwing health check recovers: once it stops throwing, the next tick polls normally', async () => {
@@ -139,6 +139,6 @@ describe('bsky-dm-poller tick guard', () => {
 
         expect(listConversations).toHaveBeenCalledTimes(1);
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
-        poller.stop();
+        await poller.stop();
     });
 });

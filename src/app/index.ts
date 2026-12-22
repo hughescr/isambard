@@ -15,6 +15,7 @@ export {
 } from './sessions';
 export {
     createSessionSupervisor,
+    createProducerJoin,
     startSessions,
     stopSessions,
     CONDUCTOR_OPEN_TIMEOUT_MS,

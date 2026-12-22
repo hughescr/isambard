@@ -5,7 +5,7 @@
  *
  * Every timing decision goes through the injected {@link Clock} (P3) — this module never reads
  * a real timer. `runSlot` is synchronous (it decides to submit-or-defer and returns immediately);
- * the actual submission, including building the perch context, happens in a fire-and-forget
+ * the actual submission, including building the perch context, happens in an independently tracked
  * async continuation armed off the same `now`/`endsAt` captured synchronously at the top of
  * `runSlot`, so the wrap-up/interrupt timers are never skewed by how long that continuation
  * takes to build the envelope.
@@ -112,8 +112,8 @@ export type RunSlotOutcome = 'started' | 'deferred';
 export interface PerchDriver {
     /** Submits a slot turn, or defers to the pending flag if one is already running. */
     runSlot: (slot: PerchSlot) => RunSlotOutcome
-    /** Clears all timers and the pending flag. Does not interrupt an already-running turn. */
-    stop:    () => void
+    /** Cancels triggers synchronously. Join the slot and its writes alongside conductor shutdown. */
+    stop:    () => Promise<void>
 }
 
 /**
@@ -125,6 +125,9 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
     const { conductor, contextBuilder, clock, config, getCurrentLocalHour, activityLogger, logger, slotHooks, timeHeader = formatTimeHeader } = deps;
     const interruptGraceMinutes = config.interruptGraceMinutes ?? DEFAULT_INTERRUPT_GRACE_MINUTES;
 
+    let stopped = false;
+    let slotDone = Promise.resolve();
+    let activityDone = Promise.resolve();
     let slotRunning = false;
     let pending = false;
     let wrapUpTimer: TimerHandle | undefined;
@@ -150,9 +153,12 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
     }
 
     function logActivity(type: 'perch-start' | 'perch-end', summary: string): void {
-        void activityLogger?.log({ type, summary }).catch((err: unknown) => {
-            logger.warn({ err, type }, 'Failed to log perch activity');
-        });
+        if(activityLogger) {
+            const write = activityLogger.log({ type, summary }).catch((err: unknown) => {
+                logger.warn({ err, type }, 'Failed to log perch activity');
+            });
+            activityDone = activityDone.then(async () => write);
+        }
     }
 
     /**
@@ -244,7 +250,9 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
         logActivity('perch-start', `Perch slot started (slot: ${slot})`);
 
         try {
-            await conductor.submit(envelope, { priority: 'normal' });
+            if(!stopped) {
+                await conductor.submit(envelope, { priority: 'normal' });
+            }
         } catch (err) {
             logger.error({ err, slot }, 'Perch slot turn failed');
         }
@@ -252,6 +260,9 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
     }
 
     function runSlot(slot: PerchSlot): RunSlotOutcome {
+        if(stopped) {
+            return 'deferred';
+        }
         if(slotRunning) {
             pending = true;
             return 'deferred';
@@ -265,16 +276,20 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
 
         armWrapUpTimer(now, endsAt);
         armInterruptTimer(now, endsAt);
-        void submitSlot(slot, now, endsAt);
+        slotDone = submitSlot(slot, now, endsAt);
 
         return 'started';
     }
 
     return {
         runSlot,
-        stop(): void {
+        async stop(): Promise<void> {
+            stopped = true;
             clearTimers();
             pending = false;
+            await slotDone;
+            // The final perch-end write only exists once the slot has settled.
+            await activityDone;
         },
     };
 }

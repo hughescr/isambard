@@ -173,7 +173,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     });
 
     const dmPollerStart = mock(() => undefined);
-    const dmPollerStop  = mock(() => undefined);
+    const dmPollerStop  = mock(async () => undefined);
     const bskySetupSpy  = bskyEnabled
         ? spyOn(staticBskySetupModule, 'setupBsky').mockResolvedValue({
             client:                  {} as unknown as Awaited<ReturnType<typeof staticBskySetupModule.setupBsky>>['client'],
@@ -379,6 +379,9 @@ describe('createApp', () => {
 
     test('continues cleanup after a best-effort failure and propagates a later fatal failure', async () => {
         const { createBotSpy, emailListenerStop } = wireHappyPath(spies);
+        const fallback = Promise.withResolvers<void>();
+        const stopSends = spyOn(DiscordCapabilityImpl.prototype, 'stop').mockReturnValue(fallback.promise);
+        spies.push(stopSends);
         const botStopError = new Error('bot stop failed');
         const botStop = mock(async () => {
             throw botStopError;
@@ -390,7 +393,22 @@ describe('createApp', () => {
 
         const app = await staticIndexModule.createApp();
 
-        await expect(app.stop()).rejects.toBe(botStopError);
+        const db = openAppDatabase.mock.results[0].value as ReturnType<typeof createTestDatabase>;
+        const close = spyOn(db, 'close');
+        spies.push(close);
+        const stopping = app.stop();
+        try {
+            for(let turn = 0; turn < 100; turn++) {
+                // eslint-disable-next-line no-await-in-loop -- let the failed host stop reach the no-session fallback
+                await Promise.resolve();
+            }
+            expect(stopSends).toHaveBeenCalledTimes(1);
+            expect(close).not.toHaveBeenCalled();
+        } finally {
+            fallback.resolve();
+            await expect(stopping).rejects.toBe(botStopError);
+        }
+        expect(close).toHaveBeenCalledTimes(1);
         expect(botStop).toHaveBeenCalledTimes(1);
         expect(mockLogger.error).toHaveBeenCalledWith({
             error: 'listener stop failed',
@@ -399,8 +417,10 @@ describe('createApp', () => {
     });
 
     test('closes the eager WildDuck client after setupEmail fails', async () => {
-        const { emailSetupSpy } = wireHappyPath(spies);
+        const { emailSetupSpy, createBotSpy } = wireHappyPath(spies);
         emailSetupSpy.mockRejectedValueOnce(new Error('email wiring failed'));
+        const closeBrowser = mock(async () => undefined);
+        spies.push(spyOn(staticAppModule, 'createBrowserIntegration').mockReturnValue({ browserAdapter: { close: closeBrowser } as never, browserPolicy: undefined }));
         const init = mock(async () => undefined);
         const shutdown = mock(async () => undefined);
         // @ts-expect-error - Test replaces the constructor with a client that records shutdown
@@ -413,7 +433,10 @@ describe('createApp', () => {
         expect(emailSetupSpy).toHaveBeenCalledTimes(1);
         expect(init).toHaveBeenCalledTimes(1);
         await app.stop();
+        const host = createBotSpy.mock.results[0].value as staticDiscordModule.DiscordBot;
         expect(shutdown).toHaveBeenCalledTimes(1);
+        expect(host.stop).toHaveBeenCalledBefore(shutdown);
+        expect(host.stop).toHaveBeenCalledBefore(closeBrowser);
     });
 
     test('waits for an in-flight email reconnect before closing its client', async () => {
@@ -1634,7 +1657,14 @@ describe('createApp', () => {
         });
 
         test('starts the dmPoller during app.start() and stops it during app.stop() (Q8)', async () => {
-            const { dmPollerStart, dmPollerStop } = wireHappyPath(spies, {}, {}, true);
+            const { dmPollerStart, dmPollerStop, createBotSpy } = wireHappyPath(spies, {}, {}, true);
+            const tick = Promise.withResolvers<void>();
+            const send = Promise.withResolvers<void>();
+            const interaction = Promise.withResolvers<void>();
+            const stoppingSends = spyOn(DiscordCapabilityImpl.prototype, 'stop').mockReturnValue(send.promise);
+            const supervisor = spyOn(staticRuntimeModule, 'createSessionSupervisor');
+            spies.push(stoppingSends, supervisor);
+            dmPollerStop.mockReturnValue(tick.promise);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
@@ -1648,8 +1678,40 @@ describe('createApp', () => {
             expect(dmPollerStart).toHaveBeenCalledTimes(1);
             expect(dmPollerStop).not.toHaveBeenCalled();
 
-            await app.stop();
-            expect(dmPollerStop).toHaveBeenCalledTimes(1);
+            const db = openAppDatabase.mock.results[0].value as ReturnType<typeof createTestDatabase>;
+            const close = spyOn(db, 'close');
+            spies.push(close);
+            const options = createBotSpy.mock.calls[0][0] as staticDiscordModule.DiscordBotOptions;
+            const host = createBotSpy.mock.results[0].value as staticDiscordModule.DiscordBot;
+            host.stop = mock(async () => {
+                options.producerDrain?.begin(interaction.promise);
+                await options.producerDrain?.finish();
+            });
+            const stopping = app.stop();
+            async function settle(): Promise<void> {
+                for(let turn = 0; turn < 100; turn++) {
+                    // eslint-disable-next-line no-await-in-loop -- advance the shutdown chain to its next blocked join
+                    await Promise.resolve();
+                }
+            }
+            try {
+                await settle();
+                expect(dmPollerStop).toHaveBeenCalledTimes(1);
+                expect(options.producerDrain).toBeDefined();
+                expect(options.producerDrain?.finish).toBe(supervisor.mock.calls[0][0].joinProducers);
+                expect(stoppingSends).toHaveBeenCalledTimes(1);
+                expect(close).not.toHaveBeenCalled();
+                interaction.resolve();
+                send.resolve();
+                await settle();
+                expect(close).not.toHaveBeenCalled();
+            } finally {
+                interaction.resolve();
+                send.resolve();
+                tick.resolve();
+            }
+            await stopping;
+            expect(close).toHaveBeenCalledTimes(1);
         });
 
         test('notify() called while createConversationConductor is still resolving is a safe no-op; once attached (after resolution) it reaches the real conductor via the createDiscordBot options', async () => {

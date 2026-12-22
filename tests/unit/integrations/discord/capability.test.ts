@@ -92,6 +92,66 @@ function makeCapability(
     return { cap, registry, logger };
 }
 
+describe('Discord capability shutdown', () => {
+    test('an enqueue failure reaches its caller without releasing a concurrent send from the shutdown join', async () => {
+        const first = Promise.withResolvers<void>();
+        const second = Promise.withResolvers<void>();
+        const backend = makeOutboxBackend();
+        backend.enqueue = mock(() => second.promise).mockImplementationOnce(() => first.promise);
+        const { cap } = makeCapability(false, backend);
+        const id = createChannelId('ch-1');
+        const failed = cap.sendText(id, 'first');
+        const pending = cap.sendToChannel(id, 'second');
+        const close = mock(() => undefined);
+        const stopping = cap.stop().then(close);
+        first.reject(new Error('save failed'));
+        await expect(failed).rejects.toThrow('save failed');
+        expect(close).not.toHaveBeenCalled();
+        second.resolve();
+        await stopping;
+        expect(close).toHaveBeenCalledTimes(1);
+        await expect(pending).resolves.toHaveProperty('status', 'queued');
+        const join = spyOn(Promise, 'allSettled');
+        await cap.stop();
+        expect([...join.mock.calls[0][0]]).toHaveLength(0);
+    });
+
+    test.each(['sendText', 'sendToChannel'] as const)('joins %s through outbox fallback and declines new sends', async (method) => {
+        const failed = Promise.withResolvers<Message>();
+        const sending = Promise.withResolvers<void>();
+        const saved = Promise.withResolvers<void>();
+        const writing = Promise.withResolvers<void>();
+        const channel = makeChannel(() => {
+            sending.resolve();
+            return failed.promise;
+        });
+        const backend = makeOutboxBackend();
+        backend.enqueue = mock(() => {
+            writing.resolve();
+            return saved.promise;
+        });
+        const { cap } = makeCapability(true, backend);
+        cap.setClient(makeClient(channel));
+        const id = createChannelId('ch-1');
+        const pending = cap[method](id, 'hello', { queueOnDefinitiveFailure: true });
+        await sending.promise;
+        const close = mock(() => undefined);
+        const stopping = cap.stop().then(close);
+        await expect(cap.sendText(id, 'late')).resolves.toEqual({ status: 'unavailable', sentMessageIds: [], chunkCount: 0 });
+        await expect(cap.sendToChannel(id, 'late')).resolves.toEqual({ status: 'unavailable' });
+        expect(close).not.toHaveBeenCalled();
+        failed.reject(new Error('send failed'));
+        await writing.promise;
+        expect(close).not.toHaveBeenCalled();
+        saved.resolve();
+        await stopping;
+        expect(close).toHaveBeenCalledTimes(1);
+        await expect(pending).resolves.toHaveProperty('status', 'queued');
+        expect(channel.send).toHaveBeenCalledTimes(1);
+        expect(backend.enqueue).toHaveBeenCalledTimes(1);
+    });
+});
+
 // ---- outbox delivery token ----
 
 describe('deliveryTokenFor', () => {

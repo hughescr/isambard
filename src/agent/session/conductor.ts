@@ -529,7 +529,7 @@ export interface Conductor {
     /**
      * Ends the conductor for good; a second call while one is running is a no-op. Rejects every
      * submit still queued, waits up to `turnWaitMs` for a running turn to finish and then
-     * interrupts it, journals `session_ended`/`shutdown` and flushes, and closes the session
+     * interrupts it, joins accepted deliveries, journals `session_ended`/`shutdown` and flushes, and closes the session
      * handle — all bounded by `deadlineMs`, after which it closes regardless. A turn still running
      * at the close resolves `status: 'interrupted'` with the source that first asked for an
      * interrupt, or `'shutdown'` (#120); frames the closed handle still forwards are ignored.
@@ -734,6 +734,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     let opened = false;
     let shuttingDown = false;
+    const deliveries = new Set<Promise<DeliverResult>>();
+    let deliveriesClosed = false;
     /**
      * Where the boot path last stood, for {@link currentLifecycle}: `'new'` before any
      * {@link open} call, `'opening'` from the start of one, `'failed'` once one rejected or a
@@ -2434,7 +2436,25 @@ export function createConductor(params: CreateConductorParams): Conductor {
         });
     }
 
+    function refuseLateDelivery(envelopeId: string): DeliverResult {
+        logger.warn({ envelopeId }, 'Conductor.deliver: shutdown closed delivery; no marker recorded');
+        return { outcome: 'skipped' };
+    }
+
     async function deliver(envelopeId: string, send: () => Promise<SendOutcome>): Promise<DeliverResult> {
+        if(deliveriesClosed) {
+            return refuseLateDelivery(envelopeId);
+        }
+        const pending = commitDelivery(envelopeId, send);
+        deliveries.add(pending);
+        try {
+            return await pending;
+        } finally {
+            deliveries.delete(pending);
+        }
+    }
+
+    async function commitDelivery(envelopeId: string, send: () => Promise<SendOutcome>): Promise<DeliverResult> {
         if(deliveryGuard === undefined) {
             throw new InvariantViolationError('conductor.deliver', 'called before open() completed its boot recovery, which initialises the delivery guard');
         }
@@ -2443,6 +2463,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return { outcome: 'already-committed' };
         }
         const outcome = await send();
+        // A send still pending when the deadline won must never append after shutdown.
+        if(deliveriesClosed) {
+            return refuseLateDelivery(envelopeId);
+        }
         if(outcome.kind === 'skipped') {
             logger.info({ envelopeId, reason: outcome.reason }, 'Conductor.deliver: response skipped; not committing delivery');
             return { outcome: 'skipped' };
@@ -2552,7 +2576,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
         let deadlineTimer!: TimerHandle;
         const deadline = new Promise<void>((resolve) => {
             // Promise executors run synchronously, so this is assigned before the race below.
-            deadlineTimer = clock.setTimer(resolve, options.deadlineMs);
+            deadlineTimer = clock.setTimer(() => {
+                deliveriesClosed = true;
+                resolve();
+            }, options.deadlineMs);
         });
 
         const graceful = (async (): Promise<void> => {
@@ -2569,21 +2596,28 @@ export function createConductor(params: CreateConductorParams): Conductor {
                     await interruptCurrentTurnInternal('shutdown', 'shutdown turn-wait elapsed');
                 }
             }
-            if(currentSessionId !== undefined) {
-                journal.append({ type: 'session_ended', at: now(), sessionId: currentSessionId });
+            // A turn that completes in the grace period still owns its reply. An accepted
+            // delivery can register while a previous batch settles, so drain to quiescence
+            // and close admission in the same synchronous step as the empty check.
+            while(deliveries.size > 0) {
+                // eslint-disable-next-line no-await-in-loop -- the next snapshot must follow settlement of this batch
+                await Promise.allSettled(deliveries);
             }
-            journal.append({ type: 'shutdown', at: now() });
-            try {
-                await journal.flush();
-            } catch (error) {
-                // A rejecting flush must not prevent the close below — closing the handle is what
-                // actually releases the CLI subprocess and the input queue, and a shutdown that
-                // never reaches it hangs the host on exit.
-                logger.error({ error }, 'Conductor shutdown: journal flush failed');
-            }
+            deliveriesClosed = true;
         })();
 
+        // Only the winner owns the terminal entries. A late interrupt, reopen or delivery can
+        // finish the wait above but cannot re-enter this path. Flush uses the SAME deadline.
         await Promise.race([graceful, deadline]);
+        if(currentSessionId !== undefined) {
+            journal.append({ type: 'session_ended', at: now(), sessionId: currentSessionId });
+        }
+        journal.append({ type: 'shutdown', at: now() });
+        try {
+            await Promise.race([journal.flush(), deadline]);
+        } catch (error) {
+            logger.error({ error }, 'Conductor shutdown: journal flush failed');
+        }
         clock.clearTimer(deadlineTimer);
         currentHandleRef?.close();
         // Set before settling, so no frame the closed handle still forwards (see onFrame) can open

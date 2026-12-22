@@ -115,7 +115,7 @@ describe('perch slot rollover and a requested reopen', () => {
         expect(replacementPrompts).toContain('[PERCH');
         expect(instances).toHaveLength(2);
 
-        driver.stop();
+        void driver.stop();
     });
 
     test('with no identity change pending, a slot rollover starts the next slot on the same session', async () => {
@@ -164,6 +164,6 @@ describe('perch slot rollover and a requested reopen', () => {
         expect(instances).toHaveLength(1);
         expect(instances[0].consumedPrompts.filter(p => JSON.stringify(p).includes('[PERCH'))).toHaveLength(2);
 
-        driver.stop();
+        void driver.stop();
     });
 });

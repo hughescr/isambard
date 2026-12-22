@@ -32,7 +32,6 @@ import {
     type SessionJournal,
     type SessionOpenOutcome,
     type Shutdown,
-    type ShutdownSession,
     type TimerHandle
 } from '@/agent';
 
@@ -71,6 +70,8 @@ export interface CreateSessionSupervisorParams {
     turnWaitMs:     number
     /** Bounds the whole cross-session shutdown — `config.session.shutdownDeadlineMs`. */
     deadlineMs:     number
+    /** Wait for the host's already-stopped producers before flushing the shared journal. */
+    joinProducers?: () => Promise<void>
     /** Stops live ingress; the shutdown's first step. */
     stopIngress:    () => void | Promise<void>
     /** Terminates the process; called with `1` when the conversation open fails. */
@@ -89,12 +90,41 @@ export interface SessionSupervisor {
     runRecovery(adapter: BootRecoveryAdapter): Promise<void>
 }
 
+/**
+ * Stop host ingress and start the shutdown budget before the conductors drain, but keep
+ * outbound tools alive until their turns have finished. The shared flush, host and app
+ * fallback join the same work. With no host, the fallback starts the budget itself.
+ */
+export function createProducerJoin(stop: () => readonly Promise<unknown>[], deadlineMs: number, clock: Clock, logger: Pick<Logger, 'warn'>): {
+    begin:  (work: Promise<unknown>) => void
+    finish: () => Promise<void>
+} {
+    let hostWork: Promise<unknown> | undefined;
+    let expiresAt: number | undefined;
+    let joining: Promise<void> | undefined;
+
+    function begin(work: Promise<unknown>): void {
+        hostWork = work;
+        expiresAt = clock.now() + deadlineMs;
+    }
+
+    function finish(): Promise<void> {
+        const remaining = expiresAt === undefined ? deadlineMs : Math.max(0, expiresAt - clock.now());
+        joining ??= runWithin(() => Promise.allSettled([...stop(), hostWork]), remaining, 'Shutdown deadline reached; abandoning unfinished producers', clock).catch((error: unknown) => {
+            logger.warn({ deadlineMs, msg: errorText(error) });
+        });
+        return joining;
+    }
+
+    return { begin, finish };
+}
+
 function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
 }
 
-/** Resolves once `open()` resolves; rejects with `message` if it has not settled within `ms`, or with its own error if it rejects first. */
-async function openWithin(open: () => Promise<unknown>, ms: number, message: string, clock: Clock): Promise<void> {
+/** Bound an operation without leaving a timer behind when it finishes first. */
+async function runWithin(run: () => Promise<unknown>, ms: number, message: string, clock: Clock): Promise<void> {
     let timer: TimerHandle | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
         timer = clock.setTimer(() => {
@@ -102,7 +132,7 @@ async function openWithin(open: () => Promise<unknown>, ms: number, message: str
         }, ms);
     });
     try {
-        await Promise.race([open(), timeout]);
+        await Promise.race([run(), timeout]);
     } finally {
         clock.clearTimer(timer!);
     }
@@ -142,15 +172,33 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
 
     function buildShutdown(opened: { name: string, session: SupervisedSession }[]): void {
         if(opened.length > 0) {
-            const sessions: ShutdownSession[] = opened.map(({ name, session }) => ({ name, shutdown: options => session.conductor.shutdown(options) }));
+            // Arm conductor deadlines before createShutdown arms its outer timer. Otherwise
+            // the outer timer can release storage a timer turn ahead of the terminal appends.
+            // createShutdown calls stopIngress once, then joins each session concurrently.
+            const sessions = opened.map(({ name, session }) => {
+                let closing: Promise<void>;
+                return {
+                    name,
+                    start(): void {
+                        closing = session.conductor.shutdown({ turnWaitMs, deadlineMs });
+                    },
+                    shutdown: () => closing,
+                };
+            });
             shutdown = createShutdown({
                 sessions,
                 journal: {
                     flush: async () => {
+                        await params.joinProducers?.();
                         await Promise.allSettled(opened.map(({ session }) => session.journal.flush()));
                     },
                 },
-                stopIngress,
+                stopIngress: async () => {
+                    await stopIngress();
+                    for(const session of sessions) {
+                        session.start();
+                    }
+                },
                 clock,
                 turnWaitMs,
                 deadlineMs,
@@ -165,7 +213,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
         let conversationState: SessionOpenOutcome['conversation'] = 'absent';
         if(conversation && !signal.aborted) {
             try {
-                await openWithin(() => conversation.conductor.open(), openTimeoutMs, 'conductor.open() timed out', clock);
+                await runWithin(() => conversation.conductor.open(), openTimeoutMs, 'conductor.open() timed out', clock);
             } catch (err) {
                 logger.error({ error: errorText(err), msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
                 exit(1);
@@ -180,7 +228,7 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
         let perchState: SessionOpenOutcome['perch'] = 'absent';
         if(perch && !signal.aborted) {
             try {
-                await openWithin(() => perch.conductor.open(), openTimeoutMs, 'perch conductor.open() timed out', clock);
+                await runWithin(() => perch.conductor.open(), openTimeoutMs, 'perch conductor.open() timed out', clock);
                 perchState = 'open';
                 opened.push({ name: 'perch', session: perch });
             } catch (err) {

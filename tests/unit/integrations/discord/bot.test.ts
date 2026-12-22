@@ -2,13 +2,23 @@ import { describe, test, expect, afterEach, beforeEach, mock, spyOn, jest } from
 import type { Logger } from '@hughescr/logger';
 import * as loggerModule from '@hughescr/logger';
 import { MessageFlags, type Client } from 'discord.js';
+import { FakeClock } from '../../../helpers/fake-clock';
+import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
+import { FakeJournal } from '../../../helpers/fake-journal';
+import { fakeQueryFn } from '../../../helpers/fake-query';
+import { FakeResumeStore } from '../../../helpers/fake-resume-store';
+import * as frames from '../../../helpers/sdk-frames';
 import * as agentModule from '@/agent';
 import { systemClock, type Conductor, type LedgerStore, type SessionJournal } from '@/agent';
-import { createSessionSupervisor, startSessions, type SessionSupervisor } from '@/app/runtime';
-import { DEFAULT_TASK_BOARD_CONFIG, type DiscordConfig } from '@/config/schemas';
+import { createConductor } from '@/agent/session/conductor';
+import { createLedgerStore } from '@/agent/session/ledger';
+import { createProducerJoin, createSessionSupervisor, startSessions, type SessionSupervisor } from '@/app/runtime';
+import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
+import { DEFAULT_TASK_BOARD_CONFIG, sessionConfigSchema, type DiscordConfig } from '@/config/schemas';
 import { InvariantViolationError } from '@/errors';
 import type { AllowlistCommandHandler } from '@/integrations/discord/allowlist-commands';
 import { createDiscordBot as createRealDiscordBot, type DiscordBot, type DiscordBotOptions } from '@/integrations/discord/bot';
+import { DiscordCapabilityImpl } from '@/integrations/discord/capability';
 import * as channelRegistryModule from '@/integrations/discord/channel-registry/discovery';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
 import * as clientModule from '@/integrations/discord/client';
@@ -129,11 +139,12 @@ function createDiscordBot(options: TestBotOptions): DiscordBot {
 function supervisorFor(bot: DiscordBot, options: TestBotOptions): SessionSupervisor {
     const { conversationConductor, ledgerStore, contextPolicy, journal, perchConductor, perchLedgerStore, perchJournal } = options;
     return createSessionSupervisor({
-        conversation: conversationConductor && ledgerStore && contextPolicy && journal ? { conductor: conversationConductor, journal } : undefined,
-        perch:        perchConductor && perchLedgerStore && perchJournal ? { conductor: perchConductor, journal: perchJournal } : undefined,
-        turnWaitMs:   options.shutdownTurnWaitMs ?? 60_000,
-        deadlineMs:   options.shutdownDeadlineMs ?? 120_000,
-        stopIngress:  () => {
+        conversation:  conversationConductor && ledgerStore && contextPolicy && journal ? { conductor: conversationConductor, journal } : undefined,
+        perch:         perchConductor && perchLedgerStore && perchJournal ? { conductor: perchConductor, journal: perchJournal } : undefined,
+        joinProducers: options.producerDrain?.finish,
+        turnWaitMs:    options.shutdownTurnWaitMs ?? 60_000,
+        deadlineMs:    options.shutdownDeadlineMs ?? 120_000,
+        stopIngress:   () => {
             bot.stopIngress();
         },
         exit: options.exit ?? ((code: number): void => {
@@ -1921,7 +1932,7 @@ describe('createDiscordBot', () => {
             spies.push(
                 spyOn(taskBoardSetupModule, 'setupTaskBoard').mockReturnValue({ stop: mock(() => undefined) }),
                 spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
-                    driver:    { runSlot: mock(() => 'started' as const), stop: mock(() => undefined) },
+                    driver:    { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) },
                     scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
                 })
             );
@@ -2981,7 +2992,7 @@ describe('createDiscordBot', () => {
             };
 
             function fakePerchDriver() {
-                return { runSlot: mock(() => 'started' as const), stop: mock(() => undefined) };
+                return { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) };
             }
 
             function stubPerchSetup(driver: ReturnType<typeof fakePerchDriver> = fakePerchDriver()) {
@@ -3365,6 +3376,70 @@ describe('createDiscordBot', () => {
                 expect(setupPerchDriverAndSchedulerSpy).not.toHaveBeenCalled();
             });
 
+            test('a perch turn finishing inside bot.stop delivers through Discord before terminal journal entries', async () => {
+                jest.useFakeTimers();
+                stubCoordinator();
+                // Manually fire the real driver; no calendar scheduling or timezone lookup is needed.
+                spies.push(spyOn(agentModule, 'createPerchScheduler').mockReturnValue({
+                    start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock(),
+                }));
+                const { queryFn, instances } = fakeQueryFn();
+                const clock = new FakeClock();
+                const journal = new FakeJournal();
+                const ledger = createLedgerStore('perch', { logger: mockLogger });
+                const perchConductor = createConductor({
+                    queryFn, clock, journal,
+                    role:         'perch',
+                    ledgerStore:  ledger,
+                    logger:       mockLogger,
+                    config:       sessionConfigSchema.parse({}),
+                    retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+                    resumeStore:  new FakeResumeStore(),
+                    buildOptions: () => ({}),
+                    readRss:      () => 4096,
+                });
+                const sent = deferredPromise<{ id: string }>();
+                const send = mock(() => sent.promise).mockResolvedValueOnce({ id: 'mid-turn' });
+                const client = Object.assign(makeMockClientForConductor(), { channels: { fetch: async () => ({ send }) } });
+                const capability = new DiscordCapabilityImpl({ registry: makeHealthRegistry({ available: { discord: true } }), logger: mockLogger });
+                capability.setClient(client);
+                const producerDrain = createProducerJoin(() => [capability.stop()], 120_000, clock, mockLogger);
+                const setup = spyOn(perchSetupModule, 'setupPerchDriverAndScheduler');
+                spies.push(setup);
+                const bot = createDiscordBot({
+                    ...conductorDeps({ perchConductor, perchLedgerStore: ledger, perchJournal: journal }),
+                    client, clock, producerDrain,
+                    config:            mockConfig,
+                    perchConfig:       minimalPerchConfig,
+                    perchTimeHeader:   () => 'test time',
+                    discordCapability: capability,
+                    channelRegistry:   { ...mockChannelRegistry, getWellKnownChannel: async () => ({ channelId: 'channel' }) } as unknown as ChannelRegistryManager,
+                });
+                const ready = triggerReady(client);
+                await flushMicrotasks(50);
+                instances[0].emit(frames.init('perch'));
+                await ready;
+                const { driver } = setup.mock.results[0].value as ReturnType<typeof perchSetupModule.setupPerchDriverAndScheduler>;
+                driver.runSlot('afternoon');
+                await flushMicrotasks();
+                const stopping = bot.stop();
+                await flushMicrotasks(50);
+                expect(perchConductor.status().lifecycle).toBe('closing');
+                clock.advance(5000);
+                await expect(capability.sendToChannel(createChannelId('channel'), 'mid-turn tool send')).resolves.toHaveProperty('status', 'sent');
+                instances[0].emit(frames.resultSuccess({ result: 'perch reply' }));
+                await flushMicrotasks(50);
+                expect(send).toHaveBeenCalledTimes(2);
+                expect(journal.byKind('session_ended')).toHaveLength(0);
+                expect(client.destroy).not.toHaveBeenCalled();
+                sent.resolve({ id: 'reply' });
+                await stopping;
+                expect(journal.entries().slice(-4).map(entry => entry.type)).toEqual(['turn_completed', 'response_delivered', 'session_ended', 'shutdown']);
+                expect(journal.byKind('response_delivered')[0].messageIds).toEqual(['reply']);
+                expect(client.destroy).toHaveBeenCalledTimes(1);
+                await expect(capability.sendToChannel(createChannelId('channel'), 'late')).resolves.toEqual({ status: 'unavailable' });
+            });
+
             test('stop() shuts down both conductors under one shared budget and stops the perch driver', async () => {
                 const client = makeMockClientForConductor();
                 spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
@@ -3450,7 +3525,7 @@ describe('createDiscordBot', () => {
                 const callOrder: string[] = [];
                 const driver = {
                     runSlot: mock(() => 'started' as const),
-                    stop:    mock(() => {
+                    stop:    mock(async () => {
                         callOrder.push('perchDriver.stop');
                     }),
                 };
@@ -3493,7 +3568,7 @@ describe('createDiscordBot', () => {
                     const completion = deferredPromise<void>();
                     const driver = {
                         runSlot: mock(() => 'started' as const),
-                        stop:    mock(() => (phase === 'driver' ? completion.promise : undefined)),
+                        stop:    mock(async () => (phase === 'driver' ? completion.promise : undefined)),
                     };
                     const scheduler = {
                         start:            mock(() => undefined),
@@ -3526,6 +3601,10 @@ describe('createDiscordBot', () => {
                     });
                     await flushMicrotasks(100);
                     expect(settled).toBe(false);
+                    if(phase === 'driver') {
+                        // The slot can only settle when the conductor releases its active turn.
+                        expect(deps.perchConductor!.shutdown).toHaveBeenCalledTimes(1);
+                    }
                     completion.resolve();
                     await stopping;
                 }
@@ -3735,7 +3814,7 @@ describe('createDiscordBot', () => {
                 }),
                 spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockImplementation(() => {
                     order.push('perch');
-                    return { driver: { runSlot: mock(() => 'started' as const), stop: mock(() => undefined) }, scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() } };
+                    return { driver: { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) }, scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() } };
                 }),
                 spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockImplementation(() => {
                     order.push('coordinator');
@@ -5022,6 +5101,44 @@ describe('createDiscordBot', () => {
             expect(ready).toHaveBeenCalledTimes(2);
             expect(ready).toHaveBeenCalledWith(client);
         });
+        test('shutdown joins an accepted contact approval before destroying Discord and ignores later interactions', async () => {
+            const client = makeMockClientForConductor();
+            const deferred = deferredPromise<void>();
+            const producerDrain = createProducerJoin(() => [], 120_000, new FakeClock(), mockLogger);
+            const begin = spyOn(producerDrain, 'begin');
+            spies.push(begin);
+            const write = mock(() => undefined);
+            const handleButton = mock(async () => {
+                await deferred.promise;
+                write();
+            });
+            const bot = createDiscordBot({
+                config:                 mockConfig, client, channelRegistry:        mockChannelRegistry,
+                producerDrain,
+                contactApprovalHandler: { handleButton } as unknown as DiscordBotOptions['contactApprovalHandler'],
+            });
+            const dispatch = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
+            const button = { customId: 'contact-approve:1', isButton: () => true };
+            await dispatch({ customId: 'unrelated:1', isButton: () => true });
+            const accepted = dispatch(button);
+            const join = spyOn(Promise, 'allSettled');
+            spies.push(join);
+            const stopping = bot.stop();
+            const late = dispatch(button);
+            await flushMicrotasks(100);
+            expect(handleButton).toHaveBeenCalledTimes(1);
+            expect(begin).toHaveBeenCalledTimes(1);
+            // The completed interaction is no longer retained: only the driver and the
+            // pending contact handler are left in the bot's join.
+            expect(join.mock.calls[0][0]).toHaveLength(2);
+            expect(client.destroy).not.toHaveBeenCalled();
+            deferred.resolve();
+            await stopping;
+            expect(write).toHaveBeenCalledTimes(1);
+            expect(client.destroy).toHaveBeenCalledTimes(1);
+            await Promise.all([accepted, late]);
+        });
+
         test('routes each owned button and modal prefix to its handler', async () => {
             const client = makeMockClientForConductor();
             const bskyButton = mock(async () => undefined);
@@ -5481,7 +5598,7 @@ describe('createDiscordBot', () => {
                 }),
             } as unknown as ChannelRegistryManager;
             spies.push(spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
-                driver:    { runSlot: mock(() => 'started' as const), stop: mock(() => undefined) },
+                driver:    { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) },
                 scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
             }));
             createDiscordBot({

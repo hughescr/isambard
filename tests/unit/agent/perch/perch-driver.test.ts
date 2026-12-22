@@ -524,12 +524,53 @@ describe('createPerchDriver', () => {
         });
     });
 
+    test('shutdown joins the slot and both activity writes without accepting a late trigger', async () => {
+        const start = Promise.withResolvers<void>();
+        const end = Promise.withResolvers<void>();
+        const log = mock<ActivityLogger['log']>(event => (event.type === 'perch-start' ? start.promise : end.promise));
+        const driver = createPerchDriver({ ...deps, activityLogger: { log } });
+        driver.runSlot('afternoon');
+        const close = mock(() => undefined);
+        const stopping = Promise.resolve(driver.stop()).then(close);
+        await flush();
+        expect(close).not.toHaveBeenCalled();
+        conductor.submissions[0].resolve(makeTurnResult());
+        await flush();
+        expect(log).toHaveBeenCalledTimes(2);
+        expect(driver.runSlot('afternoon')).toBe('deferred');
+        end.resolve();
+        await flush();
+        expect(close).not.toHaveBeenCalled();
+        start.resolve();
+        await stopping;
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(conductor.submit).toHaveBeenCalledTimes(1);
+    });
+
+    test('shutdown joins a context build without submitting another turn to the closing conductor', async () => {
+        const context = Promise.withResolvers<string>();
+        const end = Promise.withResolvers<void>();
+        const log = mock<ActivityLogger['log']>(event => (event.type === 'perch-end' ? end.promise : Promise.resolve()));
+        const driver = createPerchDriver({ ...deps, activityLogger: { log }, contextBuilder: { buildPerchContext: () => context.promise } });
+        driver.runSlot('afternoon');
+        const close = mock(() => undefined);
+        const stopping = Promise.resolve(driver.stop()).then(close);
+        context.resolve('context');
+        await flush();
+        expect(conductor.submit).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledTimes(2);
+        expect(close).not.toHaveBeenCalled();
+        end.resolve();
+        await stopping;
+        expect(close).toHaveBeenCalledTimes(1);
+    });
+
     test('stop() clears timers and the pending flag: no wrap-up, no interrupt, and no auto-resumed slot', async () => {
         const driver = createPerchDriver(deps);
         driver.runSlot('afternoon');
         expect(driver.runSlot('afternoon')).toBe('deferred');
 
-        driver.stop();
+        void driver.stop();
 
         clock.runAll();
         expect(conductor.submit).toHaveBeenCalledTimes(1);

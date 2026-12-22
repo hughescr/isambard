@@ -5,7 +5,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createBrowserIntegration, createStorageLayer, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { createBrowserIntegration, createStorageLayer, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import {
@@ -1065,9 +1065,15 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         },
     });
 
+    // Polls, interactions and slots drain alongside the conductors. Only when the turns
+    // have finished may the shared join close outbound sends and await outbox fallback.
+    let dmTicks = Promise.resolve();
+    const producerDrain = createProducerJoin(() => [dmTicks, discordCapability.stop()], config.session.shutdownDeadlineMs, systemClock, logger);
+
     // Create Discord bot
     logger.info('Creating Discord bot...');
     const bot: DiscordBot = createDiscordBot({
+        producerDrain,
         config:                   config.discord,
         perchConfig:              config.perch,
         identityContext,
@@ -1137,11 +1143,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // for the bot's first clientReady. The conversation conductor is always built (P13b), so it
     // is always supervised; perch only when enabled.
     const sessionSupervisor = createSessionSupervisor({
-        conversation: { conductor: conversationConductor, journal: conversationJournal },
-        perch:        perchConductor && perchJournal ? { conductor: perchConductor, journal: perchJournal } : undefined,
-        turnWaitMs:   config.session.shutdownTurnWaitMs,
-        deadlineMs:   config.session.shutdownDeadlineMs,
-        stopIngress:  () => {
+        joinProducers: producerDrain.finish,
+        conversation:  { conductor: conversationConductor, journal: conversationJournal },
+        perch:         perchConductor && perchJournal ? { conductor: perchConductor, journal: perchJournal } : undefined,
+        turnWaitMs:    config.session.shutdownTurnWaitMs,
+        deadlineMs:    config.session.shutdownDeadlineMs,
+        stopIngress:   () => {
             bot.stopIngress();
         },
         // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- the one place this process terminates on a failed conversation open; the supervisor's injected exit
@@ -1317,7 +1324,11 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'Discord reconnection loop', run: () => discordReconnectionLoop.stop(), onFailure: 'propagate' },
                 { name: 'email reconnection loop', run: () => emailReconnectionLoop?.stop(), onFailure: 'propagate' },
                 { name: 'Bluesky reconnection loop', run: () => bskyReconnectionLoop?.stop(), onFailure: 'propagate' },
-                { name: 'Bluesky DM poller', run: () => bskySetup?.dmPoller.stop(), onFailure: 'propagate' },
+                { name: 'Bluesky DM poller', run:  () => {
+                    if(bskySetup) {
+                        dmTicks = bskySetup.dmPoller.stop();
+                    }
+                }, onFailure: 'propagate' },
                 { name: 'outbox drainer', run: () => outboxDrainer.stop(), onFailure: 'propagate' },
                 { name: 'approved outbound action executor', run: () => approvedActionExecutor.stop(), onFailure: 'propagate' },
                 { name: 'approved action outcome reporter', run: () => approvedActionOutcomeReporter.stop(), onFailure: 'propagate' },
@@ -1333,10 +1344,13 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'Discord reconnect subscription', run: unsubscribeDiscordReconnect, onFailure: 'propagate' },
                 { name: 'email reconnect subscription', run: () => unsubscribeEmailReconnect?.(), onFailure: 'propagate' },
                 { name: 'Bluesky reconnect subscription', run: () => unsubscribeBskyReconnect?.(), onFailure: 'propagate' },
-                { name: 'browser adapter', run: () => browserAdapter?.close(), onFailure: 'propagate' },
                 { name: 'email listener', run: () => emailSetup?.listener.stop(), onFailure: 'log-and-continue' },
-                { name: 'WildDuck client', run: shutdownEmailClient, onFailure: 'log-and-continue' },
                 { name: 'Discord bot and session shutdown', run: () => stopSessions({ startup: sessionStartup, host: bot, supervisor: sessionSupervisor }), onFailure: 'propagate' },
+                // Fallback if the bot failed before starting the join and no session opened.
+                { name: 'producer drain', run: producerDrain.finish, onFailure: 'propagate' },
+                // Live turns can still use these MCP tools during the turn wait.
+                { name: 'browser adapter', run: () => browserAdapter?.close(), onFailure: 'propagate' },
+                { name: 'WildDuck client', run: shutdownEmailClient, onFailure: 'log-and-continue' },
                 // Each step settles before the next starts, including after a rejection. Every
                 // producer above has stopped, and the outbox drainer, approval executor, outcome
                 // reporter and email listener have finished the item in hand (outcome written);

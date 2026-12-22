@@ -240,6 +240,11 @@ export interface DiscordBotOptions {
      * so messages are queued to the outbox when Discord is temporarily offline.
      */
     discordCapability?: DiscordCapability
+    /** Register host work before session shutdown and join it with the other producers afterwards. */
+    producerDrain?: {
+        begin:  (work: Promise<unknown>) => void
+        finish: () => Promise<void>
+    }
 
     /**
      * Optional composed perch-pause predicate. Forwarded into the perch setup path
@@ -731,7 +736,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         }
     }
 
-    const onInteractionCreate = async (interaction: Interaction): Promise<void> => {
+    let acceptingInteractions = true;
+    const interactions = new Set<Promise<void>>();
+    const handleInteraction = async (interaction: Interaction): Promise<void> => {
         try {
             await routeInteraction(interaction);
         } catch (err) {
@@ -753,6 +760,19 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             }
         }
     };
+
+    async function onInteractionCreate(interaction: Interaction): Promise<void> {
+        if(!acceptingInteractions) {
+            return;
+        }
+        const work = handleInteraction(interaction);
+        interactions.add(work);
+        try {
+            await work;
+        } finally {
+            interactions.delete(work);
+        }
+    }
 
     // Discord's client captures rejected listener promises; this listener also catches route errors.
     // eslint-disable-next-line @typescript-eslint/no-misused-promises -- asynchronous Discord event listener
@@ -1205,6 +1225,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         },
 
         async stop(): Promise<void> {
+            acceptingInteractions = false;
             let primaryError: Error | undefined;
             const recordFailure = (error: unknown, phase: string): void => {
                 const failure = error instanceof Error ? error : new Error(String(error));
@@ -1232,10 +1253,16 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // logs a spurious "shutting down" rejection. A no-op when perch was never enabled or
             // its conductor never opened (perchDriver/perchScheduler stay undefined).
             await runBotStopStep('Perch scheduler stop', () => perchScheduler?.stop(), recordFailure);
+            // stop() clears the timers synchronously. Don't await the slot here: the
+            // conductor may only settle its submit() when sessionShutdown closes the handle.
             const currentPerchDriver = perchDriver;
-            if(currentPerchDriver && await runBotStopStep('Perch driver stop', () => currentPerchDriver.stop(), recordFailure)) {
-                logger.info({ msg: 'Perch driver stopped' });
-            }
+            const stopDriver = async (): Promise<void> => {
+                if(currentPerchDriver && await runBotStopStep('Perch driver stop', () => currentPerchDriver.stop(), recordFailure)) {
+                    logger.info({ msg: 'Perch driver stopped' });
+                }
+            };
+            const work = Promise.allSettled([stopDriver(), ...interactions]);
+            options.producerDrain?.begin(work);
             // coordinator.stop() -> perch driver/scheduler stop() -> gate.stop() ->
             // sessionShutdown.run() (the session supervisor's cross-session
             // wait/interrupt/flush/close sequence, covering every opened session under ONE shared
@@ -1258,6 +1285,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     }
                 }
             }
+            // The shared journal flush also calls finish(), after every conductor has settled.
+            // Join here as well for the no-session and failed-shutdown paths.
+            await (options.producerDrain?.finish() ?? work);
             // Stop question registry (always exists now)
             await runBotStopStep('Question registry stop', () => questionRegistry.stop(), recordFailure);
             await runBotStopStep('Ledger presence unsubscribe', () => unsubscribeLedgerPresence?.(), recordFailure);

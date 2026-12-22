@@ -12,6 +12,7 @@ import {
     CONDUCTOR_OPEN_TIMEOUT_MS,
     RECOVERY_WINDOW_MS,
     createBootRecoveryRuntime,
+    createProducerJoin,
     createSessionSupervisor,
     startSessions,
     stopSessions,
@@ -92,6 +93,93 @@ function build(overrides: Partial<CreateSessionSupervisorParams> = {}) {
 
 afterEach(() => {
     jest.restoreAllMocks();
+});
+
+describe('shutdown producer join', () => {
+    test.each(['DM tick', 'Discord send', 'Discord interaction', 'perch slot'])('keeps storage open for a pending %s and joins only once', async (producer) => {
+        const clock = new FakeClock();
+        const logger = makeLogger();
+        const gate = deferred<void>();
+        const pending = (owner: string) => (owner === producer ? gate.promise : Promise.resolve());
+        const stop = mock(() => [pending('DM tick'), pending('Discord send')]);
+        const { begin, finish } = createProducerJoin(stop, 1234, clock, logger);
+        const host = Promise.all([pending('perch slot'), pending('Discord interaction')]);
+        begin(host);
+        expect(stop).not.toHaveBeenCalled();
+        const draining = finish();
+        expect(finish()).toBe(draining);
+        const close = mock(() => undefined);
+        const stopping = draining.then(close);
+        clock.advance(1233);
+        await flush();
+        expect(close).not.toHaveBeenCalled();
+        gate.resolve();
+        await stopping;
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(clock.pending()).toBe(0);
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    test('a stuck producer cannot block teardown past the configured deadline', async () => {
+        const clock = new FakeClock();
+        const logger = makeLogger();
+        const { begin, finish } = createProducerJoin(() => [never()], 1234, clock, logger);
+        begin(Promise.resolve());
+        clock.advance(1000);
+        const stopping = finish();
+        clock.advance(233);
+        await flush();
+        expect(logger.warn).not.toHaveBeenCalled();
+        clock.advance(1);
+        await flush();
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+        await stopping;
+        expect(logger.warn).toHaveBeenCalledWith({ deadlineMs: 1234, msg: 'Shutdown deadline reached; abandoning unfinished producers' });
+    });
+
+    test('a forced conductor close leaves no extra grace period for producers', async () => {
+        const clock = new FakeClock(1000);
+        const logger = makeLogger();
+        const timer = spyOn(clock, 'setTimer');
+        const { begin, finish } = createProducerJoin(() => [never()], 1234, clock, logger);
+        begin(Promise.resolve());
+        clock.advance(1235);
+        const stopping = finish();
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), 0);
+        clock.advance(0);
+        await stopping;
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
+
+    test('a host that fails before registering work still gets a bounded fallback', async () => {
+        const clock = new FakeClock(5000);
+        const logger = makeLogger();
+        const { finish } = createProducerJoin(() => [never()], 1234, clock, logger);
+        const stopping = finish();
+        clock.advance(1233);
+        await flush();
+        expect(logger.warn).not.toHaveBeenCalled();
+        clock.advance(1);
+        await stopping;
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
+
+    test('a producer rejection does not release the others early', async () => {
+        const clock = new FakeClock();
+        const logger = makeLogger();
+        const gate = deferred<void>();
+        const { begin, finish } = createProducerJoin(() => [Promise.reject(new Error('poll failed'))], 1234, clock, logger);
+        const close = mock(() => undefined);
+        begin(gate.promise);
+        const stopping = finish().then(close);
+        await flush();
+        expect(close).not.toHaveBeenCalled();
+        gate.resolve();
+        await stopping;
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
 });
 
 describe('createSessionSupervisor.openSessions: cancellation', () => {
@@ -319,6 +407,19 @@ describe('createSessionSupervisor.shutdown', () => {
         expect(logger.info).toHaveBeenCalledWith({ forced: false, sessionCount: 2, msg: 'Shutdown sequence complete' });
     });
 
+    test('joins producers after closing conductors but before the shared journal flush', async () => {
+        const gate = deferred<void>();
+        const { supervisor, conversation, perch } = build({ joinProducers: () => gate.promise });
+        await supervisor.openSessions();
+        const stopping = supervisor.shutdown!.run();
+        await flush();
+        expect(perch.conductor.shutdown).toHaveBeenCalledTimes(1);
+        expect(conversation.journal.flush).not.toHaveBeenCalled();
+        gate.resolve();
+        await expect(stopping).resolves.toEqual({ forced: false });
+        expect(conversation.journal.flush).toHaveBeenCalledTimes(1);
+    });
+
     test('names the shutdown sessions conversation then perch', async () => {
         const createShutdownSpy = spyOn(agentModule, 'createShutdown');
         const { supervisor } = build();
@@ -410,6 +511,16 @@ describe('createSessionSupervisor.shutdown', () => {
         perchFlush.resolve(undefined);
         await running;
         expect(settled).toBe(true);
+    });
+
+    test('arms each conductor deadline before the outer deadline can release storage', async () => {
+        const { supervisor, clock, conversation, perch } = build();
+        await supervisor.openSessions();
+        const timer = spyOn(clock, 'setTimer');
+        const running = supervisor.shutdown!.run();
+        await running;
+        expect(conversation.conductor.shutdown).toHaveBeenCalledBefore(timer);
+        expect(perch.conductor.shutdown).toHaveBeenCalledBefore(timer);
     });
 
     test('the deadline timer comes from the injected clock', async () => {
