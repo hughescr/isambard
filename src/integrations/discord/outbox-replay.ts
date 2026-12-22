@@ -8,7 +8,7 @@ import { currentCardDraftUid } from '@/integrations/discord/approvals/email-appr
 import type { DeliveredCard, EmailApprovalCardPresenter, QueuedCardInspection } from '@/integrations/discord/approvals/email-approval-cards';
 import { DISCORD_MAX_LENGTH, splitMessage } from '@/integrations/discord/messages';
 import { classifyDiscordError, withDiscordRetry } from '@/integrations/discord/retry';
-import { OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxCompletion, type OutboxItem } from '@/services';
+import { OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxCompletion, type OutboxDeliverFn, type OutboxItem } from '@/services';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '@/utils';
 
 export interface OutboxReplayDeps {
@@ -168,10 +168,11 @@ async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, part
     if(delivered !== undefined) {
         resume = parts;
     }
-    // Record the history-confirmed prefix before any send and settle the unknown outcome: a
-    // definitive rejection of the next part then persists this progress as a retryable outcome
-    // that the next replay trusts without history, and a discard notice calls it undelivered. A
-    // failure before this point (the channel fetch) leaves the outcome unknown.
+    // Record the history-confirmed prefix before any send and settle the unknown outcome, in
+    // memory only: a definitive rejection of the next part then persists this progress as a
+    // retryable outcome that the next replay trusts without history, and a discard notice calls it
+    // undelivered. Until then the row says unknown: a failure before this point (the channel fetch)
+    // leaves it so, and `beforeSend` writes it again, with the prefix, before the next part goes out.
     // eslint-disable-next-line eslint-core/require-atomic-updates -- the drainer hands this item to one delivery at a time and reads its progress only after it settles
     item.progress.deliveredParts = resume;
     // eslint-disable-next-line eslint-core/require-atomic-updates -- as above: one delivery owns this item until it settles
@@ -282,8 +283,8 @@ async function resolveStart(channel: TextChannel, item: OutboxItem, parts: numbe
 }
 
 /** Creates the Discord delivery function used by the persistent outbox drainer. */
-export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): (item: OutboxItem) => Promise<void> {
-    return async (item) => {
+export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliverFn {
+    return async (item, beforeSend) => {
         const channel = await deps.fetchChannel(item.destination);
         if(channel === null) {
             throw new ChannelNotFoundByIdError(item.destination);
@@ -296,12 +297,17 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): (item: Outb
             : { completion: item.completion, cards: deps.emailApprovalCards };
 
         const { part: resume, delivered } = await resolveStart(channel, item, parts, settlement);
+        if(resume < parts) {
+            // Once for the whole item: parts go out in order, so history then shows how far it got.
+            await beforeSend();
+        }
 
         let finalMessage: Message | undefined;
         for(let part = resume; part < chunks.length; part++) {
             // eslint-disable-next-line no-await-in-loop -- chunks must be sent sequentially to preserve message order
             finalMessage = await sendTextPart(channel, item, part, chunks[part]!);
-            // The drainer persists this on any later failure, so a replay never resends this part.
+            // The drainer persists this on any later failure, so a replay never resends this part;
+            // after a crash, history shows it.
             // eslint-disable-next-line eslint-core/require-atomic-updates -- the drainer hands this item to one delivery at a time and reads its progress only after it settles
             item.progress.deliveredParts = part + 1;
         }

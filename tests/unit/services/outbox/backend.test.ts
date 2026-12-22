@@ -341,6 +341,11 @@ describe('OutboxBackend', () => {
             progress: { ...REPLAY_PROGRESS, pendingDiscard: 'stale_epoch', nextAttemptAt: LATER },
         },
         {
+            name:     'markSending',
+            run:      async (store, value) => store.markSending(value),
+            progress: { ...REPLAY_PROGRESS, outcome: 'unknown', lastAttemptAt: FUTURE },
+        },
+        {
             name:     'markUnknown',
             run:      async (store, value) => store.markUnknown(value, 'indeterminate', LATER),
             progress: { ...REPLAY_PROGRESS, attemptCount: 3, lastError: 'indeterminate', lastAttemptAt: FUTURE, nextAttemptAt: LATER },
@@ -387,6 +392,15 @@ describe('OutboxBackend', () => {
         const progress = { attemptCount: 2, lastError: 'try again', lastAttemptAt: NOW_ISO, outcome: 'retryable' } as const;
         expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS)]);
         expect(await backend.dequeue('discord')).toStrictEqual([{ ...queued, progress }]);
+    });
+
+    test.each([undefined, 'retryable'] as const)('markSending marks a row with outcome %s as uncertain and leaves the item in memory as it was', async (outcome) => {
+        const queued = item({ progress: { attemptCount: 1, outcome, lastError: 'earlier' } });
+        await backend.enqueue(queued);
+        await backend.markSending(queued);
+        const progress = { attemptCount: 1, outcome: 'unknown', lastError: 'earlier', lastAttemptAt: NOW_ISO } as const;
+        expect(rows()).toEqual([expectedRow({ ...queued, progress }, NOW_SECONDS + DAY_SECONDS)]);
+        expect(queued.progress).toEqual({ attemptCount: 1, outcome, lastError: 'earlier' });
     });
 
     test('markUnknown replaces a retryable outcome and preserves a decided discard', async () => {

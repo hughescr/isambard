@@ -168,7 +168,7 @@ export class OutboxBackend {
         `).run(itemKey(item));
     }
 
-    /** Delete only after delivery succeeds. A failed delete leaves the outcome unacknowledged. */
+    /** Delete only after delivery succeeds. A failed delete leaves the row as {@link markSending} wrote it. */
     async acknowledgeDelivered(item: OutboxItem): Promise<void> {
         immediateTransaction(this.db, () => {
             this.remove(item);
@@ -257,6 +257,15 @@ export class OutboxBackend {
     /** Keep a decided discard for a later pass without overwriting the delivery error. */
     async markPendingDiscard(item: OutboxItem, reason: DrainerDiscardReason, nextAttemptAt: string): Promise<void> {
         this.persist({ ...item, progress: { ...item.progress, pendingDiscard: reason, nextAttemptAt } });
+    }
+
+    /**
+     * Records that a send is about to start, so the item may be posted from now on: until the row
+     * is deleted or a failure is recorded, a replay must check history first. Not an attempt, so
+     * the count is unchanged, and `item` itself keeps the outcome delivery gave it.
+     */
+    async markSending(item: OutboxItem): Promise<void> {
+        this.persist({ ...item, progress: { ...item.progress, lastAttemptAt: new Date(this.now()).toISOString(), outcome: 'unknown' } });
     }
 
     /** Keep an ambiguous send for verification rather than blind replay. */

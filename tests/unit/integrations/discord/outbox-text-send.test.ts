@@ -60,8 +60,11 @@ function sentPayloads(channel: TextChannel): unknown[] {
     return (channel.send as ReturnType<typeof mock>).mock.calls.map(call => call[0]);
 }
 
+/** The record of a send about to start, always written. */
+const recorded = async (): Promise<void> => undefined;
+
 function replay(channel: TextChannel): (item: OutboxItem) => Promise<void> {
-    return createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel) });
+    return item => createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel) })(item, recorded);
 }
 
 const ok = async (): Promise<Message> => ({ id: 'sent' } as Message);
@@ -315,7 +318,7 @@ describe('outbox replay resumes after partial delivery', () => {
             throw failure;
         }) });
 
-        await expect(deliver(item)).rejects.toBe(failure);
+        await expect(deliver(item, recorded)).rejects.toBe(failure);
         expect(item.progress.outcome).toBe('unknown');
     });
 
@@ -506,6 +509,48 @@ describe('outbox replay history only trusts the bot\'s own messages', () => {
     });
 });
 
+describe('recording that a send is about to start', () => {
+    test('happens once, after history was read and before the first missing part goes out', async () => {
+        const item = makeItem({ payload: { text: textOfParts(3) }, progress: { attemptCount: 1, outcome: 'unknown', deliveryToken: BUDGET_TOKEN } });
+        const order: string[] = [];
+        const channel = makeReplayChannel(async () => {
+            order.push('send');
+            return { id: 'sent' } as Message;
+        }, async () => {
+            order.push('history');
+            return historyOf(item, [0]);
+        });
+
+        await createOutboxReplayDeliverFn({ fetchChannel: async () => channel })(item, async () => {
+            order.push(`record from part ${item.progress.deliveredParts}`);
+        });
+
+        expect(order).toEqual(['history', 'record from part 1', 'send', 'send']);
+    });
+
+    test('does not happen when history shows every part', async () => {
+        const item = makeItem({ payload: { text: 'Hello', embeds: [{ title: 'Rich' }] }, progress: { attemptCount: 1, outcome: 'unknown', deliveryToken: BUDGET_TOKEN } });
+        const channel = makeReplayChannel(ok, async () => historyOf(item, [0, 1]));
+        const beforeSend = mock(recorded);
+
+        await createOutboxReplayDeliverFn({ fetchChannel: async () => channel })(item, beforeSend);
+
+        expect(beforeSend).not.toHaveBeenCalled();
+        expect(channel.send).not.toHaveBeenCalled();
+    });
+
+    test('stops the delivery when it fails', async () => {
+        const failure = new Error('database is locked');
+        const channel = makeReplayChannel(ok);
+
+        await expect(createOutboxReplayDeliverFn({ fetchChannel: async () => channel })(makeItem({ payload: { embeds: [{ title: 'Rich' }] } }), async () => {
+            throw failure;
+        })).rejects.toBe(failure);
+
+        expect(channel.send).not.toHaveBeenCalled();
+    });
+});
+
 describe('outbox replay of an email approval card', () => {
     const completion = { kind: 'email_approval_card', draftUid: 7, edits: 0 } as const;
     const embeds = [{ title: 'Approval needed' }];
@@ -521,7 +566,7 @@ describe('outbox replay of an email approval card', () => {
     }
 
     function replayWith(channel: TextChannel, cards: ReturnType<typeof makeCards> | undefined): (item: OutboxItem) => Promise<void> {
-        return createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), ...(cards === undefined ? {} : { emailApprovalCards: cards }) });
+        return item => createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), ...(cards === undefined ? {} : { emailApprovalCards: cards }) })(item, recorded);
     }
 
     const unknownProgress = { attemptCount: 1, outcome: 'unknown', deliveryToken: BUDGET_TOKEN } as const;

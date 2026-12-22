@@ -24,13 +24,28 @@ export class OutboxDiscardRequestedError extends Error {
     }
 }
 
-/** Delay before retrying a pending discard without resending its message. */
+/** Raised by the `beforeSend` a delivery function is given: the send was not recorded, so it must not start. */
+class SendNotRecordedError extends Error {}
+
+/** Delay before retrying a pending discard, or a send that could not be recorded and so never started. */
 export const OUTBOX_DEFERRED_RETRY_DELAY_MS = 30_000;
+
+/**
+ * Delivers one item. It must await `beforeSend` once it knows where delivery resumes and before
+ * its first request that could post any part of the item, and must not send if that rejects; when
+ * it has nothing to send, or fails before then, it does not call it.
+ *
+ * `beforeSend` records the row as `unknown`, so a crash, or a delete that fails after the post,
+ * leaves a row whose next replay checks history first. The item in memory keeps the outcome
+ * delivery gave it, so a definitive rejection is still recorded and reported as a known
+ * non-delivery.
+ */
+export type OutboxDeliverFn = (item: OutboxItem, beforeSend: () => Promise<void>) => Promise<void>;
 
 export interface OutboxDrainerDeps {
     outboxBackend:      OutboxBackend
     registry:           ServiceHealthRegistry
-    deliverFn:          (item: OutboxItem) => Promise<void>
+    deliverFn:          OutboxDeliverFn
     logger:             ServiceLogger
     batchSize?:         number
     drainIntervalMs?:   number
@@ -173,6 +188,14 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         return true;
     }
 
+    async function recordSend(item: OutboxItem): Promise<void> {
+        try {
+            await outboxBackend.markSending(item);
+        } catch (error: unknown) {
+            throw new SendNotRecordedError(undefined, { cause: error });
+        }
+    }
+
     async function drain(service: OutboxService): Promise<DrainResult> {
         if(stopped) {
             return { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
@@ -241,8 +264,16 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
             }
             try {
                 // eslint-disable-next-line no-await-in-loop -- sequential outbox processing preserves order
-                await deliverFn(item);
+                await deliverFn(item, async () => recordSend(item));
             } catch (err: unknown) {
+                if(err instanceof SendNotRecordedError) {
+                    // Nothing was sent, so no attempt is counted and the row stays as it was. Its
+                    // own deadline has passed, so only this timer spaces out the next try.
+                    logger.error({ service, itemId: item.id, error: err.cause }, 'Outbox item not sent: could not record that it was about to be');
+                    schedule(service, OUTBOX_DEFERRED_RETRY_DELAY_MS);
+                    result.failed += 1;
+                    continue;
+                }
                 const message = err instanceof Error ? err.message : String(err);
                 if(err instanceof OutboxDiscardRequestedError) {
                     try {
@@ -322,12 +353,14 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 await outboxBackend.acknowledgeDelivered(item);
                 result.delivered += 1;
             } catch (error: unknown) {
+                // The row still says `unknown` from before the send, so the next drain looks for
+                // the message in history rather than posting it again.
                 logger.error({ service, itemId: item.id, attemptCount: item.progress.attemptCount, error }, 'Outbox item delivered but unacknowledged');
                 result.unacknowledged += 1;
             }
         }
-        // No immediate retry of a failure or uncertain acknowledgement: a full batch of
-        // failures otherwise exhausts attempts (or duplicates sends) in seconds.
+        // No immediate retry of a failure or a failed acknowledgement: a full batch of them would
+        // otherwise exhaust attempts, or repeat history checks and failing writes, every interval.
         // Dequeue caps the batch at batchSize; a full batch may have more work queued.
         const batchFull = items.length >= batchSize;
         if(batchFull && result.failed === 0 && result.unacknowledged === 0 && !dispositionError && registry.isAvailable(service)) {

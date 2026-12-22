@@ -149,7 +149,7 @@ describe('durable pending notices', () => {
         await outbox.enqueue({ ...item, progress: { attemptCount: 0 } });
         outbox.reportExpiredTo(createOutboxDiscardReporter(pending.discard));
         pending.start();
-        const deliverFn = mock(async () => undefined);
+        const deliverFn = mock(async (_item: OutboxItem, beforeSend: () => Promise<void>) => beforeSend());
         const drainer = createOutboxDrainer({
             outboxBackend: outbox,
             registry:      { isAvailable: () => true, getEntry: () => ({ epoch: 1 }) } as unknown as ServiceHealthRegistry,
@@ -168,7 +168,7 @@ describe('durable pending notices', () => {
             source: 'discord-outbox',
             key:    id,
             wake:   true,
-            text:   'A queued Discord message to channel 123 was dropped: it expired 24 hours after it was queued or last tried. There is no record that it was posted, but it may have been. Check the channel before sending it again. Unconfirmed text:\n\nthe message',
+            text:   'A queued Discord message to channel 123 was dropped, but it may already have been posted: Discord never confirmed its delivery, and it expired 24 hours after it was queued or last tried. Check the channel before sending it again. Unconfirmed text:\n\nthe message',
             at:     new Date(createdAt),
         }]);
     });

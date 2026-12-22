@@ -7,7 +7,7 @@ import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/disco
 import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-approval-card';
 import { EmailApprovalCardPresenter, type ApprovalCardChannel, type ApprovalCardMessage } from '@/integrations/discord/approvals/email-approval-cards';
 import type { SendResult } from '@/integrations/discord/capability';
-import { createOutboxReplayDeliverFn } from '@/integrations/discord/outbox-replay';
+import { createOutboxReplayDeliverFn, type OutboxReplayDeps } from '@/integrations/discord/outbox-replay';
 import { EmailOutboundApprovals, htmlMarker, type DraftApprovalCardLink, type WildDuckMessage } from '@/integrations/email';
 import { CARD_LINK_LOCK_WAIT_MS } from '@/integrations/email/outbound-approvals';
 import { OutboxVerificationPendingError, type OutboxItem } from '@/services';
@@ -31,6 +31,11 @@ function cardMessage(uid: number | undefined, authorId = 'our-bot', botId: strin
         components: uid === undefined ? [] : [{ components: [{ customId: `email-send-approve:${uid}` }, { customId: `email-send-reject:${uid}` }] }],
         edit:       mock(async (_payload: EmailApprovalCard & { content?: string }): Promise<unknown> => ({})),
     };
+}
+
+/** The replay delivery, with a record of each send that is always written. */
+function replayDeliverFn(deps: OutboxReplayDeps): (item: OutboxItem) => Promise<void> {
+    return item => createOutboxReplayDeliverFn(deps)(item, async () => undefined);
 }
 
 async function drainMicrotasks(ticks = 30): Promise<void> {
@@ -242,7 +247,7 @@ describe('EmailApprovalCardPresenter', () => {
             });
             const send = mock(async () => ({ id: DELIVERED.messageId }));
             const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
-            const deliver = createOutboxReplayDeliverFn({
+            const deliver = replayDeliverFn({
                 fetchChannel:       mock(async () => channel),
                 emailApprovalCards: h.presenter,
             });
@@ -261,7 +266,7 @@ describe('EmailApprovalCardPresenter', () => {
             };
 
             await deliver({ ...row, progress: { ...row.progress } });
-            await deliver(row); // The failed ack left the original row, not the in-memory item.
+            await deliver({ ...row, progress: { ...row.progress, outcome: 'unknown' } }); // The failed ack left the row as written before the send.
 
             expect(stored.metaData).toEqual({ approvalCard: { ...DELIVERED, edits: 0 } });
             expect(h.updateMetadata).toHaveBeenCalledTimes(1);
@@ -294,7 +299,7 @@ describe('EmailApprovalCardPresenter', () => {
             const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), cardMessage(NEW_UID, 'our-bot', null));
             const send = mock(async () => ({ id: DELIVERED.messageId }));
             const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
-            const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
+            const deliver = replayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
             const row: OutboxItem = {
                 id:          'card-outbox-row',
                 createdAt:   '2026-11-17T00:00:00.000Z',
@@ -547,7 +552,7 @@ describe('EmailApprovalCardPresenter', () => {
                     return { id: DELIVERED.messageId };
                 });
                 const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
-                const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
+                const deliver = replayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
                 const row = (): OutboxItem => ({
                     id:          'card-outbox-row',
                     createdAt:   '2026-11-17T00:00:00.000Z',
@@ -682,7 +687,7 @@ describe('EmailApprovalCardPresenter', () => {
                 h.getMessage.mockImplementation(async (_folder, uid) => (uid === OLD_UID ? Promise.reject(new Error('WildDuck unavailable')) : null));
                 const send = mock(async () => ({ id: DELIVERED.messageId }));
                 const channel = { id: DELIVERED.channelId, send } as unknown as TextChannel;
-                const deliver = createOutboxReplayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
+                const deliver = replayDeliverFn({ fetchChannel: mock(async () => channel), emailApprovalCards: h.presenter });
 
                 await expect(deliver({
                     id:          'card-outbox-row',

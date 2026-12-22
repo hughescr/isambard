@@ -54,6 +54,7 @@ describe('createOutboxDrainer', () => {
         acknowledgeDelivered: ReturnType<typeof mock>
         discard:              ReturnType<typeof mock>
         markFailed:           ReturnType<typeof mock>
+        markSending:          ReturnType<typeof mock>
         markUnknown:          ReturnType<typeof mock>
         markPendingDiscard:   ReturnType<typeof mock>
     };
@@ -78,6 +79,7 @@ describe('createOutboxDrainer', () => {
             acknowledgeDelivered: mock(async (): Promise<void> => undefined),
             discard:              mock(async (): Promise<void> => undefined),
             markFailed:           mock(async (): Promise<void> => undefined),
+            markSending:          mock(async (): Promise<void> => undefined),
             markUnknown:          mock(async (): Promise<void> => undefined),
             markPendingDiscard:   mock(async (): Promise<void> => undefined),
         };
@@ -134,6 +136,25 @@ describe('createOutboxDrainer', () => {
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
     });
 
+    test('a full batch that cannot be recorded before sending is tried again only after the deferred delay', async () => {
+        outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [makeItem(), makeItem(), makeItem()]);
+        const failure = new Error('database is locked');
+        outboxBackend.markSending.mockImplementation(async (): Promise<void> => {
+            throw failure;
+        });
+        deliverFn.mockImplementation(async (_item: OutboxItem, beforeSend: () => Promise<void>): Promise<void> => beforeSend());
+
+        expect(await drainer.drain(SERVICE)).toEqual({ delivered: 0, failed: 3, discarded: 0, unacknowledged: 0 });
+
+        expect(outboxBackend.markFailed).not.toHaveBeenCalled();
+        expect(outboxBackend.acknowledgeDelivered).not.toHaveBeenCalled();
+        expect(logger.error.mock.calls).toEqual(Array.from({ length: 3 }, () => [{ service: SERVICE, itemId: ITEM_ID, error: failure }, 'Outbox item not sent: could not record that it was about to be']));
+        jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
+        expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1);
+        expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
+    });
+
     describe('drain() — stopped guard', () => {
         test('returns zero result immediately when stop() was called before drain()', async () => {
             await drainer.stop();
@@ -182,7 +203,7 @@ describe('createOutboxDrainer', () => {
 
             expect(result.delivered).toBe(1);
             expect(result.failed).toBe(0);
-            expect(deliverFn).toHaveBeenCalledWith(item);
+            expect(deliverFn).toHaveBeenCalledWith(item, expect.any(Function));
             expect(outboxBackend.acknowledgeDelivered).toHaveBeenCalledWith(item);
         });
 

@@ -37,7 +37,10 @@ const outboxProgressSchema = z.object({
     lastError:      z.string().optional(),
     /** Rows written before delayed delivery are immediately eligible. */
     nextAttemptAt:  z.iso.datetime().optional(),
-    /** An unknown outcome must be verified at the destination before it can be resent. */
+    /**
+     * An unknown outcome must be verified at the destination before it can be resent. It is written
+     * before every send starts, so a row left by a crash or a failed delete has it too.
+     */
     outcome:        z.enum(['retryable', 'unknown']).optional(),
     /**
      * Visible token used for history verification; nonce is not returned by REST history.
