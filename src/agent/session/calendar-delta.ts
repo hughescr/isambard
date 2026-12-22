@@ -17,7 +17,7 @@
  */
 
 import { DateTime } from 'luxon';
-import { dayOrderMs, displayDay, resolveToInstant, type CalendarEvent, type CalendarTimeRange } from '@/integrations/caldav';
+import { dayOrderMs, displayDay, resolveToInstant, type CalendarEvent, type CalendarTimeRange, type FailedCalendarEvent } from '@/integrations/caldav';
 
 /**
  * One calendar agenda entry: the fields relevant to change detection, independent of
@@ -31,6 +31,8 @@ export interface AgendaEntry {
     summary:       string
     location?:     string
     status?:       string
+    /** See `CalendarEvent.objectId`. Not part of the entry's identity or content. */
+    objectId?:     string
 }
 
 /**
@@ -38,8 +40,14 @@ export interface AgendaEntry {
  * `recurrenceId` (distinct occurrences of a series) are different keys, so last night's occurrence
  * is never taken for tonight's, and an edited occurrence is reported as changed.
  */
-export function agendaKey(entry: AgendaEntry): string {
+export function agendaKey(entry: Pick<AgendaEntry, 'uid' | 'recurrenceId'>): string {
     return `${entry.uid}|${entry.recurrenceId ?? ''}`;
+}
+
+/** Whether `failed` is what became of `entry`: the same event or the object it was read from, and the same occurrence if only one failed. */
+function isFailureOf(failed: FailedCalendarEvent, entry: AgendaEntry): boolean {
+    const isSameEvent = failed.uid === entry.uid || failed.uid === entry.objectId;
+    return isSameEvent && (failed.recurrenceId === undefined || failed.recurrenceId === entry.recurrenceId);
 }
 
 /** The fingerprint form of a time range: its variant plus endpoints, with timed instants as ISO strings. */
@@ -72,31 +80,40 @@ export function agendaFingerprint(entry: AgendaEntry): string {
     });
 }
 
-/** {@link diffAgenda}'s result. */
-export interface AgendaDiff {
-    added:    AgendaEntry[]
-    removed:  AgendaEntry[]
-    changed:  AgendaEntry[]
-    /** The baseline versions of the `changed` entries, in the same order. */
-    replaced: AgendaEntry[]
-    isFirst:  boolean
+/** Identifies one version of an entry: two entries that share it would be reported alike. */
+function versionKey(entry: AgendaEntry): string {
+    return `${agendaKey(entry)}|${agendaFingerprint(entry)}`;
 }
 
-const HALF_DAY_MS = 12 * 60 * 60 * 1000;
-
-/** When a range starts, on one scale for all variants: zone-less dates and times are read as UTC, which is exact between two of them. */
-function roughStartMs(time: CalendarTimeRange): number {
-    return time.kind === 'timed' ? time.start.getTime() : DateTime.fromISO(time.start, { zone: 'utc' }).toMillis();
+/** {@link diffAgenda}'s result. */
+export interface AgendaDiff {
+    added:     AgendaEntry[]
+    removed:   AgendaEntry[]
+    changed:   AgendaEntry[]
+    /** The baseline versions of the `changed` entries, in the same order. */
+    replaced:  AgendaEntry[]
+    /** The current form of each entry whose content is unchanged, by the {@link versionKey} of its baseline version. Nothing to report, but its `recurrenceId` or `objectId` may be new. */
+    refreshed: Map<string, AgendaEntry>
+    isFirst:   boolean
 }
 
 /**
- * Takes the earlier version of `entry` out of `unmatched`: the first entry of the same event that
- * starts less than half a day away. Moving a whole series gives every occurrence a new
- * `recurrenceId`; the bound keeps an occurrence from being paired with another night's.
+ * Matches the entries of `arrived` with their earlier versions in `gone`, when they no longer share
+ * an {@link agendaKey}: moving a whole series gives every occurrence a new `recurrenceId`. An entry
+ * matches only if it is the one arrival, and there is one departure, of its event among those that
+ * start on the same day in `displayZone`; so another night's occurrence is never its earlier version.
  */
-function takeMoved(unmatched: AgendaEntry[], entry: AgendaEntry): AgendaEntry | undefined {
-    const index = unmatched.findIndex(candidate => candidate.uid === entry.uid && Math.abs(roughStartMs(candidate.time) - roughStartMs(entry.time)) < HALF_DAY_MS);
-    return index === -1 ? undefined : unmatched.splice(index, 1)[0];
+function matchMoved(gone: readonly AgendaEntry[], arrived: readonly AgendaEntry[], displayZone: string): Map<AgendaEntry, AgendaEntry> {
+    const eventDay = (entry: AgendaEntry) => `${displayDay(entry.time, displayZone)}|${entry.uid}`;
+    const goneByDay = Map.groupBy(gone, eventDay);
+    const moved = new Map<AgendaEntry, AgendaEntry>();
+    for(const [key, after] of Map.groupBy(arrived, eventDay)) {
+        const before = goneByDay.get(key);
+        if(before?.length === 1 && after.length === 1) {
+            moved.set(after[0]!, before[0]!);
+        }
+    }
+    return moved;
 }
 
 /**
@@ -105,10 +122,11 @@ function takeMoved(unmatched: AgendaEntry[], entry: AgendaEntry): AgendaEntry | 
  * render the full agenda in that case rather than a change list. Otherwise an entry that has no
  * version in `baseline` is `added`, one whose version there has another {@link agendaFingerprint}
  * is `changed`, and `baseline` entries that are nobody's earlier version are `removed`. The earlier
- * version is the one with the same key, else the one that {@link takeMoved} finds.
+ * version is the one with the same key, else the one that {@link matchMoved} finds. An entry that is
+ * missing because of one of `failed` is neither removed nor taken for an earlier version.
  */
-export function diffAgenda(baseline: readonly AgendaEntry[] | undefined, current: readonly AgendaEntry[]): AgendaDiff {
-    const diff: AgendaDiff = { added: [], removed: [], changed: [], replaced: [], isFirst: false };
+export function diffAgenda(baseline: readonly AgendaEntry[] | undefined, current: readonly AgendaEntry[], failed: readonly FailedCalendarEvent[], displayZone: string): AgendaDiff {
+    const diff: AgendaDiff = { added: [], removed: [], changed: [], replaced: [], refreshed: new Map(), isFirst: false };
     // Stryker disable next-line llm: the declared type is array or undefined and the production call never passes null, so strict and loose checks coincide.
     if(baseline === undefined) {
         return { ...diff, isFirst: true };
@@ -116,25 +134,35 @@ export function diffAgenda(baseline: readonly AgendaEntry[] | undefined, current
 
     const baselineByKey = new Map(baseline.map(entry => [agendaKey(entry), entry]));
     const currentByKey  = new Map(current.map(entry => [agendaKey(entry), entry]));
-    diff.removed = [...baselineByKey.entries()].filter(([key]) => !currentByKey.has(key)).map(([, entry]) => entry);
+    const gone    = baseline.filter(entry => !currentByKey.has(agendaKey(entry)) && !failed.some(failure => isFailureOf(failure, entry)));
+    const arrived = [...currentByKey.values()].filter(entry => !baselineByKey.has(agendaKey(entry)));
+    const moved   = matchMoved(gone, arrived, displayZone);
 
     for(const [key, entry] of currentByKey) {
-        const before = baselineByKey.get(key) ?? takeMoved(diff.removed, entry);
+        const before = baselineByKey.get(key) ?? moved.get(entry);
         if(before === undefined) {
             diff.added.push(entry);
-        } else if(agendaFingerprint(before) !== agendaFingerprint(entry)) {
+        } else if(agendaFingerprint(before) === agendaFingerprint(entry)) {
+            diff.refreshed.set(versionKey(before), entry);
+        } else {
             diff.changed.push(entry);
             diff.replaced.push(before);
         }
     }
+    const earlierVersions = new Set(moved.values());
+    diff.removed = gone.filter(entry => !earlierVersions.has(entry));
 
     return diff;
 }
 
-/** `baseline` without the entries that share an {@link agendaKey} with one of `gone`, and with each of `shown` in place of its earlier version or appended. */
-export function applyChanges(baseline: readonly AgendaEntry[], gone: readonly AgendaEntry[], shown: readonly AgendaEntry[]): AgendaEntry[] {
+/**
+ * `baseline` after a turn reported a diff: with the current form of each entry that it still holds
+ * in the version that was `refreshed`, without the entries that share an {@link agendaKey} with one
+ * of `gone`, and with each of `shown` in place of its earlier version or appended.
+ */
+export function applyChanges(baseline: readonly AgendaEntry[], refreshed: ReadonlyMap<string, AgendaEntry>, gone: readonly AgendaEntry[], shown: readonly AgendaEntry[]): AgendaEntry[] {
     const goneKeys = new Set(gone.map(entry => agendaKey(entry)));
-    const kept = baseline.filter(entry => !goneKeys.has(agendaKey(entry)));
+    const kept = baseline.map(entry => refreshed.get(versionKey(entry)) ?? entry).filter(entry => !goneKeys.has(agendaKey(entry)));
     return [...new Map([...kept, ...shown].map(entry => [agendaKey(entry), entry])).values()];
 }
 
@@ -228,6 +256,7 @@ export function toAgenda(events: readonly CalendarEvent[], window: { startMs: nu
             summary:      event.summary,
             location:     event.location,
             status:       event.status,
+            objectId:     event.objectId,
         }));
 
     return entries.toSorted((a, b) => (

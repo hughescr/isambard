@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { logger } from '@hughescr/logger';
 import { DateTime } from 'luxon';
 import * as ical from 'node-ical';
@@ -6,7 +7,7 @@ import { createDAVClient, type DAVCalendar, type DAVCalendarObject } from 'tsdav
 import type { CalendarServerEntry } from './calendar-registry/types';
 import { calendarSortKey } from './time-range';
 import { createCalendarTimeRange, type CalendarInfo, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type CalendarTimeRange, type UnavailableCalendar } from './types';
-import { CaldavAuthError, CaldavTimeoutError } from '@/errors';
+import { CaldavAuthError, CaldavError, CaldavTimeoutError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 
 const CONSECUTIVE_FAILURE_THRESHOLD = 3;
@@ -92,6 +93,13 @@ function compareRawEvents(a: CalendarEvent, b: CalendarEvent): number {
 
 /** The events parsed out of calendar objects, and the VEVENTs that could not be represented. */
 type ParsedEvents = Pick<CalendarEventsResult, 'events' | 'failed'>;
+
+/** Where an event was read from. */
+interface EventOrigin {
+    calendarLabel: string
+    /** See {@link CalendarEvent.objectId}. */
+    objectId:      string
+}
 
 const CALENDAR_NOT_LISTED = 'the server does not list this calendar at its registered path';
 
@@ -245,9 +253,10 @@ export class CalDAVClient {
      * Fetch events from specified server entries in a date range.
      * Groups by server to minimize connections.
      *
-     * Returns `{ events, failed, unavailable }` — nothing is silently dropped: each entry
-     * that could not be expanded (e.g. malformed RRULE) appears in `failed` with
-     * its uid, reason string, and the rrule string if available; each registered calendar
+     * Returns `{ events, failed, unavailable }` — nothing is silently dropped: each calendar
+     * object that could not be read and each event that could not be expanded (e.g. malformed
+     * RRULE) or decoded appears in `failed` with its identity, reason string, and the rrule
+     * string if available; each registered calendar
      * the read could not cover (its server failed, or the server does not list it) appears
      * in `unavailable` with the reason.
      */
@@ -387,8 +396,10 @@ export class CalDAVClient {
                 if(!obj.data) {
                     continue;
                 }
-                const parsed = this.#dependencies.parseICS(obj.data as string);
-                const result = this.#extractEvents(parsed, calEntry.label, start, end);
+                const path = calendarPathKey(obj.url, server.serverUrl) ?? obj.url;
+                // Hashed: a path alone is not unique across accounts, and it can contain the account's name.
+                const objectId = createHash('sha256').update(JSON.stringify([server.serverUrl, server.username, path])).digest('hex');
+                const result = this.#readObject(obj.data as string, path, { calendarLabel: calEntry.label, objectId }, start, end);
                 events.push(...result.events);
                 failed.push(...result.failed);
             }
@@ -433,9 +444,31 @@ export class CalDAVClient {
         }
     }
 
-    #extractEvents(parsed: ical.CalendarResponse, calendarLabel: string, rangeStart: Date, rangeEnd: Date): ParsedEvents {
+    /** The events of one calendar object, or — when it cannot be read — one `failed[]` entry for all of it, so one bad object never costs the others on its server. */
+    #readObject(data: string, path: string, origin: EventOrigin, rangeStart: Date, rangeEnd: Date): ParsedEvents {
+        try {
+            return this.#extractEvents(this.#dependencies.parseICS(data), origin, rangeStart, rangeEnd);
+        } catch (error) {
+            logger.warn({ error, path }, 'Failed to read calendar object; it will appear in failed[] for caller visibility');
+            return { events: [], failed: [{ ...this.#identify(undefined, origin), reason: String(error) }] };
+        }
+    }
+
+    /** What a failure of `vevent`, or of its whole object, is identified by: its UID, else the object, with the calendar to name it by. node-ical leaves a missing `uid` unset or empty. */
+    #identify(vevent: ical.VEvent | undefined, { objectId, calendarLabel }: EventOrigin): Pick<FailedCalendarEvent, 'uid' | 'calendarLabel'> {
+        const uid = this.#extractParameterValue(vevent?.uid);
+        return uid === undefined ? { uid: objectId, calendarLabel } : { uid };
+    }
+
+    #extractEvents(parsed: ical.CalendarResponse, origin: EventOrigin, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         const events: CalendarEvent[]       = [];
         const failed: FailedCalendarEvent[] = [];
+
+        const withoutUid = Object.values(parsed).filter(component => component?.type === 'VEVENT' && !this.#extractParameterValue(component.uid));
+        if(withoutUid.length > 1) {
+            // They could not be told apart from one read to the next.
+            throw new CaldavError('calendar object holds more than one event without a UID');
+        }
 
         for(const [, component] of Object.entries(parsed)) {
             if(component?.type !== 'VEVENT') {
@@ -446,19 +479,19 @@ export class CalDAVClient {
             const vevent = component;
 
             if(vevent.rrule || vevent.recurrences) {
-                const result = this.#expandRecurringVEvent(vevent, calendarLabel, rangeStart, rangeEnd);
+                const result = this.#expandRecurringVEvent(vevent, origin, rangeStart, rangeEnd);
                 events.push(...result.events);
                 failed.push(...result.failed);
                 continue;
             }
 
-            this.#appendEvent(events, failed, vevent, { start: vevent.start, end: vevent.end, isAllDay: this.#isAllDay(vevent) }, calendarLabel);
+            this.#appendEvent(events, failed, vevent, { start: vevent.start, end: vevent.end, isAllDay: this.#isAllDay(vevent) }, origin);
         }
 
         return { events, failed };
     }
 
-    #expandRecurringVEvent(vevent: ical.VEvent, calendarLabel: string, rangeStart: Date, rangeEnd: Date): ParsedEvents {
+    #expandRecurringVEvent(vevent: ical.VEvent, origin: EventOrigin, rangeStart: Date, rangeEnd: Date): ParsedEvents {
         let instances: ical.EventInstance[];
         try {
             instances = this.#dependencies.expandRecurringEvent(vevent, { from: rangeStart, to: rangeEnd, expandOngoing: true });
@@ -471,7 +504,7 @@ export class CalDAVClient {
             logger.warn({ error, uid: vevent.uid, rrule: rruleStr }, 'Failed to expand recurring event; it will appear in failed[] for caller visibility');
             return {
                 events: [],
-                failed: [{ uid: vevent.uid, reason, rrule: rruleStr }],
+                failed: [{ ...this.#identify(vevent, origin), reason, rrule: rruleStr }],
             };
         }
 
@@ -485,37 +518,35 @@ export class CalDAVClient {
         for(const instance of instances) {
             // An override instance carries its own rescheduled start and its RECURRENCE-ID; only RRULE-generated instances need the series DTSTART.
             const seriesStart = instance.isRecurring && !instance.isOverride ? vevent.start : undefined;
-            this.#appendEvent(events, failed, instance.event, { start: instance.start, end: instance.end, isAllDay: instance.isFullDay, seriesStart }, calendarLabel);
+            this.#appendEvent(events, failed, instance.event, { start: instance.start, end: instance.end, isAllDay: instance.isFullDay, seriesStart }, origin);
         }
         return { events, failed };
     }
 
     /** Appends the decoded event, or — when its time cannot be decoded — a `failed[]` entry, so one bad VEVENT never costs its neighbours. */
-    #appendEvent(events: CalendarEvent[], failed: FailedCalendarEvent[], vevent: ical.VEvent, source: IcalTimeSource, calendarLabel: string): void {
+    #appendEvent(events: CalendarEvent[], failed: FailedCalendarEvent[], vevent: ical.VEvent, source: IcalTimeSource, origin: EventOrigin): void {
+        const identity = this.#identify(vevent, origin);
+        const overrideId = vevent.recurrenceid ? overriddenOccurrence(vevent.recurrenceid) : undefined;
         let time: CalendarTimeRange;
         try {
             time = buildTimeRange(source);
         } catch (error) {
             logger.warn({ uid: vevent.uid, error }, 'Failed to decode calendar event time; it will appear in failed[] for caller visibility');
-            failed.push({ uid: vevent.uid, reason: String(error) });
+            // Without an overrideId the whole event fails: generated occurrences all have the series' own times.
+            failed.push({ ...identity, recurrenceId: overrideId, reason: String(error) });
             return;
         }
-        const generatedId = source.seriesStart && occurrenceStart(time);
-        const recurrenceId = vevent.recurrenceid ? overriddenOccurrence(vevent.recurrenceid) : generatedId;
-        events.push(this.#buildCalendarEvent(vevent, time, recurrenceId, calendarLabel));
+        const recurrenceId = overrideId ?? (source.seriesStart && occurrenceStart(time));
+        events.push({ uid: identity.uid, time, recurrenceId, ...origin, ...this.#extractDetails(vevent) });
     }
 
-    #buildCalendarEvent(vevent: ical.VEvent, time: CalendarTimeRange, recurrenceId: string | undefined, calendarLabel: string): CalendarEvent {
+    #extractDetails(vevent: ical.VEvent): Pick<CalendarEvent, 'summary' | 'location' | 'description' | 'attendees' | 'status'> {
         return {
-            uid:         vevent.uid,
             summary:     this.#extractParameterValue(vevent.summary) ?? '(No title)',
-            time,
             location:    this.#extractParameterValue(vevent.location) ?? undefined,
             description: this.#extractParameterValue(vevent.description) ?? undefined,
             attendees:   this.#extractAttendees(vevent),
-            calendarLabel,
             status:      this.#normalizeStatus(vevent.status),
-            recurrenceId,
         };
     }
 

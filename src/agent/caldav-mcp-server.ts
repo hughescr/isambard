@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpJsonResult, withHealthGuard, withToolErrorHandling } from './mcp-helpers';
 import type { UserId, UserResolveResult } from './types';
-import type { CalDAVClient, CalendarRegistryBackend, CalendarEvent, UnavailableCalendar } from '@/integrations/caldav';
+import type { CalDAVClient, CalendarRegistryBackend, CalendarEvent, FailedCalendarEvent, UnavailableCalendar } from '@/integrations/caldav';
 import type { ServiceHealthRegistry, ReconnectionLoop } from '@/services';
 
 /**
@@ -22,7 +22,7 @@ function incompleteReadFields(unavailable: UnavailableCalendar[]): { unavailable
     };
 }
 
-/** Date-only and floating tool values must never masquerade as ISO instants. */
+/** Date-only and floating tool values must never masquerade as ISO instants. The opaque `objectId`, and a `uid` that only repeats it, are left out (as `undefined`, which JSON drops). */
 function serializeEvent(event: CalendarEvent): Record<string, unknown> {
     let time: Record<string, unknown>;
     switch(event.time.kind) {
@@ -39,7 +39,12 @@ function serializeEvent(event: CalendarEvent): Record<string, unknown> {
             break;
         }
     }
-    return { ...event, time };
+    return { ...event, time, uid: event.uid === event.objectId ? undefined : event.uid, objectId: undefined };
+}
+
+/** How the tools name an event that could not be read: by its UID, else by its calendar. */
+function describeFailure({ uid, calendarLabel }: FailedCalendarEvent): string {
+    return calendarLabel === undefined ? uid : `an unreadable event on the calendar "${calendarLabel}"`;
 }
 
 interface CaldavMCPServerOptions {
@@ -119,7 +124,7 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                             events:       events.map(event => serializeEvent(event)),
                             count:        events.length,
                             failedCount:  failed.length > 0 ? failed.length : undefined,
-                            failedEvents: failed.length > 0 ? failed.map(f => f.uid) : undefined,
+                            failedEvents: failed.length > 0 ? failed.map(failure => describeFailure(failure)) : undefined,
                             ...incompleteReadFields(unavailable),
                         });
                     })),
@@ -154,7 +159,7 @@ export function createCaldavMCPServer(options: CaldavMCPServerOptions) {
                             count:        events.length,
                             daysAhead:    days,
                             failedCount:  failed.length > 0 ? failed.length : undefined,
-                            failedEvents: failed.length > 0 ? failed.map(f => f.uid) : undefined,
+                            failedEvents: failed.length > 0 ? failed.map(failure => describeFailure(failure)) : undefined,
                             ...incompleteReadFields(unavailable),
                         });
                     })),

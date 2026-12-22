@@ -99,6 +99,7 @@ export function createCalendarTimeRange(input: CalendarTimeRangeInput): Calendar
  * Normalized calendar event.
  */
 export interface CalendarEvent {
+    /** The event's UID, or its {@link objectId} when it has none. */
     uid:           string
     summary:       string
     time:          CalendarTimeRange
@@ -112,16 +113,28 @@ export interface CalendarEvent {
      * instant, a date or a wall-clock time. An edited occurrence keeps the id of the one it replaces.
      */
     recurrenceId?: string
+    /**
+     * An opaque token for the calendar object that this event was read from, which holds one event
+     * with all its occurrences. It still identifies the event when the object can no longer be
+     * parsed. For comparisons only: it means nothing to the agent.
+     */
+    objectId?:     string
 }
 
 /**
- * A VEVENT that could not be represented: a recurring event that could not be expanded
- * (e.g. malformed RRULE, with `rrule` set) or an event whose time could not be decoded.
+ * Something a read could not represent: a calendar object that could not be read at all, a
+ * repeating event that could not be expanded (e.g. malformed RRULE, with `rrule` set), or an event
+ * or one edited occurrence whose time could not be decoded.
  */
 export interface FailedCalendarEvent {
-    uid:    string
-    reason: string
-    rrule?: string
+    /** The event's UID. When that is unknown (the event has none, or the whole object could not be read), the {@link CalendarEvent.objectId}. */
+    uid:            string
+    /** Set only when the UID is unknown: the label of the event's calendar, to name it by instead of `uid`. */
+    calendarLabel?: string
+    /** Set only when a single edited occurrence failed: its {@link CalendarEvent.recurrenceId}. The other occurrences were read. */
+    recurrenceId?:  string
+    reason:         string
+    rrule?:         string
 }
 
 /**
@@ -145,8 +158,8 @@ export type UnreadCalendars = UnavailableCalendar[] | 'all';
 
 /**
  * Result of fetching calendar events.
- * `events` contains successfully parsed events; `failed` contains events that
- * could not be expanded or decoded; `unavailable` names every registered calendar
+ * `events` contains successfully parsed events; `failed` contains objects and
+ * events that could not be read, expanded or decoded; `unavailable` names every registered calendar
  * the read could not cover — none of them is ever silently dropped.
  */
 export interface CalendarEventsResult {

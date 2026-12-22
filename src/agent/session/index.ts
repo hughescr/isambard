@@ -277,7 +277,6 @@ export {
     agendaKey,
     agendaFingerprint,
     diffAgenda,
-    applyChanges,
     dayWindow,
     toAgenda,
     type AgendaEntry

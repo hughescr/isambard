@@ -954,12 +954,12 @@ describe('createConductorProcessor', () => {
         const UNPARSED_NOTE = "⚠️ 1 event couldn't be parsed and may be missing from this list, not cancelled.";
 
         it('shows a new unparsed-events note, before the note of the unread calendars', async () => {
-            expect(await envelopeTextFor({ unparsed: { note: UNPARSED_NOTE, isNew: true, uids: ['a'] }, unread: { note: HOME_NOTE, isNew: false } }))
+            expect(await envelopeTextFor({ unparsed: { note: UNPARSED_NOTE, isNew: true, keys: ['a|'] }, unread: { note: HOME_NOTE, isNew: false } }))
                 .toContain(`[Calendar]\n${UNPARSED_NOTE}\n\n${HOME_NOTE}\n\n`);
         });
 
         it('does not repeat an unparsed-events note that was already shown when nothing else changed', async () => {
-            expect(await envelopeTextFor({ events: [makeCalendarEvent()], unparsed: { note: UNPARSED_NOTE, isNew: false, uids: ['a'] } })).not.toContain('[Calendar]');
+            expect(await envelopeTextFor({ events: [makeCalendarEvent()], unparsed: { note: UNPARSED_NOTE, isNew: false, keys: ['a|'] } })).not.toContain('[Calendar]');
         });
 
         it('shows the events of the server that was read and names the calendars of the server that failed (#243)', async () => {

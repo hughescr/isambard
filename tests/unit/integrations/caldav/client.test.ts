@@ -627,6 +627,71 @@ describe('CalDAVClient.getEvents', () => {
         expect(mockParseICS).not.toHaveBeenCalled();
     });
 
+    describe('calendar objects that cannot be read', () => {
+        const ics = (...lines: string[]): string => ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', ...lines, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+        const at = (name: string, data: string) => ({ url: `https://caldav.example.com/calendars/testuser/default/${name}.ics`, data });
+        const readable = (uid: string) => ics(`UID:${uid}`, 'DTSTART:20250615T140000Z', 'DTEND:20250615T150000Z');
+
+        beforeEach(() => {
+            mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
+            mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar()]);
+            mockParseICS.mockImplementation((body): Record<string, unknown> => ical.sync.parseICS(body));
+        });
+
+        const readFrom = async (servers: CalendarServerEntry[], ...objects: Record<string, unknown>[]): Promise<CalendarEventsResult> => {
+            mockFetchCalendarObjects.mockImplementation(async (): Promise<Record<string, unknown>[]> => objects);
+            return createClient().getEvents(servers, BASE_DATE, new Date('2025-06-18T12:00:00.000Z'));
+        };
+        const read = async (...objects: Record<string, unknown>[]) => readFrom([makeServer()], ...objects);
+
+        test.each([
+            ['that makes the parser throw', ['UID:bad', 'DTSTART:20250615T140000Z', 'DTSTART:20250615T140000Z'], 'Error: duplicate DTSTART encountered, line=DTSTART:20250615T140000Z'],
+            ['whose event has no start', ['UID:bad'], expect.stringContaining('TypeError')],
+            ['with two events that have no UID', ['DTSTART:20250615T140000Z', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:', 'DTSTART:20250616T140000Z'], 'CaldavError: calendar object holds more than one event without a UID'],
+        ])('an object %s fails alone, named by its calendar', async (_name, lines, reason) => {
+            mockLogger.warn.mockClear();
+
+            const result = await read(at('one', readable('one')), at('bad', ics(...lines)), at('two', readable('two')));
+
+            expect(result.events.map(event => event.uid)).toEqual(['one', 'two']);
+            expect(result.failed).toEqual([{ uid: expect.stringMatching(/^[0-9a-f]{64}$/), calendarLabel: 'Personal', reason }]);
+            expect(result.unavailable).toEqual([]);
+            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn).toHaveBeenCalledWith({ error: expect.any(Error), path: '/calendars/testuser/default/bad.ics' }, 'Failed to read calendar object; it will appear in failed[] for caller visibility');
+        });
+
+        test('an event carries the token of its object, which also stands in for a missing UID', async () => {
+            const first = await read(at('one', readable('one')), at('two', ics('DTSTART:20250615T140000Z')), at('three', ics('UID:', 'DTSTART:20250615T140000Z')), at('four', ics('DTSTART:20250615T140000Z', 'DTEND:20250615T130000Z')));
+            const [one, two, three] = first.events;
+
+            expect(first.events).toHaveLength(3);
+            expect(one.uid).toBe('one');
+            expect(two.uid).toBe(two.objectId!);
+            expect(three.uid).toBe(three.objectId!);
+            expect(first.failed).toEqual([{ uid: expect.any(String), calendarLabel: 'Personal', recurrenceId: undefined, reason: 'RangeError: Invalid timed calendar endpoints' }]);
+            expect(new Set([one.objectId, two.uid, three.uid, first.failed[0].uid]).size).toBe(4);
+        });
+
+        test('an object keeps its token when it can no longer be read, or is listed at another host', async () => {
+            const before = await read(at('one', readable('one')));
+            const after = await read({ ...at('one', ics('UID:one')), url: 'https://p01-caldav.example.com/calendars/testuser/default/one.ics' });
+            expect(after.failed[0].uid).toBe(before.events[0].objectId!);
+        });
+
+        test('objects at the same path in different accounts have different tokens', async () => {
+            // The client caches by server id, so each needs its own.
+            const serverId = (last: number) => `00000000-0000-0000-0000-00000000000${last}` as CalendarServerEntry['serverId'];
+            const accounts = [makeServer(), makeServer({ serverId: serverId(2), username: 'other' }), makeServer({ serverId: serverId(3), serverUrl: 'https://caldav.example.org' })];
+            const { events } = await readFrom(accounts, at('one', readable('one')));
+            expect(new Set(events.map(event => event.objectId)).size).toBe(3);
+        });
+
+        test('objects whose URLs cannot be parsed have different tokens', async () => {
+            const { events } = await read({ url: 'https://[', data: readable('one') }, { url: 'https://]', data: readable('two') });
+            expect(new Set(events.map(event => event.objectId)).size).toBe(2);
+        });
+    });
+
     test('skips non-VEVENT components', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [
@@ -2565,6 +2630,30 @@ describe('CalDAVClient recurring event expansion', () => {
     // -----------------------------------------------------------------------
     // Failure surfacing — the core behavior this refactor adds
     // -----------------------------------------------------------------------
+
+    test('an occurrence that fails names itself when it is an edited one, and else the whole series', async () => {
+        const masterEvent = makeVEvent({ uid: 'series', rrule: { freq: 'DAILY' }, start: utcDate('2025-06-01T14:00:00.000Z') });
+        const overrideEvent = makeVEvent({ uid: 'series', recurrenceid: utcDate('2025-06-16T14:00:00.000Z') });
+        // Both end before they start.
+        const backwards = { start: utcDate('2025-06-16T15:00:00.000Z'), end: utcDate('2025-06-16T14:00:00.000Z'), summary: 'Backwards', isFullDay: false, isRecurring: true };
+        mockExpandRecurringEvent.mockImplementation((): MockEventInstance[] => [
+            { ...backwards, isOverride: true, event: overrideEvent }, { ...backwards, isOverride: false, event: masterEvent },
+        ]);
+
+        const { failed } = await extractEvents([masterEvent]);
+
+        expect(failed.map(({ uid, recurrenceId }) => ({ uid, recurrenceId }))).toEqual([
+            { uid: 'series', recurrenceId: '2025-06-16T14:00:00.000Z' }, { uid: 'series', recurrenceId: undefined },
+        ]);
+    });
+
+    test('a series without a UID that cannot be expanded is named by its calendar', async () => {
+        mockExpandRecurringEvent.mockImplementation((): never => {
+            throw new TypeError('bad rule');
+        });
+        const { failed } = await extractEvents([makeVEvent({ uid: undefined, rrule: { freq: 'DAILY' } })]);
+        expect(failed).toEqual([{ uid: expect.stringMatching(/^[0-9a-f]{64}$/), calendarLabel: 'Personal', reason: 'bad rule', rrule: '[object Object]' }]);
+    });
 
     test('malformed rrule error surfaces in failed[] with uid and reason', async () => {
         const masterEvent = makeVEvent({

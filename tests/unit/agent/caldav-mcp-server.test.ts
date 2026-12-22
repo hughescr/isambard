@@ -255,6 +255,31 @@ describe('createCaldavMCPServer', () => {
             expect(parsed.failedEvents).toEqual(['bad-event']);
         });
 
+        test('an unreadable event and one without a UID show no token of their object', async () => {
+            mockClient.getEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent({ uid: 'object-1', objectId: 'object-1' })], failed: [{ uid: 'object-2', calendarLabel: 'Work', reason: 'bad' }], unavailable: [] }));
+            const handler = getToolHandler(createServerWithStubResolver({ client: mockClient, registry: mockRegistry }), 'getCalendarEvents');
+
+            const result = await handler({ user: 'user-123', startDate: '2026-03-18', endDate: '2026-03-25' });
+            const text = textContent(result.content[0]);
+
+            expect(text).not.toContain('object-');
+            const parsed = JSON.parse(text) as { failedEvents: string[] };
+            expect(parsed.failedEvents).toEqual(['an unreadable event on the calendar "Work"']);
+        });
+
+        test('an event names its occurrence but not the object it was read from', async () => {
+            mockClient.getEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent({ recurrenceId: '2026-03-18T09:00:00.000Z', objectId: 'object-1' })], failed: [], unavailable: [] }));
+            const handler = getToolHandler(createServerWithStubResolver({ client: mockClient, registry: mockRegistry }), 'getCalendarEvents');
+
+            const result = await handler({ user: 'user-123', startDate: '2026-03-18', endDate: '2026-03-25' });
+
+            const text   = textContent(result.content[0]);
+            const parsed = JSON.parse(text) as { events: Record<string, unknown>[] };
+            expect(parsed.events[0]?.recurrenceId).toBe('2026-03-18T09:00:00.000Z');
+            expect(parsed.events[0]?.uid).toBe(mockEvent().uid);
+            expect(parsed.events[0]).not.toHaveProperty('objectId');
+        });
+
         test('should serialize event dates to ISO strings', async () => {
             const server  = createServerWithStubResolver({ client: mockClient, registry: mockRegistry });
             const handler = getToolHandler(server, 'getCalendarEvents');

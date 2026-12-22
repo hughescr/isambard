@@ -60,10 +60,14 @@
  *     {@link DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS}. One that read no entries changes nothing, so
  *     the next poll of a user without a baseline is still the first;
  *   - an entry of an event that was read but could not be parsed ({@link CalendarDelta.unparsed}).
- *     It is matched by its `uid`, so other events are compared as usual. Such a poll is reused for
- *     the full interval, since a retry would read the same data;
+ *     Only what failed is exempt: one edited occurrence, a whole event by its `uid`, or the events
+ *     that an unparseable calendar object held before, by its `objectId`. So an object that never
+ *     parses hides no removal. Such a poll is reused for the full interval, since
+ *     a retry would read the same data;
  *   - a change between the polls of two overlapping turns, which were both compared with the
  *     baseline from before either settled.
+ *   An entry whose content is unchanged is not reported, but marking records its current identity,
+ *   so a later failure under that identity still exempts it.
  *   Turns run one at a time, so the order in which they are marked is the order in which Izzy saw
  *   them, whichever was polled first.
  *   Each comparison takes only the baseline entries that overlap the poll's own day window (in its
@@ -109,7 +113,7 @@
  * @module agent/session/context-policy
  */
 import { formatMemoryPreview, type ContextBuilder } from '../context-builder';
-import { applyChanges, dayWindow, diffAgenda, eventsInWindow, toAgenda, type AgendaEntry } from './calendar-delta';
+import { agendaKey, applyChanges, dayWindow, diffAgenda, eventsInWindow, toAgenda, type AgendaDiff, type AgendaEntry } from './calendar-delta';
 import { formatUnparsedEventsNote, formatUnreadCalendarsNote, type CalendarEvent, type FailedCalendarEvent } from '@/integrations/caldav';
 import type { ServiceHealthRegistry, ServiceHealthEntry, ServiceName } from '@/services';
 
@@ -174,11 +178,11 @@ export interface CalendarDelta {
     unread?:   { note: string, isNew: boolean }
     /**
      * Set only when some of the events that were read could not be parsed: the one-line note that
-     * says so, their uids, and whether any of them is not among those that the last
+     * says so, their keys (see `agendaKey`), and whether any of them is not among those that the last
      * {@link ContextPolicy.markCalendarSeen} recorded as shown to this user. When such an event
      * takes place is unknown, so it may lie outside the agenda's day.
      */
-    unparsed?: { note: string, isNew: boolean, uids: string[] }
+    unparsed?: { note: string, isNew: boolean, keys: string[] }
 }
 
 /** {@link ContextPolicy.healthNote}'s result: what to show, and what {@link ContextPolicy.markHealthSeen} needs to record it as shown. */
@@ -297,10 +301,10 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
     const calendarBaselines = new Map<string, AgendaEntry[]>();
     /** The unread-calendars note each user was last shown; absent when that is not known, or a complete poll was marked since. */
     const shownUnreadNotes = new Map<string, string>();
-    /** The uids of the unparsed events that each user was told about and that still did not parse at the last mark. */
-    const shownUnparsedUids = new Map<string, string[] | undefined>();
+    /** The keys of the unparsed events that each user was told about and that still did not parse at the last mark. */
+    const shownUnparsedKeys = new Map<string, string[] | undefined>();
     /** What {@link ContextPolicy.markCalendarSeen} needs to know about each delta returned since the last `resetAll()`. Weak, so a withdrawn turn's delta is simply forgotten. */
-    let issuedDeltas = new WeakMap<CalendarDelta, { timezone: string, replaced: AgendaEntry[] }>();
+    let issuedDeltas = new WeakMap<CalendarDelta, { timezone: string } & Pick<AgendaDiff, 'replaced' | 'refreshed'>>();
     // `undefined` doubles as "no mark yet" and "last known state was all-online" — see the
     // module doc's healthNote paragraph for why that collapse is deliberate, not an oversight.
     let lastHealthStateKey: string | undefined;
@@ -309,24 +313,23 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
     /** `markHealthSeen()` ignores notes up to and including this `sequence`: the last one marked, or the last one returned before a `resetAll()`. */
     let settledHealthNoteSequence = lastHealthNoteSequence;
 
-    /** Diffs `poll` against the entries of `userId`'s baseline that are on its day, without removals of unparsed events, or of any event when the poll was incomplete. */
+    /** Diffs `poll` against the entries of `userId`'s baseline that are on its day, without removals when the poll was incomplete. */
     function toCalendarDelta(userId: string, poll: CalendarPollCacheEntry, polled: boolean): CalendarDelta {
         const { agenda, events, failed, unreadNote, window, timezone } = poll;
         const baseline = calendarBaselines.get(userId);
-        const { replaced, ...diff } = diffAgenda(baseline && eventsInWindow(baseline, window, timezone), agenda);
+        const { replaced, refreshed, ...diff } = diffAgenda(baseline && eventsInWindow(baseline, window, timezone), agenda, failed, timezone);
         const delta: CalendarDelta = { agenda, events, ...diff, polled };
         const unparsedNote = formatUnparsedEventsNote(failed);
         if(unparsedNote !== undefined) {
-            const uids = failed.map(({ uid }) => uid);
-            const shownUids = shownUnparsedUids.get(userId);
-            delta.removed = delta.removed.filter(entry => !uids.includes(entry.uid));
-            delta.unparsed = { note: unparsedNote, isNew: uids.some(uid => !shownUids?.includes(uid)), uids };
+            const keys = failed.map(failure => agendaKey(failure));
+            const shownKeys = shownUnparsedKeys.get(userId);
+            delta.unparsed = { note: unparsedNote, isNew: keys.some(key => !shownKeys?.includes(key)), keys };
         }
         if(unreadNote !== undefined) {
             delta.removed = [];
             delta.unread = { note: unreadNote, isNew: unreadNote !== shownUnreadNotes.get(userId) };
         }
-        issuedDeltas.set(delta, { timezone, replaced });
+        issuedDeltas.set(delta, { timezone, replaced, refreshed });
         return delta;
     }
 
@@ -346,7 +349,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             calendarPollCache = new Map();
             calendarBaselines.clear();
             shownUnreadNotes.clear();
-            shownUnparsedUids.clear();
+            shownUnparsedKeys.clear();
             issuedDeltas = new WeakMap();
             lastHealthStateKey = undefined;
             settledHealthNoteSequence = lastHealthNoteSequence;
@@ -459,14 +462,14 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             } else if(unread?.note !== shownUnreadNotes.get(userId)) {
                 shownUnreadNotes.delete(userId);
             }
-            shownUnparsedUids.set(userId, unparsed?.isNew ? unparsed.uids : shownUnparsedUids.get(userId)?.filter(uid => unparsed?.uids.includes(uid)));
+            shownUnparsedKeys.set(userId, unparsed?.isNew ? unparsed.keys : shownUnparsedKeys.get(userId)?.filter(key => unparsed?.keys.includes(key)));
 
             if(unread !== undefined && delta.agenda.length === 0) {
                 return;
             }
-            const { timezone, replaced } = issued;
+            const { timezone, replaced, refreshed } = issued;
             const shown = delta.isFirst ? delta.agenda : [...delta.added, ...delta.changed];
-            const updated = applyChanges(calendarBaselines.get(userId) ?? [], [...delta.removed, ...replaced], shown);
+            const updated = applyChanges(calendarBaselines.get(userId) ?? [], refreshed, [...delta.removed, ...replaced], shown);
             calendarBaselines.set(userId, eventsInWindow(updated, dayWindow(now(), timezone), timezone));
         },
 

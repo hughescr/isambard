@@ -1074,8 +1074,51 @@ describe('createContextPolicy — incomplete calendar polls', () => {
             const result = await poll(HOUR_MS);
 
             expect(uids(result.removed)).toEqual(['home']);
-            expect(result.unparsed).toEqual({ note: NOTE, isNew: true, uids: ['work'] });
+            expect(result.unparsed).toEqual({ note: NOTE, isNew: true, keys: ['work|'] });
             expect(result.unread).toBeUndefined();
+        });
+
+        test('an object that could not be parsed at all exempts the events that were read from it, and no others', async () => {
+            const fromObject = (event: CalendarEvent, objectId: string) => ({ ...event, objectId });
+            const { poll, mark } = setup([complete([fromObject(work, 'object-1'), fromObject(home, 'object-2')]), unparsed([], 'object-1')]);
+            await poll();
+            mark();
+
+            const result = await poll(HOUR_MS);
+
+            expect(uids(result.removed)).toEqual(['home']);
+        });
+
+        test('a failing occurrence is not taken for the earlier version of another one that moved', async () => {
+            const at = (hour: number) => {
+                const start = new Date(T0 + hour * HOUR_MS);
+                return makeEvent(T0, { uid: 'series', recurrenceId: `${hour}`, time: { kind: 'timed', start, end: start } });
+            };
+            const { poll, mark } = setup([complete([at(0), at(2)]), { ...complete([at(3)]), failed: [{ uid: 'series', recurrenceId: '0', reason: 'bad time' }] }]);
+            await poll();
+            mark();
+
+            const result = await poll(HOUR_MS);
+            expect(result.changed.map(({ recurrenceId }) => recurrenceId)).toEqual(['3']);
+            expect(result.added).toEqual([]);
+            expect(result.removed).toEqual([]);
+        });
+
+        test('a failing occurrence exempts itself, not the other occurrences or another series', async () => {
+            const occurrence = (uid: string, recurrenceId: string) => makeEvent(T0, { uid, recurrenceId });
+            const failA: AgendaRead = { ...complete([]), failed: [{ uid: 'series', recurrenceId: 'a', reason: 'bad time' }] };
+            const failB: AgendaRead = { ...complete([]), failed: [{ uid: 'series', recurrenceId: 'b', reason: 'bad time' }] };
+            const { poll, mark } = setup([complete([occurrence('series', 'a'), occurrence('series', 'b'), occurrence('other', 'a')]), failA, failB]);
+            await poll();
+            mark();
+
+            const result = await poll(HOUR_MS);
+            expect(result.removed.map(({ uid, recurrenceId }) => `${uid} ${recurrenceId}`)).toEqual(['other a', 'series b']);
+            mark();
+
+            const other = await poll(HOUR_MS);
+            expect(other.removed.map(({ uid, recurrenceId }) => `${uid} ${recurrenceId}`)).toEqual(['series a']);
+            expect(other.unparsed?.isNew).toBe(true);
         });
 
         test('an event that parses again unchanged is not reported at all', async () => {
