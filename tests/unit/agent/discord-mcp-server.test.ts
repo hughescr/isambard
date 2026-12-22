@@ -313,7 +313,7 @@ NEVER invent or guess channel IDs. If unsure, use #general.
 
 The channel must always be given explicitly — there is no ambient conversation context.
 
-Delivery: plain text messages go through a durable outbox. The result's "status" is "sent" (with messageIds), "queued" (Discord is unavailable; the message is stored and will be delivered automatically when Discord is back — it has NOT been sent yet, so do not send it again), or "partially_sent" (the first chunks were sent and the rest are queued). If a queued message is dropped without being delivered (for example the message a queued reply answers was deleted, the channel does not exist, or Discord keeps rejecting it), you are notified with its undelivered text. Messages with files or createThread are never queued: if Discord is unavailable they return an error, so try again later. While Discord is unavailable, @username cannot be resolved; use the DM channel ID instead.`],
+Delivery: plain text messages go through a durable outbox. The result's "status" is "sent" (with messageIds), "queued" (the message could not be sent now, or Discord did not confirm it), or "partially_sent" (the first chunks were sent and the rest are queued). The result's note says whether queued text may already be in the channel. Never send queued text again: the outbox does that, after checking the channel for text that may already be there. If queued text is dropped (for example the message a queued reply answers was deleted, the channel does not exist, or Discord keeps rejecting it), you are notified with that text. Messages with files or createThread are never queued: if Discord is unavailable they return an error, so try again later. While Discord is unavailable, @username cannot be resolved; use the DM channel ID instead.`],
             ['addReaction', 'Add one or more emoji reactions to a Discord message. Accepts channel ID or #channel-name format.'],
             ['askUserQuestion', 'Ask a question and wait for the user to respond. Pauses processing until an answer is received or timeout. The returned state identifies whether the question was answered, timed out, or cancelled. Options are limited to 25 maximum (Discord limit). Accepts channel ID or #channel-name format. The channel and requesting user must always be given explicitly — there is no ambient conversation context. Questions are never queued: if Discord is unavailable this returns an error, so ask again later.'],
         ])('should have %s tool with description', (toolName, expectedDescription) => {
@@ -1019,7 +1019,7 @@ NEVER invent or guess channel IDs. If unsure, use #general.
 
 The channel must always be given explicitly — there is no ambient conversation context.
 
-Delivery: plain text messages go through a durable outbox. The result's "status" is "sent" (with messageIds), "queued" (Discord is unavailable; the message is stored and will be delivered automatically when Discord is back — it has NOT been sent yet, so do not send it again), or "partially_sent" (the first chunks were sent and the rest are queued). If a queued message is dropped without being delivered (for example the message a queued reply answers was deleted, the channel does not exist, or Discord keeps rejecting it), you are notified with its undelivered text. Messages with files or createThread are never queued: if Discord is unavailable they return an error, so try again later. While Discord is unavailable, @username cannot be resolved; use the DM channel ID instead.`);
+Delivery: plain text messages go through a durable outbox. The result's "status" is "sent" (with messageIds), "queued" (the message could not be sent now, or Discord did not confirm it), or "partially_sent" (the first chunks were sent and the rest are queued). The result's note says whether queued text may already be in the channel. Never send queued text again: the outbox does that, after checking the channel for text that may already be there. If queued text is dropped (for example the message a queued reply answers was deleted, the channel does not exist, or Discord keeps rejecting it), you are notified with that text. Messages with files or createThread are never queued: if Discord is unavailable they return an error, so try again later. While Discord is unavailable, @username cannot be resolved; use the DM channel ID instead.`);
         });
 
         test('should have correct input schema fields', () => {
@@ -2137,8 +2137,8 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
         const send = async (args: Record<string, unknown> = {}, healthRegistry?: MockHealthRegistry): Promise<CallToolResult> =>
             getToolHandler(createServer(undefined, undefined, healthRegistry), 'sendDiscordMessage')({ channelId: '123456789012345678', content: 'Queued words', ...args });
 
-        test('reports a queued message as not yet delivered and not to be resent', async () => {
-            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-1', sentMessageIds: [], chunkCount: 2 }));
+        test('reports a queued message that was never posted as not yet delivered and not to be resent', async () => {
+            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-1', mayBePosted: false, sentMessageIds: [], chunkCount: 2 }));
 
             const result = await send();
 
@@ -2149,12 +2149,28 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 delivered:   false,
                 outboxId:    'outbox-1',
                 chunksCount: 2,
-                note:        'Discord is unavailable. The message is queued (outbox id outbox-1) and will be delivered automatically when Discord is back. It has NOT been sent yet; do not send it again. If it is ultimately dropped, you will be notified.',
+                note:        'The message could not be sent now and is queued (outbox id outbox-1). It has NOT been posted yet; the outbox will try to send it, so do not send it again. If it is dropped, you will be notified.',
             });
         });
 
-        test('reports a partially sent message with its sent ids and the queued remainder', async () => {
-            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-2', sentMessageIds: ['m0'], chunkCount: 3 }));
+        test('reports a queued message that Discord did not confirm as possibly posted, never as undelivered', async () => {
+            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-1', mayBePosted: true, sentMessageIds: [], chunkCount: 2 }));
+
+            const result = await send();
+
+            expect(result.isError).toBeUndefined();
+            expect(JSON.parse(textContent(result.content[0]))).toEqual({
+                success:     true,
+                status:      'queued',
+                delivered:   'unknown',
+                outboxId:    'outbox-1',
+                chunksCount: 2,
+                note:        'Discord did not confirm the message, so part or all of it may already be in the channel. It is queued (outbox id outbox-1): the outbox checks the channel and sends only what is missing, so do not send it again. If it is dropped, you will be notified.',
+            });
+        });
+
+        test('reports a partially sent message whose next chunk Discord did not confirm as possibly posted', async () => {
+            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-2', mayBePosted: true, sentMessageIds: ['m0'], chunkCount: 3 }));
 
             const result = await send();
 
@@ -2165,7 +2181,23 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 messageIds:  ['m0'],
                 outboxId:    'outbox-2',
                 chunksCount: 3,
-                note:        'The first 1 of 3 chunks were sent. The rest are queued (outbox id outbox-2) and will be delivered automatically when Discord is back; they have NOT been sent yet, so do not send them again. If they are ultimately dropped, you will be notified.',
+                note:        'The first 1 of 3 chunks were sent. Discord did not confirm the next chunk, so it may already be in the channel too. The rest, including that chunk, are queued (outbox id outbox-2): the outbox checks the channel and sends only what is missing, so do not send them again. If they are dropped, you will be notified.',
+            });
+        });
+
+        test('reports a partially sent message with its sent ids and the queued remainder that was never posted', async () => {
+            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-2', mayBePosted: false, sentMessageIds: ['m0'], chunkCount: 3 }));
+
+            const result = await send();
+
+            expect(result.isError).toBeUndefined();
+            expect(JSON.parse(textContent(result.content[0]))).toEqual({
+                success:     true,
+                status:      'partially_sent',
+                messageIds:  ['m0'],
+                outboxId:    'outbox-2',
+                chunksCount: 3,
+                note:        'The first 1 of 3 chunks were sent. The rest are queued (outbox id outbox-2). They have NOT been posted yet; the outbox will try to send them, so do not send them again. If they are dropped, you will be notified.',
             });
         });
 
@@ -2182,7 +2214,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('queues while Discord is unavailable without any live Discord lookup or health guard', async () => {
             mockOutboundSender.isReady = mock(() => false);
-            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-3', sentMessageIds: [], chunkCount: 1 }));
+            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-3', mayBePosted: false, sentMessageIds: [], chunkCount: 1 }));
             mockChannelRegistry.resolveChannelId = mock(() => '999888777666555444' as ChannelId);
             const healthRegistry = { isAvailable: mock(() => false), getEntry: mock(() => ({ state: 'offline', epoch: 0, failureCount: 1 })) };
 
@@ -2207,7 +2239,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('queues a channel alias containing @ when Discord is unavailable', async () => {
             mockOutboundSender.isReady = mock(() => false);
-            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-4', sentMessageIds: [], chunkCount: 1 }));
+            mockOutboundSender.sendText = mock(async () => ({ status: 'queued', outboxId: 'outbox-4', mayBePosted: false, sentMessageIds: [], chunkCount: 1 }));
             mockChannelRegistry.resolveChannelId = mock(() => '999888777666555444' as ChannelId);
 
             const result = await send({ channelId: '#alerts@ops' });

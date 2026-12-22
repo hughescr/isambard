@@ -60,10 +60,12 @@ export interface MCPRetryHelper {
 /**
  * Result of an outbox-backed text send, mirroring the integration's `TextSendResult` without
  * importing it. `sentMessageIds` lists the parts Discord confirmed before the send stopped.
+ * `mayBePosted`: Discord did not confirm the next part, which may already be in the channel; false
+ * when nothing more can have been posted.
  */
 export type MCPOutboundSendResult
     = | { status: 'sent', messageIds: string[], chunkCount: number }
-      | { status: 'queued', outboxId: string, sentMessageIds: string[], chunkCount: number }
+      | { status: 'queued', outboxId: string, mayBePosted: boolean, sentMessageIds: string[], chunkCount: number }
       | { status: 'failed', error: string, sentMessageIds: string[], chunkCount: number }
       | { status: 'unavailable', sentMessageIds: string[], chunkCount: number };
 

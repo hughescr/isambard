@@ -49,14 +49,16 @@ export interface TextSendOptions extends SendOptions {
  * - queued: Discord was unavailable, a try had an indeterminate outcome (even if its retry was
  *   then definitively rejected), or a definitive rejection was queued with
  *   queueOnDefinitiveFailure; the whole message (with the confirmed prefix recorded) is in the
- *   outbox for history-verified replay, but may be discarded rather than delivered
+ *   outbox for history-verified replay, but may be discarded rather than delivered. `mayBePosted`:
+ *   a try to post the first unconfirmed part had an indeterminate outcome, so that part may already
+ *   be in the channel; false when nothing beyond `sentMessageIds` can have been posted
  * - failed: Discord definitively rejected a part (unless queueOnDefinitiveFailure was set), or
  *   the channel cannot receive messages; nothing was queued
  * - unavailable: Discord was unavailable and no outbox is configured (or skipOutbox was set)
  */
 export type TextSendResult
     = | { status: 'sent', messageIds: string[], chunkCount: number }
-      | { status: 'queued', outboxId: string, sentMessageIds: string[], chunkCount: number }
+      | { status: 'queued', outboxId: string, mayBePosted: boolean, sentMessageIds: string[], chunkCount: number }
       | { status: 'failed', error: string, sentMessageIds: string[], chunkCount: number }
       | { status: 'unavailable', sentMessageIds: string[], chunkCount: number };
 
@@ -283,6 +285,7 @@ export class DiscordCapabilityImpl implements DiscordCapability {
         const chunks = messageChunksFor(item);
         const chunkCount = chunks.length;
         const sentMessageIds: string[] = [];
+        let mayBePosted = false;
         const client = this.client;
         if(this.isReady()) {
             try {
@@ -297,20 +300,21 @@ export class DiscordCapabilityImpl implements DiscordCapability {
                 }
                 return { status: 'sent', messageIds: sentMessageIds, chunkCount };
             } catch (err: unknown) {
+                mayBePosted = err instanceof OutboxVerificationPendingError;
                 const failure = err instanceof OutboxVerificationPendingError ? err.cause : err;
                 const error = failure instanceof Error ? failure.message : String(failure);
                 this.deps.logger.warn({ error, channelId, sentParts: sentMessageIds.length }, 'Discord text send failed');
                 if(!shouldQueueTextFailure(err, options)) {
                     return { status: 'failed', error, sentMessageIds, chunkCount };
                 }
-                // The part that failed may be posted. Keep the outcome unknown so replay checks
-                // history before resending.
+                // Unknown even when nothing can have been posted: replay then checks history before
+                // resending, which costs one read and is always safe.
                 item.progress = { ...item.progress, outcome: 'unknown', lastError: error, lastAttemptAt: new Date().toISOString(), deliveredParts: sentMessageIds.length };
             }
         }
         if(this.deps.outboxBackend !== undefined && options?.skipOutbox !== true) {
             await this.enqueue(this.deps.outboxBackend, item);
-            return { status: 'queued', outboxId: item.id, sentMessageIds, chunkCount };
+            return { status: 'queued', outboxId: item.id, mayBePosted, sentMessageIds, chunkCount };
         }
         return { status: 'unavailable', sentMessageIds, chunkCount };
     }

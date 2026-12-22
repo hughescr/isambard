@@ -243,10 +243,12 @@ function formatOutboundResult(result: MCPOutboundSendResult): CallToolResult {
                 return mcpJsonResult({
                     success:     true,
                     status:      'queued',
-                    delivered:   false,
+                    delivered:   result.mayBePosted ? 'unknown' : false,
                     outboxId:    result.outboxId,
                     chunksCount: result.chunkCount,
-                    note:        `Discord is unavailable. The message is queued (outbox id ${result.outboxId}) and will be delivered automatically when Discord is back. It has NOT been sent yet; do not send it again. If it is ultimately dropped, you will be notified.`,
+                    note:        result.mayBePosted
+                        ? `Discord did not confirm the message, so part or all of it may already be in the channel. It is queued (outbox id ${result.outboxId}): the outbox checks the channel and sends only what is missing, so do not send it again. If it is dropped, you will be notified.`
+                        : `The message could not be sent now and is queued (outbox id ${result.outboxId}). It has NOT been posted yet; the outbox will try to send it, so do not send it again. If it is dropped, you will be notified.`,
                 });
             }
             return mcpJsonResult({
@@ -255,7 +257,9 @@ function formatOutboundResult(result: MCPOutboundSendResult): CallToolResult {
                 messageIds:  result.sentMessageIds,
                 outboxId:    result.outboxId,
                 chunksCount: result.chunkCount,
-                note:        `The first ${sent} of ${result.chunkCount} chunks were sent. The rest are queued (outbox id ${result.outboxId}) and will be delivered automatically when Discord is back; they have NOT been sent yet, so do not send them again. If they are ultimately dropped, you will be notified.`,
+                note:        result.mayBePosted
+                    ? `The first ${sent} of ${result.chunkCount} chunks were sent. Discord did not confirm the next chunk, so it may already be in the channel too. The rest, including that chunk, are queued (outbox id ${result.outboxId}): the outbox checks the channel and sends only what is missing, so do not send them again. If they are dropped, you will be notified.`
+                    : `The first ${sent} of ${result.chunkCount} chunks were sent. The rest are queued (outbox id ${result.outboxId}). They have NOT been posted yet; the outbox will try to send them, so do not send them again. If they are dropped, you will be notified.`,
             });
         }
         case 'failed': {
@@ -702,8 +706,8 @@ async function sendDirect(args: SendDiscordMessageArgs, validatedFiles: string[]
 }
 
 /**
- * Sends a plain-text message through the outbox-backed sender: it is delivered now when Discord
- * is available and queued otherwise. Neither the channel nor a reply target can be checked while
+ * Sends a plain-text message through the outbox-backed sender: it is sent now when Discord is
+ * available, and queued when it is not or when Discord did not confirm the send. Neither the channel nor a reply target can be checked while
  * Discord is unavailable, so a bad id is only found when the queued message is replayed.
  */
 async function sendViaOutbox(args: SendDiscordMessageArgs, options: DiscordMCPServerOptions): Promise<CallToolResult> {
@@ -876,7 +880,7 @@ NEVER invent or guess channel IDs. If unsure, use #general.
 
 The channel must always be given explicitly — there is no ambient conversation context.
 
-Delivery: plain text messages go through a durable outbox. The result's "status" is "sent" (with messageIds), "queued" (Discord is unavailable; the message is stored and will be delivered automatically when Discord is back — it has NOT been sent yet, so do not send it again), or "partially_sent" (the first chunks were sent and the rest are queued). If a queued message is dropped without being delivered (for example the message a queued reply answers was deleted, the channel does not exist, or Discord keeps rejecting it), you are notified with its undelivered text. Messages with files or createThread are never queued: if Discord is unavailable they return an error, so try again later. While Discord is unavailable, @username cannot be resolved; use the DM channel ID instead.`,
+Delivery: plain text messages go through a durable outbox. The result's "status" is "sent" (with messageIds), "queued" (the message could not be sent now, or Discord did not confirm it), or "partially_sent" (the first chunks were sent and the rest are queued). The result's note says whether queued text may already be in the channel. Never send queued text again: the outbox does that, after checking the channel for text that may already be there. If queued text is dropped (for example the message a queued reply answers was deleted, the channel does not exist, or Discord keeps rejecting it), you are notified with that text. Messages with files or createThread are never queued: if Discord is unavailable they return an error, so try again later. While Discord is unavailable, @username cannot be resolved; use the DM channel ID instead.`,
                 {
                     channelId:        z.string().describe('Target channel ID, #channel-name, or @username for DM - use from message context, memory, or default: 1451694737026449581 (#general)'),
                     content:          z.string().describe('Message content. Long content is split into several messages automatically.'),

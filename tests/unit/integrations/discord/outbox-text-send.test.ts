@@ -961,7 +961,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
 
         const item = enqueued(outbox);
         expect(outbox.enqueue).toHaveBeenCalledTimes(1);
-        expect(result).toEqual({ status: 'queued', outboxId: item.id, sentMessageIds: ['m0'], chunkCount: 2 });
+        expect(result).toEqual({ status: 'queued', outboxId: item.id, mayBePosted: true, sentMessageIds: ['m0'], chunkCount: 2 });
         expect(item.payload).toEqual({ text, replyToMessageId: REPLY_ID });
         expect(item.progress).toEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Service Unavailable', lastAttemptAt: expect.any(String), deliveredParts: 1 });
         expect(logger.warn).toHaveBeenCalledWith({ error: 'Service Unavailable', channelId: 'ch-1', sentParts: 1 }, 'Discord text send failed');
@@ -1018,9 +1018,19 @@ describe('DiscordCapabilityImpl.sendText', () => {
 
             const item = enqueued(outbox);
             expect(channel.send).toHaveBeenCalledTimes(3);
-            expect(result).toEqual({ status: 'queued', outboxId: item.id, sentMessageIds: ['m0'], chunkCount: 2 });
+            expect(result).toEqual({ status: 'queued', outboxId: item.id, mayBePosted: true, sentMessageIds: ['m0'], chunkCount: 2 });
             expect(item.progress).toEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Missing Permissions', lastAttemptAt: expect.any(String), deliveredParts: 1 });
             expect(logger.warn).toHaveBeenCalledWith({ error: 'Missing Permissions', channelId: 'ch-1', sentParts: 1 }, 'Discord text send failed');
+        });
+
+        test('a first part that may be posted is reported so, though no part was confirmed', async () => {
+            const outbox = makeOutbox();
+            const { cap } = makeTextCapability({ ready: true, channel: makeSendChannel(scripted([timedOut, refused])), outbox });
+            // The channel fetch and the only part each go through the retry.
+            retryRequest();
+            retryRequest();
+
+            expect(await cap.sendText(createChannelId('ch-1'), 'Hello')).toEqual({ status: 'queued', outboxId: enqueued(outbox).id, mayBePosted: true, sentMessageIds: [], chunkCount: 1 });
         });
 
         test('an earlier part that was confirmed after a timeout does not make a later rejection uncertain', async () => {
@@ -1060,7 +1070,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
         const result = await cap.sendText(createChannelId('ch-1'), text, { queueOnDefinitiveFailure: true });
         const item = enqueued(outbox);
         expect(outbox.enqueue).toHaveBeenCalledTimes(1);
-        expect(result).toStrictEqual({ status: 'queued', outboxId: item.id, sentMessageIds: ['m0'], chunkCount: 2 });
+        expect(result).toStrictEqual({ status: 'queued', outboxId: item.id, mayBePosted: false, sentMessageIds: ['m0'], chunkCount: 2 });
         expect(item.payload).toStrictEqual({ text });
         expect(item.progress).toStrictEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Missing Permissions', lastAttemptAt: expect.any(String), deliveredParts: 1 });
         const nonce = (sentPayloads(channel)[1] as { nonce: string }).nonce;
@@ -1078,7 +1088,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
         const { cap } = makeTextCapability({ ready: true, channel, outbox });
         const result = await cap.sendText(createChannelId('ch-1'), 'Hello', { queueOnDefinitiveFailure: true });
         const item = enqueued(outbox);
-        expect(result).toStrictEqual({ status: 'queued', outboxId: item.id, sentMessageIds: [], chunkCount: 1 });
+        expect(result).toStrictEqual({ status: 'queued', outboxId: item.id, mayBePosted: false, sentMessageIds: [], chunkCount: 1 });
         expect(item.progress).toStrictEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Forbidden', lastAttemptAt: expect.any(String), deliveredParts: 0 });
     });
 
@@ -1099,7 +1109,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
 
         const item = enqueued(outbox);
         expect(client.channels.fetch).not.toHaveBeenCalled();
-        expect(result).toEqual({ status: 'queued', outboxId: item.id, sentMessageIds: [], chunkCount: 1 });
+        expect(result).toEqual({ status: 'queued', outboxId: item.id, mayBePosted: false, sentMessageIds: [], chunkCount: 1 });
         expect(item).toEqual({
             id:          expect.any(String),
             createdAt:   expect.any(String),
@@ -1122,7 +1132,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
 
         const result = await cap.sendText(createChannelId('ch-1'), 'Hello');
 
-        expect(result).toEqual({ status: 'queued', outboxId: enqueued(outbox).id, sentMessageIds: [], chunkCount: 1 });
+        expect(result).toEqual({ status: 'queued', outboxId: enqueued(outbox).id, mayBePosted: false, sentMessageIds: [], chunkCount: 1 });
         expect(enqueued(outbox).progress).toMatchObject({ outcome: 'unknown', deliveredParts: 0, lastError: 'Bad Gateway' });
     });
 

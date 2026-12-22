@@ -211,7 +211,8 @@ export async function sendWithOutcomeVerification(channel: TextChannel, payload:
  * whether its target was deleted. The drainer records the notice with the discard; for other
  * causes the caller rethrows the original rejection. A reply that may be posted does not come
  * here: the next replay looks for it in history first, and only if it is missing sends it again,
- * so a deleted target is then found by that send's clear rejection.
+ * so a deleted target is then found by that send's clear rejection. After the last allowed attempt
+ * there is no next replay: the drainer discards the row as possibly posted, without that check.
  */
 async function settleIfReplyTargetDeleted(channel: TextChannel, replyToMessageId: string): Promise<void> {
     try {

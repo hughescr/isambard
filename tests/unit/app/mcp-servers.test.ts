@@ -291,7 +291,7 @@ describe('createMcpSharedDeps + createMcpServerInstances (conversation role) —
             createDiscordMcpServerSpy,
             spyOn(discordInboxMcpModule, 'createDiscordInboxMCPServer').mockReturnValue({} as unknown as McpServerInstance)
         );
-        const queued = { status: 'queued' as const, outboxId: 'outbox-1', sentMessageIds: [], chunkCount: 1 };
+        const queued = { status: 'queued' as const, outboxId: 'outbox-1', mayBePosted: true, sentMessageIds: [], chunkCount: 1 };
         let ready = true;
         const discordCapability = {
             isReady:  mock(() => ready),

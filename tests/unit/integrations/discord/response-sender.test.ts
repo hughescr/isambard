@@ -372,7 +372,7 @@ describe('sendEnvelopeResponse', () => {
             shouldSend:      true,
             content:         'Digest text',
         });
-        const mockSendText = mock(async () => ({ status: 'queued' as const, outboxId: 'outbox-1', sentMessageIds: [], chunkCount: 1 }));
+        const mockSendText = mock(async () => ({ status: 'queued' as const, outboxId: 'outbox-1', mayBePosted: false, sentMessageIds: [], chunkCount: 1 }));
         const mockDiscordCapability = {
             sendText: mockSendText,
         } as unknown as DiscordCapability;
