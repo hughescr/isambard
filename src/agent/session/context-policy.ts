@@ -285,7 +285,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
         events:     CalendarEvent[]
         polledAtMs: number
         /** The position of this poll's read among all reads, in the order in which they started. */
-        readNumber: number
+        readNumber: bigint
         window:     { startMs: number, endMs: number }
         /** The display zone that `window`, `events` and `agenda` were computed in. */
         timezone:   string
@@ -295,8 +295,8 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
     }
     /** Each user's last poll. `resetAll()` replaces the map, so a read that was in flight then can only fill the discarded one. */
     let calendarPollCache = new Map<string, CalendarPollCacheEntry>();
-    /** The `readNumber` of the last read that started. */
-    let lastCalendarReadNumber = 0;
+    /** The `readNumber` of the last read that started, with no precision limit. */
+    let lastCalendarReadNumber = 0n;
     /** Each user's agenda as their settled turns have reported it; absent until one has. */
     const calendarBaselines = new Map<string, AgendaEntry[]>();
     /** The unread-calendars note each user was last shown; absent when that is not known, or a complete poll was marked since. */
@@ -445,7 +445,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             const agenda = toAgenda(events, window, timezone);
             const poll = { agenda, events, failed, polledAtMs: nowMs, readNumber, window, timezone, unreadNote: formatUnreadCalendarsNote(unread) };
             // A slow read never replaces the result of one that started later.
-            if(Math.max(readNumber, cache.get(userId)?.readNumber ?? readNumber) === readNumber) {
+            if(readNumber >= (cache.get(userId)?.readNumber ?? readNumber)) {
                 cache.set(userId, poll);
             }
             return toCalendarDelta(userId, poll, true);

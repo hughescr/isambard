@@ -5,6 +5,7 @@ import {
     classifyEmailToolError,
     emailToolErrorText,
     failureDetail,
+    isNotFound,
     newErrorReference,
     recordEmailToolFailure,
     withEmailToolErrorHandling,
@@ -14,6 +15,11 @@ import { BskyError, EmailProcessingError, WildDuckAuthError, WildDuckError } fro
 import { mockLogger } from '../../setup';
 
 const httpError = (status: number): WildDuckError => new WildDuckError(`WildDuck API error: ${status} Error: upstream body`, undefined, { status, kind: 'http' });
+
+test('distinguishes a missing message from another WildDuck HTTP failure', () => {
+    expect(isNotFound(httpError(404))).toBe(true);
+    expect(isNotFound(httpError(500))).toBe(false);
+});
 
 describe('classifyEmailToolError', () => {
     test.each([

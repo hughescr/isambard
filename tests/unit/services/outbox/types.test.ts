@@ -130,6 +130,11 @@ describe('outboxItemSchema', () => {
         expect(parse({ ...completion, previousCard: { ...previousCard, messageId: '' } }).success).toBe(false);
     });
 
+    test('round-trips a replaced approval card with single-character IDs', () => {
+        const completion = { kind: 'email_approval_card', draftUid: 42, edits: 0, previousCard: { channelId: '1', messageId: '2', draftUid: 41 } } as const;
+        expect(outboxItemSchema.parse({ ...validItem, epoch: 0, completion }).completion).toEqual(completion);
+    });
+
     test('a legacy row without completion parses without the key', () => {
         expect(outboxItemSchema.parse({ ...validItem, epoch: 0 })).not.toHaveProperty('completion');
     });

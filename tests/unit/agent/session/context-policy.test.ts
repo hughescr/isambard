@@ -778,6 +778,18 @@ describe('createContextPolicy — incomplete calendar polls', () => {
         expect(uids(next.removed)).toEqual(['home']);
     });
 
+    test('marking a turn that already knew about an outage does not announce it again', async () => {
+        const { poll, mark } = setup([incomplete([work], 'Home')]);
+        const initial = await poll();
+        expect(initial.unread?.isNew).toBe(true);
+        mark();
+        const repeated = await poll();
+        expect(repeated.unread?.isNew).toBe(false);
+        mark();
+        const afterMark = await poll();
+        expect(afterMark.unread?.isNew).toBe(false);
+    });
+
     test('a late mark of an older unread note does not undo a recovery, so a new outage is still reported', async () => {
         const { policy, poll, mark } = setup([incomplete([work], 'Home'), complete([work]), incomplete([work], 'Home')]);
         await poll();

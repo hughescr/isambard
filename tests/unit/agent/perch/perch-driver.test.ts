@@ -570,16 +570,17 @@ describe('createPerchDriver', () => {
         driver.runSlot('afternoon');
         expect(driver.runSlot('afternoon')).toBe('deferred');
 
-        void driver.stop();
+        const stopping = driver.stop();
 
         clock.runAll();
         expect(conductor.submit).toHaveBeenCalledTimes(1);
         expect(conductor.interruptCurrent).not.toHaveBeenCalled();
 
         conductor.submissions[0].resolve(makeTurnResult());
-        await Promise.resolve();
+        await stopping;
 
         expect(conductor.submit).toHaveBeenCalledTimes(1);
+        expect(getCurrentLocalHour).not.toHaveBeenCalled();
     });
 
     test('an interrupt failure is logged but does not crash the driver', async () => {

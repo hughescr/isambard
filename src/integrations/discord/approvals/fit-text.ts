@@ -13,7 +13,9 @@ export function fitText(value: string, max: number): string {
         return value;
     }
     const kept = value.slice(0, max - 1).replace(SPLIT_PAIR, '');
-    // An odd run of trailing backslashes ends in an escape whose character was cut off.
-    const trailingBackslashes = kept.length - trimEnd(kept, '\\').length;
-    return `${kept.slice(0, kept.length - (trailingBackslashes % 2))}…`;
+    // Different length parities mean the trailing run has an odd number of backslashes.
+    const withoutTrailingBackslashes = trimEnd(kept, '\\');
+    const danglingEscape = kept.length % 2 !== withoutTrailingBackslashes.length % 2;
+    const safe = danglingEscape ? kept.slice(0, -1) : kept;
+    return `${safe}…`;
 }

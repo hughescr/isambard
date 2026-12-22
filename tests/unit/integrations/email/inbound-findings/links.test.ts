@@ -87,6 +87,10 @@ describe('findLinkFindings: label names a different host', () => {
         expect(findLinkFindings(body)).toHaveLength(1);
     });
 
+    test('does not read a label with only a host-like prefix as a host name', () => {
+        expect(findLinkFindings('docs.example_v2 [https://downloads.example/]')).toEqual([]);
+    });
+
     test('reports the first host-like word that differs, from its own offset', () => {
         const body = 'see good.example and bad.example [https://good.example/]';
         expect(spans(findLinkFindings(body))).toEqual([{ start: 21, end: 56, evidence: 'bad.example [https://good.example/]' }]);
@@ -389,6 +393,10 @@ describe('findLinkFindings: bare URLs', () => {
         expect(finding.evidence.length).toBeLessThanOrEqual('https://bank.com@evil.example/?'.length);
         const start = body.indexOf('https://');
         expect(finding.range).toEqual({ start, end: start + finding.evidence.length });
+    });
+
+    test('does not confuse a named SFTP host ending in numeric labels with an IP address', () => {
+        expect(findLinkFindings('sftp://docs.192.0.2.1/')).toEqual([]);
     });
 
     test('ordinary bare URLs have no findings', () => {

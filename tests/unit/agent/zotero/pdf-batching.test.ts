@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import pLimit from 'p-limit';
 import { addPapers } from '../../../../src/agent/zotero/add-papers';
-import { attachPdfs } from '../../../../src/agent/zotero/files';
+import { attachPdfs, withPdfStaging } from '../../../../src/agent/zotero/files';
 import type { UrlFetchResult } from '../../../../src/agent/zotero/url-fetch';
 import type { MappedItem } from '../../../../src/integrations/zotero';
 import journalTemplate from '../../../fixtures/zotero/template-journalArticle.json';
@@ -227,6 +227,53 @@ describe('bounded PDF retention (#179)', () => {
         expect(result[0]).toMatchObject({ status: 'added', pdf: 'skipped' });
         expect(create).toHaveBeenCalledTimes(1);
         expect(mockFsPromises.mkdtemp).not.toHaveBeenCalled();
+    });
+
+    test('does not report a staging write failure until the partial file is removed', async () => {
+        const failure = new Error('disk full');
+        const removal = Promise.withResolvers<void>();
+        mockFsPromises.writeFile.mockRejectedValueOnce(failure);
+        mockFsPromises.rm.mockImplementationOnce(() => removal.promise);
+        let reported = false;
+        const operation = withPdfStaging(async (stage) => {
+            try {
+                await stage(0, { filename: 'paper.pdf', bytes: new Uint8Array() });
+            } catch (error) {
+                reported = true;
+                throw error;
+            }
+        }).catch((error: unknown) => error);
+
+        try {
+            await pumpUntil(() => mockFsPromises.rm.mock.calls.length > 0);
+            expect(mockFsPromises.rm).toHaveBeenCalledExactlyOnceWith(mockFsPromises.writeFile.mock.calls[0][0], { recursive: false, force: true });
+            expect(reported).toBe(false);
+        } finally {
+            removal.resolve();
+            expect(await operation).toBe(failure);
+        }
+    });
+
+    test('does not report success until the staging directory is removed', async () => {
+        const removal = Promise.withResolvers<void>();
+        mockFsPromises.rm.mockImplementationOnce(() => removal.promise);
+        let reported = false;
+        const operation = withPdfStaging(async (stage) => {
+            await stage(0, { filename: 'paper.pdf', bytes: new Uint8Array() });
+            return 'attached';
+        }).then((result) => {
+            reported = true;
+            return result;
+        });
+
+        try {
+            await pumpUntil(() => mockFsPromises.rm.mock.calls.length > 0);
+            expect(mockFsPromises.rm).toHaveBeenCalledExactlyOnceWith(path.dirname(mockFsPromises.writeFile.mock.calls[0][0]), { recursive: true, force: true });
+            expect(reported).toBe(false);
+        } finally {
+            removal.resolve();
+            await expect(operation).resolves.toBe('attached');
+        }
     });
 
     test('preserves the successful result when deleting the staging directory fails', async () => {

@@ -200,6 +200,12 @@ describe('diffAgenda', () => {
             expect(result).toEqual({ added: [tonightMoved], removed: [], changed: [lastNightMoved], replaced: [lastNight], refreshed: new Map(), isFirst: false });
         });
 
+        test('are matched without counting an unchanged occurrence on the same day', () => {
+            const unchanged = night('2026-03-08T03:00:00.000Z', '2026-03-08T04:00:00.000Z');
+            const result = diff([unchanged, lastNight], [unchanged, lastNightMoved]);
+            expect(result).toMatchObject({ added: [], removed: [], changed: [lastNightMoved], replaced: [lastNight] });
+        });
+
         test('are not matched across midnight, however close', () => {
             const afterMidnight = night('2026-03-08T08:00:00.000Z', '2026-03-08T15:00:00.000Z');
             expect(diff([lastNight], [afterMidnight])).toMatchObject({ added: [afterMidnight], removed: [lastNight], changed: [] });

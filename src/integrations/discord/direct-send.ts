@@ -61,11 +61,13 @@ async function pause(ms: number, signal: AbortSignal): Promise<void> {
         return;
     }
     await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        signal.addEventListener('abort', () => {
+        const timer = setTimeout(finish, ms);
+        signal.addEventListener('abort', finish);
+
+        function finish(): void {
             clearTimeout(timer);
             resolve();
-        });
+        }
     });
 }
 

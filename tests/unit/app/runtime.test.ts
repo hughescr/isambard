@@ -443,6 +443,26 @@ describe('createSessionSupervisor.shutdown', () => {
         expect(logger.info).toHaveBeenCalledWith({ forced: false, sessionCount: 2, msg: 'Shutdown sequence complete' });
     });
 
+    test('waits for ingress to stop before closing either conductor', async () => {
+        const gate = deferred<void>();
+        const stopIngress = mock(() => gate.promise);
+        const { supervisor, conversation, perch } = build({ stopIngress });
+        await supervisor.openSessions();
+        const stopping = supervisor.shutdown!.run();
+
+        try {
+            await flush();
+            expect(stopIngress).toHaveBeenCalledTimes(1);
+            expect(conversation.conductor.shutdown).not.toHaveBeenCalled();
+            expect(perch.conductor.shutdown).not.toHaveBeenCalled();
+        } finally {
+            gate.resolve();
+            await expect(stopping).resolves.toEqual({ forced: false });
+        }
+        expect(conversation.conductor.shutdown).toHaveBeenCalledTimes(1);
+        expect(perch.conductor.shutdown).toHaveBeenCalledTimes(1);
+    });
+
     test('joins producers after closing conductors but before the shared journal flush', async () => {
         const gate = deferred<void>();
         const { supervisor, conversation, perch } = build({ joinProducers: () => gate.promise });

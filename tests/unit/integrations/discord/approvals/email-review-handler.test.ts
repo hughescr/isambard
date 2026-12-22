@@ -766,6 +766,33 @@ describe('EmailReviewHandler.handleButton()', () => {
             expect(mockLogger.info.mock.calls).toEqual([[{ uid: 42, folder: 'Review', prefix: 'email-allowlist', msg: 'Reviewed message is no longer in its folder' }]]);
         });
 
+        test.each(['move', 'read'] as const)('waits for the gone-card edit after a missing message on %s', async (action) => {
+            const wildDuckClient = {
+                moveMessage: mock(async () => {
+                    throw new WildDuckError('no', undefined, GONE);
+                }),
+                getFullMessage: mock(async () => null),
+            } as unknown as WildDuckClient;
+            const handler = new EmailReviewHandler({ wildDuckClient, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
+            const { interaction, editReply } = makeInteraction(action === 'move' ? 'email-trash:42:Review' : 'email-allowlist:42:Review');
+            const editGate = Promise.withResolvers<object>();
+            editReply.mockReturnValue(editGate.promise);
+            let completed = false;
+            const operation = handler.handleButton(interaction).then((): void => {
+                completed = true;
+                return undefined;
+            });
+
+            try {
+                await drainMicrotasks();
+                expect(edits(editReply)).toEqual([notice('Review')]);
+                expect(completed).toBe(false);
+            } finally {
+                editGate.resolve({});
+                await operation;
+            }
+        });
+
         test('logs an error when the card cannot be edited to say so', async () => {
             const { handler } = failingHandler(new WildDuckError('no', undefined, GONE));
             const { interaction, editReply } = makeInteraction('email-trash:42:Review');
