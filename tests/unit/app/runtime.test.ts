@@ -631,7 +631,7 @@ describe('createBootRecoveryRuntime', () => {
         expect(journal.flush).toHaveBeenCalledTimes(1);
         expect(ingressGate.open).toHaveBeenCalledTimes(1);
         expect(ingressGate.open).toHaveBeenCalledWith(new Set(['m-1']));
-        expect(logger.info).toHaveBeenNthCalledWith(1, { redeliveredCount: 0, replayedCount: 1, msg: 'Boot recovery: response redelivery and message replay complete' });
+        expect(logger.info).toHaveBeenNthCalledWith(1, { redeliveryAttemptCount: 0, replayedCount: 1, msg: 'Boot recovery: response redelivery attempts and message replay complete' });
         expect(logger.info).toHaveBeenNthCalledWith(2, { msg: 'Boot recovery: journal flushed' });
         expect(logger.info).toHaveBeenNthCalledWith(3, { replayedCount: 1, msg: 'Boot recovery: ingress gate opened' });
     });

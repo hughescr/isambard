@@ -342,30 +342,33 @@ export interface BuildCatchupEnvelopeParams {
     eventsDelta?: string[]
     /** Background task descriptions lost at restart. Rendered as `## Background tasks lost at restart`; also the sole non-unread trigger for a waking (query) catch-up (R1). */
     lostTasks?:   string[]
-    /** Descriptions of undelivered replies the boot sequence redelivered on Izzy's behalf. Rendered as `## Replies redelivered for you`, last. */
+    /** Previews of replies posted by boot recovery. Rendered as `## Replies redelivered for you`. */
     redelivered?: string[]
+    /** Previews of replies put back in the outbox by boot recovery. Rendered as `## Replies queued again for you`. */
+    queued?:      string[]
 }
 
-/** Renders a `## Heading` section from a list, or `undefined` when the list is empty/undefined. */
-function renderCatchupListSection(heading: string, items: string[] | undefined): string | undefined {
+/** Renders a `## Heading` section from a non-empty list, with an optional preface ending in a newline. */
+function renderCatchupListSection(heading: string, items: string[] | undefined, preface = ''): string | undefined {
     // Stryker disable next-line llm: an array length is a nonnegative integer, so > 0, !== 0 and >= 1 coincide
-    return items && items.length > 0 ? `## ${heading}\n${items.join('\n')}` : undefined;
+    return items && items.length > 0 ? `## ${heading}\n${preface}${items.join('\n')}` : undefined;
 }
 
 /**
  * Builds a catch-up envelope: `[CATCH-UP · stamp]`, the time header, the unread/channel summary
  * ({@link buildCatchupText}) only when `unreadCount` is positive, then `## Events while you were
- * away` / `## Background tasks lost at restart` / `## Replies redelivered for you`, each only
- * when non-empty (R1: the boot sequence's catch-up and the recovery re-seed merge into this one
- * envelope). It is a {@link QueryEnvelope} queued as 'wake' only when there is unread mail or a
- * lost task to surface; an events/redelivered-only catch-up is an {@link AccumulationEnvelope}
+ * away` / `## Background tasks lost at restart` / `## Replies redelivered for you` /
+ * `## Replies queued again for you`, each only when non-empty (R1: the boot sequence's catch-up
+ * and the recovery re-seed merge into this one envelope). It is a {@link QueryEnvelope} queued as
+ * 'wake' only when there is unread mail or a lost task to surface; a catch-up with only events or
+ * reply previews is an {@link AccumulationEnvelope}
  * queued as 'accumulate', so the host appends it without interrupting via
  * `Conductor.appendWithoutTurn` — callers narrow on `mode` to pick the seam.
  * @param params Catch-up envelope inputs
  * @returns A `catchup`-kind {@link QueryEnvelope} or {@link AccumulationEnvelope}
  */
 export function buildCatchupEnvelope(params: BuildCatchupEnvelopeParams): QueryEnvelope | AccumulationEnvelope {
-    const { unreadCount, channelCount, now, timezone, timeHeader, eventsDelta, lostTasks, redelivered } = params;
+    const { unreadCount, channelCount, now, timezone, timeHeader, eventsDelta, lostTasks, redelivered, queued } = params;
 
     const stamp = formatEnvelopeStamp(now, timezone);
     const header = `[CATCH-UP · ${stamp}]`;
@@ -382,6 +385,7 @@ export function buildCatchupEnvelope(params: BuildCatchupEnvelopeParams): QueryE
         renderCatchupListSection('Events while you were away', eventsDelta),
         renderCatchupListSection('Background tasks lost at restart', lostTasks),
         renderCatchupListSection('Replies redelivered for you', redelivered),
+        renderCatchupListSection('Replies queued again for you', queued, 'The host is still delivering these replies, so do not send them again. Part or all of one may already be in its channel. Any loss will be reported separately.\n'),
     ]);
     const text = joinSections([header, timeHeader, body]);
 

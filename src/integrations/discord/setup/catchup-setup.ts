@@ -51,14 +51,10 @@ const REPLAY_CAVEAT = '[REPLAY NOTE] These messages were received before a resta
 const DEFAULT_BOOT_EVENTS_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Max characters kept per entry in the merged boot envelope's `## Replies redelivered for you`
- * section — the section is meant to carry a *description* of what was redelivered (matching
- * `BuildCatchupEnvelopeParams.redelivered`'s own doc), not the redelivered reply verbatim.
- * Without a cap, a long assistant reply (Discord replies routinely run to thousands of
- * characters) would be embedded a SECOND time in the transcript — once via the actual Discord
- * redelivery, and again here — on every crash-recovery boot.
+ * Max characters per reply preview in the merged boot envelope. Both the redelivered and
+ * queued-again sections summarize replies rather than repeating the full text.
  */
-const REDELIVERED_TEXT_PREVIEW_LENGTH = 200;
+const RECOVERED_REPLY_PREVIEW_LENGTH = 200;
 const UNHANDLED_INBOX_INITIALIZATION_PREFIX = 'Unhandled error in inbox';
 
 function logUnhandledInboxInitializationError(error: unknown): void {
@@ -243,8 +239,8 @@ export interface RunConductorInboxInitParams {
  * that sequence resolves, this function builds and submits ONE merged boot envelope (R1: the boot
  * bundle and the Discord catch-up merge into a single envelope on the Discord side) via
  * {@link submitMergedBootEnvelope} — unread overview, events since the journal-derived
- * `lastKnownAt` mark, recovery's lost tasks, and the undelivered replies this same boot actually
- * redelivered — submitted with a turn or appended without one per the envelope's own contract
+ * `lastKnownAt` mark, recovery's lost tasks, and separate lists of replies this boot sent or
+ * queued again — submitted with a turn or appended without one per the envelope's own contract
  * (see `buildCatchupEnvelope`'s doc). The boot sequence's own `submitCatchUp` callback is
  * therefore a no-op here: the merged envelope subsumes it.
  *
@@ -278,11 +274,9 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
 
     const envelopeDeps: SubmitConductorEnvelopeDeps = { conversationConductor, responseRouter, client: readyClient, rateLimiter, discordCapability };
 
-    // R1: descriptions of undelivered replies THIS boot actually redelivered — fed into the
-    // merged boot envelope's "Replies redelivered for you" section below. Only a successful
-    // `deliverUndelivered` call pushes here (a failed one is logged and swallowed, same as
-    // before), so this list means "redelivered", not merely "attempted".
+    // Report only committed outcomes, separating replies posted to Discord from those in the outbox.
     const redeliveredTexts: string[] = [];
+    const queuedTexts: string[] = [];
 
     async function deliverUndelivered(item: UndeliveredEnvelope): Promise<void> {
         try {
@@ -327,7 +321,8 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                 }
             });
             if(deliverResult.outcome === 'committed') {
-                redeliveredTexts.push(truncateToWordBoundary(item.responseText, REDELIVERED_TEXT_PREVIEW_LENGTH));
+                const previews = deliverResult.disposition === 'sent' ? redeliveredTexts : queuedTexts;
+                previews.push(truncateToWordBoundary(item.responseText, RECOVERED_REPLY_PREVIEW_LENGTH));
             }
         } catch (err) {
             logger.warn({ err, envelopeId: item.envelopeId, msg: 'Boot-time undelivered redelivery failed' });
@@ -398,8 +393,8 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * mark call) when `contextPolicy` was not supplied.
      *
      * Submits NOTHING at all — never calls `submit` nor `appendWithoutTurn` — when there is
-     * genuinely nothing to report (no unread mail, no lost task, no events delta, nothing
-     * redelivered): the acceptance criterion is "a resume boot with nothing to report ... submits
+     * genuinely nothing to report (no unread mail, no lost task, no events delta, and no reply
+     * sent or queued again): the acceptance criterion is "a resume boot with nothing to report ... submits
      * no envelope", not an envelope containing only a header and a time stamp. The events mark is
      * still advanced via `markEventsSeen()` in this case too — the delta was computed (and found
      * empty) either way, so there is nothing lost by moving the mark forward.
@@ -412,7 +407,8 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         const hasNothingToReport = overview.totalUnread === 0
           && lostTasks.length === 0
           && (eventsDelta?.length ?? 0) === 0
-          && redeliveredTexts.length === 0;
+          && redeliveredTexts.length === 0
+          && queuedTexts.length === 0;
 
         if(!hasNothingToReport) {
             const envelope = buildCatchupEnvelope({
@@ -424,6 +420,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                 eventsDelta,
                 lostTasks,
                 redelivered:  redeliveredTexts,
+                queued:       queuedTexts,
             });
 
             if(envelope.mode === 'query') {

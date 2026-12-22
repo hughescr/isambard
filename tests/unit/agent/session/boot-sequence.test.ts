@@ -359,7 +359,7 @@ describe('runBootSequence', () => {
             logger:          { info } as unknown as Pick<Logger, 'info'>,
         });
 
-        expect(info).toHaveBeenNthCalledWith(1, { redeliveredCount: 1, replayedCount: 2, msg: 'Boot recovery: response redelivery and message replay complete' });
+        expect(info).toHaveBeenNthCalledWith(1, { redeliveryAttemptCount: 1, replayedCount: 2, msg: 'Boot recovery: response redelivery attempts and message replay complete' });
         expect(info).toHaveBeenNthCalledWith(2, { msg: 'Boot recovery: journal flushed' });
         expect(info).toHaveBeenNthCalledWith(3, { replayedCount: 2, msg: 'Boot recovery: ingress gate opened' });
         expect(info).toHaveBeenCalledTimes(3);

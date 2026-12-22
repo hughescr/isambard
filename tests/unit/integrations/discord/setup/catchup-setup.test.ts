@@ -927,7 +927,7 @@ describe('runConductorInboxInit', () => {
             }), { priority: 'normal' });
         });
 
-        test('commits one queued response row on boot-time redelivery', async () => {
+        test('commits a queued reply and reports it even when there is no other boot news', async () => {
             let deliveredResult: SendOutcome | undefined;
             const conductor = makeFakeConductor({
                 deliver: mock(async (_envelopeId: string, send: () => Promise<SendOutcome>) => {
@@ -952,6 +952,11 @@ describe('runConductorInboxInit', () => {
             expect(deliveredResult).toEqual({
                 kind: 'committed', disposition: 'queued', channelId: createChannelId('channel-1'), outboxIds: ['outbox-2'],
             });
+            expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(1);
+            const [envelope] = conductor.appendWithoutTurn.mock.calls[0] as unknown as [{ text: string }];
+            expect(envelope.text.split('\n\n## ').slice(2)).toEqual([
+                'Replies queued again for you\nThe host is still delivering these replies, so do not send them again. Part or all of one may already be in its channel. Any loss will be reported separately.\na stale reply',
+            ]);
         });
 
         test('does not summarize a redelivery whose conductor outcome was skipped', async () => {
@@ -1022,9 +1027,42 @@ describe('runConductorInboxInit', () => {
 
             // An accumulation envelope here (no unread mail, no lost tasks) -- a redelivered reply
             // alone does not escalate to a turn -- so this goes through appendWithoutTurn.
-            expect(conductor.appendWithoutTurn).toHaveBeenCalledWith(expect.objectContaining({
-                kind: 'catchup', text: expect.stringContaining('a stale reply') as unknown,
-            }));
+            expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(1);
+            const [envelope] = conductor.appendWithoutTurn.mock.calls[0] as unknown as [{ kind: string, mode: string, text: string }];
+            expect(envelope.kind).toBe('catchup');
+            expect(envelope.mode).toBe('append');
+            expect(envelope.text.split('\n\n## ').slice(2)).toEqual(['Replies redelivered for you\na stale reply']);
+        });
+
+        test('reports sent before queued when both replies were recovered', async () => {
+            const conductor = makeFakeConductor({
+                deliver: mock(async (_envelopeId: string, send: () => Promise<SendOutcome>) => {
+                    const result = await send();
+                    return result.kind === 'committed'
+                        ? { outcome: 'committed', disposition: result.disposition }
+                        : { outcome: 'skipped' };
+                }),
+            });
+            spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse')
+                .mockResolvedValueOnce({ status: 'queued', channelId: createChannelId('channel-1'), outboxIds: ['outbox-1'] })
+                .mockResolvedValueOnce({ status: 'sent', channelId: createChannelId('channel-1'), messageIds: [] }));
+            const journal = makeFakeJournal({
+                readSince: mock(async () => [
+                    { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-queued', kind: 'discord', channelId: 'chan-1' },
+                    { type: 'turn_completed', at: new Date(1), envelopeId: 'env-queued', responseText: 'queued reply' },
+                    { type: 'envelope_submitted', at: new Date(2), envelopeId: 'env-sent', kind: 'discord', channelId: 'chan-1' },
+                    { type: 'turn_completed', at: new Date(3), envelopeId: 'env-sent', responseText: 'sent reply' },
+                ]),
+            });
+
+            await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal }));
+
+            expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(1);
+            const [envelope] = conductor.appendWithoutTurn.mock.calls[0] as unknown as [{ text: string }];
+            expect(envelope.text.split('\n\n## ').slice(2)).toEqual([
+                'Replies redelivered for you\nsent reply',
+                'Replies queued again for you\nThe host is still delivering these replies, so do not send them again. Part or all of one may already be in its channel. Any loss will be reported separately.\nqueued reply',
+            ]);
         });
 
         test('seeds the events mark from the journal-derived lastKnownAt before reading eventsDelta, then advances it via markEventsSeen after submitting', async () => {

@@ -159,7 +159,7 @@ export async function runBootSequence<TReplayedMessage extends { id: string }>(
             await submitReplay(replayed);
         }
         replayedIds = new Set(replayed.map(message => message.id));
-        logger.info({ redeliveredCount: recovery.undelivered.length, replayedCount, msg: 'Boot recovery: response redelivery and message replay complete' });
+        logger.info({ redeliveryAttemptCount: recovery.undelivered.length, replayedCount, msg: 'Boot recovery: response redelivery attempts and message replay complete' });
 
         await journal.flush();
         logger.info({ msg: 'Boot recovery: journal flushed' });
