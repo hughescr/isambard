@@ -61,15 +61,26 @@ const outboxProgressSchema = z.object({
     pendingDiscard: drainerDiscardReasonSchema.optional(),
 });
 
+/** The card a queued approval card replaces, and the draft its buttons acted on when it was queued. */
+const previousCardSchema = z.object({
+    channelId: z.string().min(1),
+    messageId: z.string().min(1),
+    draftUid:  z.number().int().min(0),
+});
+export type PreviousApprovalCard = z.infer<typeof previousCardSchema>;
+
 /**
  * What must happen once the row's Discord message is posted. `email_approval_card`: the message is
  * the approval card for draft `draftUid` at amend count `edits`, so delivery can tell whether the
- * card still matches the draft.
+ * card still matches the draft. `previousCard` is an older card that may still show live buttons,
+ * to be marked superseded once this one is posted and linked; absent when there is none, and on
+ * every row queued before the field existed.
  */
 const outboxCompletionSchema = z.object({
-    kind:     z.literal('email_approval_card'),
-    draftUid: z.number().int().min(0),
-    edits:    z.number().int().min(0),
+    kind:         z.literal('email_approval_card'),
+    draftUid:     z.number().int().min(0),
+    edits:        z.number().int().min(0),
+    previousCard: previousCardSchema.optional(),
 });
 export type OutboxCompletion = z.infer<typeof outboxCompletionSchema>;
 

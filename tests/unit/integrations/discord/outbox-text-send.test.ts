@@ -532,8 +532,8 @@ describe('outbox replay of an email approval card', () => {
         return makeItem({ type: 'email_approval', payload: { embeds, components: [] }, completion, ...overrides, progress: { ...(overrides.progress ?? { attemptCount: 0, deliveryToken: BUDGET_TOKEN }) } });
     }
 
-    function makeCards(inspection?: { obsolete: boolean, delivered?: { channelId: string, messageId: string }, inconclusive?: true }): { inspectQueuedCard: ReturnType<typeof mock>, reconcileQueuedCard: ReturnType<typeof mock> } {
-        return { inspectQueuedCard: mock(async () => inspection ?? { obsolete: false }), reconcileQueuedCard: mock(async () => undefined) };
+    function makeCards(inspection?: { obsolete: boolean, delivered?: { channelId: string, messageId: string }, inconclusive?: true }): { inspectQueuedCard: ReturnType<typeof mock>, reconcileQueuedCard: ReturnType<typeof mock>, retirePreviousCard: ReturnType<typeof mock> } {
+        return { inspectQueuedCard: mock(async () => inspection ?? { obsolete: false }), reconcileQueuedCard: mock(async () => undefined), retirePreviousCard: mock(async () => undefined) };
     }
 
     function replayWith(channel: TextChannel, cards: ReturnType<typeof makeCards> | undefined, notify: NotifyFn = mock(() => true)): (item: OutboxItem) => Promise<void> {
@@ -592,6 +592,33 @@ describe('outbox replay of an email approval card', () => {
         await expect(rejection).rejects.toMatchObject({ reason: 'card_target_gone' });
         expect(channel.send).not.toHaveBeenCalled();
         expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
+        expect(cards.retirePreviousCard.mock.calls).toEqual([[completion]]);
+    });
+
+    test('a card that is not discarded leaves the card it replaces to reconciliation', async () => {
+        const cards = makeCards();
+
+        await replayWith(makeReplayChannel(ok), cards)(makeCardItem());
+
+        expect(cards.reconcileQueuedCard).toHaveBeenCalledTimes(1);
+        expect(cards.retirePreviousCard).not.toHaveBeenCalled();
+    });
+
+    test('a discard waits for the replaced card to be retired', async () => {
+        const cards = makeCards({ obsolete: true });
+        const retired = Promise.withResolvers<undefined>();
+        cards.retirePreviousCard.mockImplementation(async () => retired.promise);
+
+        const rejection = replayWith(makeReplayChannel(ok), cards)(makeCardItem());
+        for(let tick = 0; tick < 10; tick++) {
+            // eslint-disable-next-line no-await-in-loop -- flush the replay's microtasks up to the pending retirement
+            await Promise.resolve();
+        }
+        expect(cards.retirePreviousCard).toHaveBeenCalledTimes(1);
+        expect(Bun.peek.status(rejection)).toBe('pending');
+        retired.resolve(undefined);
+
+        await expect(rejection).rejects.toMatchObject({ reason: 'card_target_gone' });
     });
 
     test('an obsolete card whose final token is in history is delivered, not discarded', async () => {

@@ -12,10 +12,11 @@ import {
     readDraftApprovalMeta,
     type DraftApprovalCardLink,
     type EmailOutboundApprovals,
+    type ReconcileCardLinkResult,
     type WildDuckClient,
     type WildDuckMessage
 } from '@/integrations/email';
-import type { OutboxCompletion } from '@/services';
+import type { OutboxCompletion, PreviousApprovalCard } from '@/services';
 
 /** Where a queued approval card was posted. */
 export type DeliveredCard = Pick<DraftApprovalCardLink, 'channelId' | 'messageId'>;
@@ -90,9 +91,11 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
      * `previousUid` and that card still acts on it, otherwise post (and link) a new card. When
      * the in-place edit failed and its re-read found neither a deleted card nor one already
      * showing `uid`, and the new card was posted and its link stored, the old card is then marked
-     * superseded (`supersedeCard`) before this returns, so the caller waits for one key
+     * superseded (`repaintReplacedCard`) before this returns, so the caller waits for one key
      * acquisition, one fetch and at most one edit; the new card is already posted and linked by
-     * then. The returned presentation does not depend on that marking.
+     * then. The returned presentation does not depend on that marking. When the new card is only
+     * queued, the old one (also when it could not be read, as while Discord is down) travels with
+     * it as `previousCard`, for {@link reconcileQueuedCard} to mark.
      */
     async present(uid: number, previousUid?: number): Promise<ApprovalCardPresentation> {
         const draft = await this.deps.wildDuckClient.getMessage(EmailFolder.Drafts, uid);
@@ -103,7 +106,7 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
         const { card: link, previewToken } = readDraftApprovalMeta(draft.metaData);
         const previewUrl = this.previewUrl(uid, previewToken);
 
-        let stranded: { link: DraftApprovalCardLink, previousUid: number } | undefined;
+        let stranded: { link: DraftApprovalCardLink, previousUid: number, seenLive: boolean } | undefined;
         if(previousUid !== undefined && link !== undefined) {
             const card = buildEmailApprovalCard({ uid, summary, edits: link.edits, state: 'pending', previewUrl });
             const edit = await this.editInPlace(link, previousUid, uid, card);
@@ -111,13 +114,14 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
                 await this.replyEdited(link, uid);
                 return 'updated';
             }
-            stranded = edit === 'unlanded' ? { link, previousUid } : undefined;
+            stranded = edit === 'unusable' ? undefined : { link, previousUid, seenLive: edit === 'unlanded' };
         }
 
         const edits = previousUid === undefined ? link?.edits ?? 0 : 0;
-        const { presentation, linked } = await this.post(uid, buildEmailApprovalCard({ uid, summary, edits, state: 'pending', previewUrl }), edits);
-        if(linked && stranded !== undefined) {
-            await this.supersedeCard(stranded.link, stranded.previousUid, uid);
+        const previousCard = stranded && { channelId: stranded.link.channelId, messageId: stranded.link.messageId, draftUid: stranded.previousUid };
+        const { presentation, linked } = await this.post(uid, buildEmailApprovalCard({ uid, summary, edits, state: 'pending', previewUrl }), edits, previousCard);
+        if(linked && stranded?.seenLive === true) {
+            await this.repaintReplacedCard('superseded', stranded.link, stranded.previousUid, uid);
         }
         return presentation;
     }
@@ -143,32 +147,65 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
         return { obsolete };
     }
 
-    /** Link a delivered outbox card, or retire it if its draft is obsolete or has another live card. */
-    async reconcileQueuedCard({ draftUid, edits }: OutboxCompletion, delivered: DeliveredCard): Promise<void> {
+    /**
+     * Link a delivered outbox card, or retire it if its draft is obsolete or has another live card.
+     * Once it is linked, mark the card it replaces (if the row names one) superseded; that is best
+     * effort, and never touches the delivered card itself, which is the previous one when the edit
+     * that seemed to fail had landed.
+     */
+    async reconcileQueuedCard({ draftUid, edits, previousCard }: OutboxCompletion, delivered: DeliveredCard): Promise<void> {
         const link = { ...delivered, edits };
         const result = await this.deps.draftMeta.reconcileCardLink(draftUid, link);
-        if(result.status === 'obsolete' || (result.status === 'conflict' && await this.resolveCardConflict(draftUid, link, result.existing))) {
+        const status = result.status === 'conflict' ? await this.resolveCardConflict(draftUid, link, result.existing) : result.status;
+        if(status === 'obsolete' || status === 'duplicate') {
             await this.retireQueuedCard(draftUid, link);
+        }
+        if(status === 'linked' && previousCard !== undefined && previousCard.messageId !== delivered.messageId) {
+            await this.repaintPreviousCard('superseded', previousCard, draftUid);
         }
     }
 
-    /** True when the new card should retire. Only a verified stale link is eligible for replacement. */
-    private async resolveCardConflict(uid: number, link: DraftApprovalCardLink, existing: DraftApprovalCardLink): Promise<boolean> {
+    /**
+     * A queued card is discarded unposted because its draft moved on. The card it was to replace is
+     * retired (best effort; no newer card can be promised), but only when its own draft reads as
+     * gone or superseded: an amend that could not remove that draft leaves it open to a decision,
+     * and this card is then the only way to make one.
+     */
+    async retirePreviousCard({ draftUid, previousCard }: OutboxCompletion): Promise<void> {
+        if(previousCard === undefined) {
+            return;
+        }
+        const previous = await this.deps.draftMeta.readCardTarget(previousCard.draftUid);
+        if(previous.status === 'obsolete') {
+            await this.repaintPreviousCard('retired', previousCard, draftUid);
+        }
+    }
+
+    private async repaintPreviousCard(state: 'superseded' | 'retired', { channelId, messageId, draftUid: previousUid }: PreviousApprovalCard, uid: number): Promise<void> {
+        await this.repaintReplacedCard(state, { channelId, messageId }, previousUid, uid);
+    }
+
+    /**
+     * Settle a delivered card whose draft carries another one: `duplicate` when that other card is
+     * live for the draft, `linked` when it was proved stale and replaced, `obsolete` when the draft
+     * has gone meanwhile. Any other answer leaves both cards as they are.
+     */
+    private async resolveCardConflict(uid: number, link: DraftApprovalCardLink, existing: DraftApprovalCardLink): Promise<ReconcileCardLinkResult['status'] | 'duplicate' | undefined> {
         const release = await this.cardEdits.acquire(existing.messageId);
         try {
             const message = await this.fetchCard(existing);
             if(message === undefined || message?.client.user === null) {
-                return false; // An inconclusive read is not proof that the existing card is unusable.
+                return undefined; // An inconclusive read is not proof that the existing card is unusable.
             }
             if(message && isCurrentOwnCard(message, uid)) {
-                return true;
+                return 'duplicate';
             }
             // Keep the existing card key across the compare-and-replace, ordered card then draft.
             const result = await this.deps.draftMeta.reconcileCardLink(uid, link, existing);
             if(result.status === 'conflict') {
                 logger.warn({ uid, ...link, msg: 'Approval card link changed during replay reconciliation' });
             }
-            return result.status === 'obsolete';
+            return result.status;
         } finally {
             release();
         }
@@ -226,17 +263,21 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
      * Under the card's key: edit it to `card` if its live controls act on `previousUid`. After
      * a failed edit (whose response may have been lost after Discord applied it), the card is
      * read again and the edit counts as `edited` if it already acts on `uid`. `unusable` means
-     * there was no live card for `previousUid` to edit (gone, unreadable, decided or foreign);
+     * there was no live card for `previousUid` to edit (gone, decided or foreign); undefined
+     * means the card could not be read at all, so it may still show live buttons;
      * `unlanded` means the card was live but the edit failed and the re-read neither found it
      * deleted nor showed it acting on `uid` (the re-read failed, or the card still acts on
      * `previousUid`, shows a decision or acts on another uid), so it may still show buttons for
      * `previousUid`.
      */
-    private async editInPlace(link: DraftApprovalCardLink, previousUid: number, uid: number, card: EmailApprovalCard): Promise<'edited' | 'unusable' | 'unlanded'> {
+    private async editInPlace(link: DraftApprovalCardLink, previousUid: number, uid: number, card: EmailApprovalCard): Promise<'edited' | 'unusable' | 'unlanded' | undefined> {
         const release = await this.cardEdits.acquire(link.messageId);
         try {
             const message = await this.fetchCard(link);
-            if(!message || currentCardDraftUid(message) !== previousUid) {
+            if(message === undefined) {
+                return undefined;
+            }
+            if(message === null || currentCardDraftUid(message) !== previousUid) {
                 return 'unusable';
             }
             try {
@@ -256,24 +297,24 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
     }
 
     /**
-     * Best effort, once, only after the replacement card is posted and its link to the draft was
-     * stored: edit the old card (which an amend left showing buttons for `previousUid`, or for
-     * `uid` if the failed edit did land) to the superseded notice with no buttons and no message
-     * content. Under the card's key, and only while its live controls still act on one of those
+     * Best effort, once: edit a replaced card (which an amend left showing buttons for
+     * `previousUid`, or for `uid` if the failed edit did land) to a grey notice with no buttons and
+     * no message content. `superseded` points at the newer card, so it is used only once that card
+     * is posted and its link to the draft was stored; `retired` promises none. Under the card's key, and only while its live controls still act on one of those
      * two uids, so a card that visibly shows a decision, is deleted or acts on another uid is left
      * alone. It cannot see a decision that was stored but whose card repaint failed: that card
      * still shows live controls, so it is painted superseded and the newer card refuses the click
      * as already decided (an accepted limit). No retry (not even for a transient network error),
-     * and every failure is logged and swallowed: the new card is already live, and a click on the
-     * old one is refused as superseded or decided anyway.
+     * and every failure is logged and swallowed: a click on the old card is refused as
+     * superseded, gone or decided anyway.
      */
-    private async supersedeCard(link: DraftApprovalCardLink, previousUid: number, uid: number): Promise<void> {
+    private async repaintReplacedCard(state: 'superseded' | 'retired', link: DeliveredCard, previousUid: number, uid: number): Promise<void> {
         const release = await this.cardEdits.acquire(link.messageId);
         try {
             const message = await this.fetchCard(link);
             const live = message ? currentCardDraftUid(message) : undefined;
             if(message && (live === previousUid || live === uid)) {
-                await message.edit({ ...buildEmailApprovalCard({ state: 'superseded' }), content: '' });
+                await message.edit({ ...buildEmailApprovalCard({ state }), content: '' });
             }
         } catch (err: unknown) {
             logger.warn({ err, uid, previousUid, ...link, msg: 'Could not mark the superseded approval card' });
@@ -283,7 +324,7 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
     }
 
     /** Read the card fresh: null when deleted, undefined (logged) when inconclusive. */
-    private async fetchCard(link: DraftApprovalCardLink): Promise<ApprovalCardMessage | null | undefined> {
+    private async fetchCard(link: DeliveredCard): Promise<ApprovalCardMessage | null | undefined> {
         try {
             const channel = await this.deps.fetchChannel(link.channelId);
             if(channel === null) {
@@ -314,10 +355,10 @@ export class EmailApprovalCardPresenter implements EmailApprovalCardPort {
      * `linked` is true only when the card was posted, identified, and its link to the draft was
      * stored, which is what makes the draft's stored link point at it.
      */
-    private async post(uid: number, card: EmailApprovalCard, edits: number): Promise<{ presentation: ApprovalCardPresentation, linked: boolean }> {
+    private async post(uid: number, card: EmailApprovalCard, edits: number, previousCard: PreviousApprovalCard | undefined): Promise<{ presentation: ApprovalCardPresentation, linked: boolean }> {
         let result: SendResult;
         try {
-            result = await this.deps.postCard(card, { kind: 'email_approval_card', draftUid: uid, edits });
+            result = await this.deps.postCard(card, { kind: 'email_approval_card', draftUid: uid, edits, ...(previousCard && { previousCard }) });
         } catch (err: unknown) {
             logger.warn({ err, uid, msg: 'Failed to post the outbound email approval card' });
             return { presentation: 'failed', linked: false };

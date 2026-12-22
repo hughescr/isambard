@@ -116,6 +116,20 @@ describe('outboxItemSchema', () => {
         expect(outboxItemSchema.safeParse({ ...validItem, epoch: 0, completion: { kind: 'email_approval_card', edits: 0 } }).success).toBe(false);
     });
 
+    test('completion carries the replaced card, and a row queued before that field existed parses without it', () => {
+        const completion = { kind: 'email_approval_card', draftUid: 42, edits: 0 } as const;
+        const previousCard = { channelId: 'admin-ch', messageId: 'card-1', draftUid: 41 };
+        const parse = (value: unknown) => outboxItemSchema.safeParse({ ...validItem, epoch: 0, completion: value });
+
+        expect(parse({ ...completion, previousCard }).data?.completion).toStrictEqual({ ...completion, previousCard });
+        expect(parse(completion).data?.completion).toStrictEqual(completion);
+        expect(parse({ ...completion, previousCard: { ...previousCard, draftUid: 0 } }).success).toBe(true);
+        expect(parse({ ...completion, previousCard: { ...previousCard, draftUid: -1 } }).success).toBe(false);
+        expect(parse({ ...completion, previousCard: { ...previousCard, draftUid: 1.5 } }).success).toBe(false);
+        expect(parse({ ...completion, previousCard: { ...previousCard, channelId: '' } }).success).toBe(false);
+        expect(parse({ ...completion, previousCard: { ...previousCard, messageId: '' } }).success).toBe(false);
+    });
+
     test('a legacy row without completion parses without the key', () => {
         expect(outboxItemSchema.parse({ ...validItem, epoch: 0 })).not.toHaveProperty('completion');
     });

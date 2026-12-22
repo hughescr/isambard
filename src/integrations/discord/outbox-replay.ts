@@ -21,9 +21,10 @@ export interface OutboxReplayDeps {
     /**
      * Settles rows that carry an `email_approval_card` completion: before sending, whether the
      * card already exists or its draft has moved on; after delivery, the link and repaint the
-     * card still owes. Without it a completion is ignored and the row replays as plain content.
+     * card still owes, and the card it replaces; on a discard, only the card it would have
+     * replaced. Without it a completion is ignored and the row replays as plain content.
      */
-    emailApprovalCards?: Pick<EmailApprovalCardPresenter, 'inspectQueuedCard' | 'reconcileQueuedCard'>
+    emailApprovalCards?: Pick<EmailApprovalCardPresenter, 'inspectQueuedCard' | 'reconcileQueuedCard' | 'retirePreviousCard'>
 }
 
 // Re-exported so existing consumers (the Discord outbox tests) keep importing it from here.
@@ -259,19 +260,24 @@ async function reconcileCard({ completion, cards }: CardSettlement, delivered: D
  * an unattributable history read does: nothing is sent and the item is retried later.
  */
 async function resolveStart(channel: TextChannel, item: OutboxItem, parts: number, settlement: CardSettlement | undefined): Promise<ResumePoint> {
-    const inspection = settlement === undefined ? undefined : await inspectCard(settlement);
-    if(inspection?.inconclusive === true) {
+    if(settlement === undefined) {
+        return firstUndeliveredPart(channel, item, parts);
+    }
+    const inspection = await inspectCard(settlement);
+    if(inspection.inconclusive === true) {
         throw new OutboxVerificationPendingError();
     }
-    if(inspection?.delivered !== undefined) {
+    if(inspection.delivered !== undefined) {
         // The stored link proves the card was posted, so every part of the item is delivered.
         item.progress.deliveredParts = parts;
         return { part: parts, delivered: inspection.delivered };
     }
-    const point = await firstUndeliveredPart(channel, item, parts, settlement?.completion);
-    if(inspection?.obsolete === true && point.part < parts) {
+    const point = await firstUndeliveredPart(channel, item, parts, settlement.completion);
+    if(inspection.obsolete && point.part < parts) {
         // The draft moved on while the card waited and no card was ever posted (a card found in
-        // history resumes at `parts`): posting one now would offer a stale draft.
+        // history resumes at `parts`): posting one now would offer a stale draft. The card it was
+        // to replace offers an even older one, and no later row knows which draft that was.
+        await settlement.cards.retirePreviousCard(settlement.completion);
         throw new OutboxDiscardRequestedError('card_target_gone');
     }
     return point;
