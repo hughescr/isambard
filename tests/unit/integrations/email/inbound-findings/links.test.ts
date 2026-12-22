@@ -91,6 +91,15 @@ describe('findLinkFindings: label names a different host', () => {
         expect(findLinkFindings('docs.example_v2 [https://downloads.example/]')).toEqual([]);
     });
 
+    test('reads the host of a label whose path contains another URL', () => {
+        const body = 'paypal.com/https://good.example/ [https://evil.example/]';
+        expect(spans(findLinkFindings(body))).toEqual([{ start: 0, end: body.length, evidence: body }]);
+    });
+
+    test('does not read an email address in a label as a host name', () => {
+        expect(findLinkFindings('support@paypal.com [https://evil.example/]')).toEqual([]);
+    });
+
     test('reports the first host-like word that differs, from its own offset', () => {
         const body = 'see good.example and bad.example [https://good.example/]';
         expect(spans(findLinkFindings(body))).toEqual([{ start: 21, end: 56, evidence: 'bad.example [https://good.example/]' }]);

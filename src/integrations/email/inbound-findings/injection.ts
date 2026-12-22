@@ -111,7 +111,8 @@ export const MAX_FOLDED_UNITS = 400_000;
 const MAX_EXPANSION = 18;
 
 const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
-const WHITESPACE = /^\s$/u;
+/** Tested against one code point at a time, so it needs no anchors. */
+const WHITESPACE = /\s/u;
 const LINE_BREAK = /[\n\r\u{2028}\u{2029}]/u;
 const SPACE = 0x20;
 const NEWLINE = 0x0A;
