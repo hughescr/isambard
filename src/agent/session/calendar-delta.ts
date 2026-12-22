@@ -149,9 +149,10 @@ export function dayWindow(nowMs: number, timezone: string): { startMs: number, e
  *
  * Exported so callers that need the raw, window-scoped `CalendarEvent`s themselves (not just their
  * `AgendaEntry` projection -- see `ContextPolicy.calendarDelta`'s `events` field) can filter with
- * the identical predicate {@link toAgenda} uses, rather than re-deriving it.
+ * the identical predicate {@link toAgenda} uses, rather than re-deriving it, and so that
+ * `ContextPolicy` can drop the baseline's agenda entries that lie outside a poll's day.
  */
-export function eventsInWindow(events: readonly CalendarEvent[], window: { startMs: number, endMs: number }, displayZone: string): CalendarEvent[] {
+export function eventsInWindow<T extends { time: CalendarTimeRange }>(events: readonly T[], window: { startMs: number, endMs: number }, displayZone: string): T[] {
     const bounds: WindowBounds = {
         ...window,
         firstDate: DateTime.fromMillis(window.startMs, { zone: displayZone }).toFormat('yyyy-MM-dd'),

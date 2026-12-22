@@ -2,7 +2,7 @@ import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { makeHealthEntry, makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { dayWindow } from '@/agent/session/calendar-delta';
 import { createContextPolicy, DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS, type CalendarDelta, type EventsDeltaSource, type StateTopSetSource, type CalendarAgendaSource } from '@/agent/session/context-policy';
-import { createLocalDateTime, type CalendarEvent } from '@/integrations/caldav';
+import { createLocalDateTime, type CalendarEvent, type LocalDate } from '@/integrations/caldav';
 import { serviceNameSchema, type ServiceHealthEntry, type ServiceName } from '@/services/types';
 import { createMemoryPath, type MemoryToolItemData } from '@/storage';
 
@@ -666,6 +666,25 @@ describe('createContextPolicy — incomplete calendar polls', () => {
         expect(later.removed).toEqual([]);
     });
 
+    test('a silent repeat of a note does not count as shown when an intervening mark recovered', async () => {
+        const { policy, poll, mark } = setup([incomplete([], 'Home'), complete([home]), incomplete([], 'Home')]);
+        await poll();
+        mark();
+        // Two turns poll concurrently after the interval, before either settles.
+        const [recovered, failedAgain] = await Promise.all([poll(5 * MINUTE_MS), poll()]);
+        expect(recovered.unread).toBeUndefined();
+        expect(failedAgain.unread?.isNew).toBe(false);
+        policy.markCalendarSeen('u1', recovered);
+        policy.markCalendarSeen('u1', failedAgain);
+
+        const next = await poll();
+        expect(next.polled).toBe(false);
+        expect(next.unread?.isNew).toBe(true);
+        mark();
+        const repeated = await poll();
+        expect(repeated.unread?.isNew).toBe(false);
+    });
+
     test('events of a calendar that was unread on the first poll are added once it is read', async () => {
         const { poll, mark } = setup([incomplete([work], 'Home'), complete([work, home])]);
         const first = await poll();
@@ -840,6 +859,19 @@ describe('createContextPolicy — incomplete calendar polls', () => {
             expect(result.unparsed).toBeUndefined();
         });
 
+        test('a warning that was already shown stays quiet on every later turn, not only on the next one', async () => {
+            const { poll, mark } = setup([unparsed([], 'work')]);
+            const isNew = async () => {
+                const { unparsed: result } = await poll();
+                mark();
+                return result?.isNew;
+            };
+
+            expect(await isNew()).toBe(true);
+            expect(await isNew()).toBe(false);
+            expect(await isNew()).toBe(false);
+        });
+
         test('an event that stops parsing is mentioned, not removed, while a genuine removal in the same poll is reported', async () => {
             const { poll, mark } = setup([complete([work, home]), unparsed([], 'work')]);
             await poll();
@@ -941,6 +973,25 @@ describe('createContextPolicy — incomplete calendar polls', () => {
             expect(await isNew(0)).toBe(true);
         });
 
+        test('a silent repeat of a note does not count as shown when an intervening mark showed the event parsed', async () => {
+            const { policy, poll, mark } = setup([unparsed([], 'work'), complete([work]), unparsed([], 'work')]);
+            await poll();
+            mark();
+            // Two turns poll concurrently after the interval, before either settles.
+            const [parsed, failedAgain] = await Promise.all([poll(HOUR_MS), poll()]);
+            expect(uids(parsed.added)).toEqual(['work']);
+            expect(failedAgain.unparsed?.isNew).toBe(false);
+            policy.markCalendarSeen('u1', parsed);
+            policy.markCalendarSeen('u1', failedAgain);
+
+            const next = await poll();
+            expect(next.polled).toBe(false);
+            expect(next.unparsed?.isNew).toBe(true);
+            mark();
+            const repeated = await poll();
+            expect(repeated.unparsed?.isNew).toBe(false);
+        });
+
         test('one user\'s mark does not make the note old for another user', async () => {
             const { policy, poll, mark } = setup([unparsed([], 'a'), unparsed([], 'a')]);
             await poll();
@@ -972,6 +1023,111 @@ describe('createContextPolicy — incomplete calendar polls', () => {
 
             const recovered = await poll(HOUR_MS);
             expect(uids(recovered.removed)).toEqual(['home', 'work']);
+        });
+    });
+
+    describe('across local days', () => {
+        const DAY_MS = 24 * HOUR_MS;
+        /** An event on the local day `day` days after T0's, from `startHour` for `hours` hours. */
+        const onDay = (uid: string, day: number, startHour = 9, hours = 1, overrides: Partial<CalendarEvent> = {}): CalendarEvent => {
+            const start = dayWindow(T0 + day * DAY_MS, TZ).startMs + startHour * HOUR_MS;
+            return makeEvent(T0, { uid, time: { kind: 'timed', start: new Date(start), end: new Date(start + hours * HOUR_MS) }, ...overrides });
+        };
+        const failing = (events: CalendarEvent[], ...failedUids: string[]): AgendaRead => ({ ...complete(events), failed: failedUids.map(uid => ({ uid, reason: 'bad rule' })) });
+
+        test('yesterday\'s events are not removed, an overnight event is not reported, and the new day\'s events are added', async () => {
+            const events = [onDay('past', 0), onDay('overnight', 0, 23, 8), onDay('today', 1)];
+            const { poll, mark } = setup([complete(events), complete(events), complete([onDay('today', 1)])]);
+            await poll();
+            mark();
+
+            const result = await poll(DAY_MS);
+            expect(result.isFirst).toBe(false);
+            expect(uids(result.added)).toEqual(['today']);
+            expect(result.changed).toEqual([]);
+            expect(result.removed).toEqual([]);
+            mark();
+
+            // The overnight event still belongs to the new day, so deleting it is a genuine removal.
+            const later = await poll(HOUR_MS);
+            expect(uids(later.removed)).toEqual(['overnight']);
+        });
+
+        test('the display zone decides which day an all-day event belongs to', async () => {
+            const allDay = (uid: string, day: number) => {
+                const { startMs } = dayWindow(T0 + day * DAY_MS, TZ);
+                const date = (ms: number) => new Date(ms).toISOString().slice(0, 10) as LocalDate;
+                return makeEvent(T0, { uid, time: { kind: 'all_day', start: date(startMs), endExclusive: date(startMs + DAY_MS) } });
+            };
+            const { poll, mark } = setup([complete([allDay('past', 0)]), complete([allDay('today', 1)])]);
+            await poll();
+            mark();
+
+            const result = await poll(DAY_MS);
+            expect(result.removed).toEqual([]);
+            expect(uids(result.added)).toEqual(['today']);
+        });
+
+        test('an incomplete poll on a new day keeps no entry of the day before', async () => {
+            const { poll, mark } = setup([complete([onDay('past', 0), onDay('overnight', 0, 23, 8)]), incomplete([onDay('today', 1)], 'Home'), complete([onDay('today', 1)])]);
+            await poll();
+            mark();
+            await poll(DAY_MS);
+            mark();
+
+            const recovered = await poll(5 * MINUTE_MS);
+            expect(uids(recovered.removed)).toEqual(['overnight']);
+        });
+
+        test('occurrences of a series that stops parsing are not reported as removed when it recovers two days later', async () => {
+            const occurrence = (day: number, startHour = 9, hours = 1) => onDay('series', day, startHour, hours, { recurrenceId: `${day}-${startHour}` });
+            const { poll, mark } = setup([
+                complete([occurrence(0), occurrence(0, 23, 8)]), failing([], 'series'), failing([], 'series'), complete([occurrence(2)]),
+            ]);
+            await poll();
+            mark();
+            const second = await poll(DAY_MS);
+            expect(second.removed).toEqual([]);
+            mark();
+            const third = await poll(DAY_MS);
+            expect(third.removed).toEqual([]);
+            mark();
+
+            const recovered = await poll(HOUR_MS);
+            expect(recovered.removed).toEqual([]);
+            expect(recovered.added.map(entry => entry.recurrenceId)).toEqual(['2-9']);
+        });
+
+        test('an overnight occurrence that fails across midnight is not added when it parses again that day', async () => {
+            const overnight = onDay('series', 0, 23, 8);
+            const { poll, mark } = setup([complete([overnight]), failing([], 'series'), complete([overnight])]);
+            await poll();
+            mark();
+            await poll(DAY_MS);
+            mark();
+
+            const recovered = await poll(HOUR_MS);
+            expect(recovered.added).toEqual([]);
+            expect(recovered.changed).toEqual([]);
+            expect(recovered.removed).toEqual([]);
+        });
+
+        test('an older turn that settles after midnight does not bring the day before back', async () => {
+            const { policy, poll } = setup([complete([onDay('past', 0)]), complete([onDay('today', 1)])]);
+            const older = await poll();
+            const newer = await poll(DAY_MS);
+            policy.markCalendarSeen('u1', older);
+
+            const unmarked = await poll();
+            expect(unmarked.isFirst).toBe(false);
+            expect(unmarked.removed).toEqual([]);
+            expect(uids(unmarked.added)).toEqual(['today']);
+
+            policy.markCalendarSeen('u1', newer);
+            policy.markCalendarSeen('u1', older);
+            const next = await poll();
+            expect(next.added).toEqual([]);
+            expect(next.removed).toEqual([]);
         });
     });
 });
@@ -1006,6 +1162,13 @@ describe('createContextPolicy — healthNote / markHealthSeen', () => {
         const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
 
         expect(policy.healthNote()?.text).toBe('email: offline');
+    });
+
+    test('numbers its notes from 1, higher for a newer note', () => {
+        const healthRegistry = makeHealthRegistry({ entries: makeEntries({ email: { state: 'offline' } }), summary: 'email: offline' });
+        const policy = createContextPolicy({ now: () => T0, contextBuilder: makeContextBuilder(), healthRegistry });
+
+        expect([policy.healthNote()?.sequence, policy.healthNote()?.sequence]).toEqual([1, 2]);
     });
 
     test('a disabled service produces no note, exactly like an online one', () => {
