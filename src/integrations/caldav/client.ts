@@ -64,6 +64,27 @@ function buildTimeRange({ start, end, isAllDay, seriesStart }: IcalTimeSource): 
     return createCalendarTimeRange({ kind: 'floating', start: nominalStart.toFormat(HOST_WALL_CLOCK_FORMAT), end: nominalEnd.toFormat(HOST_WALL_CLOCK_FORMAT) });
 }
 
+/**
+ * The identity of an override's occurrence: its RECURRENCE-ID, in the form that {@link occurrenceStart}
+ * gives the generated occurrence it replaces. A value node-ical could not parse stays its raw text.
+ */
+function overriddenOccurrence(recurrenceId: ical.DateWithTimeZone): string {
+    if(!(recurrenceId instanceof Date)) {
+        return String(recurrenceId);
+    }
+    // boundary cast: node-ical sets `.tz` (as on an event's start) and `.dateOnly` at runtime; its .d.ts lacks them
+    const { tz, dateOnly } = recurrenceId as Date & { tz?: string, dateOnly?: boolean };
+    if(dateOnly) {
+        return hostLocal(recurrenceId, HOST_DATE_FORMAT);
+    }
+    return tz ? recurrenceId.toISOString() : hostLocal(recurrenceId, HOST_WALL_CLOCK_FORMAT);
+}
+
+/** The identity of an RRULE-generated occurrence: when it starts, as an ISO instant, a date or a wall-clock time. */
+function occurrenceStart(time: CalendarTimeRange): string {
+    return time.kind === 'timed' ? time.start.toISOString() : time.start;
+}
+
 /** Zone-independent order for merged raw events by {@link calendarSortKey}; the stable sort keeps server/parse order for equal keys. */
 function compareRawEvents(a: CalendarEvent, b: CalendarEvent): number {
     return calendarSortKey(a.time).localeCompare(calendarSortKey(b.time));
@@ -462,8 +483,8 @@ export class CalDAVClient {
         const events: CalendarEvent[] = [];
         const failed: FailedCalendarEvent[] = [];
         for(const instance of instances) {
-            // An override instance carries its own rescheduled start; only RRULE-generated instances need the series DTSTART.
-            const seriesStart = instance.isOverride ? undefined : vevent.start;
+            // An override instance carries its own rescheduled start and its RECURRENCE-ID; only RRULE-generated instances need the series DTSTART.
+            const seriesStart = instance.isRecurring && !instance.isOverride ? vevent.start : undefined;
             this.#appendEvent(events, failed, instance.event, { start: instance.start, end: instance.end, isAllDay: instance.isFullDay, seriesStart }, calendarLabel);
         }
         return { events, failed };
@@ -479,20 +500,22 @@ export class CalDAVClient {
             failed.push({ uid: vevent.uid, reason: String(error) });
             return;
         }
-        events.push(this.#buildCalendarEvent(vevent, time, calendarLabel));
+        const generatedId = source.seriesStart && occurrenceStart(time);
+        const recurrenceId = vevent.recurrenceid ? overriddenOccurrence(vevent.recurrenceid) : generatedId;
+        events.push(this.#buildCalendarEvent(vevent, time, recurrenceId, calendarLabel));
     }
 
-    #buildCalendarEvent(vevent: ical.VEvent, time: CalendarTimeRange, calendarLabel: string): CalendarEvent {
+    #buildCalendarEvent(vevent: ical.VEvent, time: CalendarTimeRange, recurrenceId: string | undefined, calendarLabel: string): CalendarEvent {
         return {
-            uid:          vevent.uid,
-            summary:      this.#extractParameterValue(vevent.summary) ?? '(No title)',
+            uid:         vevent.uid,
+            summary:     this.#extractParameterValue(vevent.summary) ?? '(No title)',
             time,
-            location:     this.#extractParameterValue(vevent.location) ?? undefined,
-            description:  this.#extractParameterValue(vevent.description) ?? undefined,
-            attendees:    this.#extractAttendees(vevent),
+            location:    this.#extractParameterValue(vevent.location) ?? undefined,
+            description: this.#extractParameterValue(vevent.description) ?? undefined,
+            attendees:   this.#extractAttendees(vevent),
             calendarLabel,
-            status:       this.#normalizeStatus(vevent.status),
-            recurrenceId: vevent.recurrenceid ? String(vevent.recurrenceid) : undefined,
+            status:      this.#normalizeStatus(vevent.status),
+            recurrenceId,
         };
     }
 

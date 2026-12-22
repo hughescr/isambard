@@ -1112,6 +1112,61 @@ describe('createContextPolicy — incomplete calendar polls', () => {
             expect(recovered.removed).toEqual([]);
         });
 
+        describe('with an event that repeats every night across midnight (#250)', () => {
+            /** The occurrence that starts on the local day `day` days after T0's. */
+            const night = (day: number, startHour = 23) => onDay('sleep', day, startHour, 8, { recurrenceId: `${day}@${startHour}` });
+
+            test('tonight\'s unchanged occurrence is new on a new day, and nothing is changed', async () => {
+                const { poll, mark } = setup([complete([night(-1), night(0), night(1)]), complete([night(0), night(1), night(2)])]);
+                await poll();
+                mark();
+
+                const result = await poll(DAY_MS);
+                expect(result.added).toEqual([expect.objectContaining({ recurrenceId: '1@23' })]);
+                expect(result.changed).toEqual([]);
+                expect(result.removed).toEqual([]);
+                mark();
+
+                const later = await poll();
+                expect(later.added).toEqual([]);
+                expect(later.changed).toEqual([]);
+                expect(later.removed).toEqual([]);
+            });
+
+            test('moving the series is a change, on the same day and on a new one', async () => {
+                const { poll, mark } = setup([complete([night(-1), night(0)]), complete([night(-1, 22), night(0, 22)]), complete([night(0, 21), night(1, 21)]), complete([night(0, 21), night(1, 21)])]);
+                await poll();
+                mark();
+
+                const sameDay = await poll(HOUR_MS);
+                expect(sameDay.changed.map(entry => entry.recurrenceId)).toEqual(['-1@22', '0@22']);
+                expect(sameDay.added).toEqual([]);
+                expect(sameDay.removed).toEqual([]);
+                mark();
+
+                const newDay = await poll(DAY_MS);
+                expect(newDay.changed.map(entry => entry.recurrenceId)).toEqual(['0@21']);
+                expect(newDay.added.map(entry => entry.recurrenceId)).toEqual(['1@21']);
+                expect(newDay.removed).toEqual([]);
+                mark();
+
+                const later = await poll(HOUR_MS);
+                expect(later.polled).toBe(true);
+                expect(later.changed).toEqual([]);
+                expect(later.removed).toEqual([]);
+            });
+
+            test('cancelling only tonight\'s occurrence is a removal', async () => {
+                const { poll, mark } = setup([complete([night(-1), night(0)]), complete([night(-1)])]);
+                await poll();
+                mark();
+
+                const result = await poll(HOUR_MS);
+                expect(result.removed.map(entry => entry.recurrenceId)).toEqual(['0@23']);
+                expect(result.changed).toEqual([]);
+            });
+        });
+
         test('an older turn that settles after midnight does not bring the day before back', async () => {
             const { policy, poll } = setup([complete([onDay('past', 0)]), complete([onDay('today', 1)])]);
             const older = await poll();

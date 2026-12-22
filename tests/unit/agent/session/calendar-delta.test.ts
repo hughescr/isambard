@@ -117,11 +117,11 @@ describe('diffAgenda', () => {
         const current = [makeEntry(), makeEntry({ uid: 'uid-2' })];
         const result  = diffAgenda(undefined, current);
 
-        expect(result).toEqual({ added: [], removed: [], changed: [], isFirst: true });
+        expect(result).toEqual({ added: [], removed: [], changed: [], replaced: [], isFirst: true });
     });
 
     test('isFirst is true regardless of how many current entries there are', () => {
-        expect(diffAgenda(undefined, [])).toEqual({ added: [], removed: [], changed: [], isFirst: true });
+        expect(diffAgenda(undefined, [])).toEqual({ added: [], removed: [], changed: [], replaced: [], isFirst: true });
     });
 
     test('an entry present only in current is added', () => {
@@ -154,6 +154,7 @@ describe('diffAgenda', () => {
         const result = diffAgenda(baseline, current);
 
         expect(result.changed).toEqual([makeEntry({ uid: 'uid-1', summary: 'Updated' })]);
+        expect(result.replaced).toEqual(baseline);
         expect(result.added).toEqual([]);
         expect(result.removed).toEqual([]);
     });
@@ -164,18 +165,64 @@ describe('diffAgenda', () => {
 
         const result = diffAgenda(baseline, current);
 
-        expect(result).toEqual({ added: [], removed: [], changed: [], isFirst: false });
+        expect(result).toEqual({ added: [], removed: [], changed: [], replaced: [], isFirst: false });
     });
 
-    test('a recurring instance with a different recurrenceId is a different key (added + removed, not changed)', () => {
-        const baseline = [makeEntry({ uid: 'series-1', recurrenceId: '2026-03-08', summary: 'Standup' })];
-        const current  = [makeEntry({ uid: 'series-1', recurrenceId: '2026-03-15', summary: 'Standup' })];
+    test('another occurrence of the same series is added, not a change of the earlier one', () => {
+        const lastWeek = makeEntry({ uid: 'series-1', recurrenceId: '2026-03-08', summary: 'Standup' });
+        const thisWeek = makeEntry({ uid: 'series-1', recurrenceId: '2026-03-15', summary: 'Standup', start: '2026-03-15T17:00:00.000Z', end: '2026-03-15T18:00:00.000Z' });
 
-        const result = diffAgenda(baseline, current);
+        expect(diffAgenda([lastWeek], [thisWeek])).toEqual({ added: [thisWeek], removed: [lastWeek], changed: [], replaced: [], isFirst: false });
+    });
 
-        expect(result.added).toEqual([makeEntry({ uid: 'series-1', recurrenceId: '2026-03-15', summary: 'Standup' })]);
-        expect(result.removed).toEqual([makeEntry({ uid: 'series-1', recurrenceId: '2026-03-08', summary: 'Standup' })]);
-        expect(result.changed).toEqual([]);
+    describe('occurrences of one series whose times were moved', () => {
+        const night = (startUtc: string, endUtc: string, overrides: Partial<AgendaEntry> = {}) => makeEntry({ uid: 'sleep', recurrenceId: startUtc, start: startUtc, end: endUtc, ...overrides });
+        const lastNight = night('2026-03-08T07:00:00.000Z', '2026-03-08T15:00:00.000Z');
+        const tonight = night('2026-03-09T07:00:00.000Z', '2026-03-09T15:00:00.000Z');
+        const lastNightMoved = night('2026-03-08T06:30:00.000Z', '2026-03-08T14:30:00.000Z');
+        const tonightMoved = night('2026-03-09T06:30:00.000Z', '2026-03-09T14:30:00.000Z');
+
+        test('are changed, each paired with the occurrence it was', () => {
+            const result = diffAgenda([lastNight, tonight], [lastNightMoved, tonightMoved]);
+            expect(result).toEqual({ added: [], removed: [], changed: [lastNightMoved, tonightMoved], replaced: [lastNight, tonight], isFirst: false });
+        });
+
+        test('leave an occurrence without an earlier version as added', () => {
+            const result = diffAgenda([lastNight], [lastNightMoved, tonightMoved]);
+            expect(result).toEqual({ added: [tonightMoved], removed: [], changed: [lastNightMoved], replaced: [lastNight], isFirst: false });
+        });
+
+        test('are paired only with one of the same event', () => {
+            const other = { ...lastNightMoved, uid: 'other' };
+            const result = diffAgenda([lastNight], [other]);
+            expect(result).toEqual({ added: [other], removed: [lastNight], changed: [], replaced: [], isFirst: false });
+        });
+
+        test.each([['later', '2026-03-08T18:59:59.000Z', '2026-03-08T19:00:00.000Z'], ['earlier', '2026-03-07T19:00:01.000Z', '2026-03-07T19:00:00.000Z']])('are paired only when they start less than half a day %s', (_name, near, far) => {
+            const nearer = night(near, '2026-03-08T23:00:00.000Z');
+            const farther = night(far, '2026-03-08T23:00:00.000Z');
+            expect(diffAgenda([lastNight], [nearer]).changed).toEqual([nearer]);
+            expect(diffAgenda([lastNight], [farther])).toEqual({ added: [farther], removed: [lastNight], changed: [], replaced: [], isFirst: false });
+        });
+
+        test('are paired across time variants by their own dates and wall-clock times', () => {
+            const allDay = makeEntry({ uid: 'sleep', recurrenceId: '2026-03-08', isAllDay: true });
+            const floating = makeEntry({ uid: 'sleep', recurrenceId: '2026-03-08T11:00:00', time: { kind: 'floating', start: createLocalDateTime('2026-03-08T11:00:00'), end: createLocalDateTime('2026-03-08T12:00:00') } });
+            expect(diffAgenda([allDay], [floating]).changed).toEqual([floating]);
+            const noon = { ...floating, time: { kind: 'floating' as const, start: createLocalDateTime('2026-03-08T12:00:00'), end: createLocalDateTime('2026-03-08T13:00:00') } };
+            expect(diffAgenda([allDay], [noon]).changed).toEqual([]);
+        });
+
+        test('are not reported when only the identity changed, as when an event starts to repeat', () => {
+            const once = { ...tonight, recurrenceId: undefined };
+            expect(diffAgenda([once], [tonight])).toEqual({ added: [], removed: [], changed: [], replaced: [], isFirst: false });
+        });
+
+        test('keep the agenda order among other changes', () => {
+            const before = [makeEntry({ uid: 'a' }), lastNight, makeEntry({ uid: 'z' })];
+            const after = [makeEntry({ uid: 'a', summary: 'A' }), lastNightMoved, makeEntry({ uid: 'z', summary: 'Z' })];
+            expect(diffAgenda(before, after).changed.map(entry => entry.uid)).toEqual(['a', 'sleep', 'z']);
+        });
     });
 
     test('identical agendas across a window that slides within the same local day produce an empty delta', () => {
@@ -186,11 +233,11 @@ describe('diffAgenda', () => {
 
         const result = diffAgenda(morningPollAgenda, afternoonPollAgenda);
 
-        expect(result).toEqual({ added: [], removed: [], changed: [], isFirst: false });
+        expect(result).toEqual({ added: [], removed: [], changed: [], replaced: [], isFirst: false });
     });
 
     test('empty baseline and empty current produce an empty, non-first delta', () => {
-        expect(diffAgenda([], [])).toEqual({ added: [], removed: [], changed: [], isFirst: false });
+        expect(diffAgenda([], [])).toEqual({ added: [], removed: [], changed: [], replaced: [], isFirst: false });
     });
 
     // Each delta list preserves the order of the list it was derived from -- `current` for

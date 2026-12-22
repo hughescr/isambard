@@ -107,7 +107,11 @@ export interface CalendarEvent {
     attendees?:    string[]
     calendarLabel: string    // Which calendar this came from
     status?:       'confirmed' | 'tentative' | 'cancelled'
-    recurrenceId?: string    // For recurring event instances
+    /**
+     * Which occurrence of a repeating event this is, by its start before any rescheduling: an ISO
+     * instant, a date or a wall-clock time. An edited occurrence keeps the id of the one it replaces.
+     */
+    recurrenceId?: string
 }
 
 /**

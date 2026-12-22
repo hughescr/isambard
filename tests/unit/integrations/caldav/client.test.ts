@@ -1569,10 +1569,14 @@ describe('CalDAVClient event extraction', () => {
         expect(events[0]?.description).toBeUndefined();
     });
 
-    test('extracts recurrenceId', async () => {
-        const recDate = new Date('2025-06-16T14:00:00.000Z');
-        const { events } = await extractEvents([makeVEvent({ recurrenceid: recDate })]);
-        expect(events[0]?.recurrenceId).toBe(String(recDate));
+    test.each<[string, unknown, string]>([
+        ['a zoned RECURRENCE-ID as its instant', utcDate('2025-06-16T14:00:00.000Z'), '2025-06-16T14:00:00.000Z'],
+        ['a DATE RECURRENCE-ID as its date', Object.assign(new Date(2025, 5, 16), { dateOnly: true }), '2025-06-16'],
+        ['a floating RECURRENCE-ID as its wall-clock time', new Date(2025, 5, 16, 9, 15), '2025-06-16T09:15:00'],
+        ['a RECURRENCE-ID that node-ical could not parse as its raw text', 'garbage', 'garbage'],
+    ])('extracts %s', async (_name, recurrenceid, expected) => {
+        const { events } = await extractEvents([makeVEvent({ recurrenceid })]);
+        expect(events[0]?.recurrenceId).toBe(expected);
     });
 
     test('recurrenceId is undefined when not present', async () => {
@@ -2286,6 +2290,7 @@ describe('CalDAVClient recurring event expansion', () => {
         expect(failed).toHaveLength(0);
         expect(events[0]?.uid).toBe('recurring-uid');
         expect(events[0]?.time).toEqual({ kind: 'timed', start: occurrenceStart, end: occurrenceEnd, timezone: 'Etc/UTC' });
+        expect(events[0]?.recurrenceId).toBe('2025-06-15T14:00:00.000Z');
         expect(events[0]?.summary).toBe('Weekly Meeting');
     });
 
@@ -2325,6 +2330,7 @@ describe('CalDAVClient recurring event expansion', () => {
 
         expect(failed).toEqual([]);
         expect(events[0]?.time).toEqual(createCalendarTimeRange({ kind: 'floating', start: '2025-06-15T09:15:30', end: '2025-06-15T10:00:30' }));
+        expect(events[0]?.recurrenceId).toBe('2025-06-15T09:15:30');
     });
 
     test('a floating override instance keeps its own rescheduled wall time', async () => {
@@ -2495,7 +2501,7 @@ describe('CalDAVClient recurring event expansion', () => {
             uid:          'override-uid',
             summary:      'Rescheduled Meeting',
             location:     'New Room',
-            recurrenceid: new Date('2025-06-15T14:00:00.000Z'),
+            recurrenceid: utcDate('2025-06-15T14:00:00.000Z'),
         });
 
         mockExpandRecurringEvent.mockImplementation((): MockEventInstance[] => [
@@ -2514,7 +2520,7 @@ describe('CalDAVClient recurring event expansion', () => {
         expect(events).toHaveLength(1);
         expect(events[0]?.summary).toBe('Rescheduled Meeting');
         expect(events[0]?.location).toBe('New Room');
-        expect(events[0]?.recurrenceId).toBe(String(overrideEvent.recurrenceid));
+        expect(events[0]?.recurrenceId).toBe('2025-06-15T14:00:00.000Z');
     });
 
     test('all-day recurring events use isFullDay from EventInstance', async () => {
@@ -2541,6 +2547,19 @@ describe('CalDAVClient recurring event expansion', () => {
         const { events } = await extractEvents([masterEvent]);
         expect(events).toHaveLength(1);
         expect(events[0]?.time).toEqual(createCalendarTimeRange({ kind: 'all_day', start: '2025-06-15', endExclusive: '2025-06-16' }));
+        expect(events[0]?.recurrenceId).toBe('2025-06-15');
+    });
+
+    test('an instance that is not recurring gets no recurrenceId', async () => {
+        const event = makeVEvent({ recurrences: {} });
+        mockExpandRecurringEvent.mockImplementation((): MockEventInstance[] => [{
+            start: utcDate('2025-06-15T14:00:00.000Z'), end: utcDate('2025-06-15T15:00:00.000Z'), summary: 'Once', isFullDay: false, isRecurring: false, isOverride: false, event,
+        }]);
+
+        const { events } = await extractEvents([event]);
+
+        expect(events).toHaveLength(1);
+        expect(events[0]?.recurrenceId).toBeUndefined();
     });
 
     // -----------------------------------------------------------------------

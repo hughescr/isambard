@@ -35,8 +35,8 @@ export interface AgendaEntry {
 
 /**
  * Stable identity key for an agenda entry. Two entries with the same `uid` but different
- * `recurrenceId` (distinct instances of a recurring series) are different keys, so an edited
- * single instance is reported as changed rather than the whole series being replaced.
+ * `recurrenceId` (distinct occurrences of a series) are different keys, so last night's occurrence
+ * is never taken for tonight's, and an edited occurrence is reported as changed.
  */
 export function agendaKey(entry: AgendaEntry): string {
     return `${entry.uid}|${entry.recurrenceId ?? ''}`;
@@ -72,44 +72,63 @@ export function agendaFingerprint(entry: AgendaEntry): string {
     });
 }
 
+/** {@link diffAgenda}'s result. */
+export interface AgendaDiff {
+    added:    AgendaEntry[]
+    removed:  AgendaEntry[]
+    changed:  AgendaEntry[]
+    /** The baseline versions of the `changed` entries, in the same order. */
+    replaced: AgendaEntry[]
+    isFirst:  boolean
+}
+
+const HALF_DAY_MS = 12 * 60 * 60 * 1000;
+
+/** When a range starts, on one scale for all variants: zone-less dates and times are read as UTC, which is exact between two of them. */
+function roughStartMs(time: CalendarTimeRange): number {
+    return time.kind === 'timed' ? time.start.getTime() : DateTime.fromISO(time.start, { zone: 'utc' }).toMillis();
+}
+
+/**
+ * Takes the earlier version of `entry` out of `unmatched`: the first entry of the same event that
+ * starts less than half a day away. Moving a whole series gives every occurrence a new
+ * `recurrenceId`; the bound keeps an occurrence from being paired with another night's.
+ */
+function takeMoved(unmatched: AgendaEntry[], entry: AgendaEntry): AgendaEntry | undefined {
+    const index = unmatched.findIndex(candidate => candidate.uid === entry.uid && Math.abs(roughStartMs(candidate.time) - roughStartMs(entry.time)) < HALF_DAY_MS);
+    return index === -1 ? undefined : unmatched.splice(index, 1)[0];
+}
+
 /**
  * Diff a baseline agenda snapshot against the current one, keyed by {@link agendaKey}.
  * `isFirst: true` with every list empty when there is no baseline yet -- the caller should
- * render the full agenda in that case rather than a change list. Otherwise: entries present
- * only in `current` are `added`, entries present only in `baseline` are `removed`, and entries
- * present in both whose {@link agendaFingerprint} differs are `changed`.
+ * render the full agenda in that case rather than a change list. Otherwise an entry that has no
+ * version in `baseline` is `added`, one whose version there has another {@link agendaFingerprint}
+ * is `changed`, and `baseline` entries that are nobody's earlier version are `removed`. The earlier
+ * version is the one with the same key, else the one that {@link takeMoved} finds.
  */
-export function diffAgenda(
-    baseline: readonly AgendaEntry[] | undefined,
-    current:  readonly AgendaEntry[]
-): { added: AgendaEntry[], removed: AgendaEntry[], changed: AgendaEntry[], isFirst: boolean } {
-    // Stryker disable next-line llm: the declared type is array or undefined and both production calls pass Map.get, which cannot yield null, so strict and loose checks coincide.
+export function diffAgenda(baseline: readonly AgendaEntry[] | undefined, current: readonly AgendaEntry[]): AgendaDiff {
+    const diff: AgendaDiff = { added: [], removed: [], changed: [], replaced: [], isFirst: false };
+    // Stryker disable next-line llm: the declared type is array or undefined and the production call never passes null, so strict and loose checks coincide.
     if(baseline === undefined) {
-        return { added: [], removed: [], changed: [], isFirst: true };
+        return { ...diff, isFirst: true };
     }
 
     const baselineByKey = new Map(baseline.map(entry => [agendaKey(entry), entry]));
     const currentByKey  = new Map(current.map(entry => [agendaKey(entry), entry]));
+    diff.removed = [...baselineByKey.entries()].filter(([key]) => !currentByKey.has(key)).map(([, entry]) => entry);
 
-    const added: AgendaEntry[]   = [];
-    const changed: AgendaEntry[] = [];
     for(const [key, entry] of currentByKey) {
-        const baselineEntry = baselineByKey.get(key);
-        if(!baselineEntry) {
-            added.push(entry);
-        } else if(agendaFingerprint(baselineEntry) !== agendaFingerprint(entry)) {
-            changed.push(entry);
+        const before = baselineByKey.get(key) ?? takeMoved(diff.removed, entry);
+        if(before === undefined) {
+            diff.added.push(entry);
+        } else if(agendaFingerprint(before) !== agendaFingerprint(entry)) {
+            diff.changed.push(entry);
+            diff.replaced.push(before);
         }
     }
 
-    const removed: AgendaEntry[] = [];
-    for(const [key, entry] of baselineByKey) {
-        if(!currentByKey.has(key)) {
-            removed.push(entry);
-        }
-    }
-
-    return { added, removed, changed, isFirst: false };
+    return diff;
 }
 
 /**
