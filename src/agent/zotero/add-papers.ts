@@ -13,7 +13,7 @@
  */
 
 import pLimit, { type LimitFunction } from 'p-limit';
-import { forceExtension, lastPathSegment, storePdfs } from './files';
+import { forceExtension, lastPathSegment, storePdfs, withPdfStaging, type StagePdf, type StagedPdf, type StoredPdf } from './files';
 import type { UrlFetchResult } from './url-fetch';
 import {
     classifyUrl,
@@ -70,12 +70,18 @@ export interface AddPapersOptions {
 
 type Parsed = { kind: 'doi', doi: string } | { kind: 'arxiv', arxiv: ArxivId } | { kind: 'url', url: string } | { kind: 'invalid', error: string };
 
-type Page = { kind: 'pdf', finalUrl: string, bytes: Uint8Array } | { kind: 'html', finalUrl: string, meta: CitationMeta } | { kind: 'error', error: string };
+type PreparedPdf = StagedPdf | StoredPdf;
+type Page = { kind: 'pdf', finalUrl: string, directPdf: PreparedPdf | undefined } | { kind: 'html', finalUrl: string, meta: CitationMeta } | { kind: 'error', error: string };
 
 type Lookup = { found: Map<string, MappedItem> } | { error: string };
 
 /** A resolved input: its metadata and identity keys, or a terminal result. */
-type Resolution = { mapped: MappedItem, keys: Set<string>, pdfBytes?: Uint8Array, pdfUrl?: string } | { status: 'not_found' | 'failed', error?: string };
+interface ResolvedPaper {
+    mapped:     MappedItem
+    keys:       Set<string>
+    directPdf?: PreparedPdf
+}
+type Resolution = ResolvedPaper | { status: 'not_found' | 'failed', error?: string };
 
 const UNAVAILABLE = 'duplicate check unavailable';
 
@@ -133,11 +139,20 @@ async function lookup(fn: (ids: string[]) => Promise<Map<string, MappedItem>>, i
     }
 }
 
-async function fetchPageFor(deps: AddPapersDeps, url: string): Promise<Page> {
+async function stageRemotePdf(stage: StagePdf, index: number, url: string, bytes: Uint8Array): Promise<PreparedPdf> {
+    try {
+        return await stage(index, { bytes, filename: forceExtension(lastPathSegment(url), '.pdf') });
+    } catch (error) {
+        return { pdf: `failed: ${errorMessage(error)}` };
+    }
+}
+
+async function fetchPageFor(deps: AddPapersDeps, url: string, index: number, stage: StagePdf | undefined): Promise<Page> {
     try {
         const fetched = await deps.fetchPage(url);
         if(fetched.kind === 'pdf') {
-            return { kind: 'pdf', finalUrl: fetched.finalUrl, bytes: fetched.bytes };
+            const directPdf = stage === undefined ? undefined : await stageRemotePdf(stage, index, fetched.finalUrl, fetched.bytes);
+            return { kind: 'pdf', finalUrl: fetched.finalUrl, directPdf };
         }
         const accessDate = zoteroTimestamp(deps.now());
         return { kind: 'html', finalUrl: fetched.finalUrl, meta: parseCitationMeta(new TextDecoder().decode(fetched.bytes), fetched.finalUrl, accessDate) };
@@ -146,7 +161,7 @@ async function fetchPageFor(deps: AddPapersDeps, url: string): Promise<Page> {
     }
 }
 
-function withKeys(mapped: MappedItem, inputKeys: (string | undefined)[], extra: Partial<Resolution> = {}): Resolution {
+function withKeys(mapped: MappedItem, inputKeys: (string | undefined)[], directPdf?: PreparedPdf): ResolvedPaper {
     const keys = identityKeys(mapped.fields);
     for(const key of inputKeys) {
         // Stryker disable next-line llm: every input key is undefined or an identity key (`doi:...`, `arxiv:...`, `url:...`), never the empty string, so the extra `!== ''` test never fires.
@@ -155,8 +170,7 @@ function withKeys(mapped: MappedItem, inputKeys: (string | undefined)[], extra: 
             keys.add(key);
         }
     }
-    // Stryker disable next-line llm: `extra` only ever holds pdfBytes and pdfUrl (see resolveUrlInput), never `mapped` or `keys`, so the spread order cannot change which values win.
-    return { mapped, keys, ...extra };
+    return { mapped, keys, directPdf };
 }
 
 function fromLookup(result: Lookup, id: string, source: string): Resolution | MappedItem {
@@ -177,13 +191,13 @@ function pdfDocument(finalUrl: string, accessDate: string): MappedItem {
         itemType:      'document',
         fields:        { title, url: finalUrl, accessDate },
         creators:      [],
-        // Stryker disable next-line ArrayDeclaration: this resolution carries the fetched PDF's bytes, so attachFound never reads its candidates
+        // Stryker disable next-line ArrayDeclaration: this resolution already carries the direct PDF outcome when attaching, so attachFound never reads its candidates
         pdfCandidates: [],
     };
 }
 
 /** Round 1 (batched DOIs, arXiv ids, pages) and round 2 (identifiers the pages named), then one resolution per input. */
-async function resolveAll(deps: AddPapersDeps, parsed: Parsed[]): Promise<Resolution[]> {
+async function resolveAll(deps: AddPapersDeps, parsed: Parsed[], stage: StagePdf | undefined): Promise<Resolution[]> {
     // Stryker disable next-line LlmLogical: p.doi is a normalizeDoi result (non-empty), so `&& p.doi` is always true after the kind test. (A `.trim()` before `.toLowerCase()` is equally a no-op, but it is a method mutant on the expression that also has observable ones, so it is left to survive.)
     const dois = parsed.flatMap(p => (p.kind === 'doi' ? [p.doi.toLowerCase()] : []));
     // Stryker disable next-line llm: p.arxiv is an ArxivId object, always truthy once p.kind is 'arxiv'.
@@ -192,7 +206,7 @@ async function resolveAll(deps: AddPapersDeps, parsed: Parsed[]): Promise<Resolu
     const [doiRound1, arxivRound1, pages] = await Promise.all([
         lookup(deps.metadata.lookupDois, dois),
         lookup(deps.metadata.lookupArxiv, arxivIds),
-        Promise.all(parsed.map(async p => (p.kind === 'url' ? limit(async () => fetchPageFor(deps, p.url)) : undefined))),
+        Promise.all(parsed.map(async (p, index) => (p.kind === 'url' ? limit(async () => fetchPageFor(deps, p.url, index, stage)) : undefined))),
     ]);
 
     const pageIds = pages.map(page => (page?.kind === 'html' ? pageIdentifier(page.meta) : undefined));
@@ -234,7 +248,7 @@ function resolveUrlInput(url: string, page: Page, id: ReturnType<typeof pageIden
         return { status: 'failed', error: page.error };
     }
     if(page.kind === 'pdf') {
-        return withKeys(pdfDocument(page.finalUrl, accessDate), [urlIdentityKey(url)], { pdfBytes: page.bytes, pdfUrl: page.finalUrl });
+        return withKeys(pdfDocument(page.finalUrl, accessDate), [urlIdentityKey(url)], page.directPdf);
     }
     const { meta } = page;
     let resolved: MappedItem | Resolution | undefined;
@@ -353,32 +367,35 @@ async function findPdf(deps: AddPapersDeps, candidates: string[]): Promise<{ byt
     return { pdf: `failed: ${errorMessage(lastError)}` };
 }
 
-async function attachFound(deps: AddPapersDeps, added: { index: number, key: string, resolution: Extract<Resolution, { mapped: MappedItem }> }[], results: PaperResult[]): Promise<void> {
+async function attachFound(deps: AddPapersDeps, added: { index: number, key: string, resolution: ResolvedPaper }[], results: PaperResult[], stage: StagePdf): Promise<void> {
     const limit = pLimit(3);
-    const found = await Promise.all(added.map(async entry => limit(async () => (entry.resolution.pdfBytes === undefined
-        ? findPdf(deps, entry.resolution.mapped.pdfCandidates)
-        : { bytes: entry.resolution.pdfBytes, url: entry.resolution.pdfUrl! }))));
-    const toStore: { index: number, key: string, bytes: Uint8Array, url: string }[] = [];
+    const found = await Promise.all(added.map(async ({ index, resolution }) => limit(async () => {
+        if(resolution.directPdf !== undefined) {
+            return resolution.directPdf;
+        }
+        const outcome = await findPdf(deps, resolution.mapped.pdfCandidates);
+        return 'pdf' in outcome ? outcome : stageRemotePdf(stage, index, outcome.url, outcome.bytes);
+    })));
+    const toStore: { index: number, key: string, pdf: StagedPdf }[] = [];
     for(const [i, entry] of added.entries()) {
         const outcome = found[i]!;
         if('pdf' in outcome) {
             results[entry.index]!.pdf = outcome.pdf;
         } else {
-            toStore.push({ index: entry.index, key: entry.key, ...outcome });
+            toStore.push({ index: entry.index, key: entry.key, pdf: outcome });
         }
     }
     const stored = await storePdfs(deps.client, toStore.map(entry => ({
         parentKey: entry.key,
         title:     'Full Text PDF',
-        filename:  forceExtension(lastPathSegment(entry.url), '.pdf'),
-        bytes:     entry.bytes,
+        ...entry.pdf,
     })), deps.now);
     for(const [i, entry] of toStore.entries()) {
         results[entry.index]!.pdf = stored[i]!.pdf;
     }
 }
 
-async function run(deps: AddPapersDeps, papers: PaperInput[], options: AddPapersOptions): Promise<PaperResult[]> {
+async function run(deps: AddPapersDeps, papers: PaperInput[], options: AddPapersOptions, stage: StagePdf | undefined): Promise<PaperResult[]> {
     const results: PaperResult[] = papers.map(input => ({ input, status: 'failed' }));
     const parsed = papers.map(input => parseInput(input));
     if(parsed.every(p => p.kind === 'invalid')) {
@@ -389,15 +406,15 @@ async function run(deps: AddPapersDeps, papers: PaperInput[], options: AddPapers
     const scanning = deps.client.scanTopItems()
         .then((scan): Scan => ({ items: scan.items }))
         .catch((error: unknown): Scan => ({ error: errorMessage(error) }));
-    const resolutions = await resolveAll(deps, parsed);
+    const resolutions = await resolveAll(deps, parsed, stage);
     const toCreate = triage(resolutions, await scanning, results);
-    await createAndAttach(deps, toCreate, options, results);
+    await createAndAttach(deps, toCreate, options, results, stage);
     return results;
 }
 
 type Scan = { items: ZoteroItem[] } | { error: string };
 
-type ToCreate = { index: number, resolution: Extract<Resolution, { mapped: MappedItem }> }[];
+type ToCreate = { index: number, resolution: ResolvedPaper }[];
 
 /** Fills each input's result from its resolution, duplicates and the library scan; returns the inputs to create. */
 function triage(resolutions: Resolution[], scan: Scan, results: PaperResult[]): ToCreate {
@@ -435,7 +452,7 @@ function markExisting(result: PaperResult, keys: Set<string>, library: Map<strin
 }
 
 /** One create for every new parent, then their PDFs (or `skipped`). */
-async function createAndAttach(deps: AddPapersDeps, toCreate: ToCreate, options: AddPapersOptions, results: PaperResult[]): Promise<void> {
+async function createAndAttach(deps: AddPapersDeps, toCreate: ToCreate, options: AddPapersOptions, results: PaperResult[], stage: StagePdf | undefined): Promise<void> {
     const built = await buildItems(deps.client, toCreate.map(entry => ({ index: entry.index, mapped: entry.resolution.mapped })), options);
     const creatable = toCreate.flatMap((entry, i) => {
         const item = built[i]!;
@@ -459,16 +476,16 @@ async function createAndAttach(deps: AddPapersDeps, toCreate: ToCreate, options:
         return { index: entry.index, key: success.key, resolution: entry.resolution };
     });
 
-    if(options.attachPdf) {
-        await attachFound(deps, added, results);
-    } else {
+    if(stage === undefined) {
         for(const entry of added) {
             results[entry.index]!.pdf = 'skipped';
         }
+    } else {
+        await attachFound(deps, added, results, stage);
     }
 }
 
 /** Adds papers under the shared lock; results are per input, in input order. */
 export async function addPapers(deps: AddPapersDeps, papers: PaperInput[], options: AddPapersOptions): Promise<PaperResult[]> {
-    return deps.lock(async () => run(deps, papers, options));
+    return deps.lock(async () => withPdfStaging(async stage => run(deps, papers, options, options.attachPdf ? stage : undefined)));
 }

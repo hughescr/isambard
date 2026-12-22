@@ -40,7 +40,7 @@ Rules the code enforces:
 - **Untrusted content.** Abstracts, notes, annotations, web pages and PDFs are third-party data. Tool results say so, note text Izzy writes is escaped, and downloaded file names are sanitised with a forced extension.
 - **Contained files.** Local PDFs for upload are read, and downloads written, only under Izzy's working directory, without following symlinks at any level (`utils/contained-fs.ts`). On a platform other than macOS or Linux the two file tools fail closed and the other tools keep working.
 
-Storage used by uploads counts against Craig's Zotero storage plan. The per-file cap is not a batch memory bound: loaded PDF buffers are retained until the batched store, so at the defaults a 20-paper `addPapers` call can hold about 1000 MiB and a 10-file `attachPdfs` call about 500 MiB of PDF payload, plus transient copies; fetch concurrency of 3 does not bound that retention.
+Storage used by uploads counts against Craig's Zotero storage plan. Both tools stage PDFs in a private OS temporary directory so they can keep the attachment metadata write batched without holding the whole batch in memory. Per call, at most three PDF loads or two uploads hold payloads at a time, plus transient copies. Temporary disk use can reach 1000 MiB for `addPapers` or 500 MiB for `attachPdfs` at the default file-size cap. The tool removes its staging files when the call finishes. It logs removal failures without hiding the Zotero results. An abrupt process termination can leave files for the OS's temporary-file cleanup.
 
 ## Hand-off for the runtime directory
 

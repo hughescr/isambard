@@ -4,13 +4,18 @@
  * - `storePdfs` is the one path that puts PDFs into the group: one batched create of the attachment
  *   items, the per-file three-step upload (Zotero's protocol is per file), then one cleanup call for
  *   the uploads that failed, which trashes only placeholders that are unchanged and still empty.
- * - `attachPdfs` gets the bytes from a URL (browser host policy and Zotero's file-size cap) or from a local file under
- *   Izzy's working directory (contained, no-follow read), then calls `storePdfs`.
+ * - `attachPdfs` gets the bytes from a URL (browser host policy and Zotero's file-size cap) or from
+ *   a local file under Izzy's working directory (contained, no-follow read). It stages each PDF
+ *   in a private temporary directory before passing the batch to `storePdfs`.
  * - `downloadAttachments` writes stored files to `<root>/zotero-files/<key>/<name>` with a
  *   contained atomic write, reusing an existing copy whose md5 still matches.
  */
 
 import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { logger } from '@hughescr/logger';
 import pLimit from 'p-limit';
 import type { UrlFetchResult } from './url-fetch';
 import { ZoteroFileError } from '@/errors';
@@ -40,12 +45,7 @@ export interface ZoteroFileDeps {
 }
 
 /** One PDF to store as a new child attachment of `parentKey`. */
-export interface PdfToStore {
-    parentKey: string
-    title:     string
-    filename:  string
-    bytes:     Uint8Array
-}
+export type PdfToStore = { parentKey: string, title: string } & (LoadedPdf | StagedPdf);
 
 export interface StoredPdf {
     /** `attached`, `already_stored` (Zotero had these bytes), or `failed: <reason>`. */
@@ -133,11 +133,12 @@ export async function storePdfs(client: ZoteroClient, pdfs: PdfToStore[], now: (
     await Promise.all(created.successful.map(async success => limit(async () => {
         const pdf = pdfs[success.index]!;
         try {
-            const outcome = await client.uploadAttachmentFile(success.key, { bytes: pdf.bytes, filename: pdf.filename, contentType: 'application/pdf', mtimeMs: now() });
+            const bytes = 'path' in pdf ? await readFile(pdf.path) : pdf.bytes;
+            const outcome = await client.uploadAttachmentFile(success.key, { bytes, filename: pdf.filename, contentType: 'application/pdf', mtimeMs: now() });
             results[success.index] = { pdf: outcome === 'uploaded' ? 'attached' : 'already_stored', attachmentKey: success.key };
         } catch (error) {
             // Stryker disable next-line ArrayMethodSwap: failedUploads is immediately sorted by index below and never read positionally before that, so push vs unshift cannot change the outcome
-            failedUploads.push({ index: success.index, key: success.key, createdVersion: success.version, md5: md5Hex(pdf.bytes), error: errorMessage(error) });
+            failedUploads.push({ index: success.index, key: success.key, createdVersion: success.version, md5: 'path' in pdf ? pdf.md5 : md5Hex(pdf.bytes), error: errorMessage(error) });
         }
     })));
 
@@ -165,6 +166,50 @@ interface LoadedPdf {
     filename: string
 }
 
+export interface StagedPdf {
+    path:     string
+    md5:      string
+    filename: string
+}
+
+export type StagePdf = (index: number, pdf: LoadedPdf) => Promise<StagedPdf>;
+
+/** Cleanup must not hide upload results or a write error the caller is already handling. */
+async function removeStagingPath(stagedPath: string, recursive: boolean): Promise<void> {
+    try {
+        await rm(stagedPath, { recursive, force: true });
+    } catch (err) {
+        logger.warn({ path: stagedPath, err }, 'Could not remove Zotero PDF staging path');
+    }
+}
+
+/** Spill each loaded PDF before releasing its load slot, without splitting the metadata batch. */
+export async function withPdfStaging<T>(run: (stage: StagePdf) => Promise<T>): Promise<T> {
+    let creating: Promise<string> | undefined;
+    let directory: string | undefined;
+    const stage: StagePdf = async (index, pdf) => {
+        // mkdtemp creates a unique, owner-only directory. Use a numeric slot, never a source name.
+        creating ??= mkdtemp(path.join(tmpdir(), 'isambard-zotero-'));
+        directory = await creating;
+        const stagedPath = path.join(directory, String(index));
+        try {
+            await writeFile(stagedPath, pdf.bytes, { flag: 'wx', mode: 0o600 });
+        } catch (error) {
+            await removeStagingPath(stagedPath, false);
+            throw error;
+        }
+        return { path: stagedPath, filename: pdf.filename, md5: md5Hex(pdf.bytes) };
+    };
+    try {
+        return await run(stage);
+    } finally {
+        // If creation failed, affected items already report that error and there is nothing to remove.
+        if(directory !== undefined) {
+            await removeStagingPath(directory, true);
+        }
+    }
+}
+
 async function loadPdf(deps: ZoteroFileDeps, source: AttachPdfInput['source']): Promise<LoadedPdf> {
     if('url' in source) {
         const fetched = await deps.fetchPdf(source.url);
@@ -177,29 +222,32 @@ async function loadPdf(deps: ZoteroFileDeps, source: AttachPdfInput['source']): 
     return { bytes, filename: forceExtension(source.path.split('/').at(-1)!, '.pdf') };
 }
 
-/** attachPdfs: every source is loaded (three at a time), then all loaded PDFs are stored together. */
+/** Load and stage three sources at a time, then store the staged PDFs in one batch. */
 export async function attachPdfs(deps: ZoteroFileDeps, inputs: AttachPdfInput[]): Promise<(StoredPdf & { parentKey: string })[]> {
-    const limit = pLimit(3);
-    const loaded = await Promise.all(inputs.map(async input => limit(async () => {
-        try {
-            return { ok: true as const, pdf: await loadPdf(deps, input.source) };
-        } catch (error) {
-            return { ok: false as const, error: errorMessage(error) };
-        }
-    })));
+    return withPdfStaging(async (stage) => {
+        const limit = pLimit(3);
+        const loaded = await Promise.all(inputs.map(async (input, index) => limit(async () => {
+            try {
+                const pdf = await loadPdf(deps, input.source);
+                return { ok: true as const, pdf: await stage(index, pdf) };
+            } catch (error) {
+                return { ok: false as const, error: errorMessage(error) };
+            }
+        })));
 
-    const toStore: { index: number, pdf: PdfToStore }[] = [];
-    for(const [index, result] of loaded.entries()) {
-        if(result.ok) {
-            const input = inputs[index]!;
-            toStore.push({ index, pdf: { parentKey: input.parentKey, title: input.title?.trim() ? input.title : 'Full Text PDF', ...result.pdf } });
+        const toStore: { index: number, pdf: PdfToStore }[] = [];
+        for(const [index, result] of loaded.entries()) {
+            if(result.ok) {
+                const input = inputs[index]!;
+                toStore.push({ index, pdf: { parentKey: input.parentKey, title: input.title?.trim() ? input.title : 'Full Text PDF', ...result.pdf } });
+            }
         }
-    }
-    const stored = await storePdfs(deps.client, toStore.map(entry => entry.pdf), deps.now);
-    const byIndex = new Map(toStore.map((entry, i) => [entry.index, stored[i]!]));
-    return inputs.map((input, index) => {
-        const result = loaded[index]!;
-        return { parentKey: input.parentKey, ...result.ok ? byIndex.get(index)! : { pdf: `failed: ${result.error}` } };
+        const stored = await storePdfs(deps.client, toStore.map(entry => entry.pdf), deps.now);
+        const byIndex = new Map(toStore.map((entry, i) => [entry.index, stored[i]!]));
+        return inputs.map((input, index) => {
+            const result = loaded[index]!;
+            return { parentKey: input.parentKey, ...result.ok ? byIndex.get(index)! : { pdf: `failed: ${result.error}` } };
+        });
     });
 }
 
