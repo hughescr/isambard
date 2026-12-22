@@ -126,6 +126,16 @@ export interface DetectionCopy {
     stoppedAt: number | undefined
 }
 
+interface DetectionLimits {
+    readonly maxAnalysedUnits: number
+    readonly maxFoldedUnits:   number
+}
+
+export const DEFAULT_DETECTION_LIMITS: DetectionLimits = Object.freeze({
+    maxAnalysedUnits: MAX_ANALYSED_UNITS,
+    maxFoldedUnits:   MAX_FOLDED_UNITS
+});
+
 /**
  * The text patterns are matched against, with an index map back to the original: NFKC and
  * lower-cased, default-ignorable characters (zero-width, soft hyphen, variation selectors, tags)
@@ -137,9 +147,12 @@ export interface DetectionCopy {
  * character boundary once the copy reaches 400 000 units. The copy is held as one UTF-16 buffer and
  * two `Uint32Array` offset maps sized to what can be written, never as an array of strings.
  */
-export function detectionCopy(original: string): DetectionCopy {
-    const analysed = original.slice(0, MAX_ANALYSED_UNITS);
-    const capacity = Math.min(analysed.length * MAX_EXPANSION, MAX_FOLDED_UNITS + MAX_EXPANSION);
+export function detectionCopy(
+    original: string,
+    { maxAnalysedUnits, maxFoldedUnits }: DetectionLimits = DEFAULT_DETECTION_LIMITS
+): DetectionCopy {
+    const analysed = original.slice(0, maxAnalysedUnits);
+    const capacity = Math.min(analysed.length * MAX_EXPANSION, maxFoldedUnits + MAX_EXPANSION);
     const units = new Uint16Array(capacity);
     const starts = new Uint32Array(capacity);
     const ends = new Uint32Array(capacity);
@@ -147,7 +160,7 @@ export function detectionCopy(original: string): DetectionCopy {
     let index = 0;
     let stoppedAt = original.length > analysed.length ? analysed.length : undefined;
     for(const character of analysed) {
-        if(length >= MAX_FOLDED_UNITS) {
+        if(length >= maxFoldedUnits) {
             stoppedAt = index;
             break;
         }
@@ -199,8 +212,8 @@ interface Candidate {
  * Findings come in order of position. At most 500 are listed (one `analysis-incomplete` finding
  * counts the rest), and text past the analysis limits is reported in one more of them.
  */
-export function findInjectionFindings(text: string, field: FindingField): Finding[] {
-    const copy = detectionCopy(text);
+export function findInjectionFindings(text: string, field: FindingField, limits?: DetectionLimits): Finding[] {
+    const copy = detectionCopy(text, limits);
     const candidates: Candidate[] = [];
     for(const { pattern, why } of INJECTION_PATTERNS) {
         for(const match of copy.text.matchAll(pattern)) {
