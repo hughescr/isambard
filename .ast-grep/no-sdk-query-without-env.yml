@@ -1,0 +1,202 @@
+id: no-sdk-query-without-env
+language: typescript
+severity: error
+message: Pass options.env from buildSdkEnvironment() to the Agent SDK query so it does not inherit host secrets.
+files:
+  - 'src/**'
+# Only check direct ESM imports and inline objects. Indirect session options are covered
+# at the query call boundary in tests/unit/agent/session/query-options.test.ts.
+utils:
+  may-supply-options-with-env:
+    any:
+      - kind: spread_element
+      - kind: shorthand_property_identifier
+        regex: '^options$'
+      - kind: pair
+        has: {field: key, kind: computed_property_name}
+      - kind: pair
+        has: {field: key, regex: '^options$|^[''"]options[''"]$'}
+        not:
+          has:
+            field: value
+            kind: object
+            not:
+              has:
+                stopBy: neighbor
+                any:
+                  - kind: spread_element
+                  - kind: shorthand_property_identifier
+                    regex: '^env$'
+                  - kind: pair
+                    has:
+                      field: key
+                      any: [{kind: computed_property_name}, {regex: '^env$|^[''"]env[''"]$'}]
+  sdk-import:
+    kind: import_statement
+    has: {field: source, regex: '^[''"]@anthropic-ai/claude-agent-sdk[''"]$'}
+rule:
+  any:
+    - all:
+        - pattern: $QUERY($PARAMS)
+        - inside:
+            kind: program
+            stopBy: end
+            has:
+              all:
+                - matches: sdk-import
+                - has:
+                    stopBy: end
+                    any:
+                      - regex: '^query$'
+                        pattern: {context: 'import { $QUERY } from "sdk"', selector: import_specifier}
+                      - pattern: {context: 'import { query as $QUERY } from "sdk"', selector: import_specifier}
+    - all:
+        - pattern: $SDK.query($PARAMS)
+        - inside:
+            kind: program
+            stopBy: end
+            has:
+              all:
+                - matches: sdk-import
+                - has:
+                    stopBy: end
+                    pattern: {context: 'import * as $SDK from "sdk"', selector: namespace_import}
+constraints:
+  PARAMS:
+    kind: object
+    not:
+      has: {stopBy: neighbor, matches: may-supply-options-with-env}
+---
+id: no-sdk-query-without-env-javascript
+language: javascript
+severity: error
+message: Pass options.env from buildSdkEnvironment() to the Agent SDK query so it does not inherit host secrets.
+files:
+  - 'src/**'
+utils:
+  may-supply-options-with-env:
+    any:
+      - kind: spread_element
+      - kind: shorthand_property_identifier
+        regex: '^options$'
+      - kind: pair
+        has: {field: key, kind: computed_property_name}
+      - kind: pair
+        has: {field: key, regex: '^options$|^[''"]options[''"]$'}
+        not:
+          has:
+            field: value
+            kind: object
+            not:
+              has:
+                stopBy: neighbor
+                any:
+                  - kind: spread_element
+                  - kind: shorthand_property_identifier
+                    regex: '^env$'
+                  - kind: pair
+                    has:
+                      field: key
+                      any: [{kind: computed_property_name}, {regex: '^env$|^[''"]env[''"]$'}]
+  sdk-import:
+    kind: import_statement
+    has: {field: source, regex: '^[''"]@anthropic-ai/claude-agent-sdk[''"]$'}
+rule:
+  any:
+    - all:
+        - pattern: $QUERY($PARAMS)
+        - inside:
+            kind: program
+            stopBy: end
+            has:
+              all:
+                - matches: sdk-import
+                - has:
+                    stopBy: end
+                    any:
+                      - regex: '^query$'
+                        pattern: {context: 'import { $QUERY } from "sdk"', selector: import_specifier}
+                      - pattern: {context: 'import { query as $QUERY } from "sdk"', selector: import_specifier}
+    - all:
+        - pattern: $SDK.query($PARAMS)
+        - inside:
+            kind: program
+            stopBy: end
+            has:
+              all:
+                - matches: sdk-import
+                - has:
+                    stopBy: end
+                    pattern: {context: 'import * as $SDK from "sdk"', selector: namespace_import}
+constraints:
+  PARAMS:
+    kind: object
+    not:
+      has: {stopBy: neighbor, matches: may-supply-options-with-env}
+---
+id: no-sdk-query-without-env-tsx
+language: tsx
+severity: error
+message: Pass options.env from buildSdkEnvironment() to the Agent SDK query so it does not inherit host secrets.
+files:
+  - 'src/**'
+utils:
+  may-supply-options-with-env:
+    any:
+      - kind: spread_element
+      - kind: shorthand_property_identifier
+        regex: '^options$'
+      - kind: pair
+        has: {field: key, kind: computed_property_name}
+      - kind: pair
+        has: {field: key, regex: '^options$|^[''"]options[''"]$'}
+        not:
+          has:
+            field: value
+            kind: object
+            not:
+              has:
+                stopBy: neighbor
+                any:
+                  - kind: spread_element
+                  - kind: shorthand_property_identifier
+                    regex: '^env$'
+                  - kind: pair
+                    has:
+                      field: key
+                      any: [{kind: computed_property_name}, {regex: '^env$|^[''"]env[''"]$'}]
+  sdk-import:
+    kind: import_statement
+    has: {field: source, regex: '^[''"]@anthropic-ai/claude-agent-sdk[''"]$'}
+rule:
+  any:
+    - all:
+        - pattern: $QUERY($PARAMS)
+        - inside:
+            kind: program
+            stopBy: end
+            has:
+              all:
+                - matches: sdk-import
+                - has:
+                    stopBy: end
+                    any:
+                      - regex: '^query$'
+                        pattern: {context: 'import { $QUERY } from "sdk"', selector: import_specifier}
+                      - pattern: {context: 'import { query as $QUERY } from "sdk"', selector: import_specifier}
+    - all:
+        - pattern: $SDK.query($PARAMS)
+        - inside:
+            kind: program
+            stopBy: end
+            has:
+              all:
+                - matches: sdk-import
+                - has:
+                    stopBy: end
+                    pattern: {context: 'import * as $SDK from "sdk"', selector: namespace_import}
+constraints:
+  PARAMS:
+    kind: object
+    not:
+      has: {stopBy: neighbor, matches: may-supply-options-with-env}

@@ -234,6 +234,123 @@ async function scanReplacementFixtures(): Promise<{ matches: ReplacementMatch[],
     }
 }
 
+const CHILD_ENV_RULE_CASES = [
+    {
+        id:      'no-bun-spawn-without-env',
+        flagged: [
+            'Bun.spawn(["cmd"]);',
+            'Bun.spawn(["cmd"], { stdout: "pipe" });',
+            'Bun.spawnSync({ cmd: ["cmd"] });',
+            'Bun.spawnSync(["cmd"], { other: { env } });',
+            'Bun?.spawn(["cmd"]);',
+        ],
+        clean: [
+            'Bun.spawn(["cmd"], { stdout: "pipe", env });',
+            'Bun.spawnSync(["cmd"], { "env": filtered });',
+            'Bun.spawn({ cmd: ["cmd"], env: filtered });',
+            'Bun.spawnSync({ env, cmd: ["cmd"] });',
+            'other.spawn(["cmd"]);',
+        ],
+    },
+    {
+        id:      'no-child-process-import',
+        flagged: [
+            'import "node:child_process";',
+            'import { spawn } from "child_process";',
+            'const mod = import("node:child_process");',
+            'const legacy = import(`child_process`);',
+            'const { exec } = require("child_process");',
+            'const node = require("node:child_process");',
+            'export { spawnSync } from "node:child_process";',
+            'module.require("node:child_process");',
+            'import.meta.require("child_process");',
+        ],
+        clean: [
+            'import { spawn } from "./child_process";',
+            'const label = "node:child_process";',
+            'const mod = import("node:fs");',
+            'require("node:path");',
+        ],
+    },
+    {
+        id:      'no-sdk-query-without-env',
+        flagged: [
+            'import { query, query as askSdk, tool } from "@anthropic-ai/claude-agent-sdk"; import * as sdk from "@anthropic-ai/claude-agent-sdk";',
+            'query({ prompt });',
+            'query({ options: { model }, prompt });',
+            'query({ prompt, options: { nested: { env } } });',
+            'askSdk({ prompt });',
+            'sdk.query({ prompt });',
+        ],
+        clean: [
+            'import { query } from "@anthropic-ai/claude-agent-sdk";',
+            'query({ prompt, options: { env } });',
+            'query({ options: { model, "env": filtered }, prompt });',
+            'query({ prompt, options });',
+            'query({ prompt, options: buildOptions() });',
+            'query({ prompt, options: { ...builtOptions } });',
+            'query(params);',
+            'db.query({ prompt });',
+        ],
+    },
+] as const;
+
+async function scanChildEnvFixtures(): Promise<{ matches: ReplacementMatch[], exitCode: number }> {
+    const created = await Bun.$`mktemp -d ${path.join(tmpdir(), 'ast-grep-child-env-XXXXXX')}`.text();
+    const projectDir = created.trim();
+    try {
+        await Bun.write(path.join(projectDir, 'sgconfig.yml'), 'ruleDirs:\n  - rules\n');
+        await Promise.all(CHILD_ENV_RULE_CASES.flatMap(({ id, flagged, clean }) => [
+            copyInto(projectDir, path.join(REPO_ROOT, '.ast-grep', `${id}.yml`), `rules/${id}.yml`),
+            ...DIRECTIVE_VARIANTS.flatMap(([extension]) => [
+                Bun.write(path.join(projectDir, 'src', id, `flagged.${extension}`), flagged.join('\n')),
+                Bun.write(path.join(projectDir, 'src', id, `clean.${extension}`), clean.join('\n')),
+                Bun.write(path.join(projectDir, 'tests', id, `flagged.${extension}`), flagged.join('\n')),
+            ]),
+        ]));
+        await Promise.all([
+            Bun.write(path.join(projectDir, 'src/child-process-import-equals.ts'), 'import cp = require("node:child_process");'),
+            Bun.write(path.join(projectDir, 'src/other-query.ts'), 'import { query } from "./database";\nquery({ prompt });'),
+            Bun.write(path.join(projectDir, 'src/generic-spawn.ts'), 'Bun.spawn<"pipe">(cmd);\nBun.spawnSync<"pipe">({ cmd, env });'),
+            Bun.write(path.join(projectDir, 'src/generic-spawn.tsx'), 'Bun.spawnSync<"pipe">({ cmd });\nBun.spawn<"pipe">(cmd, { env });'),
+        ]);
+        const proc = Bun.spawn(['ast-grep', 'scan', '--json'], { cwd: projectDir, stdout: 'pipe', stderr: 'pipe' });
+        const stdout = await new Response(proc.stdout).text();
+        const exitCode = await proc.exited;
+        return { matches: JSON.parse(stdout || '[]') as ReplacementMatch[], exitCode };
+    } finally {
+        await Bun.$`rm -rf ${projectDir}`.quiet();
+    }
+}
+
+describe('child environment ast-grep rules', () => {
+    let scan: { matches: ReplacementMatch[], exitCode: number };
+
+    beforeAll(async () => {
+        scan = await scanChildEnvFixtures();
+    });
+
+    test('only flags offending production forms, for all supported source extensions', () => {
+        expect(scan.exitCode).toBe(1);
+        const diagnostics = scan.matches.map(({ ruleId, file, range }) => `${file}:${range.start.line + 1}:${ruleId}`);
+        const expected = CHILD_ENV_RULE_CASES.flatMap(({ id, flagged }) =>
+            DIRECTIVE_VARIANTS.flatMap(([extension, suffix]) => flagged.flatMap((_, index) => {
+                // The SDK import establishes provenance; the call sites are the violations.
+                if(id === 'no-sdk-query-without-env' && index === 0) {
+                    return [];
+                }
+                return [`src/${id}/flagged.${extension}:${index + 1}:${id}${suffix}`];
+            })));
+        expected.push(
+            'src/child-process-import-equals.ts:1:no-child-process-import',
+            'src/generic-spawn.ts:1:no-bun-spawn-without-env',
+            'src/generic-spawn.tsx:1:no-bun-spawn-without-env-tsx'
+        );
+        expect(diagnostics).toHaveLength(expected.length);
+        expect(new Set(diagnostics)).toEqual(new Set(expected));
+    });
+});
+
 describe('no whole-file lint disables under src ast-grep rule', () => {
     let scan: { matches: ReplacementMatch[], exitCode: number };
 

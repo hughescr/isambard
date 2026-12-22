@@ -1,0 +1,92 @@
+id: no-bun-spawn-without-env
+language: typescript
+severity: error
+message: Pass an explicit env option from buildChildEnvironment() to Bun.spawn or Bun.spawnSync so the child does not inherit host secrets.
+files:
+  - 'src/**'
+rule:
+  all:
+    - kind: call_expression
+      has:
+        field: function
+        kind: member_expression
+        all:
+          - has: {field: object, pattern: Bun}
+          - has: {field: property, regex: '^(spawn|spawnSync)$'}
+    - not:
+        has:
+          field: arguments
+          has:
+            kind: object
+            stopBy: neighbor
+            has:
+              stopBy: neighbor
+              any:
+                - kind: shorthand_property_identifier
+                  regex: '^env$'
+                - kind: pair
+                  has:
+                    field: key
+                    regex: '^env$|^[''"]env[''"]$'
+---
+id: no-bun-spawn-without-env-javascript
+language: javascript
+severity: error
+message: Pass an explicit env option from buildChildEnvironment() to Bun.spawn or Bun.spawnSync so the child does not inherit host secrets.
+files:
+  - 'src/**'
+rule:
+  all:
+    - kind: call_expression
+      has:
+        field: function
+        kind: member_expression
+        all:
+          - has: {field: object, pattern: Bun}
+          - has: {field: property, regex: '^(spawn|spawnSync)$'}
+    - not:
+        has:
+          field: arguments
+          has:
+            kind: object
+            stopBy: neighbor
+            has:
+              stopBy: neighbor
+              any:
+                - kind: shorthand_property_identifier
+                  regex: '^env$'
+                - kind: pair
+                  has:
+                    field: key
+                    regex: '^env$|^[''"]env[''"]$'
+---
+id: no-bun-spawn-without-env-tsx
+language: tsx
+severity: error
+message: Pass an explicit env option from buildChildEnvironment() to Bun.spawn or Bun.spawnSync so the child does not inherit host secrets.
+files:
+  - 'src/**'
+rule:
+  all:
+    - kind: call_expression
+      has:
+        field: function
+        kind: member_expression
+        all:
+          - has: {field: object, pattern: Bun}
+          - has: {field: property, regex: '^(spawn|spawnSync)$'}
+    - not:
+        has:
+          field: arguments
+          has:
+            kind: object
+            stopBy: neighbor
+            has:
+              stopBy: neighbor
+              any:
+                - kind: shorthand_property_identifier
+                  regex: '^env$'
+                - kind: pair
+                  has:
+                    field: key
+                    regex: '^env$|^[''"]env[''"]$'

@@ -1,0 +1,68 @@
+id: no-child-process-import
+language: typescript
+severity: error
+message: Do not load child_process in production code. Use Bun.spawn or Bun.spawnSync with a filtered env from buildChildEnvironment().
+files:
+  - 'src/**'
+utils:
+  child-process-module:
+    regex: ^['"`](node:)?child_process['"`]$
+rule:
+  any:
+    - all:
+        - any: [{kind: import_statement}, {kind: export_statement}, {kind: import_require_clause}]
+        - has: {field: source, matches: child-process-module}
+    - kind: call_expression
+      has:
+        field: function
+        any: [{kind: import}, {pattern: require}, {pattern: module.require}, {pattern: import.meta.require}]
+      all:
+        - has:
+            field: arguments
+            has: {stopBy: neighbor, matches: child-process-module}
+---
+id: no-child-process-import-javascript
+language: javascript
+severity: error
+message: Do not load child_process in production code. Use Bun.spawn or Bun.spawnSync with a filtered env from buildChildEnvironment().
+files:
+  - 'src/**'
+utils:
+  child-process-module:
+    regex: ^['"`](node:)?child_process['"`]$
+rule:
+  any:
+    - all:
+        - any: [{kind: import_statement}, {kind: export_statement}]
+        - has: {field: source, matches: child-process-module}
+    - kind: call_expression
+      has:
+        field: function
+        any: [{kind: import}, {pattern: require}, {pattern: module.require}, {pattern: import.meta.require}]
+      all:
+        - has:
+            field: arguments
+            has: {stopBy: neighbor, matches: child-process-module}
+---
+id: no-child-process-import-tsx
+language: tsx
+severity: error
+message: Do not load child_process in production code. Use Bun.spawn or Bun.spawnSync with a filtered env from buildChildEnvironment().
+files:
+  - 'src/**'
+utils:
+  child-process-module:
+    regex: ^['"`](node:)?child_process['"`]$
+rule:
+  any:
+    - all:
+        - any: [{kind: import_statement}, {kind: export_statement}, {kind: import_require_clause}]
+        - has: {field: source, matches: child-process-module}
+    - kind: call_expression
+      has:
+        field: function
+        any: [{kind: import}, {pattern: require}, {pattern: module.require}, {pattern: import.meta.require}]
+      all:
+        - has:
+            field: arguments
+            has: {stopBy: neighbor, matches: child-process-module}
