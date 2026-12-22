@@ -53,19 +53,28 @@ export class ValidationError extends StorageError {
 /** Why the SQLite database was refused at open (#155, design §4.2). */
 export type DatabaseOpenRefusalReason = 'missing-file' | 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new' | 'unsafe-permissions';
 
+const DATABASE_OPEN_GUIDANCE = {
+    'missing-file':             '',
+    'wal-unavailable':          ' See "When Izzy refuses to start" in docs/storage-operations.md.',
+    'quick-check-failed':       ' See "When Izzy refuses to start" in docs/storage-operations.md.',
+    'foreign-key-check-failed': ' Follow the restore procedure in docs/storage-operations.md.',
+    'schema-too-new':           ' Use a build that supports this schema version; see docs/storage-operations.md.',
+    'unsafe-permissions':       ' Correct the permissions as described in docs/storage-operations.md.',
+} satisfies Record<DatabaseOpenRefusalReason, string>;
+
 /**
  * Error thrown when the SQLite database fails a startup check: its directory, file or side files
  * are open to other users, WAL cannot be set, `quick_check` or `foreign_key_check` reports a
  * problem or fails to run (the SQLite error is the `cause`), or the file's schema version is newer
  * than the code knows, or the existing-only opener was given a missing file. The store fails
- * closed; the message points to restoration or initialization as appropriate.
+ * closed; the message gives guidance for the particular reason.
  */
 export class DatabaseOpenRefusedError extends StorageError {
     declare public readonly context: { path: string, reason: DatabaseOpenRefusalReason, detail: string };
 
     constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string, cause?: unknown) {
         super(
-            `Refusing to open the database ${path} (${reason}): ${detail}.${reason === 'missing-file' ? '' : ' Follow the restore procedure in docs/storage-operations.md.'}`,
+            `Refusing to open the database ${path} (${reason}): ${detail}.${DATABASE_OPEN_GUIDANCE[reason]}`,
             ErrorCode.DATABASE_OPEN_REFUSED,
             { path, reason, detail }
         );

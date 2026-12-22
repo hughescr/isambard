@@ -8,7 +8,7 @@
  * it; it never changes the mode of anything that already existed. Every connection then sets,
  * in this order: `busy_timeout = 5000`, `journal_mode = WAL`, `synchronous = FULL`,
  * `fullfsync = ON` (a real disk flush per commit on macOS), `foreign_keys = ON`. The open fails
- * closed, naming the restore procedure, when WAL cannot be set, when `quick_check` or
+ * closed with guidance specific to the reason when WAL cannot be set, when `quick_check` or
  * `foreign_key_check` reports a problem or cannot run, or when the file's schema is newer than
  * the code knows; otherwise the schema is brought up to date.
  *

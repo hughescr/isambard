@@ -45,7 +45,7 @@ Izzy opens the database at start with `openExistingDatabase`, after loading its 
 
 What a refused start changes: a `missing-file` or `unsafe-permissions` refusal happens before SQLite opens anything, so nothing changes. The other checks run on an open read-write connection, which first sets WAL mode (a file that was not in WAL mode is switched) and may leave side files behind. A schema upgrade runs only after every check passed.
 
-The message has this form: `Refusing to open the database <path> (<reason>): <detail>.` Except for `missing-file`, it ends with `Follow the restore procedure in docs/storage-operations.md.` That sentence points to this page and does not apply to every reason; the table says what to do.
+The message has this form: `Refusing to open the database <path> (<reason>): <detail>.` Except for `missing-file`, whose detail already says how to initialize a new or reset instance, it ends with guidance specific to the refusal reason. The table says when to retry, correct configuration or permissions, change builds, or restore.
 
 | Reason | What it means | What to do |
 |---|---|---|
@@ -79,7 +79,7 @@ It never overwrites or deletes anything that was there before. If the file or an
 |---|---|---|
 | 0 | `Initialized SQLite storage at <file>` | Done. The file is closed. |
 | 1 | `Refusing to initialize SQLite storage: <path> already exists. For a reset, move the old file and any side files away first.` | Something is already there; nothing changed. |
-| 1 | `Storage initialization failed: <error>` (possibly after cleanup lines) | For example the directory is open to other users: `… has mode 0755, open to other users; run: chmod 700 '<directory>'`. Run `chmod 700 "$(dirname "$DB")"` and try again. (The trailing "Follow the restore procedure" sentence does not apply here.) |
+| 1 | `Storage initialization failed: <error>` (possibly after cleanup lines) | For example the directory is open to other users: `… has mode 0755, open to other users; run: chmod 700 '<directory>'`. Run `chmod 700 "$(dirname "$DB")"` and try again. |
 | 2 | `UsageError: Usage: bun tools/storage-init.ts [<database-file>]` or `UsageError: The database file must be a plain filesystem path, not ':memory:' or a file: URI: <arg>` | Bad arguments; nothing was touched. |
 
 ### New instance

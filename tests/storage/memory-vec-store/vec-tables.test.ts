@@ -2,7 +2,8 @@ import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { VectorIndexError } from '@/errors';
-import { deleteMemoryVector, deleteMemoryVectors, dropVecTables, ensureVecTables, loadVecExtension, type VecDatabase } from '@/storage/memory-vec-store/vec-tables';
+import { dropVecTables } from '@/storage';
+import { deleteMemoryVector, deleteMemoryVectors, ensureVecTables, loadVecExtension, type VecDatabase } from '@/storage/memory-vec-store/vec-tables';
 import { immediateTransaction } from '@/storage/sqlite';
 
 const insertMemory = `INSERT INTO memories(path, content, content_hash, content_type, created_at, updated_at)

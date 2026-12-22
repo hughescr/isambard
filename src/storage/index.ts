@@ -89,6 +89,7 @@ export {
 export {
     loadVecExtension,
     ensureVecTables,
+    dropVecTables,
     deleteMemoryVector,
     deleteMemoryVectors,
     searchMemoryVectors,

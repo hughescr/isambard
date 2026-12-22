@@ -30,14 +30,24 @@ describe('storage error module surface', () => {
 });
 
 describe('DatabaseOpenRefusedError', () => {
-    test('names the file, the reason and the restore procedure, and carries its own code', () => {
+    test.each([
+        ['unsafe-permissions', 'Correct the permissions as described in docs/storage-operations.md.'],
+        ['wal-unavailable', 'See "When Izzy refuses to start" in docs/storage-operations.md.'],
+        ['schema-too-new', 'Use a build that supports this schema version; see docs/storage-operations.md.'],
+        ['foreign-key-check-failed', 'Follow the restore procedure in docs/storage-operations.md.'],
+    ] as const)('gives reason-specific guidance for %s', (reason, guidance) => {
+        const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', reason, 'detail');
+        expect(error.message).toBe(`Refusing to open the database /db/isambard.sqlite (${reason}): detail. ${guidance}`);
+    });
+
+    test('names the file, the reason and the integrity-check guidance, and carries its own code', () => {
         const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', 'quick-check-failed', 'row 3 missing from index x');
         expect(error).toBeInstanceOf(StorageError);
         expect(error.name).toBe('DatabaseOpenRefusedError');
         expect(error.code).toBe(ErrorCode.DATABASE_OPEN_REFUSED);
         expect(error.message).toBe(
             'Refusing to open the database /db/isambard.sqlite (quick-check-failed): row 3 missing from index x. '
-            + 'Follow the restore procedure in docs/storage-operations.md.'
+            + 'See "When Izzy refuses to start" in docs/storage-operations.md.'
         );
         expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason: 'quick-check-failed', detail: 'row 3 missing from index x' });
         expect(Object.hasOwn(error, 'cause')).toBe(false);

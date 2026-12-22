@@ -14,9 +14,7 @@
  */
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
-import { ensureVecTables, MEMORY_DATABASE_PATH, type VecDatabase } from '../src/storage';
-// The top-level storage barrel does not export dropVecTables; the vector-store module's own barrel does.
-import { dropVecTables } from '../src/storage/memory-vec-store';
+import { dropVecTables, ensureVecTables, MEMORY_DATABASE_PATH, type VecDatabase } from '../src/storage';
 import { DatabaseOpenRefusedError, TransactionRollbackFailedError } from '@/errors';
 
 /** The machine bindings the script needs. */
