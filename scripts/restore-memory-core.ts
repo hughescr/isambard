@@ -12,8 +12,8 @@
  *
  * @module scripts/restore-memory-core
  */
-import path from 'node:path';
 import type { Database } from 'bun:sqlite';
+import path from 'node:path';
 import { immediateTransaction, isMemoryPath, MEMORY_DATABASE_PATH, memoryPathControlError, readUserVersion } from '../src/storage';
 import { DatabaseOpenRefusedError } from '@/errors';
 

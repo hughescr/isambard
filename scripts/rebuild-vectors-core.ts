@@ -12,8 +12,8 @@
  *
  * @module scripts/rebuild-vectors-core
  */
-import path from 'node:path';
 import type { Database } from 'bun:sqlite';
+import path from 'node:path';
 import { dropVecTables, ensureVecTables, MEMORY_DATABASE_PATH, type VecDatabase } from '../src/storage';
 import { DatabaseOpenRefusedError, TransactionRollbackFailedError } from '@/errors';
 

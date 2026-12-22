@@ -13,10 +13,8 @@ import boundaries from './boundaries.config.mjs';
  * - Rule ids of leftover ESLint plugins are aliased (`eslint-core/…`, `unicorn-js/…`, `import-x-js/…`,
  *   `n-js/…`, `jest-js/…`); a disable comment must name the alias to suppress them.
  *
- * Run with Node, never Bun (see `bun run lint`): Bun through 1.4.5 truncates piped output at 65,536 bytes (#188). The layer
- * rules come from boundaries.config.mjs and resolve against its own `root`, so any working directory
- * gives the same findings; `bun run lint` runs from the repo root, where the Oxlint config and the
- * ESLint `package.json` check are found.
+ * The layer rules resolve against the `root` in boundaries.config.mjs; `bun run lint` runs from the repo
+ * root, where the Oxlint config and ESLint `package.json` check are found.
  */
 
 const boundariesOrderOptions = {

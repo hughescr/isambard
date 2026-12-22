@@ -53,7 +53,7 @@ utils → errors → config → storage → services → agent ⇄ {email, bsky}
 
 5. `discord.js` and `@discordjs/*` are fenced separately, by `oxlint.config.ts`'s `no-restricted-imports` (not the boundaries rule): only `src/integrations/discord/**` and `src/app/**` may import them, and your platform's integration folder must not. The one existing exemption is `src/agent/discord-mcp-server.ts` (the Discord MCP adapter the agent module hosts by convention), which carries its own scoped `// eslint-disable-next-line no-restricted-imports -- <reason>` (Oxlint honours the ESLint directive syntax) rather than an `ignorePatterns` entry — don't take that as precedent for a new platform's integration folder.
 
-Boundary violations are caught at lint time — run `bun run lint` to verify (Oxlint runs under Node; the boundaries rules resolve against the `root` in `boundaries.config.mjs`, so the findings do not depend on the working directory).
+Run `bun run lint` to check for boundary violations. The boundary rules resolve paths against the `root` in `boundaries.config.mjs`, not the working directory.
 
 ### How the platform connects to the agent layer
 

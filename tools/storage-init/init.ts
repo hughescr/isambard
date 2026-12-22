@@ -1,6 +1,6 @@
 /** Explicitly initializes new SQLite storage; the application itself never creates a missing database. */
-import path from 'node:path';
 import type { Database } from 'bun:sqlite';
+import path from 'node:path';
 import { MEMORY_DATABASE_PATH } from '@/storage';
 
 class UsageError extends Error {

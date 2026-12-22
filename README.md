@@ -169,7 +169,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 | `bun test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |
-| `bun run lint` | Lint gate: Oxlint (under Node, type-aware via `tsrs`, with `@hughescr/oxlint-config-default`) plus ESLint on `package.json` only, plus the ast-grep scan (`check:ast-grep`), plus the Stryker directive checker. Always runs `node` for Oxlint ([#188](https://github.com/hughescr/isambard/issues/188) tracks the launcher) |
+| `bun run lint` | Lint gate: Oxlint (type-aware via `tsrs`, with `@hughescr/oxlint-config-default`) plus ESLint on `package.json` only, plus the ast-grep scan (`check:ast-grep`), plus the Stryker directive checker |
 | `bun run check:ast-grep` | ast-grep syntax bans, also run by `bun run lint` (Isambard's project-specific rules in `.ast-grep/*.yml`, plus the shared package's rules including the generic `no-test-*` and `no-silent-catch-undefined` bans, via `sgconfig.yml`) |
 | `bun run typecheck` | TypeScript validation (root `tsconfig.json`, then `src/tsconfig.json`) |
 

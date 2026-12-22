@@ -19,8 +19,8 @@
  * never queried: that needs the sqlite-vec extension, and the check must work, and say so, without
  * it. `memory_embeddings` is an ordinary table and supplies the informational vector checks.
  */
-import path from 'node:path';
 import type { Database } from 'bun:sqlite';
+import path from 'node:path';
 import { checkVectors, formatVectorCheck, type VectorCheckOptions, type VectorCheckResult } from './vectors';
 import {
     checkFtsIntegrity,

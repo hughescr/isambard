@@ -23,7 +23,7 @@ Stryker runs each test up to hundreds of times, so every test should take under 
 `mock.module()` belongs only in `tests/setup.ts`. That is why `jest/require-hook` is off; do not enable it.
 
 ## Lint
-The rules live in `oxlint.config.ts`, `boundaries.config.mjs` (which module may import which), `.ast-grep/` and the shared `@hughescr/oxlint-config-default` package. A finding names its rule. If you run Oxlint directly, run it under Node, not Bun, which truncates long piped output (#188).
+The rules live in `oxlint.config.ts`, `boundaries.config.mjs` (which module may import which), `.ast-grep/` and the shared `@hughescr/oxlint-config-default` package. A finding names its rule. If you run Oxlint directly, use `bun node_modules/oxlint/bin/oxlint`, as the lint script does: plain `bunx oxlint` starts Node, which sorts `bun:sqlite` type imports differently.
 
 Fix the code rather than suppress the rule. When an exception is justified:
 - Oxlint: `// eslint-disable-next-line <rule> -- <specific reason>`, with the rule id exactly as reported (some have an alias prefix such as `jest-js/`).
