@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
+import { DateTime } from 'luxon';
 import { makeHealthEntry, makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { dayWindow } from '@/agent/session/calendar-delta';
 import { createContextPolicy, DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS, type CalendarDelta, type EventsDeltaSource, type StateTopSetSource, type CalendarAgendaSource } from '@/agent/session/context-policy';
@@ -585,11 +586,11 @@ describe('createContextPolicy — incomplete calendar polls', () => {
     const HOME_NOTE = '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).';
 
     /** A policy whose successive polls return `reads`, on a clock that `poll` moves on by `afterMs` first. */
-    function setup(reads: AgendaRead[], calendarPollIntervalMs?: number) {
+    function setup(reads: (AgendaRead | Promise<AgendaRead>)[], calendarPollIntervalMs?: number) {
         let t = T0;
         const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>();
         for(const read of reads) {
-            loadCalendarAgenda.mockResolvedValueOnce(read);
+            loadCalendarAgenda.mockReturnValueOnce(Promise.resolve(read));
         }
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda }, calendarPollIntervalMs });
         let last: CalendarDelta | undefined;
@@ -845,6 +846,199 @@ describe('createContextPolicy — incomplete calendar polls', () => {
         mark();
         const other = await policy.calendarDelta('u2', TZ);
         expect(other.unread?.isNew).toBe(true);
+    });
+
+    describe('overlapping turns (#249, #251)', () => {
+        const extra = makeEvent(T0, { uid: 'extra' });
+        const summaries = (entries: { summary: string }[]) => entries.map(entry => entry.summary);
+
+        /** Shows `reads[0]`, then lets two turns compare `reads[1]` and `reads[2]` with it before either settles. */
+        async function overlap(...reads: [AgendaRead, AgendaRead, AgendaRead, ...AgendaRead[]]) {
+            const context = setup(reads);
+            await context.poll();
+            context.mark();
+            const first = await context.poll(HOUR_MS);
+            const second = await context.poll(HOUR_MS);
+            return { ...context, first, second };
+        }
+
+        test.each(['first', 'second'] as const)('an event that only the first turn saw is reported as removed later, when the %s turn settles first', async (settlesFirst) => {
+            const { policy, poll, mark, first, second } = await overlap(complete([work]), complete([work, extra]), complete([work]));
+            expect(uids(first.added)).toEqual(['extra']);
+            expect(second.removed).toEqual([]);
+            const settled = settlesFirst === 'first' ? [first, second] : [second, first];
+            for(const delta of settled) {
+                policy.markCalendarSeen('u1', delta);
+            }
+
+            const later = await poll();
+            expect(later.polled).toBe(false);
+            expect(uids(later.removed)).toEqual(['extra']);
+            expect(later.added).toEqual([]);
+            expect(later.changed).toEqual([]);
+            mark();
+            const next = await poll();
+            expect(next.removed).toEqual([]);
+        });
+
+        test('a slow poll does not replace the cached result of one that started later, but its own turn gets it', async () => {
+            const slowRead = Promise.withResolvers<AgendaRead>();
+            const { poll, mark } = setup([complete([]), slowRead.promise, complete([work])]);
+            await poll();
+            mark();
+            const slow = poll(HOUR_MS);
+            const newer = await poll(1);
+            expect(uids(newer.added)).toEqual(['work']);
+            mark();
+            slowRead.resolve(complete([home]));
+            const late = await slow; // withdrawn: never marked
+            expect(uids(late.agenda)).toEqual(['home']);
+
+            const cached = await poll();
+            expect(cached.polled).toBe(false);
+            expect(uids(cached.agenda)).toEqual(['work']);
+            expect(cached.removed).toEqual([]);
+        });
+
+        test('a finished poll is reused while a later one is still running, and then the later one is', async () => {
+            const reads = [Promise.withResolvers<AgendaRead>(), Promise.withResolvers<AgendaRead>()];
+            const { poll, loadCalendarAgenda } = setup(reads.map(({ promise }) => promise));
+            const first = poll();
+            const second = poll(1);
+            reads[0].resolve(complete([work]));
+            await first;
+            const third = await poll(1);
+            expect(third.polled).toBe(false);
+            expect(uids(third.agenda)).toEqual(['work']);
+
+            reads[1].resolve(complete([home]));
+            await second;
+            const fourth = await poll(1);
+            const fifth = await poll(1);
+            expect(uids(fourth.agenda)).toEqual(['home']);
+            expect(uids(fifth.agenda)).toEqual(['home']);
+            expect(loadCalendarAgenda).toHaveBeenCalledTimes(2);
+        });
+
+        test('a poll that is overtaken by a reset is not reused after it', async () => {
+            const read = Promise.withResolvers<AgendaRead>();
+            const { policy, poll } = setup([read.promise, complete([home])]);
+            const early = poll();
+            policy.resetAll();
+            read.resolve(complete([work]));
+            await early;
+
+            const fresh = await poll();
+            expect(uids(fresh.agenda)).toEqual(['home']);
+        });
+
+        test('an event that only the first of two first-ever turns listed is reported as removed later', async () => {
+            const { policy, poll } = setup([complete([work, extra]), complete([work])]);
+            const first = await poll();
+            const second = await poll(HOUR_MS);
+            expect(second.isFirst).toBe(true);
+            policy.markCalendarSeen('u1', first);
+            policy.markCalendarSeen('u1', second);
+
+            const later = await poll();
+            expect(uids(later.removed)).toEqual(['extra']);
+        });
+
+        test('a removal that only the first turn saw is followed by an addition', async () => {
+            const { policy, poll, first, second } = await overlap(complete([work, extra]), complete([work]), complete([work, extra]));
+            expect(uids(first.removed)).toEqual(['extra']);
+            expect(second.added).toEqual([]);
+            policy.markCalendarSeen('u1', first);
+            policy.markCalendarSeen('u1', second);
+
+            const later = await poll();
+            expect(uids(later.added)).toEqual(['extra']);
+        });
+
+        test('a change that only the first turn saw is reported when it is undone', async () => {
+            const { policy, poll, first, second } = await overlap(complete([work]), complete([{ ...work, summary: 'Moved' }]), complete([work]));
+            expect(summaries(first.changed)).toEqual(['Moved']);
+            expect(second.changed).toEqual([]);
+            policy.markCalendarSeen('u1', first);
+            policy.markCalendarSeen('u1', second);
+
+            const later = await poll();
+            expect(summaries(later.changed)).toEqual(['Standup']);
+        });
+
+        test('two turns that show the same changes leave nothing to report', async () => {
+            const after = complete([{ ...work, summary: 'Moved' }, extra]);
+            const { policy, poll, first, second } = await overlap(complete([work, home]), after, after);
+            expect(second.added).toEqual(first.added);
+            policy.markCalendarSeen('u1', first);
+            policy.markCalendarSeen('u1', second);
+
+            const later = await poll();
+            expect(later.added).toEqual([]);
+            expect(later.changed).toEqual([]);
+            expect(later.removed).toEqual([]);
+        });
+
+        test('a poll from before midnight that completes after a newer turn settled does not repeat an addition', async () => {
+            const DAY_MS = 24 * HOUR_MS;
+            const today = makeEvent(T0 + DAY_MS, { uid: 'today' });
+            const slow = Promise.withResolvers<AgendaRead>();
+            const { policy, poll, mark } = setup([complete([work]), slow.promise, complete([today]), complete([today])]);
+            await poll();
+            mark();
+            const slowPoll = poll(HOUR_MS);
+            const newer = await poll(DAY_MS);
+            expect(uids(newer.added)).toEqual(['today']);
+            mark();
+            slow.resolve(complete([work, extra]));
+            const late = await slowPoll;
+            // The newer mark forgot the past day's entries, so the late poll cannot know that 'work' was shown.
+            expect(uids(late.added)).toEqual(['extra', 'work']);
+
+            // The late poll's turn is withdrawn.
+            const afterWithdrawal = await poll();
+            expect(afterWithdrawal.added).toEqual([]);
+
+            // A late poll's turn that is shown does not bring the day before back either.
+            policy.markCalendarSeen('u1', late);
+            const afterShown = await poll();
+            expect(afterShown.added).toEqual([]);
+            expect(afterShown.removed).toEqual([]);
+        });
+
+        test('an unread calendar is mentioned again when a note about another one was shown since', async () => {
+            const { policy, poll, first, second } = await overlap(incomplete([work], 'Home'), incomplete([work], 'Office'), incomplete([work, extra], 'Home'), incomplete([work, extra], 'Office'), incomplete([work, extra], 'Office'));
+            expect(first.unread?.isNew).toBe(true);
+            expect(second.unread).toEqual({ note: HOME_NOTE, isNew: false });
+            policy.markCalendarSeen('u1', first);
+            policy.markCalendarSeen('u1', second);
+
+            const later = await poll(5 * MINUTE_MS);
+            expect(later.unread?.note).toContain('Office');
+            expect(later.unread?.isNew).toBe(true);
+        });
+
+        test('a poll is not reused for a display zone with the same day bounds but another date', async () => {
+            // Like Pacific/Honolulu and Pacific/Kiritimati: the day has the same start and end, but not the same date.
+            const [west, east] = ['UTC-10', 'UTC+14'];
+            expect(dayWindow(T0, west)).toEqual(dayWindow(T0, east));
+            const date = (zone: string) => DateTime.fromMillis(T0, { zone }).toFormat('yyyy-MM-dd') as LocalDate;
+            const holiday = makeEvent(T0, { uid: 'holiday', time: { kind: 'all_day', start: date(west), endExclusive: date(east) } });
+            const { policy, loadCalendarAgenda } = setup([complete([holiday]), complete([holiday])]);
+            const inWest = await policy.calendarDelta('u1', west);
+            expect(uids(inWest.agenda)).toEqual(['holiday']);
+            policy.markCalendarSeen('u1', inWest);
+
+            const inEast = await policy.calendarDelta('u1', east);
+            expect(inEast.polled).toBe(true);
+            expect(inEast.agenda).toEqual([]);
+            expect(inEast.added).toEqual([]);
+            policy.markCalendarSeen('u1', inEast);
+            const repeated = await policy.calendarDelta('u1', east);
+            expect(repeated.polled).toBe(false);
+            expect(repeated.added).toEqual([]);
+            expect(loadCalendarAgenda).toHaveBeenCalledTimes(2);
+        });
     });
 
     describe('with events that could not be parsed', () => {
@@ -1154,6 +1348,19 @@ describe('createContextPolicy — incomplete calendar polls', () => {
                 expect(later.polled).toBe(true);
                 expect(later.changed).toEqual([]);
                 expect(later.removed).toEqual([]);
+            });
+
+            test('a move that an incomplete poll reported leaves no old occurrence behind', async () => {
+                const { poll, mark } = setup([complete([night(0)]), incomplete([night(0, 22)], 'Home'), complete([night(0, 22)])]);
+                await poll();
+                mark();
+                const moved = await poll(HOUR_MS);
+                expect(moved.changed.map(entry => entry.recurrenceId)).toEqual(['0@22']);
+                mark();
+
+                const recovered = await poll(HOUR_MS);
+                expect(recovered.removed).toEqual([]);
+                expect(recovered.changed).toEqual([]);
             });
 
             test('cancelling only tonight\'s occurrence is a removal', async () => {

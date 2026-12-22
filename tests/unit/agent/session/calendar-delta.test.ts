@@ -2,8 +2,8 @@ import { describe, test, expect, jest, spyOn, afterEach } from 'bun:test';
 import {
     agendaKey,
     agendaFingerprint,
+    applyChanges,
     diffAgenda,
-    mergeAgenda,
     dayWindow,
     toAgenda,
     eventsInWindow,
@@ -531,18 +531,14 @@ describe('eventsInWindow', () => {
     });
 });
 
-describe('mergeAgenda', () => {
-    test('replaces entries by key, keeps the entries that were not read, and appends new ones', () => {
+describe('applyChanges', () => {
+    test('takes out what is gone, puts new versions in place, keeps the rest and appends what is new', () => {
         const kept     = makeEntry({ uid: 'kept' });
         const oldEntry = makeEntry({ uid: 'moved', summary: 'Before' });
         const newEntry = makeEntry({ uid: 'moved', summary: 'After' });
         const added    = makeEntry({ uid: 'added' });
+        const gone     = makeEntry({ uid: 'gone' });
 
-        expect(mergeAgenda([oldEntry, kept], [added, newEntry])).toEqual([newEntry, kept, added]);
-    });
-
-    test('starts from nothing when there is no baseline', () => {
-        const entry = makeEntry();
-        expect(mergeAgenda(undefined, [entry])).toEqual([entry]);
+        expect(applyChanges([oldEntry, gone, kept], [{ ...gone, summary: 'Another version' }], [added, newEntry])).toEqual([newEntry, kept, added]);
     });
 });

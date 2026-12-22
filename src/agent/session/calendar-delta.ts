@@ -131,13 +131,11 @@ export function diffAgenda(baseline: readonly AgendaEntry[] | undefined, current
     return diff;
 }
 
-/**
- * The baseline after a read that may miss some of `baseline`'s entries: `read`'s entries replace or
- * join them by {@link agendaKey}, and every other baseline entry is kept, because it may only be on
- * a calendar that could not be read, or belong to an event that could not be parsed.
- */
-export function mergeAgenda(baseline: readonly AgendaEntry[] | undefined, read: readonly AgendaEntry[]): AgendaEntry[] {
-    return [...new Map([...baseline ?? [], ...read].map(entry => [agendaKey(entry), entry])).values()];
+/** `baseline` without the entries that share an {@link agendaKey} with one of `gone`, and with each of `shown` in place of its earlier version or appended. */
+export function applyChanges(baseline: readonly AgendaEntry[], gone: readonly AgendaEntry[], shown: readonly AgendaEntry[]): AgendaEntry[] {
+    const goneKeys = new Set(gone.map(entry => agendaKey(entry)));
+    const kept = baseline.filter(entry => !goneKeys.has(agendaKey(entry)));
+    return [...new Map([...kept, ...shown].map(entry => [agendaKey(entry), entry])).values()];
 }
 
 /**
