@@ -1286,6 +1286,21 @@ describe('WildDuckClient', () => {
             expect(client.getAuthToken()).toBe('refreshed-token');
         });
 
+        test('a re-authentication answered 404 is an auth failure, told apart from a message answered 404', async () => {
+            const client = await makeInitializedClient();
+            const thrownBy = async (pending: Promise<unknown>): Promise<unknown> => pending.catch((err: unknown) => err);
+
+            expiredTokenServer(Promise.resolve(makeJsonResponse({ error: 'no such route' }, 404)));
+            const loginFailure = await thrownBy(client.moveMessage('Drafts', 42, 'Sent Mail'));
+            mockFetch.mockImplementation(async () => makeJsonResponse({ error: 'no such message' }, 404));
+            const messageFailure = await thrownBy(client.moveMessage('Drafts', 42, 'Sent Mail'));
+
+            expect(loginFailure).toBeInstanceOf(WildDuckError);
+            expect((loginFailure as WildDuckError).context).toEqual({ status: 404, kind: 'auth' });
+            expect(messageFailure).toBeInstanceOf(WildDuckError);
+            expect((messageFailure as WildDuckError).context).toEqual({ status: 404, kind: 'http' });
+        });
+
         test('a caller whose signal stays live waits for the re-authentication and retries once', async () => {
             const client = await makeInitializedClient();
             const auth = Promise.withResolvers<Response>();

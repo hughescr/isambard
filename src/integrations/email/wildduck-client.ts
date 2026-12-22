@@ -1198,8 +1198,9 @@ export class WildDuckClient {
      * Sends one request under a {@link REQUEST_TIMEOUT_MS} deadline, composed with any
      * `options.signal`, and returns what `read` makes of a 2xx response (or `notFound.value` for a
      * 404, when given). A 401 throws a WildDuckAuthError; any other non-2xx a WildDuckError
-     * carrying its status. The deadline covers reading the body too, so it stands down only once
-     * the response is consumed, and an unread body is released while it still stands.
+     * carrying its status, of kind `auth` for the login itself (`skipAuth`) and `http` otherwise.
+     * The deadline covers reading the body too, so it stands down only once the response is
+     * consumed, and an unread body is released while it still stands.
      */
     private async send<T>(path: string, options: RequestInit, read: (response: Response) => Promise<T>, { skipAuth = false, notFound }: { skipAuth?: boolean, notFound?: { value: T } } = {}): Promise<T> {
         const headers: Record<string, string> = {
@@ -1231,7 +1232,7 @@ export class WildDuckClient {
                 const body = await response.text();
                 // Stryker disable next-line llm: response.text returns a string whose only falsy value is the same empty string.
                 const bodySuffix = body ? `: ${body}` : '';
-                throw new WildDuckError(`WildDuck API error: ${response.status} ${response.statusText}${bodySuffix}`, undefined, { status: response.status, kind: 'http' });
+                throw new WildDuckError(`WildDuck API error: ${response.status} ${response.statusText}${bodySuffix}`, undefined, { status: response.status, kind: skipAuth ? 'auth' : 'http' });
             }
 
             return await read(response);

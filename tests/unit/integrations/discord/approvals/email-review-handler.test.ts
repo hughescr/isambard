@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { MessageFlags, type ButtonInteraction, type InteractionUpdateOptions } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import { EmailFolder } from '@/config';
+import { EmailError, WildDuckError } from '@/errors';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { EmailReviewHandler } from '@/integrations/discord/approvals/email-review-handler';
 import type { EmailMetadata } from '@/integrations/email/types';
@@ -364,31 +365,6 @@ describe('EmailReviewHandler.handleButton()', () => {
             expect(embedData.color).toBe(0x00_AA_00);
         });
 
-        test('editReply shows error when getFullMessage returns null (message not found)', async () => {
-            const moveMessage    = mock(async () => undefined);
-            const getFullMessage = mock(() => Promise.resolve(null));
-            const wildDuckConn   = { moveMessage, getFullMessage } as unknown as WildDuckClient;
-            const handler        = new EmailReviewHandler({ wildDuckClient: wildDuckConn, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler: makeAllowlistInteractionHandler() });
-            const { interaction, editReply } = makeInteraction('email-allowlist:42:Review');
-
-            await handler.handleButton(interaction);
-
-            // Should show error (getFullMessage returned null — throws in handler)
-            expect(editReply).toHaveBeenCalledTimes(1);
-            const editReplyArg = editReply.mock.calls[0]?.[0] as { content: string };
-            expect(editReplyArg.content).toContain('error');
-            expect(mockLogger.error).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    uid:    42,
-                    prefix: 'email-allowlist',
-                    err:    expect.objectContaining({
-                        message: 'Message UID 42 not found in Review',
-                        context: { uid: 42, sourceFolder: 'Review' },
-                    }),
-                })
-            );
-        });
-
         test('allowlist handler moves message and shows success embed (allowlist addition is a separate saga flow)', async () => {
             const email    = makeEmail({ from: { name: 'Alice Sender', address: 'alice@example.com' } });
             const wildDuck = makeWildDuck(email);
@@ -721,6 +697,103 @@ describe('EmailReviewHandler.handleButton()', () => {
     // -------------------------------------------------------------------------
     // Error handling
     // -------------------------------------------------------------------------
+
+    describe('a message that is no longer in its folder', () => {
+        const GONE = { status: 404, kind: 'http' } as const;
+
+        /** A handler whose mail server answers a move with `failure`. */
+        function failingHandler(failure: Error): { handler: EmailReviewHandler, startFromApproval: ReturnType<typeof mock> } {
+            const allowlistInteractionHandler = makeAllowlistInteractionHandler();
+            const wildDuckClient = {
+                moveMessage: mock(async () => {
+                    throw failure;
+                }),
+                getFullMessage: mock(async () => makeEmail()),
+            } as unknown as WildDuckClient;
+            return {
+                handler:           new EmailReviewHandler({ wildDuckClient, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler }),
+                startFromApproval: allowlistInteractionHandler.startFromApproval as unknown as ReturnType<typeof mock>,
+            };
+        }
+
+        /** What the card was edited to, its embeds as JSON. */
+        function edits(editReply: ReturnType<typeof mock>): unknown[] {
+            return editReply.mock.calls.map((call) => {
+                const options = call[0] as { embeds: { toJSON: () => unknown }[] };
+                return { ...options, embeds: options.embeds.map(embed => embed.toJSON()) };
+            });
+        }
+
+        const notice = (folder: string): unknown => ({
+            embeds: [{
+                title:       `Message no longer in ${folder}`,
+                description: 'It may have been moved or already handled. Nothing was changed.',
+                color:       0x99_AA_B5,
+            }],
+            components: [],
+        });
+
+        test.each([
+            ['email-trash', 'Review'],
+            ['email-junk', 'Quarantine'],
+            ['email-allow', 'INBOX'],
+            ['email-allowlist', 'Review'],
+        ])('%s says so on the card and logs it at info when WildDuck answers 404', async (prefix, folder) => {
+            const { handler, startFromApproval } = failingHandler(new WildDuckError('no', undefined, GONE));
+            const { interaction, editReply } = makeInteraction(`${prefix}:42:${folder}`);
+
+            await handler.handleButton(interaction);
+
+            expect(edits(editReply)).toEqual([notice(folder)]);
+            expect(startFromApproval).not.toHaveBeenCalled();
+            expect(mockLogger.error).not.toHaveBeenCalled();
+            expect(mockLogger.info.mock.calls).toEqual([[{ uid: 42, folder, prefix, msg: 'Reviewed message is no longer in its folder' }]]);
+        });
+
+        test('allow + allowlist says so, moving and allowlisting nothing, when the message cannot be found to read', async () => {
+            const moveMessage = mock(async () => undefined);
+            const allowlistInteractionHandler = makeAllowlistInteractionHandler();
+            const wildDuckClient = { moveMessage, getFullMessage: mock(async () => null) } as unknown as WildDuckClient;
+            const handler = new EmailReviewHandler({ wildDuckClient, adminDiscordUserId: CRAIG_ID, allowlistInteractionHandler });
+            const { interaction, editReply } = makeInteraction('email-allowlist:42:Review');
+
+            await handler.handleButton(interaction);
+
+            expect(edits(editReply)).toEqual([notice('Review')]);
+            expect(moveMessage).not.toHaveBeenCalled();
+            expect(allowlistInteractionHandler.startFromApproval).not.toHaveBeenCalled();
+            expect(mockLogger.error).not.toHaveBeenCalled();
+            expect(mockLogger.info.mock.calls).toEqual([[{ uid: 42, folder: 'Review', prefix: 'email-allowlist', msg: 'Reviewed message is no longer in its folder' }]]);
+        });
+
+        test('logs an error when the card cannot be edited to say so', async () => {
+            const { handler } = failingHandler(new WildDuckError('no', undefined, GONE));
+            const { interaction, editReply } = makeInteraction('email-trash:42:Review');
+            const failure = new Error('editReply failure');
+            editReply.mockRejectedValue(failure);
+
+            await handler.handleButton(interaction);
+
+            expect(editReply).toHaveBeenCalledTimes(1);
+            expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, msg: 'Failed to send error editReply' }]]);
+        });
+
+        test.each([
+            ['another status', new WildDuckError('WildDuck API error: 500 (was 404)', undefined, { status: 500, kind: 'http' })],
+            ['a 404 from logging in', new WildDuckError('no', undefined, { status: 404, kind: 'auth' })],
+            ['no status', new WildDuckError('WildDuck API error: 404 Not Found')],
+            ['a 404 that is not WildDuck\'s', new EmailError('404', undefined, GONE)],
+        ])('keeps the general error for a failure with %s', async (_label, failure) => {
+            const { handler } = failingHandler(failure);
+            const { interaction, editReply } = makeInteraction('email-trash:42:Review');
+
+            await handler.handleButton(interaction);
+
+            expect(editReply.mock.calls).toEqual([[{ content: 'An error occurred processing your request. Please try again.', embeds: [], components: [] }]]);
+            expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, uid: 42, prefix: 'email-trash', msg: 'Review button handler failed' }]]);
+            expect(mockLogger.info).not.toHaveBeenCalled();
+        });
+    });
 
     describe('error handling', () => {
         test('logs error and sends editReply when move throws', async () => {

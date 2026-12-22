@@ -1,13 +1,22 @@
 import { logger } from '@hughescr/logger';
 import { MessageFlags, type ButtonInteraction, EmbedBuilder  } from 'discord.js';
 import { EmailFolder, EMAIL_REVIEW_PREFIXES } from '@/config';
-import { EmailProcessingError } from '@/errors';
+import { WildDuckError } from '@/errors';
 import type { AllowlistApprovalStarter } from '@/integrations/discord/allowlist-interaction-handler';
 import type { WildDuckClient } from '@/integrations/email';
 import { parseCustomId } from '@/utils';
 
 const GREEN = 0x00_AA_00;
 const RED   = 0xFF_00_00;
+const GREY  = 0x99_AA_B5;
+
+/**
+ * Whether WildDuck answered that the message is not at that folder and UID; retrying can never
+ * succeed. A 404 from logging in again (kind `auth`) says nothing about the message.
+ */
+function isMessageGone(err: unknown): boolean {
+    return err instanceof WildDuckError && err.context?.kind === 'http' && err.context.status === 404;
+}
 
 interface EmailReviewHandlerDeps {
     wildDuckClient:              WildDuckClient
@@ -17,7 +26,8 @@ interface EmailReviewHandlerDeps {
 
 /**
  * Handles button interactions from inbound email review embeds.
- * Supports four actions: trash, junk, allow, and allow+allowlist.
+ * Supports four actions: trash, junk, allow, and allow+allowlist. When the message is no longer in
+ * the folder the button names, the card says so instead of asking the admin to try again.
  */
 export class EmailReviewHandler {
     private readonly wildDuckClient:              WildDuckClient;
@@ -71,6 +81,10 @@ export class EmailReviewHandler {
         try {
             await this.dispatchReviewAction(prefix, interaction, uid, sourceFolder);
         } catch (err) {
+            if(isMessageGone(err)) {
+                await this.showMessageGone(interaction, uid, sourceFolder, prefix);
+                return;
+            }
             logger.error({ err, uid, prefix, msg: 'Review button handler failed' });
             try {
                 await interaction.editReply({
@@ -81,6 +95,20 @@ export class EmailReviewHandler {
             } catch (error) {
                 logger.error({ err: error, msg: 'Failed to send error editReply' });
             }
+        }
+    }
+
+    /** Replace the card with a notice that the message has left `folder`. */
+    private async showMessageGone(interaction: ButtonInteraction, uid: number, folder: EmailFolder, prefix: string): Promise<void> {
+        logger.info({ uid, folder, prefix, msg: 'Reviewed message is no longer in its folder' });
+        const embed = new EmbedBuilder()
+            .setTitle(`Message no longer in ${folder}`)
+            .setDescription('It may have been moved or already handled. Nothing was changed.')
+            .setColor(GREY);
+        try {
+            await interaction.editReply({ embeds: [embed], components: [] });
+        } catch (error) {
+            logger.error({ err: error, msg: 'Failed to send error editReply' });
         }
     }
 
@@ -100,7 +128,7 @@ export class EmailReviewHandler {
                 break;
             }
             default: {
-                await this.handleAllowlist(interaction, uid, sourceFolder);
+                await this.handleAllowlist(interaction, uid, sourceFolder, prefix);
             }
         }
     }
@@ -144,11 +172,12 @@ export class EmailReviewHandler {
         });
     }
 
-    private async handleAllowlist(interaction: ButtonInteraction, uid: number, sourceFolder: string): Promise<void> {
-        // Fetch email to get sender address for allowlist
+    private async handleAllowlist(interaction: ButtonInteraction, uid: number, sourceFolder: EmailFolder, prefix: string): Promise<void> {
+        // Fetch email to get sender address for allowlist (null when WildDuck answers 404)
         const email = await this.wildDuckClient.getFullMessage(sourceFolder, uid);
         if(!email) {
-            throw new EmailProcessingError(`Message UID ${uid} not found in ${sourceFolder}`, { uid, sourceFolder });
+            await this.showMessageGone(interaction, uid, sourceFolder, prefix);
+            return;
         }
 
         await this.wildDuckClient.moveMessage(sourceFolder, uid, EmailFolder.CleanInbox);
