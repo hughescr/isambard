@@ -134,6 +134,12 @@ export interface UnavailableCalendar {
 }
 
 /**
+ * What a calendar read could not cover: the unread calendars (empty when every calendar was read),
+ * or `'all'` when the whole read failed, in which case the calendars' names may be unknown.
+ */
+export type UnreadCalendars = UnavailableCalendar[] | 'all';
+
+/**
  * Result of fetching calendar events.
  * `events` contains successfully parsed events; `failed` contains events that
  * could not be expanded or decoded; `unavailable` names every registered calendar

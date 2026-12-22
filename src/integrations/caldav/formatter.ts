@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { dayOrderMs, displayDay, resolveToInstant } from './time-range';
-import type { CalendarEvent, CalendarTimeRange } from './types';
+import type { CalendarEvent, CalendarTimeRange, UnreadCalendars } from './types';
 
 /**
  * Format calendar events for context injection.
@@ -154,4 +154,30 @@ function formatEventLine(event: CalendarEvent, displayTimezone: string): string 
     }
 
     return line;
+}
+
+/**
+ * The one-line note that says which calendars an agenda leaves out, so that a gap is never taken
+ * for an empty or cancelled schedule. It holds only the user-entered calendar and server labels,
+ * on one line, never the failure reason, which can carry a URL or credentials. Each distinct label
+ * is named once: several users can share a calendar, and different calendars can share a label, so
+ * the note gives no count.
+ *
+ * @param unread - What the read could not cover
+ * @returns The note, or `undefined` when every calendar was read
+ */
+export function formatUnreadCalendarsNote(unread: UnreadCalendars): string | undefined {
+    if(unread === 'all') {
+        return '⚠️ The calendars could not be read, so their events are missing from this list, not cancelled.';
+    }
+    if(unread.length === 0) {
+        return undefined;
+    }
+    const names = new Set(unread.map(({ calendar, server }) => `${toSingleLine(calendar)} (${toSingleLine(server)})`));
+    return `⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: ${[...names].join(', ')}.`;
+}
+
+/** Collapses every run of whitespace and control characters (U+0085 NEXT LINE is not in `\s`) to one space. */
+function toSingleLine(label: string): string {
+    return label.replaceAll(/[\s\p{Cc}]+/gu, ' ').trim();
 }

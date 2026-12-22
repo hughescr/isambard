@@ -1,11 +1,13 @@
-import { describe, test, expect, afterEach, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, afterEach, beforeEach, jest, mock } from 'bun:test';
 import { createContextBuilder, type CalendarService } from '../../../src/agent/context-builder';
 import { CaldavAuthError, CaldavTimeoutError } from '../../../src/errors';
-import { createLocalDate, type CalDAVClient, type CalendarRegistryBackend, type CalendarEventsResult, type CalendarServerEntry } from '../../../src/integrations/caldav';
+import { createLocalDate, formatCalendarContext, type CalDAVClient, type CalendarRegistryBackend, type CalendarEventsResult, type CalendarServerEntry } from '../../../src/integrations/caldav';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import { createMemoryPath } from '../../../src/storage/memory-tool/types';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
+
+const ALL_UNREAD_NOTE = '⚠️ The calendars could not be read, so their events are missing from this list, not cancelled.';
 
 async function drainMicrotasks(ticks = 10): Promise<void> {
     for(let i = 0; i < ticks; i++) {
@@ -63,7 +65,10 @@ describe('createContextBuilder calendar context injection', () => {
         } as unknown as CalendarRegistryBackend;
     });
 
-    afterEach(() => db.close());
+    afterEach(() => {
+        jest.useRealTimers();
+        db.close();
+    });
 
     describe('buildPerchContext with calendarService', () => {
         test('should include calendar section when calendarService is configured and users have calendars', async () => {
@@ -119,6 +124,72 @@ describe('createContextBuilder calendar context injection', () => {
             expect(result).toContain('## Calendar\nNo calendar events could be displayed.');
             expect(result).toContain("1 recurring event couldn't be parsed");
             expect(result).not.toContain('Team meeting');
+        });
+
+        test('names the unread calendars after the events that were read (perch)', async () => {
+            setupBackendMocks();
+            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
+                events:      [fakeEvent],
+                failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                unavailable: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }],
+            }));
+
+            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
+            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
+
+            expect(result).toContain('Team meeting');
+            expect(result).toContain("1 recurring event couldn't be parsed and may be missing from the calendar above.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).");
+        });
+
+        test('names the unread calendars when there are no events and no recurrence failures (perch)', async () => {
+            setupBackendMocks();
+            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
+                events:      [],
+                failed:      [],
+                unavailable: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }],
+            }));
+
+            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
+            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
+
+            expect(result).toContain('## Calendar\nNo calendar events could be displayed.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).');
+        });
+
+        test('a complete read renders the formatted events and nothing else', async () => {
+            setupBackendMocks();
+            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+            const now = new Date('2026-03-18T10:00:00Z');
+            // The time header reads the clock, and the two contexts below must share it.
+            jest.useFakeTimers();
+            jest.setSystemTime(now);
+
+            const withCalendar = await createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } }).buildPerchContext(now);
+            const withoutCalendar = await createContextBuilder({ backend }).buildPerchContext(now);
+
+            const section = formatCalendarContext([fakeEvent], now, 'UTC');
+            expect(withCalendar).toContain(section);
+            expect(withCalendar.replace(section, '').trim()).toBe(withoutCalendar.trim());
+        });
+
+        test('collects the unread calendars of every perch user, naming a shared one once', async () => {
+            setupBackendMocks();
+            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice', 'user-bob']);
+            mockCalendarRegistry.getAllCalendars = mock(async userId => [{ ...fakeServer, description: userId }]);
+            mockCalDAVClient.getContextEvents = mock(async (servers): Promise<CalendarEventsResult> => ({
+                events:      [],
+                failed:      [],
+                unavailable: [
+                    { server: servers[0]!.description, calendar: 'Home', reason: 'timed out' },
+                    { server: 'Shared', calendar: 'Family', reason: 'timed out' },
+                ],
+            }));
+
+            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
+            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
+
+            expect(result).toContain('Some calendars could not be read, so their events are missing from this list, not cancelled: Home (user-alice), Family (Shared), Home (user-bob).');
         });
 
         test('should NOT include calendar section when calendarService is not configured for perch', async () => {
@@ -180,7 +251,7 @@ describe('createContextBuilder calendar context injection', () => {
             // Should not throw
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toContain('[Calendar unavailable: database scan error]');
+            expect(result).toContain(`[Calendar unavailable: database scan error]\n${ALL_UNREAD_NOTE}`);
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({ error: expect.any(Error) }),
                 'Failed to load perch calendar context'
@@ -336,7 +407,7 @@ describe('createContextBuilder calendar context injection', () => {
 
             rejectThird(new Error('third registry failed'));
             const result = await building;
-            expect(result).toContain('[Calendar unavailable: second registry failed]');
+            expect(result).toContain(`[Calendar unavailable: second registry failed]\n${ALL_UNREAD_NOTE}`);
             expect(clientOrder).toEqual(['first']);
             expect(activeRegistry).toBe(0);
         });
@@ -438,7 +509,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toContain('[Calendar unavailable: connection to calendar server timed out after 10000ms]');
+            expect(result).toContain(`[Calendar unavailable: connection to calendar server timed out after 10000ms]\n${ALL_UNREAD_NOTE}`);
         });
 
         test('should return auth-specific message on CaldavAuthError for perch', async () => {
@@ -456,7 +527,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toContain('[Calendar unavailable: authentication failed for calendar server]');
+            expect(result).toContain(`[Calendar unavailable: authentication failed for calendar server]\n${ALL_UNREAD_NOTE}`);
         });
 
         test('should return generic message for non-Error thrown value for perch', async () => {
@@ -474,7 +545,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toContain('[Calendar unavailable: 42]');
+            expect(result).toContain(`[Calendar unavailable: 42]\n${ALL_UNREAD_NOTE}`);
         });
     });
 
@@ -550,6 +621,35 @@ describe('createContextBuilder calendar context injection', () => {
             expect(result).toContain('## Calendar\nNo calendar events could be displayed.');
             expect(result).toContain("1 recurring event couldn't be parsed");
             expect(result).not.toContain('Team meeting');
+        });
+
+        test('names the unread calendars after the events that were read (user)', async () => {
+            setupBackendMocks();
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
+                events:      [fakeEvent],
+                failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
+                unavailable: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }],
+            }));
+
+            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
+            const result = await contextBuilder.buildUserMessagePrefix('user123');
+
+            expect(result).toContain('Team meeting');
+            expect(result).toContain("1 recurring event couldn't be parsed and may be missing from the calendar above.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).");
+        });
+
+        test('names the unread calendars when there are no events and no recurrence failures (user)', async () => {
+            setupBackendMocks();
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
+                events:      [],
+                failed:      [],
+                unavailable: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }],
+            }));
+
+            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
+            const result = await contextBuilder.buildUserMessagePrefix('user123');
+
+            expect(result).toContain('## Calendar\nNo calendar events could be displayed.\n\n⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).');
         });
 
         test('calendar section should appear after user memories and before hot state', async () => {
@@ -659,7 +759,7 @@ describe('createContextBuilder calendar context injection', () => {
             // Should not throw
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain('[Calendar unavailable: database timeout]');
+            expect(result).toContain(`[Calendar unavailable: database timeout]\n${ALL_UNREAD_NOTE}`);
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({
                     userId: 'user123',
@@ -685,7 +785,7 @@ describe('createContextBuilder calendar context injection', () => {
             // Should not throw
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain('[Calendar unavailable: CalDAV connection failed]');
+            expect(result).toContain(`[Calendar unavailable: CalDAV connection failed]\n${ALL_UNREAD_NOTE}`);
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({
                     userId: 'user123',
@@ -709,7 +809,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain('[Calendar unavailable: connection to calendar server timed out after 15000ms]');
+            expect(result).toContain(`[Calendar unavailable: connection to calendar server timed out after 15000ms]\n${ALL_UNREAD_NOTE}`);
         });
 
         test('describes a timeout without duration metadata as unknown', async () => {
@@ -725,7 +825,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain('[Calendar unavailable: connection to calendar server timed out after unknownms]');
+            expect(result).toContain(`[Calendar unavailable: connection to calendar server timed out after unknownms]\n${ALL_UNREAD_NOTE}`);
         });
 
         test('should return auth-specific message on CaldavAuthError', async () => {
@@ -743,7 +843,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain('[Calendar unavailable: authentication failed for calendar server]');
+            expect(result).toContain(`[Calendar unavailable: authentication failed for calendar server]\n${ALL_UNREAD_NOTE}`);
         });
 
         test('should return generic message for non-Error thrown value', async () => {
@@ -761,7 +861,7 @@ describe('createContextBuilder calendar context injection', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.buildUserMessagePrefix('user123');
 
-            expect(result).toContain('[Calendar unavailable: string error]');
+            expect(result).toContain(`[Calendar unavailable: string error]\n${ALL_UNREAD_NOTE}`);
         });
 
         test('should pass userTimezone to formatCalendarContext when provided', async () => {

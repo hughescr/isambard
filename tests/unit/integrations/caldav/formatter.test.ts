@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { formatCalendarContext } from '@/integrations/caldav/formatter';
+import { formatCalendarContext, formatUnreadCalendarsNote } from '@/integrations/caldav/formatter';
 import { createLocalDate, createLocalDateTime, type CalendarEvent } from '@/integrations/caldav/types';
 
 const TZ = 'America/Los_Angeles';
@@ -619,5 +619,47 @@ describe('formatCalendarContext', () => {
         expect(result).toContain(
             '- All day: Complete Event [Personal] @ Room 1 (1 attendee) [tentative]'
         );
+    });
+});
+
+describe('formatUnreadCalendarsNote', () => {
+    const unread = (calendar: string, server = 'iCloud', reason = 'timed out') => ({ server, calendar, reason });
+
+    it('is undefined when every calendar was read', () => {
+        expect(formatUnreadCalendarsNote([])).toBeUndefined();
+    });
+
+    it('names one unread calendar and says that its events are missing, not cancelled', () => {
+        expect(formatUnreadCalendarsNote([unread('Home')])).toBe(
+            '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).'
+        );
+    });
+
+    it('names every unread calendar in order', () => {
+        expect(formatUnreadCalendarsNote([unread('Work', 'Fastmail'), unread('Home')])).toBe(
+            '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Work (Fastmail), Home (iCloud).'
+        );
+    });
+
+    it('names each distinct label once', () => {
+        expect(formatUnreadCalendarsNote([unread('Family'), unread('Family', 'iCloud', 'other reason')])).toBe(
+            '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Family (iCloud).'
+        );
+    });
+
+    it('says that the calendars could not be read when the whole read failed', () => {
+        expect(formatUnreadCalendarsNote('all')).toBe(
+            '⚠️ The calendars could not be read, so their events are missing from this list, not cancelled.'
+        );
+    });
+
+    it('keeps user-entered labels on one line and leaves the failure reason out', () => {
+        expect(formatUnreadCalendarsNote([unread(' Ho\r\n\tme\u2028x ', 'My\nserver', 'https://user:secret@cal.example.com failed')])).toBe(
+            '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Ho me x (My server).'
+        );
+    });
+
+    it('treats control characters in labels, NEXT LINE included, as whitespace', () => {
+        expect(formatUnreadCalendarsNote([unread('\u0000Ho\u0085me\u001B', 'My\u0085 \u009Fserver')])).toContain('not cancelled: Ho me (My server).');
     });
 });

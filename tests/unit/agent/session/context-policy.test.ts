@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { makeHealthEntry, makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { dayWindow } from '@/agent/session/calendar-delta';
-import { createContextPolicy, type EventsDeltaSource, type StateTopSetSource, type CalendarAgendaSource } from '@/agent/session/context-policy';
+import { createContextPolicy, DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS, type CalendarDelta, type EventsDeltaSource, type StateTopSetSource, type CalendarAgendaSource } from '@/agent/session/context-policy';
 import { createLocalDateTime, type CalendarEvent } from '@/integrations/caldav';
 import { serviceNameSchema, type ServiceHealthEntry, type ServiceName } from '@/services/types';
 import { createMemoryPath, type MemoryToolItemData } from '@/storage';
@@ -375,16 +375,28 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
     });
 });
 
+type AgendaRead = Awaited<ReturnType<CalendarAgendaSource['loadCalendarAgenda']>>;
+
+/** A calendar read that covered every calendar. */
+function complete(events: CalendarEvent[]): AgendaRead {
+    return { events, unread: [] };
+}
+
+/** A calendar read that covered every calendar except the named ones. */
+function incomplete(events: CalendarEvent[], ...calendars: string[]): AgendaRead {
+    return { events, unread: calendars.map(calendar => ({ server: 'iCloud', calendar, reason: 'timed out' })) };
+}
+
 describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
     test('display zone scopes an early floating event and repeated same-day polls stay unchanged', async () => {
         let t = new Date('2026-03-01T17:00:00Z').getTime();
         const event = makeEvent(t, { time: { kind: 'floating', start: createLocalDateTime('2026-03-01T01:00:00'), end: createLocalDateTime('2026-03-01T01:30:00') } });
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([event]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([event]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
         const first = await policy.calendarDelta('u1', TZ);
         expect(first.events).toEqual([event]);
         expect(first.agenda).toHaveLength(1);
-        policy.markCalendarSeen('u1');
+        policy.markCalendarSeen('u1', first);
         t += 2 * HOUR_MS;
         const second = await policy.calendarDelta('u1', TZ);
         expect(second.polled).toBe(true);
@@ -397,7 +409,7 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
     test('the first calendarDelta call for a user polls and reports isFirst with empty lists', async () => {
         const t = T0;
         const events = [makeEvent(t)];
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(events);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete(events));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
         const result = await policy.calendarDelta('u1', TZ);
@@ -423,7 +435,7 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
             uid:  'out-of-window',
             time: { kind: 'timed', start: new Date(window.startMs - 2 * HOUR_MS), end: new Date(window.startMs - HOUR_MS) },
         });
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([outOfWindowEvent, inWindowEvent]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([outOfWindowEvent, inWindowEvent]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
         const result = await policy.calendarDelta('u1', TZ);
@@ -436,7 +448,7 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
 
     test('a second call inside the poll interval reuses the cache instead of polling again', async () => {
         let t = T0;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([makeEvent(t)]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([makeEvent(t)]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
         await policy.calendarDelta('u1', TZ);
@@ -450,7 +462,7 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
 
     test('a call at/after the poll interval re-polls', async () => {
         let t = T0;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([makeEvent(t)]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([makeEvent(t)]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
         await policy.calendarDelta('u1', TZ);
@@ -464,7 +476,7 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
 
     test('respects a custom calendarPollIntervalMs', async () => {
         let t = T0;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([makeEvent(t)]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([makeEvent(t)]));
         const policy = createContextPolicy({
             now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda }, calendarPollIntervalMs: 5 * 60_000,
         });
@@ -481,7 +493,7 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
         // less elapsed time than the default 60-minute poll interval -- isolating the rollover
         // trigger from the elapsed-time trigger (both are near-simultaneously true near T0 itself).
         let t = dayWindow(T0, TZ).endMs - 60_000;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockImplementation((_userId, now) => Promise.resolve([makeEvent(now.getTime())]));
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockImplementation((_userId, now) => Promise.resolve(complete([makeEvent(now.getTime())])));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
         await policy.calendarDelta('u1', TZ);
@@ -493,24 +505,23 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
         expect(result.polled).toBe(true);
     });
 
-    test('markCalendarSeen before any calendarDelta call for that user is a no-op', async () => {
+    test('markCalendarSeen ignores a delta that the policy did not return', async () => {
         const t = T0;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([makeEvent(t)]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([makeEvent(t)]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
-        expect(() => policy.markCalendarSeen('u1')).not.toThrow();
+        policy.markCalendarSeen('u1', { agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false });
 
         const result = await policy.calendarDelta('u1', TZ);
         expect(result.isFirst).toBe(true);
     });
 
-    test('markCalendarSeen commits the last polled agenda as the baseline, so a later unchanged poll reports no diff', async () => {
+    test('markCalendarSeen commits the given agenda as the baseline, so a later unchanged poll reports no diff', async () => {
         let t = T0;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([makeEvent(t)]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([makeEvent(t)]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
-        await policy.calendarDelta('u1', TZ);
-        policy.markCalendarSeen('u1');
+        policy.markCalendarSeen('u1', await policy.calendarDelta('u1', TZ));
         t += HOUR_MS;
 
         const result = await policy.calendarDelta('u1', TZ);
@@ -524,12 +535,11 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
     test('an added event is reported after a poll picks it up and the prior agenda was marked', async () => {
         let t = T0;
         const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>()
-            .mockResolvedValueOnce([makeEvent(t, { uid: 'uid-1' })])
-            .mockResolvedValueOnce([makeEvent(t, { uid: 'uid-1' }), makeEvent(t, { uid: 'uid-2', time: { kind: 'timed', start: new Date(dayWindow(t, TZ).startMs + 3 * HOUR_MS), end: new Date(dayWindow(t, TZ).startMs + 4 * HOUR_MS) } })]);
+            .mockResolvedValueOnce(complete([makeEvent(t, { uid: 'uid-1' })]))
+            .mockResolvedValueOnce(complete([makeEvent(t, { uid: 'uid-1' }), makeEvent(t, { uid: 'uid-2', time: { kind: 'timed', start: new Date(dayWindow(t, TZ).startMs + 3 * HOUR_MS), end: new Date(dayWindow(t, TZ).startMs + 4 * HOUR_MS) } })]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
-        await policy.calendarDelta('u1', TZ);
-        policy.markCalendarSeen('u1');
+        policy.markCalendarSeen('u1', await policy.calendarDelta('u1', TZ));
         t += HOUR_MS;
 
         const result = await policy.calendarDelta('u1', TZ);
@@ -541,11 +551,10 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
 
     test('calendar poll cache and baseline are tracked independently per user', async () => {
         const t = T0;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([makeEvent(t)]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([makeEvent(t)]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
-        await policy.calendarDelta('u1', TZ);
-        policy.markCalendarSeen('u1');
+        policy.markCalendarSeen('u1', await policy.calendarDelta('u1', TZ));
 
         const result = await policy.calendarDelta('u2', TZ);
 
@@ -555,11 +564,10 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
 
     test('resetAll clears the calendar poll cache and baselines, so the next calendarDelta polls and reports isFirst again', async () => {
         let t = T0;
-        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue([makeEvent(t)]);
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>().mockResolvedValue(complete([makeEvent(t)]));
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda } });
 
-        await policy.calendarDelta('u1', TZ);
-        policy.markCalendarSeen('u1');
+        policy.markCalendarSeen('u1', await policy.calendarDelta('u1', TZ));
         policy.resetAll();
         t += 1000;
 
@@ -568,6 +576,256 @@ describe('createContextPolicy — calendarDelta / markCalendarSeen', () => {
         expect(loadCalendarAgenda).toHaveBeenCalledTimes(2);
         expect(result.polled).toBe(true);
         expect(result.isFirst).toBe(true);
+    });
+});
+
+describe('createContextPolicy — incomplete calendar polls', () => {
+    const MINUTE_MS = 60_000;
+    const TOTAL_FAILURE: AgendaRead = { events: [], unread: 'all' };
+    const HOME_NOTE = '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).';
+
+    /** A policy whose successive polls return `reads`, on a clock that `poll` moves on by `afterMs` first. */
+    function setup(reads: AgendaRead[], calendarPollIntervalMs?: number) {
+        let t = T0;
+        const loadCalendarAgenda = jest.fn<CalendarAgendaSource['loadCalendarAgenda']>();
+        for(const read of reads) {
+            loadCalendarAgenda.mockResolvedValueOnce(read);
+        }
+        const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda }, calendarPollIntervalMs });
+        let last: CalendarDelta | undefined;
+        return {
+            policy,
+            loadCalendarAgenda,
+            poll: async (afterMs = 0) => {
+                t += afterMs;
+                last = await policy.calendarDelta('u1', TZ);
+                return last;
+            },
+            /** Marks the most recent `poll` as shown. */
+            mark: () => { policy.markCalendarSeen('u1', last!); },
+        };
+    }
+
+    const uids = (entries: { uid: string }[]) => entries.map(entry => entry.uid);
+    const work = makeEvent(T0, { uid: 'work' });
+    const home = makeEvent(T0, { uid: 'home' });
+
+    test('a complete poll carries no unread note', async () => {
+        const { poll } = setup([complete([work])]);
+        const result = await poll();
+        expect(result.unread).toBeUndefined();
+    });
+
+    test('an incomplete poll reports what was read as added or changed, and nothing as removed', async () => {
+        const moved = { ...work, summary: 'Renamed' };
+        const { poll, mark } = setup([complete([work, home]), incomplete([moved, makeEvent(T0, { uid: 'new' })], 'Home')]);
+        await poll();
+        mark();
+
+        const result = await poll(HOUR_MS);
+
+        expect(uids(result.added)).toEqual(['new']);
+        expect(uids(result.changed)).toEqual(['work']);
+        expect(result.removed).toEqual([]);
+        expect(result.unread).toEqual({ note: HOME_NOTE, isNew: true });
+    });
+
+    test('a total failure reports no removals and says that the calendars could not be read', async () => {
+        const { poll, mark } = setup([complete([work]), TOTAL_FAILURE]);
+        await poll();
+        mark();
+
+        const result = await poll(HOUR_MS);
+
+        expect(result.removed).toEqual([]);
+        expect(result.isFirst).toBe(false);
+        expect(result.unread).toEqual({ note: '⚠️ The calendars could not be read, so their events are missing from this list, not cancelled.', isNew: true });
+    });
+
+    test('marking an incomplete poll keeps the unread entries, so only genuine removals show once every calendar is read again', async () => {
+        const added = makeEvent(T0, { uid: 'new' });
+        const { poll, mark } = setup([complete([work, home]), incomplete([added], 'Home'), complete([home, added]), complete([home, added])]);
+        await poll();
+        mark();
+        await poll(HOUR_MS);
+        mark();
+
+        const repeated = await poll();
+        expect(repeated.polled).toBe(false);
+        expect(repeated.added).toEqual([]);
+        expect(repeated.removed).toEqual([]);
+
+        const recovered = await poll(5 * MINUTE_MS);
+        expect(recovered.added).toEqual([]);
+        expect(recovered.changed).toEqual([]);
+        expect(uids(recovered.removed)).toEqual(['work']);
+        expect(recovered.unread).toBeUndefined();
+
+        mark();
+        const later = await poll(HOUR_MS);
+        expect(later.removed).toEqual([]);
+    });
+
+    test('events of a calendar that was unread on the first poll are added once it is read', async () => {
+        const { poll, mark } = setup([incomplete([work], 'Home'), complete([work, home])]);
+        const first = await poll();
+        expect(first.isFirst).toBe(true);
+        mark();
+
+        const result = await poll(5 * MINUTE_MS);
+
+        expect(result.isFirst).toBe(false);
+        expect(uids(result.added)).toEqual(['home']);
+    });
+
+    test('a first poll that read nothing leaves no baseline, so the next one is still the first', async () => {
+        const { poll, mark } = setup([TOTAL_FAILURE, complete([work])]);
+        await poll();
+        mark();
+
+        const result = await poll(5 * MINUTE_MS);
+
+        expect(result.isFirst).toBe(true);
+        expect(uids(result.agenda)).toEqual(['work']);
+    });
+
+    test('an incomplete poll is reused for five minutes, then polled again', async () => {
+        const { poll, loadCalendarAgenda } = setup([incomplete([work], 'Home'), complete([work])]);
+        await poll();
+        const reused = await poll(DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS - 1);
+        const retried = await poll(1);
+
+        expect(reused.polled).toBe(false);
+        expect(retried.polled).toBe(true);
+        expect(DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS).toBe(5 * MINUTE_MS);
+        expect(loadCalendarAgenda).toHaveBeenCalledTimes(2);
+    });
+
+    test('a shorter configured interval also applies to an incomplete poll', async () => {
+        const { poll } = setup([incomplete([work], 'Home'), complete([work])], MINUTE_MS);
+        await poll();
+        const result = await poll(MINUTE_MS);
+        expect(result.polled).toBe(true);
+    });
+
+    test('the note is new until it is marked, then again when other calendars fail, and after a recovery', async () => {
+        const { poll, mark } = setup([
+            incomplete([work], 'Home'), incomplete([work], 'Home'), incomplete([work], 'Home', 'Family'), complete([work]), incomplete([work], 'Home', 'Family'),
+        ]);
+        const isNew = async (afterMs: number) => {
+            const { unread } = await poll(afterMs);
+            return unread?.isNew;
+        };
+
+        expect(await isNew(0)).toBe(true);
+        // Not marked (a withdrawn turn): still new.
+        expect(await isNew(0)).toBe(true);
+        mark();
+        expect(await isNew(0)).toBe(false);
+        expect(await isNew(5 * MINUTE_MS)).toBe(false);
+        expect(await isNew(5 * MINUTE_MS)).toBe(true);
+        mark();
+        expect(await isNew(5 * MINUTE_MS)).toBeUndefined();
+        mark();
+        expect(await isNew(HOUR_MS)).toBe(true);
+    });
+
+    test('marking commits the delta it is given, even when a newer one was never marked', async () => {
+        const { policy, poll } = setup([complete([work, home]), incomplete([work, makeEvent(T0, { uid: 'new' })], 'Home')]);
+        const sent = await poll();
+        await poll(HOUR_MS);
+
+        policy.markCalendarSeen('u1', sent);
+
+        const next = await poll();
+        expect(uids(next.added)).toEqual(['new']);
+        expect(next.unread?.isNew).toBe(true);
+    });
+
+    test('a late mark of an older delta does not undo a newer one, so a later removal is still reported', async () => {
+        const { policy, poll, mark } = setup([complete([work]), complete([work, home]), complete([work])]);
+        await poll();
+        mark();
+        const older = await poll(HOUR_MS - 1);
+        const newer = await poll(1);
+        expect(older.polled).toBe(false);
+        expect(uids(newer.added)).toEqual(['home']);
+
+        policy.markCalendarSeen('u1', newer);
+        policy.markCalendarSeen('u1', older);
+
+        const next = await poll(HOUR_MS);
+        expect(uids(next.removed)).toEqual(['home']);
+    });
+
+    test('a late mark of an older unread note does not undo a recovery, so a new outage is still reported', async () => {
+        const { policy, poll, mark } = setup([incomplete([work], 'Home'), complete([work]), incomplete([work], 'Home')]);
+        await poll();
+        mark();
+        const older = await poll(5 * MINUTE_MS - 1);
+        const newer = await poll(1);
+        expect(older.unread?.isNew).toBe(false);
+        expect(newer.unread).toBeUndefined();
+
+        policy.markCalendarSeen('u1', newer);
+        policy.markCalendarSeen('u1', older);
+
+        const next = await poll(HOUR_MS);
+        expect(next.unread?.isNew).toBe(true);
+    });
+
+    test('two deltas that were both issued before either was marked are both committed in order', async () => {
+        const { policy, poll } = setup([complete([work]), complete([work, home])]);
+        const older = await poll();
+        const newer = await poll(HOUR_MS);
+
+        policy.markCalendarSeen('u1', older);
+        policy.markCalendarSeen('u1', newer);
+
+        const next = await poll();
+        expect(next.isFirst).toBe(false);
+        expect(next.added).toEqual([]);
+    });
+
+    test('one user\'s newer mark does not block another user\'s older one', async () => {
+        const { policy, poll } = setup([complete([work]), complete([work])]);
+        const older = await poll();
+        const other = await policy.calendarDelta('u2', TZ);
+
+        policy.markCalendarSeen('u2', other);
+        policy.markCalendarSeen('u1', older);
+
+        const next = await poll();
+        expect(next.isFirst).toBe(false);
+    });
+
+    test('a delta from before resetAll is not marked after it', async () => {
+        const { policy, poll } = setup([incomplete([work], 'Home'), incomplete([work], 'Home')]);
+        const sent = await poll();
+        policy.resetAll();
+
+        policy.markCalendarSeen('u1', sent);
+
+        const next = await poll();
+        expect(next.isFirst).toBe(true);
+        expect(next.unread?.isNew).toBe(true);
+    });
+
+    test('resetAll makes the note of a continuing outage new again', async () => {
+        const { policy, poll, mark } = setup([incomplete([work], 'Home'), incomplete([work], 'Home')]);
+        await poll();
+        mark();
+        policy.resetAll();
+        const result = await poll();
+        expect(result.unread?.isNew).toBe(true);
+    });
+
+    test('one user\'s mark does not make the note old for another user', async () => {
+        const { policy, poll, mark } = setup([incomplete([work], 'Home'), incomplete([work], 'Home')]);
+        await poll();
+        mark();
+        const other = await policy.calendarDelta('u2', TZ);
+        expect(other.unread?.isNew).toBe(true);
     });
 });
 

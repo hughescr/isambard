@@ -200,7 +200,8 @@ export {
     type StateTopSetDelta,
     type CalendarAgendaSource,
     type CalendarDelta,
-    DEFAULT_CALENDAR_POLL_INTERVAL_MS
+    DEFAULT_CALENDAR_POLL_INTERVAL_MS,
+    DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS
 } from './context-policy';
 
 export {
@@ -275,6 +276,7 @@ export {
     agendaKey,
     agendaFingerprint,
     diffAgenda,
+    mergeAgenda,
     dayWindow,
     toAgenda,
     type AgendaEntry

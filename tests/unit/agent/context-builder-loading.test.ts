@@ -856,25 +856,25 @@ describe('createContextBuilder loading methods', () => {
             } as unknown as CalendarRegistryBackend;
         });
 
-        test('returns [] when no calendarService is configured', async () => {
+        test('returns a complete, empty read when no calendarService is configured', async () => {
             const contextBuilder = createContextBuilder({ backend });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual([]);
+            expect(result).toEqual({ events: [], unread: [] });
             // Distinguishes the early-return guard from the fallthrough case: without a
             // calendarService, #fetchCalendarEvents would throw on `this.#calendarService!.registry`
-            // and the catch block would log a warning en route to the same [] result.
+            // and the catch block would log a warning en route to an empty result.
             expect(mockLogger.warn).not.toHaveBeenCalled();
         });
 
-        test('returns [] when the user has no registered calendar servers', async () => {
+        test('returns a complete, empty read when the user has no registered calendar servers', async () => {
             mockCalendarRegistry.getAllCalendars = mock(async () => []);
             const calendarService: CalendarService = { client: mockCalDAVClient, registry: mockCalendarRegistry };
 
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual([]);
+            expect(result).toEqual({ events: [], unread: [] });
             expect(mockCalDAVClient.getContextEvents).not.toHaveBeenCalled();
         });
 
@@ -885,12 +885,12 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', now);
 
-            expect(result).toEqual([fakeEvent]);
+            expect(result).toEqual({ events: [fakeEvent], unread: [] });
             expect(mockCalendarRegistry.getAllCalendars).toHaveBeenCalledWith('user123');
             expect(mockCalDAVClient.getContextEvents).toHaveBeenCalledWith([fakeServer], now);
         });
 
-        test('returns [] and logs a warning when registry.getAllCalendars throws', async () => {
+        test('reports every calendar as unread and logs a warning when registry.getAllCalendars throws', async () => {
             mockCalendarRegistry.getAllCalendars = mock(async () => {
                 throw new Error('database timeout');
             });
@@ -899,14 +899,14 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual([]);
+            expect(result).toEqual({ events: [], unread: 'all' });
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({ error: expect.any(Error), userId: 'user123' }),
                 'Failed to load calendar agenda'
             );
         });
 
-        test('returns [] and logs a warning when client.getContextEvents throws', async () => {
+        test('reports every calendar as unread and logs a warning when client.getContextEvents throws', async () => {
             mockCalDAVClient.getContextEvents = mock(async () => {
                 throw new Error('CalDAV connection failed');
             });
@@ -915,11 +915,21 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, calendarService });
             const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
 
-            expect(result).toEqual([]);
+            expect(result).toEqual({ events: [], unread: 'all' });
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 expect.objectContaining({ error: expect.any(Error), userId: 'user123' }),
                 'Failed to load calendar agenda'
             );
+        });
+
+        test('returns the events that were read together with the calendars that were not', async () => {
+            const unread = [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }];
+            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [], unavailable: unread }));
+
+            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
+            const result = await contextBuilder.loadCalendarAgenda('user123', new Date('2026-03-18T10:00:00Z'));
+
+            expect(result).toEqual({ events: [fakeEvent], unread });
         });
 
         test('does not affect #buildCalendarSection: the failed-note behavior still renders after the refactor', async () => {
@@ -2387,7 +2397,7 @@ describe('createContextBuilder loading methods', () => {
                     getAllCalendars:       mock(async () => [{ serverId: 'server', description: 'Order', serverUrl: 'https://calendar.example', username: 'user', password: 'pass', calendars: [{ calendarPath: '/order', label: 'Order' }] }]),
                 },
                 client: {
-                    getContextEvents: mock(async () => ({ events: [{ uid: 'calendar-order', summary: 'Calendar order marker', time: { kind: 'timed', start: new Date('2026-03-18T11:00:00.000Z'), end: new Date('2026-03-18T12:00:00.000Z') }, calendarLabel: 'Order', status: 'confirmed' as const }], failed: [] })),
+                    getContextEvents: mock(async () => ({ events: [{ uid: 'calendar-order', summary: 'Calendar order marker', time: { kind: 'timed', start: new Date('2026-03-18T11:00:00.000Z'), end: new Date('2026-03-18T12:00:00.000Z') }, calendarLabel: 'Order', status: 'confirmed' as const }], failed: [], unavailable: [] })),
                 },
             } as unknown as CalendarService;
             const emailService = {

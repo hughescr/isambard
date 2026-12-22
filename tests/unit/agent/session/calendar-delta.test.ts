@@ -3,6 +3,7 @@ import {
     agendaKey,
     agendaFingerprint,
     diffAgenda,
+    mergeAgenda,
     dayWindow,
     toAgenda,
     eventsInWindow,
@@ -480,5 +481,21 @@ describe('eventsInWindow', () => {
         const outside = makeEvent({ uid: 'outside', start: new Date('2026-03-09T09:00:00.000Z'), end: new Date('2026-03-09T10:00:00.000Z') });
 
         expect(toAgenda([inside, outside], window, 'America/Los_Angeles').map(entry => entry.uid)).toEqual(eventsInWindow([inside, outside], window, 'America/Los_Angeles').map(event => event.uid));
+    });
+});
+
+describe('mergeAgenda', () => {
+    test('replaces entries by key, keeps the entries that were not read, and appends new ones', () => {
+        const kept     = makeEntry({ uid: 'kept' });
+        const oldEntry = makeEntry({ uid: 'moved', summary: 'Before' });
+        const newEntry = makeEntry({ uid: 'moved', summary: 'After' });
+        const added    = makeEntry({ uid: 'added' });
+
+        expect(mergeAgenda([oldEntry, kept], [added, newEntry])).toEqual([newEntry, kept, added]);
+    });
+
+    test('starts from nothing when there is no baseline', () => {
+        const entry = makeEntry();
+        expect(mergeAgenda(undefined, [entry])).toEqual([entry]);
     });
 });

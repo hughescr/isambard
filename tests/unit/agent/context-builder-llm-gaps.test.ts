@@ -44,7 +44,7 @@ describe('context builder LLM-mutant gaps', () => {
     test('a calendar timeout reporting 0 ms is described as 0 ms, not as unknown', async () => {
         const calendarService = {
             registry: { getAllCalendars: mock(async () => { throw new CaldavTimeoutError('timed out', { timeoutMs: 0, operation: 'connect' }); }) },
-            client:   { getContextEvents: mock(async () => ({ events: [], failed: [] })) },
+            client:   { getContextEvents: mock(async () => ({ events: [], failed: [], unavailable: [] })) },
         } as unknown as CalendarService;
 
         const result = await createContextBuilder({ backend: backend(), calendarService }).buildUserMessagePrefix('u');

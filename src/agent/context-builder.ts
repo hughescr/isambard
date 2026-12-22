@@ -10,7 +10,7 @@ import pLimit from 'p-limit';
 import type { SummarizeEventBatchesFn } from './event-summarizer';
 import { formatTimeHeader } from './time-header';
 import type { BlueskyClient, BskyRejectionBackend } from '@/integrations/bsky';
-import { formatCalendarContext, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type FailedCalendarEvent, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
+import { formatCalendarContext, formatUnreadCalendarsNote, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type UnavailableCalendar, type UnreadCalendars, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The perch context consumes public email display and draft-state contracts.
 import { formatAddressForDisplay, searchDraftsByReviewState } from '@/integrations/email';
 import type { ServiceHealthRegistry } from '@/services';
@@ -23,6 +23,12 @@ interface WildDuckService {
     getMailboxCounts: (mailboxPath: string) => Promise<{ total: number, unseen: number }>
     listMessages:     (mailboxPath: string, options?: { unseen?: boolean }) => Promise<{ id: number, from: { address: string, name?: string }, subject: string, date: string }[]>
     searchByKeyword:  (mailboxPath: string, keyword: string) => Promise<number[]>
+}
+
+/** {@link ContextBuilder.loadCalendarAgenda}'s result: the events read, and what the read could not cover. */
+interface CalendarAgendaRead {
+    events: CalendarEvent[]
+    unread: UnreadCalendars
 }
 
 /** Combined email service dependency for perch inbox section */
@@ -110,14 +116,16 @@ export interface ContextBuilder {
     /**
      * Load a user's calendar events for the given reference time -- the same per-user fetch
      * {@link ContextBuilder}'s internal `#buildCalendarSection` uses (`registry.getAllCalendars`
-     * then `client.getContextEvents`), returning the raw events with no formatting. Used by
+     * then `client.getContextEvents`), returning the raw events with no formatting, together with
+     * what the fetch could not cover, so a gap is never taken for an empty calendar. Used by
      * `ContextPolicy.calendarDelta` (Q12) to build the day's agenda for change detection.
      * @param userId User whose registered calendar servers to fetch
      * @param now Reference time passed through to `client.getContextEvents`
-     * @returns The user's calendar events, or `[]` when no calendar service is configured, the
-     *   user has no registered servers, or the fetch fails (logged at `warn`)
+     * @returns The events read and the calendars that could not be read: a complete, empty read
+     *   when no calendar service is configured or the user has no registered servers, and
+     *   `unread: 'all'` when the whole fetch fails (logged at `warn`, never thrown)
      */
-    loadCalendarAgenda: (userId: string, now: Date) => Promise<CalendarEvent[]>
+    loadCalendarAgenda: (userId: string, now: Date) => Promise<CalendarAgendaRead>
 
     /**
      * Load user-specific memories via path-based query
@@ -253,6 +261,29 @@ export async function buildAdminRejectedSubsection(uids: number[], wdc: WildDuck
 }
 
 /**
+ * The calendar section shared by the per-user and perch contexts: the formatted events, then a note
+ * for recurring events that could not be parsed and one naming the calendars that could not be
+ * read. `undefined` when there is nothing to show.
+ */
+function renderCalendarSection({ events, failed, unavailable }: CalendarEventsResult, now: Date, displayTimezone: string): string | undefined {
+    if(events.length === 0 && failed.length === 0 && unavailable.length === 0) {
+        return undefined;
+    }
+
+    const calendarText = events.length === 0
+        ? '## Calendar\nNo calendar events could be displayed.'
+        : formatCalendarContext(events, now, displayTimezone);
+    const withFailedNote = appendFailedNote(calendarText, failed);
+    const unreadNote = formatUnreadCalendarsNote(unavailable);
+    return unreadNote === undefined ? withFailedNote : `${withFailedNote}\n\n${unreadNote}`;
+}
+
+/** The calendar section when the whole read failed: the classified reason, then the line saying that the events are missing, not cancelled. */
+function renderCalendarFailure(error: unknown): string {
+    return [`[Calendar unavailable: ${classifyCalendarError(error)}]`, formatUnreadCalendarsNote('all')].join('\n');
+}
+
+/**
  * Append a short human-readable note about failed recurring event expansions to the
  * already-formatted calendar string.  Returns the string unchanged when `failed` is empty.
  */
@@ -382,38 +413,37 @@ class ContextBuilderImpl implements ContextBuilder {
     /**
      * The per-user calendar fetch shared by {@link loadCalendarAgenda} and
      * `#buildCalendarSection`: registered servers, then their events for `now`. Does not catch --
-     * callers each apply their own error handling (the agenda primitive swallows to `[]` and logs
-     * a warning; the formatted section reports a classified `[Calendar unavailable: ...]` message).
+     * callers each apply their own error handling (the agenda primitive logs a warning and reports
+     * every calendar as unread; the formatted section reports a classified failure, see {@link renderCalendarFailure}).
      * Assumes `this.#calendarService` is set; callers guard that first.
      */
-    async #fetchCalendarEvents(userId: string, now: Date): Promise<{ events: CalendarEvent[], failed: FailedCalendarEvent[] }> {
+    async #fetchCalendarEvents(userId: string, now: Date): Promise<CalendarEventsResult> {
         const servers = await this.#calendarService!.registry.getAllCalendars(userId);
         if(servers.length === 0) {
-            return { events: [], failed: [] };
+            return { events: [], failed: [], unavailable: [] };
         }
 
         return this.#calendarService!.client.getContextEvents(servers, now);
     }
 
-    async loadCalendarAgenda(userId: string, now: Date): Promise<CalendarEvent[]> {
+    async loadCalendarAgenda(userId: string, now: Date): Promise<CalendarAgendaRead> {
         if(!this.#calendarService) {
-            return [];
+            return { events: [], unread: [] };
         }
 
         try {
-            const { events } = await this.#fetchCalendarEvents(userId, now);
-            return events;
+            const { events, unavailable } = await this.#fetchCalendarEvents(userId, now);
+            return { events, unread: unavailable };
         } catch (error) {
             logger.warn({ error, userId }, 'Failed to load calendar agenda');
-            return [];
+            return { events: [], unread: 'all' };
         }
     }
 
     /**
      * Build the calendar context section for a specific user.
      * Returns formatted calendar section string, or undefined if no service, no calendars,
-     * or neither events nor recurrence failures were returned.
-     * Appends a note when some recurring events could not be parsed.
+     * or there is nothing to show (see {@link renderCalendarSection}).
      */
     async #buildCalendarSection(userId: string, userTimezone: string | undefined, now: Date): Promise<string | undefined> {
         if(!this.#calendarService) {
@@ -421,18 +451,10 @@ class ContextBuilderImpl implements ContextBuilder {
         }
 
         try {
-            const { events, failed } = await this.#fetchCalendarEvents(userId, now);
-            if(events.length === 0 && failed.length === 0) {
-                return undefined;
-            }
-
-            const calendarText = events.length === 0
-                ? '## Calendar\nNo calendar events could be displayed.'
-                : formatCalendarContext(events, now, resolveTimezone(userTimezone));
-            return appendFailedNote(calendarText, failed);
+            return renderCalendarSection(await this.#fetchCalendarEvents(userId, now), now, resolveTimezone(userTimezone));
         } catch (error) {
             logger.warn({ error, userId }, 'Failed to load calendar context');
-            return `[Calendar unavailable: ${classifyCalendarError(error)}]`;
+            return renderCalendarFailure(error);
         }
     }
 
@@ -440,8 +462,7 @@ class ContextBuilderImpl implements ContextBuilder {
      * Build the calendar context section for all registered users (for perch sessions).
      * Loads all users' calendars and merges their events, using Izzy's local timezone.
      * Returns formatted calendar section string, or undefined if no service, no users,
-     * or neither events nor recurrence failures were returned.
-     * Appends a note when some recurring events could not be parsed.
+     * or there is nothing to show (see {@link renderCalendarSection}).
      */
     async #buildPerchCalendarSection(now: Date): Promise<string | undefined> {
         const calendarService = this.#calendarService;
@@ -457,8 +478,9 @@ class ContextBuilderImpl implements ContextBuilder {
             // Drain every scheduled read even if one fails. Then apply the
             // original per-user failure boundary before that user's CalDAV call.
             const registryResults = await Promise.allSettled(userIds.map(userId => registryLimit(() => calendarService.registry.getAllCalendars(userId))));
-            const allEvents: CalendarEvent[]       = [];
-            const allFailed: FailedCalendarEvent[] = [];
+            const allEvents: CalendarEvent[]            = [];
+            const allFailed: FailedCalendarEvent[]      = [];
+            const allUnavailable: UnavailableCalendar[] = [];
             for(const registryResult of registryResults) {
                 if(registryResult.status === 'rejected') {
                     throw registryResult.reason;
@@ -466,24 +488,18 @@ class ContextBuilderImpl implements ContextBuilder {
                 const servers = registryResult.value;
                 if(servers.length > 0) {
                     // eslint-disable-next-line no-await-in-loop -- getContextEvents shares CalDAV client cache and consecutive-failure health state across users
-                    const { events, failed } = await calendarService.client.getContextEvents(servers, now);
+                    const { events, failed, unavailable } = await calendarService.client.getContextEvents(servers, now);
                     allEvents.push(...events);
                     // Stryker disable next-line ArrayMethodSwap: only allFailed.length is observed, so aggregation order is unobservable.
                     allFailed.push(...failed);
+                    allUnavailable.push(...unavailable);
                 }
             }
 
-            if(allEvents.length === 0 && allFailed.length === 0) {
-                return undefined;
-            }
-
-            const calendarText = allEvents.length === 0
-                ? '## Calendar\nNo calendar events could be displayed.'
-                : formatCalendarContext(allEvents, now, resolveTimezone());
-            return appendFailedNote(calendarText, allFailed);
+            return renderCalendarSection({ events: allEvents, failed: allFailed, unavailable: allUnavailable }, now, resolveTimezone());
         } catch (error) {
             logger.warn({ error }, 'Failed to load perch calendar context');
-            return `[Calendar unavailable: ${classifyCalendarError(error)}]`;
+            return renderCalendarFailure(error);
         }
     }
 

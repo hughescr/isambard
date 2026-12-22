@@ -55,6 +55,18 @@
  *   caller is expected to call `markCalendarSeen` every turn that injects the delta, the
  *   baseline already equals the cached agenda by the next unpolled call, so an unpolled delta
  *   comes out empty on its own.
+ *   An incomplete poll (some calendars, or all of them, could not be read) never reports a removal,
+ *   since a missing entry may only be on an unread calendar. It carries a note naming what is
+ *   missing ({@link CalendarDelta.unread}), is reused for at most
+ *   {@link DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS}, and is marked by merging what was read
+ *   into the baseline, so the next complete poll reports the genuine removals. An incomplete poll
+ *   that read no entries leaves the baseline as it was, absent included.
+ *   {@link ContextPolicy.markCalendarSeen} takes the delta that the envelope carried, because
+ *   another channel's turn for the same user can replace the poll cache before this turn settles.
+ *   It accepts only a delta that `calendarDelta` returned to that user since the last `resetAll()`,
+ *   so neither a delta from before a compaction nor a caller's own fallback becomes a baseline. It
+ *   also ignores a delta older than one already marked: a turn that settles late must not undo what
+ *   a newer turn showed. A newer delta that was never marked (a withdrawn turn) blocks nothing.
  * - Health note (Q12): {@link ContextPolicy.healthNote} renders `healthRegistry.buildStatusSummary()`
  *   as the `[Service health]` body only when the registry's underlying STATE has changed since
  *   the last {@link ContextPolicy.markHealthSeen} mark — including the transition back to
@@ -75,14 +87,14 @@
  *   `healthNote()` most recently computed rather than re-sampling `getAll()` at mark time, so a
  *   state change that lands between the envelope-build call to `healthNote()` and the
  *   after-the-turn call to `markHealthSeen()` is never silently marked seen without ever having
- *   been shown (the same hazard `markCalendarSeen` avoids by committing the cached agenda that
- *   was actually diffed, not a fresh re-poll).
+ *   been shown (the same hazard `markCalendarSeen` avoids by committing the delta that was
+ *   actually shown).
  *
  * @module agent/session/context-policy
  */
 import { formatMemoryPreview, type ContextBuilder } from '../context-builder';
-import { dayWindow, diffAgenda, eventsInWindow, toAgenda, type AgendaEntry } from './calendar-delta';
-import type { CalendarEvent } from '@/integrations/caldav';
+import { dayWindow, diffAgenda, eventsInWindow, mergeAgenda, toAgenda, type AgendaEntry } from './calendar-delta';
+import { formatUnreadCalendarsNote, type CalendarEvent } from '@/integrations/caldav';
 import type { ServiceHealthRegistry, ServiceHealthEntry, ServiceName } from '@/services';
 
 /** The subset of `ContextBuilder` this policy depends on for the events-delta gate. */
@@ -97,6 +109,9 @@ export type CalendarAgendaSource = Pick<ContextBuilder, 'loadCalendarAgenda'>;
 /** Default poll cadence for {@link ContextPolicy.calendarDelta} — one hour. */
 export const DEFAULT_CALENDAR_POLL_INTERVAL_MS = 60 * 60 * 1000;
 
+/** Longest time that {@link ContextPolicy.calendarDelta} reuses an incomplete poll — five minutes, or the configured poll interval when that is shorter. */
+export const DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS = 5 * 60 * 1000;
+
 /** Inputs to {@link createContextPolicy}. */
 export interface CreateContextPolicyParams {
     /** Millisecond clock, e.g. `() => clock.now()`. Plain function so this module stays independent of any particular Clock type. */
@@ -106,7 +121,7 @@ export interface CreateContextPolicyParams {
     eventLimit?:             number
     /** Drives {@link ContextPolicy.healthNote}/{@link ContextPolicy.markHealthSeen}. Omit to disable the gate entirely — `healthNote()` then always returns `undefined`. `getAll()` feeds the change-detection fingerprint; `buildStatusSummary()` renders the body once a change is detected — see the module doc's healthNote paragraph. */
     healthRegistry?:         Pick<ServiceHealthRegistry, 'buildStatusSummary' | 'getAll'>
-    /** How often {@link ContextPolicy.calendarDelta} actually polls `loadCalendarAgenda` for a given user, absent a local-day rollover. Defaults to {@link DEFAULT_CALENDAR_POLL_INTERVAL_MS}. */
+    /** How often {@link ContextPolicy.calendarDelta} actually polls `loadCalendarAgenda` for a given user, absent a local-day rollover. An incomplete poll is retried sooner, after {@link DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS}. Defaults to {@link DEFAULT_CALENDAR_POLL_INTERVAL_MS}. */
     calendarPollIntervalMs?: number
 }
 
@@ -127,7 +142,7 @@ export interface CalendarDelta {
     events:  CalendarEvent[]
     /** Entries present in `agenda` but absent from the last {@link ContextPolicy.markCalendarSeen} baseline. */
     added:   AgendaEntry[]
-    /** Entries present in the last baseline but absent from `agenda` now. */
+    /** Entries present in the last baseline but absent from `agenda` now; always empty when `unread` is set. */
     removed: AgendaEntry[]
     /** Entries present in both, whose {@link AgendaEntry} content fingerprint differs. */
     changed: AgendaEntry[]
@@ -135,6 +150,12 @@ export interface CalendarDelta {
     isFirst: boolean
     /** `true` when this call actually fetched via `loadCalendarAgenda` rather than reusing the per-user poll cache. */
     polled:  boolean
+    /**
+     * Set only when some or all of the user's calendars could not be read: the one-line note that
+     * says so, and whether it differs from what the last {@link ContextPolicy.markCalendarSeen}
+     * recorded as shown to this user.
+     */
+    unread?: { note: string, isNew: boolean }
 }
 
 /** The paths that changed between two state-top-set marks. */
@@ -169,8 +190,8 @@ export interface ContextPolicy {
     markStateTopSetSeen:    () => Promise<void>
     /** This user's day agenda delta — polls at most once per `calendarPollIntervalMs` (or on a local-day rollover), otherwise reuses the per-user cache. See the module doc for the poll/diff contract. */
     calendarDelta:          (userId: string, timezone: string) => Promise<CalendarDelta>
-    /** Records the agenda from this user's most recent `calendarDelta()` call as the next diff baseline. A no-op when `calendarDelta` was never called for this user. */
-    markCalendarSeen:       (userId: string) => void
+    /** Records the agenda of the `calendarDelta()` result that was shown to this user as the next diff baseline (merged into the current one when that poll was incomplete), and its unread-calendars note as shown. Ignores a delta that this policy did not return to this user since the last `resetAll()`, or that is older than one already marked. */
+    markCalendarSeen:       (userId: string, delta: CalendarDelta) => void
     /** `healthRegistry.buildStatusSummary()` rendered as the `[Service health]` body when it differs from the last `markHealthSeen()` mark (including the return to all-online, rendered as `'All services are back online.'`); `undefined` when unchanged or when no `healthRegistry` was supplied. */
     healthNote:             () => string | undefined
     /** Records the current `healthRegistry.buildStatusSummary()` as the next comparison baseline. A no-op without a `healthRegistry`. */
@@ -227,9 +248,15 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
         events:     CalendarEvent[]
         polledAtMs: number
         window:     { startMs: number, endMs: number }
+        /** Set exactly when the poll was incomplete. */
+        unreadNote: string | undefined
     }
     const calendarPollCache = new Map<string, CalendarPollCacheEntry>();
     const calendarBaselines = new Map<string, AgendaEntry[]>();
+    /** The unread-calendars note each user was last shown; `undefined` once a complete poll was marked. */
+    const shownUnreadNotes = new Map<string, string | undefined>();
+    /** The deltas that {@link ContextPolicy.markCalendarSeen} accepts, per user, oldest first: those returned since the last `resetAll()`, from the last one marked onwards. */
+    const markableDeltas = new Map<string, CalendarDelta[]>();
     // `undefined` doubles as "no mark yet" and "last known state was all-online" — see the
     // module doc's healthNote paragraph for why that collapse is deliberate, not an oversight.
     let lastHealthStateKey: string | undefined;
@@ -237,6 +264,18 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
     // instead of re-sampling `healthRegistry.getAll()` at mark time — see the module doc's
     // healthNote paragraph for the race a re-sample would otherwise reintroduce.
     let pendingHealthStateKey: string | undefined;
+
+    /** Diffs `poll` against `userId`'s baseline, without removals when the poll was incomplete. */
+    function toCalendarDelta(userId: string, poll: CalendarPollCacheEntry, polled: boolean): CalendarDelta {
+        const { agenda, events, unreadNote } = poll;
+        const delta: CalendarDelta = { agenda, events, ...diffAgenda(calendarBaselines.get(userId), agenda), polled };
+        if(unreadNote !== undefined) {
+            delta.removed = [];
+            delta.unread = { note: unreadNote, isNew: unreadNote !== shownUnreadNotes.get(userId) };
+        }
+        markableDeltas.set(userId, [...markableDeltas.get(userId) ?? [], delta]);
+        return delta;
+    }
 
     return {
         shouldInjectUserMemory(userId: string, block: string): boolean {
@@ -253,6 +292,8 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             stateTopSetBaseline = undefined;
             calendarPollCache.clear();
             calendarBaselines.clear();
+            shownUnreadNotes.clear();
+            markableDeltas.clear();
             lastHealthStateKey = undefined;
             pendingHealthStateKey = undefined;
         },
@@ -321,14 +362,16 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
 
             if(cached !== undefined) {
                 const sameDay = cached.window.startMs === window.startMs;
-                const withinInterval = nowMs - cached.polledAtMs < calendarPollIntervalMs;
+                const intervalMs = cached.unreadNote === undefined
+                    ? calendarPollIntervalMs
+                    : Math.min(calendarPollIntervalMs, DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS);
+                const withinInterval = nowMs - cached.polledAtMs < intervalMs;
                 if(sameDay && withinInterval) {
-                    const diff = diffAgenda(calendarBaselines.get(userId), cached.agenda);
-                    return { agenda: cached.agenda, events: cached.events, ...diff, polled: false };
+                    return toCalendarDelta(userId, cached, false);
                 }
             }
 
-            const fetchedEvents = await contextBuilder.loadCalendarAgenda(userId, new Date(nowMs));
+            const { events: fetchedEvents, unread } = await contextBuilder.loadCalendarAgenda(userId, new Date(nowMs));
             // Window-scope the raw events BEFORE caching, not just the AgendaEntry projection --
             // `loadCalendarAgenda` returns several days (CalDAV's rolling query window), but the
             // added/removed/changed lists below are diffed on this one day's window, so the
@@ -339,18 +382,23 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             const events = eventsInWindow(fetchedEvents, window, timezone);
             // Stryker disable next-line llm: toAgenda reapplies the same window filter, so passing raw or already-filtered events is equivalent
             const agenda = toAgenda(events, window, timezone);
-            calendarPollCache.set(userId, { agenda, events, polledAtMs: nowMs, window });
-            const diff = diffAgenda(calendarBaselines.get(userId), agenda);
-            return { agenda, events, ...diff, polled: true };
+            const poll = { agenda, events, polledAtMs: nowMs, window, unreadNote: formatUnreadCalendarsNote(unread) };
+            calendarPollCache.set(userId, poll);
+            return toCalendarDelta(userId, poll, true);
         },
 
-        markCalendarSeen(userId: string): void {
-            const cached = calendarPollCache.get(userId);
-            // Stryker disable next-line llm: calendarPollCache is only ever written with the agenda array calendarDelta just built (always defined), so cached.agenda === undefined can never hold
-            if(cached === undefined) {
+        markCalendarSeen(userId: string, delta: CalendarDelta): void {
+            const markable = markableDeltas.get(userId) ?? [];
+            if(!markable.includes(delta)) {
                 return;
             }
-            calendarBaselines.set(userId, cached.agenda);
+            markableDeltas.set(userId, markable.slice(markable.indexOf(delta)));
+            shownUnreadNotes.set(userId, delta.unread?.note);
+            if(delta.unread === undefined) {
+                calendarBaselines.set(userId, delta.agenda);
+            } else if(delta.agenda.length > 0) {
+                calendarBaselines.set(userId, mergeAgenda(calendarBaselines.get(userId), delta.agenda));
+            }
         },
 
         healthNote(): string | undefined {

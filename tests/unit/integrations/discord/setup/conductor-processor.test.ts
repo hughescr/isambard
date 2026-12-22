@@ -10,7 +10,7 @@ import type { Message } from 'discord.js';
 import { DateTime } from 'luxon';
 import * as agentModule from '@/agent';
 import {
-    type AgendaEntry, type Conductor, type ConductorStatus, type ContextPolicy, type DiscordEnvelopeInput, type SubmitOptions, type TurnResult, StreamTracker, formatTimeHeader
+    type AgendaEntry, type CalendarDelta, type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
 } from '@/agent';
 import type { Envelope } from '@/agent/session/types';
 import { createLocalDate, createLocalDateTime, formatCalendarContext, type CalendarEvent } from '@/integrations/caldav';
@@ -18,6 +18,7 @@ import { MessageCoordinator } from '@/integrations/discord/message-coordinator';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from '@/integrations/discord/setup/conductor-processor';
 import type { ResolvedDiscordNames } from '@/integrations/discord/setup/discord-envelope-provider';
 import { createChannelId, createGuildId, createUserId, type DiscordMessageContext } from '@/integrations/discord/types';
+import type { MemoryToolBackend } from '@/storage';
 import { formatEnvelopeStamp } from '@/utils';
 
 /** A hand-rolled fake `Conductor`: `submit` never resolves on its own — tests settle it explicitly
@@ -916,6 +917,68 @@ describe('createConductorProcessor', () => {
             }));
         });
 
+        const HOME_NOTE = '⚠️ Some calendars could not be read, so their events are missing from this list, not cancelled: Home (iCloud).';
+
+        /** Sends one message with `delta` as the calendar delta and returns the submitted envelope's text. */
+        async function envelopeTextFor(delta: Partial<CalendarDelta>): Promise<string> {
+            contextPolicy = makeContextPolicy({
+                calendarDelta: jest.fn(() => Promise.resolve({ agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: true, ...delta })),
+            });
+            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
+            await flush();
+            return conductor.submitCalls[0].envelope.text;
+        }
+
+        it('shows a new unread-calendars note by itself when there are no events and no changes', async () => {
+            expect(await envelopeTextFor({ unread: { note: HOME_NOTE, isNew: true } })).toContain(`[Calendar]\n${HOME_NOTE}\n\n`);
+        });
+
+        it('shows a new unread-calendars note by itself on a first poll that read no events', async () => {
+            expect(await envelopeTextFor({ isFirst: true, unread: { note: HOME_NOTE, isNew: true } })).toContain(`[Calendar]\n${HOME_NOTE}\n\n`);
+        });
+
+        it('does not repeat an unread-calendars note that was already shown when nothing else changed', async () => {
+            expect(await envelopeTextFor({ events: [makeCalendarEvent()], unread: { note: HOME_NOTE, isNew: false } })).not.toContain('[Calendar]');
+        });
+
+        it('repeats an already shown unread-calendars note when the section is rendered for a change', async () => {
+            const event = makeCalendarEvent();
+            const agendaText = formatCalendarContext([event], new Date(1000), 'America/Los_Angeles');
+            expect(await envelopeTextFor({ events: [event], added: [makeAgendaEntry()], unread: { note: HOME_NOTE, isNew: false } }))
+                .toContain(`[Calendar]\n+08:00–09:00 Team sync\n${agendaText}\n\n${HOME_NOTE}\n\n`);
+        });
+
+        it('shows the events of the server that was read and names the calendars of the server that failed (#243)', async () => {
+            const event = makeCalendarEvent({ time: { kind: 'timed', start: new Date(0), end: new Date(3_600_000) } });
+            const calendarService = {
+                registry: { getAllCalendars: jest.fn(() => Promise.resolve([{}, {}])) },
+                client:   { getContextEvents: jest.fn(() => Promise.resolve({ events: [event], failed: [], unavailable: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }] })) },
+            } as unknown as CalendarService;
+            const calendarBuilder = createContextBuilder({ backend: {} as MemoryToolBackend, calendarService });
+            const realPolicy = createContextPolicy({
+                now: () => Date.now(), contextBuilder: calendarBuilder,
+            });
+            contextPolicy = makeContextPolicy({ calendarDelta: realPolicy.calendarDelta, markCalendarSeen: realPolicy.markCalendarSeen });
+            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+
+            coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
+            // The real calendar path takes more microtask turns than one flush() drains.
+            await flush();
+            await flush();
+            conductor.settleOldest();
+            await flush();
+            coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'again'));
+            await flush();
+            await flush();
+
+            const [firstText, secondText] = conductor.submitCalls.map(call => call.envelope.text);
+            expect(firstText).toMatch(/\[Calendar\]\n## Calendar\n[^⚠]*Team sync/);
+            expect(firstText).toContain(HOME_NOTE);
+            // Same outage, nothing new: no section on the next message.
+            expect(secondText).not.toContain('[Calendar]');
+        });
+
         it('logs a warning and still sends the envelope without a calendar section when calendarDelta rejects', async () => {
             const calendarDeltaError = new Error('CalDAV timeout');
             contextPolicy = makeContextPolicy({ calendarDelta: jest.fn(() => Promise.reject(calendarDeltaError)) });
@@ -933,13 +996,92 @@ describe('createConductorProcessor', () => {
             expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: calendarDeltaError }), expect.stringContaining('calendarDelta'));
         });
 
+        describe('with the real calendar gate', () => {
+            const event = (uid: string): CalendarEvent => makeCalendarEvent({ uid, summary: uid, time: { kind: 'timed', start: new Date(0), end: new Date(3_600_000) } });
+            const complete = (...uids: string[]) => ({ events: uids.map(uid => event(uid)), unread: [] });
+            const incomplete = (...uids: string[]) => ({ events: uids.map(uid => event(uid)), unread: [{ server: 'iCloud', calendar: 'Home', reason: 'timed out' }] });
+
+            /** Installs a processor whose successive calendar polls run `reads`. */
+            function installCalendar(...reads: ContextBuilder['loadCalendarAgenda'][]): void {
+                const loadCalendarAgenda = jest.fn<ContextBuilder['loadCalendarAgenda']>();
+                for(const read of reads) {
+                    loadCalendarAgenda.mockImplementationOnce(read);
+                }
+                const { calendarDelta, markCalendarSeen } = createContextPolicy({
+                    now: () => Date.now(), contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda },
+                });
+                contextPolicy = makeContextPolicy({ calendarDelta, markCalendarSeen });
+                coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+            }
+
+            /** Sends one message from the same user in `channel` and returns the text of the envelope it submits. */
+            async function send(channel: string): Promise<string> {
+                const messageId = `msg-${channel}`;
+                coordinator.handleMessage(makeContext({ messageId, channelId: createChannelId(channel) }), makeDiscordMessage(channel, messageId, 'hello'));
+                await flush();
+                await flush();
+                return conductor.submitCalls.at(-1)!.envelope.text;
+            }
+
+            async function withdrawOldest(): Promise<void> {
+                conductor.settleOldestWith(envelopeId => ({
+                    status: 'withdrawn', envelopeId, response: null, sessionId: undefined, contextUsagePercent: 3, cancellationSource: 'caller_signal',
+                }));
+                await flush();
+            }
+
+            async function settleOldest(): Promise<void> {
+                conductor.settleOldest();
+                await flush();
+            }
+
+            it('settling a turn does not mark an incomplete poll that only a withdrawn turn in another channel carried', async () => {
+                installCalendar(async () => complete('work'), async () => incomplete('work', 'new'));
+                await send('chan-a');
+                jest.advanceTimersByTime(3_600_000);
+                expect(await send('chan-b')).toContain(HOME_NOTE);
+                await settleOldest();
+                await withdrawOldest();
+
+                const next = await send('chan-c');
+
+                expect(next).toContain('+16:00–17:00 new');
+                expect(next).toContain(HOME_NOTE);
+            });
+
+            it('settling an incomplete turn does not replace the baseline with a complete poll that only a withdrawn turn in another channel carried', async () => {
+                installCalendar(async () => complete('work', 'home'), async () => incomplete('work'), async () => complete('work'));
+                await send('chan-a');
+                await settleOldest();
+                jest.advanceTimersByTime(3_600_000);
+                await send('chan-a');
+                jest.advanceTimersByTime(300_000);
+                expect(await send('chan-b')).toContain('-16:00–17:00 home');
+                await settleOldest();
+                await withdrawOldest();
+
+                expect(await send('chan-c')).toContain('-16:00–17:00 home');
+            });
+
+            it('does not mark the empty fallback of a failed calendarDelta, so the next poll is still the first', async () => {
+                installCalendar(() => Promise.reject(new Error('unexpected')), async () => complete('work'));
+                expect(await send('chan-a')).not.toContain('[Calendar]');
+                await settleOldest();
+
+                expect(await send('chan-a')).toContain('[Calendar]\n## Calendar\n');
+            });
+        });
+
         it('marks the calendar and health seen for a completed (non-withdrawn) turn', async () => {
+            const delta: CalendarDelta = { agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false };
+            contextPolicy = makeContextPolicy({ calendarDelta: jest.fn(() => Promise.resolve(delta)) });
+            coordinator.setProcessor(createConductorProcessor({ conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
             await flush();
             conductor.settleOldest();
             await flush();
 
-            expect(contextPolicy.markCalendarSeen).toHaveBeenCalledWith('user-1');
+            expect(contextPolicy.markCalendarSeen).toHaveBeenCalledWith('user-1', delta);
             expect(contextPolicy.markHealthSeen).toHaveBeenCalledTimes(1);
         });
 
