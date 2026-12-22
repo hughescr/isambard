@@ -1,7 +1,10 @@
 import { OUTBOX_FAILURE_FALLBACK, type OutboxFailureClassifier, type OutboxFailure, type OutboxFailureClassification } from '@/services';
+import { createDeadline, discardBody } from '@/utils';
 
 const ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
 const CONFIDENCE_THRESHOLD = 0.9;
+/** For the whole request, body included: the outbox drain, and a shutdown that joins it, wait for it. */
+const REQUEST_TIMEOUT_MS = 5000;
 
 export interface JevOutboxFailureClassifierDeps {
     /** Optional so an absent secret leaves delivery on the deterministic retry policy. */
@@ -26,8 +29,10 @@ export function createJevOutboxFailureClassifier(deps: JevOutboxFailureClassifie
             if(deps.apiKey === undefined || deps.apiKey.length === 0) {
                 return OUTBOX_FAILURE_FALLBACK;
             }
+            const deadline = createDeadline(REQUEST_TIMEOUT_MS);
             try {
                 const response = await fetch(ENDPOINT, {
+                    signal:  deadline.signal,
                     method:  'POST',
                     headers: { Authorization: `Bearer ${deps.apiKey}`, 'Content-Type': 'application/json' },
                     body:    JSON.stringify({
@@ -46,6 +51,7 @@ export function createJevOutboxFailureClassifier(deps: JevOutboxFailureClassifie
                     }),
                 });
                 if(!response.ok) {
+                    discardBody(response);
                     return OUTBOX_FAILURE_FALLBACK;
                 }
                 const payload: unknown = await response.json();
@@ -58,6 +64,8 @@ export function createJevOutboxFailureClassifier(deps: JevOutboxFailureClassifie
                 };
             } catch{
                 return OUTBOX_FAILURE_FALLBACK;
+            } finally {
+                deadline.clear();
             }
         },
     };

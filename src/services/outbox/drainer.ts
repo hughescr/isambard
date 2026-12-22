@@ -40,9 +40,11 @@ export class OutboxSendRefusedError extends Error {
 }
 
 /**
- * Delay before the drainer wakes itself for a pending discard, a send that could not be recorded
- * and so never started, or a sent row that could not be deleted. For the last two it is a fallback,
- * not a deadline on the row: any earlier drain takes the row too.
+ * Delay before the drainer wakes itself for a pending discard, after a drain in which a write to
+ * the outbox failed, or after a drain that failed as a whole. A row whose write failed may have no
+ * attempt counted and no backoff stored, so this delay is what keeps a lasting fault from
+ * repeating its send in a tight loop. For such a row it is a fallback, not a deadline: any earlier
+ * drain takes the row too.
  */
 export const OUTBOX_DEFERRED_RETRY_DELAY_MS = 30_000;
 
@@ -111,6 +113,8 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     let stopped = false;
     let draining = false;
     let drainRequested = false;
+    /** The drain in flight could not write a row's progress, or failed as a whole. */
+    let recoveryNeeded = false;
     let pendingTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingAt: number | undefined;
     /** The drain in flight, or the last one; `stop()` waits for it to settle. */
@@ -134,7 +138,9 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
             pendingTimer = setTimeout(() => {
                 pendingTimer = undefined;
                 pendingAt = undefined;
-                void drain(service);
+                drain(service).catch((error: unknown) => {
+                    logger.error({ service, error }, 'Scheduled outbox drain failed');
+                });
             }, delay);
         }
     }
@@ -244,7 +250,9 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 throw error;
             }
             logger.warn({ service, itemId: item.id, error }, 'Final look did not confirm the outbox item as delivered');
-            // Still unknown when the look could not read the history: then the last send's error stands.
+            // Still unknown when the look could not read the history: then `lastError` stays what the
+            // last attempt recorded, which is a failed check, not a send's error, if that attempt
+            // could not read the history either.
             if(item.progress.outcome !== 'unknown') {
                 item.progress.outcome = 'unknown';
                 item.progress.lastError = `a last look did not find ${item.progress.deliveredParts ? 'the rest of it' : 'it'} among the newest 100 messages of its channel, but an earlier post would not show there${targetGone ? '; the message it replied to no longer exists' : ''}`;
@@ -259,20 +267,35 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
         }
         if(draining) {
             // A request that arrives mid-drain (a retry timer firing, an enqueue wakeup) may concern
-            // a row the active scan already passed over, so it runs once that drain settles.
+            // a row the active scan already passed over, so it runs once that drain settles, or with
+            // its recovery if that drain could not write.
             drainRequested = true;
             return { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
         }
         draining = true;
-        const run = drainBatch(service).finally(() => {
-            draining = false;
-            if(drainRequested) {
-                drainRequested = false;
-                schedule(service, drainIntervalMs);
-            }
-        });
+        const run = drainThenRearm(service);
         activeDrain = run;
         return run;
+    }
+
+    async function drainThenRearm(service: OutboxService): Promise<DrainResult> {
+        try {
+            return await drainBatch(service);
+        } catch (error: unknown) {
+            recoveryNeeded = true;
+            throw error;
+        } finally {
+            draining = false;
+            // A recovery is armed only now, so that a slow batch cannot use up its delay, and it
+            // also serves any request that arrived meanwhile.
+            if(recoveryNeeded) {
+                schedule(service, OUTBOX_DEFERRED_RETRY_DELAY_MS);
+            } else if(drainRequested) {
+                schedule(service, drainIntervalMs);
+            }
+            recoveryNeeded = false;
+            drainRequested = false;
+        }
     }
 
     async function drainBatch(service: OutboxService): Promise<DrainResult> {
@@ -296,7 +319,6 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     // eslint-disable-next-line complexity -- sequential send, retry, discard and acknowledgement have distinct failure contracts
     async function deliverBatch(service: OutboxService, items: OutboxItem[], currentEpoch: number): Promise<DrainResult> {
         const result: DrainResult = { delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 };
-        let dispositionError = false;
         for(const item of items) {
             // stop() waits for this drain: finish the item in hand, start no other.
             if(stopped) {
@@ -314,7 +336,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                         result.discarded += 1;
                     }
                 } catch (error: unknown) {
-                    dispositionError = true;
+                    recoveryNeeded = true;
                     logger.error({ service, itemId: item.id, reason, attemptCount: item.progress.attemptCount, error }, 'Failed to discard outbox item');
                 }
                 continue;
@@ -325,13 +347,15 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
             } catch (err: unknown) {
                 if(err instanceof SendNotRecordedError) {
                     // Nothing was sent, so no attempt is counted and the row stays as it was: still
-                    // ready, so any earlier wake tries it again. This is the fallback when none comes.
+                    // ready, so any earlier wake tries it again. The recovery is for when none comes.
                     logger.error({ service, itemId: item.id, error: err.cause }, 'Outbox item not sent: could not record that it was about to be');
-                    schedule(service, OUTBOX_DEFERRED_RETRY_DELAY_MS);
+                    recoveryNeeded = true;
                     result.failed += 1;
                     continue;
                 }
-                const message = err instanceof Error ? err.message : String(err);
+                // Behind an unclear send is the Discord error that says what went wrong.
+                const failure = err instanceof OutboxVerificationPendingError ? err.cause ?? err : err;
+                const message = failure instanceof Error ? failure.message : String(failure);
                 if(err instanceof OutboxDiscardRequestedError) {
                     try {
                         // eslint-disable-next-line no-await-in-loop -- record the discard and any notice before later work
@@ -339,7 +363,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                             result.discarded += 1;
                         }
                     } catch (error: unknown) {
-                        dispositionError = true;
+                        recoveryNeeded = true;
                         logger.error({ service, itemId: item.id, reason: err.reason, error }, 'Failed to discard outbox item');
                     }
                     continue;
@@ -351,6 +375,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                         await outboxBackend.markUnknown(item, message, nextAttemptAt);
                         scheduleAt(service, nextAttemptAt);
                     } catch (error: unknown) {
+                        recoveryNeeded = true;
                         logger.error({ service, itemId: item.id, error }, 'Failed to persist indeterminate outbox verification');
                     }
                     continue;
@@ -373,6 +398,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                             result.discarded += 1;
                         }
                     } catch (error: unknown) {
+                        recoveryNeeded = true;
                         logger.error({ service, itemId: item.id, reason: 'classified_abandon', error }, 'Failed to discard classified outbox item');
                     }
                     result.failed += 1;
@@ -401,6 +427,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                         result.discarded += 1;
                     }
                 } catch (error: unknown) {
+                    recoveryNeeded = true;
                     logger.error({ service, itemId: item.id, reason: retryable ? 'retry' : 'permanent_error', attemptCount: item.progress.attemptCount + 1, error }, 'Failed to record outbox delivery failure');
                 }
                 result.failed += 1;
@@ -415,15 +442,17 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 // message in history before it would post again. History is limited, so that drain
                 // must not wait for an unrelated wake; it also reaches ready rows beyond a full batch.
                 logger.error({ service, itemId: item.id, attemptCount: item.progress.attemptCount, error }, 'Outbox item delivered but unacknowledged');
-                schedule(service, OUTBOX_DEFERRED_RETRY_DELAY_MS);
+                recoveryNeeded = true;
                 result.unacknowledged += 1;
             }
         }
-        // Not after a failure or a failed acknowledgement: a full batch of them would exhaust
-        // attempts, or repeat history checks and failing writes, every interval.
         // Dequeue caps the batch at batchSize; a full batch may have more work queued.
         const batchFull = items.length >= batchSize;
-        if(batchFull && result.failed === 0 && result.unacknowledged === 0 && !dispositionError && registry.isAvailable(service)) {
+        // Not after a failure that left its row queued, or a failed write: a full batch of them would
+        // exhaust attempts, or repeat history checks and failing writes, every interval. Their own
+        // timers reach the rows behind them. A failure that ended in a discard has no such timer.
+        const settled = result.delivered + result.discarded === items.length;
+        if(batchFull && !recoveryNeeded && (result.failed === 0 || settled) && registry.isAvailable(service)) {
             schedule(service, drainIntervalMs);
         }
         return result;

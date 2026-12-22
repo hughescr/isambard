@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe/jev-outbox-failure-classifier';
 
 const originalFetch = globalThis.fetch;
@@ -116,6 +116,51 @@ describe('createJevOutboxFailureClassifier', () => {
     test('falls back for a null JSON payload', async () => {
         globalThis.fetch = mock(async (): Promise<Response> => Response.json(null)) as unknown as typeof fetch;
         expect(await createJevOutboxFailureClassifier({ apiKey: 'test-key' }).classify({ message: 'x' })).toEqual({ disposition: 'retry', confidence: 0 });
+    });
+
+    describe('time limit', () => {
+        beforeEach(() => {
+            jest.useFakeTimers();
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test('gives the request five seconds and falls back to retry when it times out', async () => {
+            let signal: AbortSignal | null | undefined;
+            globalThis.fetch = mock(async (_url: string, init: RequestInit): Promise<Response> => new Promise((_resolve, reject) => {
+                signal = init.signal;
+                signal?.addEventListener('abort', () => {
+                    reject(new Error('aborted'));
+                });
+            })) as unknown as typeof fetch;
+            const classifying = createJevOutboxFailureClassifier({ apiKey: 'test-key' }).classify({ message: 'x' });
+
+            jest.advanceTimersByTime(4999);
+            expect(signal?.aborted).toBe(false);
+            jest.advanceTimersByTime(1);
+            expect(signal?.aborted).toBe(true);
+
+            expect(await classifying).toEqual({ disposition: 'retry', confidence: 0 });
+        });
+
+        test('stands the limit down once the answer is read', async () => {
+            globalThis.fetch = mock(async (): Promise<Response> => Response.json({ answers: { disposition: { choice: 'abandon', confidence: 0.95 } } })) as unknown as typeof fetch;
+
+            await createJevOutboxFailureClassifier({ apiKey: 'test-key' }).classify({ message: 'x' });
+
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('releases the unread body of an error response', async () => {
+            const cancel = mock(() => undefined);
+            globalThis.fetch = mock(async (): Promise<Response> => new Response(new ReadableStream({ cancel }), { status: 503 })) as unknown as typeof fetch;
+
+            expect(await createJevOutboxFailureClassifier({ apiKey: 'test-key' }).classify({ message: 'x' })).toEqual({ disposition: 'retry', confidence: 0 });
+
+            expect(cancel).toHaveBeenCalledTimes(1);
+        });
     });
 
     test('falls back when fetch rejects without leaking the failure', async () => {

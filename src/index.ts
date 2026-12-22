@@ -1165,7 +1165,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     discordCapability.setClient(discordInfra.discordClient);
 
     // Only Discord posts are persisted in this outbox; each lifecycle releases its subscription.
-    const unsubscribeOutboxDrain = healthRegistry.subscribe(createOutboxDrainListener(outboxDrainer));
+    const unsubscribeOutboxDrain = healthRegistry.subscribe(createOutboxDrainListener(outboxDrainer, logger));
     registerCleanup({ name: 'outbox subscription', run: unsubscribeOutboxDrain });
 
     // Subscribe to health changes: retry transiently failed approved outbound actions when

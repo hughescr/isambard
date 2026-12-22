@@ -420,7 +420,193 @@ describe('createOutboxDrainer', () => {
         await retrying.stop();
     });
 
-    test('logs a failed unknown-outcome persistence without scheduling a retry', async () => {
+    test.each<[string, unknown, string]>([
+        ['an Error', new Error('read ECONNRESET'), 'read ECONNRESET'],
+        ['a thrown value that is no Error', 'socket closed', 'socket closed'],
+    ])('records the Discord error that %s cause of a pending verification carries', async (_name, cause, message) => {
+        const item = makeItem();
+        outboxBackend.dequeue.mockResolvedValueOnce([item]);
+        deliverFn.mockRejectedValueOnce(new OutboxVerificationPendingError(undefined, { cause }));
+
+        await drainer.drain(SERVICE);
+
+        expect(outboxBackend.markUnknown.mock.calls).toEqual([[item, message, expect.any(String)]]);
+    });
+
+    describe('continuing past a full batch', () => {
+        const REJECTED = Object.assign(new Error('Missing Access'), { status: 403 });
+        let classified: OutboxDrainer;
+
+        beforeEach(() => {
+            classified = createOutboxDrainer({
+                ...deps,
+                failureClassifier: { classify: mock(async () => ({ disposition: 'abandon' as const, confidence: 0.97 })) },
+            });
+        });
+
+        afterEach(async () => {
+            await classified.stop();
+        });
+
+        /** The next drain starts exactly `delay` after the last one, on the only timer. */
+        async function expectNextDrainAfter(delay: number): Promise<void> {
+            const drains = outboxBackend.dequeue.mock.calls.length;
+            expect(jest.getTimerCount()).toBe(1);
+            jest.advanceTimersByTime(delay - 1);
+            await flush();
+            expect(outboxBackend.dequeue).toHaveBeenCalledTimes(drains);
+            jest.advanceTimersByTime(1);
+            await flush();
+            expect(outboxBackend.dequeue).toHaveBeenCalledTimes(drains + 1);
+        }
+
+        test('goes on to the rows behind it after an abandoned row', async () => {
+            outboxBackend.dequeue.mockResolvedValueOnce([makeItem(), makeItem(), makeItem()]);
+            deliverFn.mockRejectedValueOnce(REJECTED);
+
+            expect(await classified.drain(SERVICE)).toEqual({ delivered: 2, failed: 1, discarded: 1, unacknowledged: 0 });
+
+            await expectNextDrainAfter(100);
+        });
+
+        test('goes on to the rows behind it after final failures only', async () => {
+            const spent = makeItem({ progress: { attemptCount: 9 } });
+            outboxBackend.dequeue.mockResolvedValueOnce([spent, spent, spent]);
+            deliverFn.mockRejectedValue(new Error('Channel unavailable'));
+
+            expect(await drainer.drain(SERVICE)).toEqual({ delivered: 0, failed: 3, discarded: 3, unacknowledged: 0 });
+
+            await expectNextDrainAfter(100);
+        });
+
+        test('goes on at the usual interval when an unclear result was recorded with a longer backoff', async () => {
+            outboxBackend.dequeue.mockResolvedValueOnce([makeItem({ progress: { attemptCount: 3 } }), makeItem(), makeItem()]);
+            deliverFn.mockRejectedValueOnce(new OutboxVerificationPendingError());
+
+            expect(await drainer.drain(SERVICE)).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
+
+            await expectNextDrainAfter(100);
+        });
+
+        test('waits for the backoff of a retryable row, even with as many discards as failures', async () => {
+            const stale = makeItem({ epoch: 2 });
+            const retryable = makeItem({ progress: { attemptCount: 1 } });
+            outboxBackend.dequeue.mockResolvedValueOnce([stale, retryable, makeItem()]);
+            deliverFn.mockRejectedValueOnce(new Error('offline'));
+
+            expect(await drainer.drain(SERVICE)).toEqual({ delivered: 1, failed: 1, discarded: 1, unacknowledged: 0 });
+
+            await expectNextDrainAfter(200);
+        });
+
+        describe('when a write fails', () => {
+            const LOCKED = new Error('database is locked');
+
+            test.each<[string, () => OutboxItem]>([
+                ['an unclear result', () => {
+                    deliverFn.mockRejectedValueOnce(new OutboxVerificationPendingError());
+                    outboxBackend.markUnknown.mockRejectedValueOnce(LOCKED);
+                    return makeItem();
+                }],
+                ['a retryable failure', () => {
+                    deliverFn.mockRejectedValueOnce(new Error('offline'));
+                    outboxBackend.markFailed.mockRejectedValueOnce(LOCKED);
+                    return makeItem();
+                }],
+                ['a final failure', () => {
+                    deliverFn.mockRejectedValueOnce(new Error('offline'));
+                    outboxBackend.markFailed.mockRejectedValueOnce(LOCKED);
+                    return makeItem({ progress: { attemptCount: 9 } });
+                }],
+                ['an abandoned row', () => {
+                    deliverFn.mockRejectedValueOnce(REJECTED);
+                    outboxBackend.discard.mockRejectedValueOnce(LOCKED);
+                    outboxBackend.markPendingDiscard.mockRejectedValueOnce(LOCKED);
+                    return makeItem();
+                }],
+                ['a requested discard', () => {
+                    deliverFn.mockRejectedValueOnce(new OutboxDiscardRequestedError('card_target_gone'));
+                    outboxBackend.discard.mockRejectedValueOnce(LOCKED);
+                    return makeItem();
+                }],
+                ['a decided discard', () => {
+                    outboxBackend.discard.mockRejectedValueOnce(LOCKED);
+                    outboxBackend.markPendingDiscard.mockRejectedValueOnce(LOCKED);
+                    return makeItem({ epoch: 2 });
+                }],
+            ])('drains again only after the deferred delay: %s', async (_name, arrange) => {
+                outboxBackend.dequeue.mockResolvedValueOnce([arrange(), makeItem(), makeItem()]);
+
+                expect(await classified.drain(SERVICE)).toEqual(expect.objectContaining({ delivered: 2, discarded: 0 }));
+
+                await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+            });
+
+            test('sends a row no more than once per deferred delay while its write keeps failing', async () => {
+                outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [makeItem(), makeItem(), makeItem()]);
+                deliverFn.mockRejectedValue(new OutboxVerificationPendingError());
+                outboxBackend.markUnknown.mockRejectedValue(LOCKED);
+
+                await drainer.drain(SERVICE);
+                await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+                await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+
+                expect(deliverFn).toHaveBeenCalledTimes(9);
+            });
+
+            test('holds a drain requested meanwhile for the deferred delay, and runs it once', async () => {
+                const gate = Promise.withResolvers<void>();
+                outboxBackend.dequeue.mockResolvedValueOnce([makeItem()]);
+                deliverFn.mockReturnValueOnce(gate.promise);
+                outboxBackend.markUnknown.mockRejectedValueOnce(LOCKED);
+                const active = drainer.drain(SERVICE);
+                await flush();
+                await drainer.drain(SERVICE);
+                gate.reject(new OutboxVerificationPendingError());
+                await active;
+
+                await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+
+                expect(jest.getTimerCount()).toBe(0);
+            });
+
+            test('continues at the usual interval once a later full batch is settled', async () => {
+                const batch = [makeItem(), makeItem(), makeItem()];
+                outboxBackend.dequeue.mockResolvedValueOnce(batch).mockResolvedValueOnce(batch);
+                outboxBackend.acknowledgeDelivered.mockRejectedValueOnce(LOCKED);
+
+                await drainer.drain(SERVICE);
+                await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+
+                await expectNextDrainAfter(100);
+                expect(deliverFn).toHaveBeenCalledTimes(6);
+            });
+        });
+
+        test('a drain that fails as a whole rejects to its caller and is tried again after the deferred delay', async () => {
+            const failure = new Error('disk I/O error');
+            outboxBackend.dequeue.mockRejectedValueOnce(failure);
+
+            await expect(drainer.drain(SERVICE)).rejects.toBe(failure);
+
+            expect(logger.error).not.toHaveBeenCalled();
+            await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('logs a scheduled drain that fails, and tries again after the deferred delay', async () => {
+            const failure = new Error('disk I/O error');
+            outboxBackend.dequeue.mockRejectedValue(failure);
+            await expect(drainer.drain(SERVICE)).rejects.toBe(failure);
+
+            await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+
+            expect(logger.error.mock.calls).toEqual([[{ service: SERVICE, error: failure }, 'Scheduled outbox drain failed']]);
+            await expectNextDrainAfter(OUTBOX_DEFERRED_RETRY_DELAY_MS);
+        });
+    });
+
+    test('logs a failed unknown-outcome persistence and schedules a recovery', async () => {
         const item = makeItem();
         const persistenceError = new Error('write unavailable');
         outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [item]);
@@ -436,7 +622,7 @@ describe('createOutboxDrainer', () => {
             { service: SERVICE, itemId: item.id, error: persistenceError },
             'Failed to persist indeterminate outbox verification'
         );
-        expect(jest.getTimerCount()).toBe(0);
+        expect(jest.getTimerCount()).toBe(1);
     });
 
     test('waits exactly one backoff interval before retrying an unknown outcome', async () => {
@@ -1414,7 +1600,9 @@ describe('createOutboxDrainer', () => {
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
             expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: items[0].id, reason: 'stale_epoch', attemptCount: 0, error: failure }, 'Failed to discard outbox item');
             expect(outboxBackend.markPendingDiscard).toHaveBeenCalledTimes(1);
-            expect(jest.getTimerCount()).toBe(0);
+            jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
+            await flush();
+            expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         });
 
         test('waits to persist a decided discard after delete fails before completing the drain', async () => {
@@ -1548,7 +1736,7 @@ describe('createOutboxDrainer', () => {
 
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
             expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, reason: 'classified_abandon', error: markError }, 'Failed to keep discarded outbox item from being resent');
-            expect(jest.getTimerCount()).toBe(0);
+            expect(jest.getTimerCount()).toBe(1);
         });
     });
 

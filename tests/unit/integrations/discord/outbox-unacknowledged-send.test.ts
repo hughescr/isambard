@@ -147,7 +147,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
         db.run('DROP TRIGGER fail_write');
     }
 
-    /** Runs the clock to the drainer's one deferred retry, not a moment sooner, and waits for the batch it starts. */
+    /** Runs the clock to the drainer's one deferred retry, not a moment sooner, and waits for the drain it starts. */
     async function deferredDrain(): Promise<void> {
         const ended = Promise.withResolvers<undefined>();
         const endBatch = backend.endBatch.bind(backend);
@@ -159,6 +159,11 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
         expect(jest.getTimerCount()).toBe(1);
         jest.advanceTimersByTime(1);
         await ended.promise;
+        // The drain arms any recovery only once its batch has ended, a few turns later.
+        for(let turn = 0; turn < 10; turn++) {
+            // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the drain's promise chain.
+            await Promise.resolve();
+        }
     }
 
     beforeEach(() => {
@@ -418,7 +423,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
     });
 
     describe('when a try times out and its retry is definitively rejected (#254)', () => {
-        const UNCERTAIN = { attemptCount: 1, deliveryToken: 'token', outcome: 'unknown', lastError: 'Discord delivery verification remains indeterminate', lastAttemptAt: CREATED, nextAttemptAt: '2026-12-01T12:00:01.000Z' } as const;
+        const UNCERTAIN = { attemptCount: 1, deliveryToken: 'token', outcome: 'unknown', lastError: 'Missing Access', lastAttemptAt: CREATED, nextAttemptAt: '2026-12-01T12:00:01.000Z' } as const;
 
         test.each<[string, OutboxItem['payload']]>([
             ['text', { text: 'Hello' }],
