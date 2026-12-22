@@ -4,6 +4,8 @@ severity: error
 message: Pass an explicit env option from buildChildEnvironment() to Bun.spawn or Bun.spawnSync so the child does not inherit host secrets.
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 rule:
   all:
     - kind: call_expression
@@ -35,6 +37,8 @@ severity: error
 message: Pass an explicit env option from buildChildEnvironment() to Bun.spawn or Bun.spawnSync so the child does not inherit host secrets.
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 rule:
   all:
     - kind: call_expression
@@ -66,6 +70,8 @@ severity: error
 message: Pass an explicit env option from buildChildEnvironment() to Bun.spawn or Bun.spawnSync so the child does not inherit host secrets.
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 rule:
   all:
     - kind: call_expression

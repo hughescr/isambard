@@ -4,7 +4,7 @@
  * Running the CLI questions uses the REAL Agent SDK and spends real tokens; tests inject stub
  * question runners into runSpikeTasks instead of running real questions.
  *
- *   env -u ANTHROPIC_BASE_URL bun scripts/spike-long-lived-session.ts [q1,q2,...] [--record[=dir]]
+ *   bun scripts/spike-long-lived-session.ts [q1,q2,...] [--record[=dir]]
  *
  * Questions answered (each prints a VERDICT line):
  *   q1  streaming session: several turns through one process; a background Task launched in
@@ -24,7 +24,7 @@
  * normaliseVolatileFields below) are rewritten to stable placeholders before writing so fixtures
  * diff cleanly across re-recordings. Each fixture retains the recording SDK's `sdkVersion` as
  * historical provenance. Re-record when an SDK change affects a frame shape or protocol behavior:
- * run `env -u ANTHROPIC_BASE_URL bun scripts/spike-long-lived-session.ts q1,q2,q3 --record` and
+ * run `bun scripts/spike-long-lived-session.ts q1,q2,q3 --record` and
  * commit the result.
  * Recording never writes unless --record is passed; nothing else about the spike's behaviour changes.
  */
@@ -34,6 +34,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { query, createSdkMcpServer, tool, type Options, type SDKMessage, type SDKUserMessage, type HookCallbackMatcher, type HookInput } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import type { EnvSource } from '../src/config/loader';
+import { buildSdkEnvironment } from '../src/config/sdk-environment';
 import { parseSpikeArgs } from './spike-argv';
 
 // eslint-disable-next-line n/no-sync -- startup-only fixture creation, per-run mkdtemp under TMPDIR
@@ -278,7 +280,7 @@ interface Session {
     armInterruptedResultCapture: () => void
 }
 
-function baseOptions(extra: Partial<Options> = {}): Options {
+export function baseOptions(extra: Partial<Options> = {}, envSource?: EnvSource): Options {
     return {
         model:                           MODEL,
         cwd:                             WORKDIR,
@@ -293,8 +295,16 @@ function baseOptions(extra: Partial<Options> = {}): Options {
                 log('stderr', d.trim().slice(0, 300));
             }
         },
-        env: { ...process.env, ANTHROPIC_BASE_URL: undefined as unknown as string, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
         ...extra,
+        env: {
+            ...buildSdkEnvironment('session', envSource),
+            // The spike uses the direct route; don't send the gateway's headers to Anthropic.
+            ANTHROPIC_BASE_URL:                       undefined,
+            ANTHROPIC_CUSTOM_HEADERS:                 undefined,
+            _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: undefined,
+            CLAUDE_CODE_DISABLE_CLAUDE_MDS:           '1',
+            CLAUDE_CODE_DISABLE_AUTO_MEMORY:          '1',
+        },
     };
 }
 

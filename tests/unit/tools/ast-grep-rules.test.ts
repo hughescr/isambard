@@ -295,6 +295,8 @@ const CHILD_ENV_RULE_CASES = [
     },
 ] as const;
 
+const CHILD_ENV_RULE_ROOTS = ['src', 'scripts', 'tools'] as const;
+
 async function scanChildEnvFixtures(): Promise<{ matches: ReplacementMatch[], exitCode: number }> {
     const created = await Bun.$`mktemp -d ${path.join(tmpdir(), 'ast-grep-child-env-XXXXXX')}`.text();
     const projectDir = created.trim();
@@ -303,8 +305,10 @@ async function scanChildEnvFixtures(): Promise<{ matches: ReplacementMatch[], ex
         await Promise.all(CHILD_ENV_RULE_CASES.flatMap(({ id, flagged, clean }) => [
             copyInto(projectDir, path.join(REPO_ROOT, '.ast-grep', `${id}.yml`), `rules/${id}.yml`),
             ...DIRECTIVE_VARIANTS.flatMap(([extension]) => [
-                Bun.write(path.join(projectDir, 'src', id, `flagged.${extension}`), flagged.join('\n')),
-                Bun.write(path.join(projectDir, 'src', id, `clean.${extension}`), clean.join('\n')),
+                ...CHILD_ENV_RULE_ROOTS.flatMap(root => [
+                    Bun.write(path.join(projectDir, root, id, `flagged.${extension}`), flagged.join('\n')),
+                    Bun.write(path.join(projectDir, root, id, `clean.${extension}`), clean.join('\n')),
+                ]),
                 Bun.write(path.join(projectDir, 'tests', id, `flagged.${extension}`), flagged.join('\n')),
             ]),
         ]));
@@ -330,7 +334,7 @@ describe('child environment ast-grep rules', () => {
         scan = await scanChildEnvFixtures();
     });
 
-    test('only flags offending production forms, for all supported source extensions', () => {
+    test('only flags offending forms under src, scripts and tools, for all supported source extensions', () => {
         expect(scan.exitCode).toBe(1);
         const diagnostics = scan.matches.map(({ ruleId, file, range }) => `${file}:${range.start.line + 1}:${ruleId}`);
         const expected = CHILD_ENV_RULE_CASES.flatMap(({ id, flagged }) =>
@@ -339,7 +343,7 @@ describe('child environment ast-grep rules', () => {
                 if(id === 'no-sdk-query-without-env' && index === 0) {
                     return [];
                 }
-                return [`src/${id}/flagged.${extension}:${index + 1}:${id}${suffix}`];
+                return CHILD_ENV_RULE_ROOTS.map(root => `${root}/${id}/flagged.${extension}:${index + 1}:${id}${suffix}`);
             })));
         expected.push(
             'src/child-process-import-equals.ts:1:no-child-process-import',

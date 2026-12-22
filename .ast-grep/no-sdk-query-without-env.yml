@@ -4,6 +4,8 @@ severity: error
 message: Pass options.env from buildSdkEnvironment() to the Agent SDK query so it does not inherit host secrets.
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 # Only check direct ESM imports and inline objects. Indirect session options are covered
 # at the query call boundary in tests/unit/agent/session/query-options.test.ts.
 utils:
@@ -73,6 +75,8 @@ severity: error
 message: Pass options.env from buildSdkEnvironment() to the Agent SDK query so it does not inherit host secrets.
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 utils:
   may-supply-options-with-env:
     any:
@@ -140,6 +144,8 @@ severity: error
 message: Pass options.env from buildSdkEnvironment() to the Agent SDK query so it does not inherit host secrets.
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 utils:
   may-supply-options-with-env:
     any:

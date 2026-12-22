@@ -4,6 +4,8 @@ severity: error
 message: Do not load child_process in production code. Use Bun.spawn or Bun.spawnSync with a filtered env from buildChildEnvironment().
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 utils:
   child-process-module:
     regex: ^['"`](node:)?child_process['"`]$
@@ -27,6 +29,8 @@ severity: error
 message: Do not load child_process in production code. Use Bun.spawn or Bun.spawnSync with a filtered env from buildChildEnvironment().
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 utils:
   child-process-module:
     regex: ^['"`](node:)?child_process['"`]$
@@ -50,6 +54,8 @@ severity: error
 message: Do not load child_process in production code. Use Bun.spawn or Bun.spawnSync with a filtered env from buildChildEnvironment().
 files:
   - 'src/**'
+  - 'scripts/**'
+  - 'tools/**'
 utils:
   child-process-module:
     regex: ^['"`](node:)?child_process['"`]$

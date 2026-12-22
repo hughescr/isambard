@@ -5,6 +5,7 @@
  * Useful for tracking performance as SDK versions change.
  *
  * Usage: bun scripts/benchmark-haiku.ts
+ * Uses the same SDK authentication and minimal environment as production text generation.
  */
 /* eslint-disable no-console, no-await-in-loop -- benchmark script intentionally uses console and sequential awaits */
 
@@ -12,6 +13,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { buildSdkEnvironment } from '../src/config/sdk-environment';
 
 /**
  * Structural view of the fields this benchmark reads from a query() event.
@@ -106,6 +108,7 @@ for(const [label, prompt] of prompts) {
             options: {
                 model:          'haiku',
                 executable:     'bun',
+                env:            buildSdkEnvironment('text'),
                 cwd:            tmpDir,
                 persistSession: false,
                 settingSources: [], // matches production executePrompt(): no user/project/local settings

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import path from 'node:path';
-import { runSpikeTasks } from '../../../scripts/spike-long-lived-session';
+import { baseOptions, runSpikeTasks } from '../../../scripts/spike-long-lived-session';
 
 const ROOT = path.resolve(import.meta.dir, '../../..');
 const SPIKE = path.join(ROOT, 'scripts/spike-long-lived-session.ts');
@@ -22,6 +22,35 @@ async function runSpike(args: string[]): Promise<{ status: number, output: strin
         output: stdout + stderr,
     };
 }
+
+test('the spike starts the SDK with a filtered direct-route environment', () => {
+    const options = baseOptions({ resume: 'recorded-session' }, {
+        PATH:                                     '/fake/bin',
+        HOME:                                     '/fake/home',
+        CLAUDE_CODE_OAUTH_TOKEN:                  'sdk-auth-marker',
+        DISCORD_BOT_TOKEN:                        'integration-secret-marker',
+        OP_SERVICE_ACCOUNT_TOKEN:                 'op-secret-marker',
+        AWS_SESSION_TOKEN:                        'aws-secret-marker',
+        UTRAQUE_LOCAL_TOKEN:                      'gateway-secret-marker',
+        ANTHROPIC_BASE_URL:                       'https://gateway.invalid',
+        ANTHROPIC_CUSTOM_HEADERS:                 'X-Utraque-Token: gateway-secret-marker',
+        _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: '1',
+        CLAUDE_CODE_DISABLE_CLAUDE_MDS:           '0',
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY:          '0',
+    });
+
+    expect(options.resume).toBe('recorded-session');
+    expect(options.env).toStrictEqual({
+        PATH:                                     '/fake/bin',
+        HOME:                                     '/fake/home',
+        CLAUDE_CODE_OAUTH_TOKEN:                  'sdk-auth-marker',
+        ANTHROPIC_BASE_URL:                       undefined,
+        ANTHROPIC_CUSTOM_HEADERS:                 undefined,
+        _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: undefined,
+        CLAUDE_CODE_DISABLE_CLAUDE_MDS:           '1',
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY:          '1',
+    });
+});
 
 test('the spike exits successfully when no SDK questions are selected', async () => {
     const result = await runSpike([]);
