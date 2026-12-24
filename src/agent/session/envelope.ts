@@ -8,8 +8,8 @@
  *
  * Builders whose header carries a timestamp (`buildDiscordEnvelope`, `buildPerchEnvelope`,
  * `buildNotificationEnvelope`, `buildPeerEnvelope`, `buildCatchupEnvelope`) take `now`/`timezone` and stamp the
- * header via `formatEnvelopeStamp`. The remaining builders (`buildWrapUpEnvelope`,
- * `buildContinuationEnvelope`, `buildBootEnvelope`, `buildCompactEnvelope`) carry no stamp in their
+ * header via `formatEnvelopeStamp`. The remaining builders (`buildContinuationEnvelope`,
+ *`buildBootEnvelope`, `buildCompactEnvelope`) carry no stamp in their
  * brief-specified signature, but `Envelope.createdAt` is non-optional — so each of those also
  * takes a plain `now: Date` (a small, deliberate signature addition beyond the brief) purely to
  * populate `createdAt` without reaching for `new Date()` inside a "pure builder" module.
@@ -396,33 +396,6 @@ export function buildCatchupEnvelope(params: BuildCatchupEnvelopeParams): QueryE
         text,
         createdAt:    now,
         synopsisSeed: toSynopsisSeed(body),
-    };
-}
-
-/** Inputs to {@link buildWrapUpEnvelope}. */
-export interface BuildWrapUpEnvelopeParams {
-    minutesLeft: number
-    now:         Date
-}
-
-/**
- * Builds a wrap-up envelope: `[WRAP-UP · perch slot ends in N min]` plus a one-line
- * instruction.
- * @param params Wrap-up envelope inputs
- * @returns A `wrapup`-kind {@link QueryEnvelope}
- */
-export function buildWrapUpEnvelope(params: BuildWrapUpEnvelopeParams): QueryEnvelope {
-    const { minutesLeft, now } = params;
-    const header = `[WRAP-UP · perch slot ends in ${minutesLeft} min]`;
-    const instruction = 'Wrap up your current work now; the perch slot is ending.';
-
-    return {
-        id:           crypto.randomUUID(),
-        mode:         'query',
-        kind:         'wrapup',
-        text:         joinSections([header, instruction]),
-        createdAt:    now,
-        synopsisSeed: toSynopsisSeed(instruction),
     };
 }
 

@@ -126,7 +126,6 @@ export {
     buildNotificationEnvelope,
     buildPeerEnvelope,
     buildCatchupEnvelope,
-    buildWrapUpEnvelope,
     buildContinuationEnvelope,
     buildBootEnvelope,
     buildCompactEnvelope,
@@ -137,8 +136,7 @@ export {
     type BuildPerchEnvelopeParams,
     type BuildNotificationEnvelopeParams,
     type BuildPeerEnvelopeParams,
-    type BuildCatchupEnvelopeParams,
-    type BuildWrapUpEnvelopeParams
+    type BuildCatchupEnvelopeParams
 } from './envelope';
 
 export { buildCatchupText, type CatchupSummary } from './catchup-text';

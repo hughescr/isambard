@@ -221,6 +221,11 @@ export interface SubmitOptions {
      * so it is withdrawn like any other held envelope.
      */
     signal?:              AbortSignal
+    /**
+     * Asked each time this envelope is about to leave the queue and start a turn. `false`
+     * withdraws it, exactly as an abort of {@link signal} at that moment would.
+     */
+    canStart?:            () => boolean
 }
 
 /** Options accepted by {@link Conductor.interruptCurrent}. */
@@ -284,8 +289,8 @@ type TurnResultArm
  *   {@link Conductor.shutdown} closed its session before its result frame arrived (#120), or when
  *   the session crashed after its caller had aborted it; `cancellationSource` says who asked.
  *   An interrupted turn never carries a reply.
- * - `'withdrawn'` — the envelope was held host-side when the caller's signal aborted, so no
- *   further attempt is sent. No partial work is returned, but an envelope held for a retry or a
+ * - `'withdrawn'` — the envelope was held host-side when the caller's signal aborted, or its
+ *   {@link SubmitOptions.canStart} refused the start, so no further attempt is sent. No partial work is returned, but an envelope held for a retry or a
  *   crash reopen had already been attempted, and that attempt may have done some.
  *
  * Every arm keeps `response`, so a reader that only wants "the reply, if any" can read it
@@ -583,6 +588,8 @@ interface QueuedItem {
     requestingChannelId?:   ChannelId
     attempts:               number
     deferred:               Deferred
+    /** The caller's {@link SubmitOptions.canStart}, asked by `processQueue`. */
+    canStart?:              () => boolean
     /** Removes this item's `abort` listener from the caller's {@link SubmitOptions.signal}, when one was given. Set by `submit()`, cleared once run so it fires at most once per item — including across retries, which reuse the same `QueuedItem`. */
     abortCleanup?:          () => void
     /**
@@ -1151,6 +1158,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         const next = pendingQueue.shift();
         if(next === undefined) {
+            return;
+        }
+        if(next.canStart?.() === false) {
+            clearAbortListener(next);
+            next.deferred.resolve(withdrawnResult(next));
+            processQueue();
             return;
         }
         beginTurn(next);
@@ -2506,7 +2519,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    /** The `status: 'withdrawn'` {@link TurnResult} for an envelope whose `signal` aborted while it was held: no further attempt is sent, and only the caller's signal can have withdrawn it. */
+    /** The `status: 'withdrawn'` {@link TurnResult} for an envelope whose `signal` aborted while it was held, or whose `canStart` returned `false`: no further attempt is sent, and only the caller can have withdrawn it. */
     function withdrawnResult(item: QueuedItem): TurnResult {
         return {
             status:              'withdrawn',
@@ -2564,7 +2577,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return new Promise<TurnResult>((resolve, reject) => {
             const item: QueuedItem = {
                 // Stryker disable next-line llm: priority is a required SubmitPriority and is only ever compared with 'urgent', which 0 (like undefined) never matches
-                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, attempts: 1, deferred: { resolve, reject },
+                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, attempts: 1, deferred: { resolve, reject }, canStart: options.canStart,
             };
             const { signal } = options;
             if(signal !== undefined) {

@@ -78,7 +78,6 @@ describe('configuration schema boundaries', () => {
             timezone:              'UTC',
             intervalMinutes:       60,
             slotWindowMinutes:     45,
-            wrapUpLeadMinutes:     5,
             interruptGraceMinutes: 2,
         });
     });

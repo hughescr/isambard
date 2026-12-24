@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { channelIdSchema, discordSnowflakeSchema } from './discord-ids';
+import { SLOT_CONFIGS } from './perch-slots';
 import { resolveTimezone } from '@/utils';
 
 // Log level enum schema
@@ -257,16 +258,14 @@ export const perchConfigSchema = z.object({
     intervalMinutes:       z.number().int().positive().default(60),
     /** Scheduled slot duration in minutes (default: 45) */
     slotWindowMinutes:     z.number().int().positive().default(45),
-    /** Lead time before a slot ends for its wrap-up turn, in minutes (default: 5) */
-    wrapUpLeadMinutes:     z.number().int().positive().default(5),
-    /** Grace period after a slot's endsAt before the driver interrupts a still-running slot turn, in minutes (default: 2) */
+    /** Grace period after a slot's endsAt before the driver stops the slot, in minutes (default: 2) */
     interruptGraceMinutes: z.number().int().positive().default(2),
     /** Test mode configuration for manual testing */
     testMode:              z.object({
-        /** Whether to trigger perch immediately on startup (enables test mode) */
+        /** Whether to trigger perch once at startup instead of every hour (enables test mode) */
         triggerOnStartup: z.boolean().default(false),
-        /** Force a specific slot instead of calculating from time */
-        forceSlot:        z.enum(['pre-dawn', 'mid-morning', 'afternoon', 'evening', 'late-night']).optional(),
+        /** The slot to trigger at startup (default: pre-dawn) */
+        forceSlot:        z.enum(SLOT_CONFIGS.map(config => config.slot)).optional(),
     }).optional(),
 }).optional();
 

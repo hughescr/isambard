@@ -55,7 +55,8 @@ export type SessionQueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>, o
 /**
  * The full set of envelope kinds the ledger and conductor key off of. See {@link EnvelopeOrigin}
  * for the separate "is a human waiting on this" concept the ledger's `queued.human` and the
- * conductor's same-channel pre-emption actually key on.
+ * conductor's same-channel pre-emption actually key on. Nothing builds a `wrapup` envelope any more
+ * (#318); the kind stays because the stored session journals hold rows of it.
  */
 export type EnvelopeKind = 'discord' | 'perch' | 'notification' | 'catchup' | 'wrapup' | 'continuation' | 'compact' | 'boot' | 'task' | 'peer';
 

@@ -92,9 +92,12 @@ describe('system-prompt', () => {
         test('SESSION_BASE_PROMPT catalogues every envelope kind a host can send, and tells Izzy a [BOOT] handshake needs no reply', () => {
             // Regression: the first perch soak (2026-09-06) had Izzy treat its own `[BOOT]` handshake
             // as a "data point" worth recording, because the prompt named no envelope kinds at all.
-            for(const kind of ['[DISCORD', '[PERCH', '[WRAP-UP', '[NOTIFICATION', '[CATCH-UP', '[BOOT', '[RESUME NOTE]']) {
+            for(const kind of ['[DISCORD', '[PERCH', '[NOTIFICATION', '[CATCH-UP', '[BOOT', '[RESUME NOTE]']) {
                 expect(SESSION_BASE_PROMPT).toContain(kind);
             }
+            // #318: a slot gets no wrap-up warning, so the prompt must not promise one.
+            expect(SESSION_BASE_PROMPT).not.toContain('[WRAP-UP');
+            expect(SESSION_BASE_PROMPT).toContain('Finish up and report before the end that it names');
             expect(SESSION_BASE_PROMPT).toMatch(/\[BOOT[^\n]*(no reply|nothing to do|not a request)/i);
         });
 

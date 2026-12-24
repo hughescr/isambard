@@ -40,6 +40,8 @@ export {
 
 export { buildSdkEnvironment, buildChildEnvironment } from './sdk-environment';
 
+export { SLOT_CONFIGS, type PerchSlotConfig, type PerchSlotName, type SuggestionLevel } from './perch-slots';
+
 export { EmailFolder, READABLE_EMAIL_FOLDERS } from './email-folders';
 
 export {

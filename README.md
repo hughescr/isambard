@@ -373,12 +373,11 @@ src/
 │   │   ├── types.ts                 # Question types and schemas
 │   │   └── index.ts                 # Public exports
 │   └── perch/                          # Time-based autonomous activity scheduling
-│       ├── types.ts                 # PerchSlot, SuggestionLevel, PerchConfig types
-│       ├── schedule.ts              # SLOT_CONFIGS and time-based slot lookup
-│       ├── prompts.ts               # Slot name/suggestion-level text for perch turn envelopes
-│       ├── envelope.ts              # Perch slot/wrap-up envelope builders
-│       ├── perch-driver.ts          # Slot turn lifecycle: submit + wrap-up/interrupt timers
-│       ├── scheduler.ts             # PerchScheduler: cron-based hourly trigger with jitter
+│       ├── types.ts                 # PerchSlot and PerchConfig types
+│       ├── schedule.ts              # Slot lookup and labels over the table in src/config/perch-slots.ts
+│       ├── envelope.ts              # Perch slot envelope builder
+│       ├── perch-driver.ts          # Decides when a slot may run; submits it and limits its time
+│       ├── scheduler.ts             # PerchScheduler: one trigger per hour, at a minute calculated from the hour
 │       ├── index.ts                 # Public exports
 │       └── README.md                # Perch time scheduling design documentation
 ├── integrations/                    # External service integrations

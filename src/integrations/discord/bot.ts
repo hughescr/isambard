@@ -1248,9 +1248,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             if(currentCoordinator && await runBotStopStep('Coordinator stop', () => currentCoordinator.stop(), recordFailure)) {
                 logger.info({ msg: 'Coordinator stopped' });
             }
-            // Stop the perch driver's own timers (wrap-up/interrupt/pending) and the scheduler
-            // BEFORE sessionShutdown.run() below waits out the shared turn-wait budget — otherwise an
-            // interrupt or wrap-up timer can still fire while shutdown is politely waiting for the
+            // Stop the perch driver's time limit and pending trigger, and the scheduler,
+            // BEFORE sessionShutdown.run() below waits out the shared turn-wait budget — otherwise the
+            // time limit can still fire while shutdown is politely waiting for the
             // very turn it is about to interrupt anyway, re-submitting a fresh slot envelope
             // (onSlotSettled's `pending` resolution) into a conductor that is mid-shutdown and
             // logs a spurious "shutting down" rejection. A no-op when perch was never enabled or

@@ -38,7 +38,6 @@ const PERCH_CONFIG: PerchConfig = {
     timezone:              'America/Los_Angeles',
     intervalMinutes:       60,
     slotWindowMinutes:     20,
-    wrapUpLeadMinutes:     3,
     interruptGraceMinutes: 7,
 };
 

@@ -6,7 +6,6 @@ import {
     buildNotificationEnvelope,
     buildPeerEnvelope,
     buildCatchupEnvelope,
-    buildWrapUpEnvelope,
     buildContinuationEnvelope,
     buildBootEnvelope,
     buildCompactEnvelope,
@@ -644,16 +643,6 @@ describe('buildCatchupEnvelope', () => {
     });
 });
 
-describe('buildWrapUpEnvelope', () => {
-    test('renders the wrap-up header with minutes left', () => {
-        const envelope = buildWrapUpEnvelope({ minutesLeft: 5, now });
-
-        expect(envelope.text.startsWith('[WRAP-UP · perch slot ends in 5 min]')).toBe(true);
-        expect(envelope.kind).toBe('wrapup');
-        expect(envelope.mode).toBe('query');
-    });
-});
-
 describe('buildContinuationEnvelope', () => {
     test('carries the note as text, kind continuation', () => {
         const envelope = buildContinuationEnvelope('[RESUME NOTE]\nsomething', now);
@@ -714,7 +703,6 @@ describe('toSdkUserMessage', () => {
         ['peer', () => buildPeerEnvelope({ from: 'uds:/tmp/cc-socks/1.sock', text: 't', now, timezone, timeHeader }), true],
         ['waking catch-up', () => buildCatchupEnvelope({ unreadCount: 1, channelCount: 1, now, timezone, timeHeader }), true],
         ['non-waking catch-up', () => buildCatchupEnvelope({ channelCount: 0, now, timezone, timeHeader, eventsDelta: ['e'] }), false],
-        ['wrap-up', () => buildWrapUpEnvelope({ minutesLeft: 5, now }), true],
         ['continuation', () => buildContinuationEnvelope('note', now), true],
         ['boot', () => buildBootEnvelope('boot', now), false],
         ['compact', () => buildCompactEnvelope(now), true],
@@ -826,12 +814,6 @@ describe('synopsisSeed', () => {
         const envelope = buildCatchupEnvelope({ channelCount: 2, now, timezone, timeHeader });
 
         expect(envelope.synopsisSeed).toBeUndefined();
-    });
-
-    test('buildWrapUpEnvelope seeds from the instruction line', () => {
-        const envelope = buildWrapUpEnvelope({ minutesLeft: 5, now });
-
-        expect(envelope.synopsisSeed).toBe('Wrap up your current work now; the perch slot is ending.');
     });
 
     test('buildContinuationEnvelope seeds from the note', () => {

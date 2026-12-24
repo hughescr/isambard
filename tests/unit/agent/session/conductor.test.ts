@@ -3866,6 +3866,51 @@ describe('createConductor', () => {
         });
     });
 
+    describe('submit() with canStart (#318)', () => {
+        it('is asked when the envelope leaves the queue, not while it waits; a refusal withdraws it and the next one runs', async () => {
+            const h = build();
+            await openWith(h);
+            void h.conductor.submit(discordEnvelope({ channelId: createChannelId('chan-A') }), { priority: 'normal' });
+            const controller = new AbortController();
+            const removeSpy = jest.spyOn(controller.signal, 'removeEventListener');
+            const canStart = jest.fn(() => false);
+            const refusedEnvelope = discordEnvelope({ channelId: createChannelId('chan-B') });
+            const refused = h.conductor.submit(refusedEnvelope, { priority: 'normal', signal: controller.signal, canStart });
+            void h.conductor.submit(discordEnvelope({ channelId: createChannelId('chan-C') }), { priority: 'normal' });
+            await flush();
+            expect(canStart).not.toHaveBeenCalled();
+
+            h.instances[0].emit(frames.resultSuccess());
+            expect(await refused).toEqual({
+                status: 'withdrawn', envelopeId: refusedEnvelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'caller_signal',
+            });
+            await flush();
+
+            expect(canStart).toHaveBeenCalledTimes(1);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
+            expect(h.ledgerStore.get().turn).toMatchObject({ channelId: createChannelId('chan-C') });
+        });
+
+        it('is asked again before a retry', async () => {
+            const h = build();
+            await openWith(h);
+            const canStart = jest.fn(() => true);
+            const resultPromise = h.conductor.submit(discordEnvelope(), { priority: 'normal', canStart });
+            await flush();
+            expect(turnPrompts(h.instances[0])).toHaveLength(1);
+
+            canStart.mockReturnValue(false);
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529 }));
+            await flush();
+            h.clock.advance(FAST_RETRY_POLICY.baseDelayMs);
+
+            await expect(resultPromise).resolves.toMatchObject({ status: 'withdrawn' });
+            expect(canStart).toHaveBeenCalledTimes(2);
+            expect(turnPrompts(h.instances[0])).toHaveLength(1);
+        });
+    });
+
     describe('submit() with an AbortSignal', () => {
         it('a signal already aborted before submit() is called resolves withdrawn immediately, without ever reaching the SDK', async () => {
             const h = build();
