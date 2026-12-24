@@ -9,7 +9,7 @@ import { createApprovedActionHandlers, createBrowserIntegration, createCalendarI
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
-import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
+import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
@@ -724,13 +724,15 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // Always wired: the admin review channel is required top-level config, independent of email.
     const sendContactApprovalRequest = async (details: ContactChangeRequest): Promise<void> => {
         const uuid = crypto.randomUUID();
-        contactApprovalHandler.storePendingRequest(uuid, details);
+        // Built before the request is stored: it throws when the details do not fit in an embed.
         const { embed, actionRow } = buildContactApprovalEmbed(details, uuid);
-        await discordCapability.sendToChannel(
-            config.adminDiscordChannelId,
-            { embeds: [embed], components: [actionRow] },
-            { priority: 'high', type: 'contact_approval' }
-        );
+        contactApprovalHandler.storePendingRequest(uuid, details);
+        try {
+            await sendApprovalCard(discordCapability, config.adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'contact_approval');
+        } catch (error) {
+            contactApprovalHandler.discardPendingRequest(uuid);
+            throw error;
+        }
     };
 
     const contextLayer = createContextLayer(storage.memoryBackend, emailService, bskyDMService, calendarService, bskySetup?.rejectionBackend, healthRegistry);

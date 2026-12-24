@@ -192,8 +192,37 @@ describe('durable pending notices', () => {
             { key: targetless.id, wake: true, text: 'A queued Discord reply was dropped and NOT posted: the message it replied to in channel 123 was deleted before the reply could be delivered. Undelivered text:\n\nno target' },
             { key: id, wake: true, text: 'A queued Discord message to channel 123 was dropped and NOT delivered: Discord rejected it with an error judged permanent. Undelivered text:\n\nthe message' },
             { key: card.id, wake: true, text: 'A queued Discord reply was dropped and NOT posted: the message it replied to (1400000000000000001) in channel 123 was deleted before the reply could be delivered. Undelivered text:\n\nthe card' },
+            { key: quiet.id, wake: false, text: 'The queued request to approve an email was dropped: it was queued under a Discord connection that no longer applies. The admin may never have seen its card in channel 123, but the card can be there all the same. Look in the channel before you ask again.' },
         ]);
         expect(logger.warn).toHaveBeenCalledWith({ itemId: card.id, service: 'discord', reason: 'reply_target_deleted', attemptCount: 1 }, 'Discarded outbox item');
+    });
+
+    test('an approval card given up after its last attempt leaves the queue with one quiet notice', async () => {
+        const card = { ...item, type: 'contact_approval' as const, payload: { embeds: [{ title: 'Card' }] }, progress: { attemptCount: 9 } };
+        await outbox.enqueue(card);
+        pending.start();
+        const drainer = createOutboxDrainer({
+            outboxBackend: outbox,
+            registry:      { isAvailable: () => true, getEntry: () => ({ epoch: 1 }) } as unknown as ServiceHealthRegistry,
+            deliverFn:     async () => {
+                throw new Error('Missing Access');
+            },
+            reportDiscard: createOutboxDiscardReporter(pending.discard),
+            logger:        { ...logger, debug: () => undefined, info: () => undefined },
+        });
+
+        await drainer.drain('discord');
+        await drainer.stop();
+
+        expect(await outbox.dequeue('discord')).toEqual([]);
+        expect(notify.mock.calls.map(([notice]) => notice)).toEqual([{
+            source: 'discord-outbox',
+            key:    id,
+            wake:   false,
+            text:   'The queued request to approve a contact change was dropped: it ran out of delivery attempts (last error: Missing Access). The admin may never have seen its card in channel 123, but the card can be there all the same. Look in the channel before you ask again.',
+            at:     new Date(createdAt),
+        }]);
+        expect(notices()).toHaveLength(1);
     });
 
     test('an expired row whose delete fails leaves no notice', async () => {

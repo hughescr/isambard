@@ -17,7 +17,7 @@ import {
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { BskyApprovalInteractionAdapter } from '@/integrations/discord/approvals/bsky-adapter';
 import { buildBskyApprovalEmbed } from '@/integrations/discord/approvals/bsky-embeds';
-import type { DiscordCapability } from '@/integrations/discord/capability';
+import { sendApprovalCard, type DiscordCapability } from '@/integrations/discord/capability';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionWriter, type ServiceHealthRegistry } from '@/services';
 import type { OperationalStateStore, PersonAllowlist } from '@/storage';
 import { retryAsync } from '@/utils';
@@ -149,11 +149,7 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
 
         // When capability is available, use it for outbox fallback; otherwise retry channel.send() up to 3 times
         await (options.discordCapability
-            ? options.discordCapability.sendToChannel(
-                adminDiscordChannelId,
-                { embeds: [embed], components: [actionRow] },
-                { priority: 'high', type: 'bsky_approval' }
-            )
+            ? sendApprovalCard(options.discordCapability, adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'bsky_approval')
             : retryAsync(async () => {
                 const channel = await client.channels.fetch(adminDiscordChannelId);
                 if(isSendableChannel(channel)) {
@@ -180,11 +176,7 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
 
         // When capability is available, use it for outbox fallback; otherwise retry channel.send() up to 3 times
         await (options.discordCapability
-            ? options.discordCapability.sendToChannel(
-                adminDiscordChannelId,
-                { embeds: [embed], components: [actionRow] },
-                { priority: 'high', type: 'bsky_approval' }
-            )
+            ? sendApprovalCard(options.discordCapability, adminDiscordChannelId, { embeds: [embed], components: [actionRow] }, 'bsky_approval')
             : retryAsync(async () => {
                 const channel = await client.channels.fetch(adminDiscordChannelId);
                 if(isSendableChannel(channel)) {

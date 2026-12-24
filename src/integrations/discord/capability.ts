@@ -1,5 +1,6 @@
 import type { Client, Message, TextChannel, EmbedBuilder, ActionRowBuilder } from 'discord.js';
 import type { ChannelId } from '@/config';
+import { ChannelNotAccessibleError } from '@/errors';
 import { deliveryTokenFor, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, sendWithOutcomeVerification, textPartPayload } from '@/integrations/discord/outbox-replay';
 import { withDiscordRetry } from '@/integrations/discord/retry';
 import { OutboxVerificationPendingError, serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxPriority, type OutboxItemType } from '@/services';
@@ -103,6 +104,17 @@ export interface DiscordCapability {
      * channel cannot be resolved.
      */
     fetchChannel(channelId: ChannelId): Promise<TextChannel | null>
+}
+
+/**
+ * Send an approval card for the admin to a channel. Resolves only when the card was sent or queued;
+ * rejects when it was neither, so that a request nobody will see is never reported as sent.
+ */
+export async function sendApprovalCard(capability: Pick<DiscordCapability, 'sendToChannel'>, channelId: ChannelId, card: ChannelContent, type: 'bsky_approval' | 'contact_approval'): Promise<void> {
+    const { status } = await capability.sendToChannel(channelId, card, { priority: 'high', type });
+    if(status === 'unavailable') {
+        throw new ChannelNotAccessibleError(channelId);
+    }
 }
 
 export interface DiscordCapabilityLogger {

@@ -205,6 +205,16 @@ describe('setupBsky — isSendableChannel type guard', () => {
             .toBe(JSON.stringify(['@first.bsky.social', '@second.bsky.social']));
     });
 
+    it('rejects reply and DM approval requests that the capability neither sent nor queued', async () => {
+        options.discordCapability = { sendToChannel: mock(async () => ({ status: 'unavailable' as const })) } as never;
+        const result = await setupBsky(options);
+
+        await expect(result.sendApprovalRequest('reply text', '@user.bsky.social', { parent: { uri: createAtUri('at://parent'), cid: createCid('cid') } }))
+            .rejects.toBeInstanceOf(ChannelNotAccessibleError);
+        await expect(result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo'))
+            .rejects.toBeInstanceOf(ChannelNotAccessibleError);
+    });
+
     it('uses the direct Discord send contract when the capability is unavailable', async () => {
         const send = mock(async () => undefined);
         const fetch = mock(async () => ({ send }));
