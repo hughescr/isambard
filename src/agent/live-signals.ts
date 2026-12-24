@@ -20,7 +20,6 @@
  *
  * Step 4 signals (network-fetched, TTL-cached, feature-flag gated):
  *   - bsky-discover    top posts from Bluesky discover feed
- *   - bsky-foryou      top posts from Bluesky for-you feed
  *   - bsky-notifications  recent unread Bluesky notifications (single summary)
  *   - activity         recent activity events (auto-logged and manual logEvent)
  *
@@ -265,12 +264,69 @@ function summariseNotifications(notifications: BskyNotification[]): string | und
     return `${parts.join(', ')} — latest from @${latest.author.handle}`;
 }
 
+/** Where a {@link SignalCache} gets its items. */
+interface SignalCacheSource<T> {
+    /** Names the source in the log when a fetch fails. */
+    name:  string
+    /** Age in ms above which the items are fetched again. */
+    ttlMs: number
+    /** Fetches the items. */
+    load:  () => Promise<T[]>
+    /** Millisecond clock. */
+    now:   () => number
+}
+
 /**
- * Generic TTL cache for a list of items.
+ * The last items of one slow source.
+ *
+ * Items older than the TTL are still returned at once while new ones load. Only the very first
+ * read waits for its fetch, and at most {@link BOOTSTRAP_TIMEOUT_MS}. Reads share one fetch, and a
+ * failed fetch is logged and keeps the old items.
  */
-interface TtlCache<T> {
-    items:     T[]
-    fetchedAt: number
+class SignalCache<T> {
+    private entry:    { items: T[], fetchedAt: number } | undefined;
+    private inFlight: Promise<void> | undefined;
+
+    constructor(private readonly source: SignalCacheSource<T>) {}
+
+    /** The items, or undefined when the first fetch has failed or is still running. */
+    async read(): Promise<T[] | undefined> {
+        const fresh = this.freshItems();
+        if(fresh !== undefined) {
+            return fresh;
+        }
+        const refresh = this.inFlight ?? this.startRefresh();
+        if(this.entry !== undefined) {
+            return this.entry.items;
+        }
+        await waitForBootstrap(refresh);
+        return this.freshItems();
+    }
+
+    private freshItems(): T[] | undefined {
+        const nowMs = this.source.now();
+        return this.entry !== undefined && nowMs - this.entry.fetchedAt <= this.source.ttlMs ? this.entry.items : undefined;
+    }
+
+    private startRefresh(): Promise<void> {
+        const refresh = this.fetch().finally(() => {
+            this.inFlight = undefined;
+        });
+        this.inFlight = refresh;
+        return refresh;
+    }
+
+    private async fetch(): Promise<void> {
+        try {
+            const items = await this.source.load();
+            this.entry = { items, fetchedAt: this.source.now() };
+        } catch (err: unknown) {
+            logger.debug({
+                error: err instanceof Error ? err.message : String(err),
+                msg:   `LiveSignals: ${this.source.name} fetch failed`,
+            });
+        }
+    }
 }
 
 // ============================================================================
@@ -281,8 +337,8 @@ interface TtlCache<T> {
  * Aggregates cheap in-memory signals for idle status generation.
  *
  * Construct via `new LiveSignals(deps)` and call `snapshot()` to get the
- * current signal list.  Each call to `snapshot()` re-reads all sources;
- * there is no internal caching.
+ * current signal list.  Each call to `snapshot()` re-reads the in-memory
+ * sources; the fetched ones go through a {@link SignalCache} each.
  *
  * `snapshot()` is fail-soft: if any individual signal source throws, that
  * signal is omitted and a debug log is emitted, but the remaining signals
@@ -291,20 +347,46 @@ interface TtlCache<T> {
 export class LiveSignals {
     private readonly deps: LiveSignalsDepsInternal;
 
-    // Step 4 TTL caches
-    private discoverCache:      TtlCache<BskyFeedItem> | undefined;
-    private forYouCache:        TtlCache<BskyFeedItem> | undefined;
-    private notificationsCache: TtlCache<BskyNotification> | undefined;
-    private activityCache:      TtlCache<MemoryToolItemData> | undefined;
-
-    // In-flight refresh promises (prevents duplicate concurrent fetches)
-    private discoverInFlight:      Promise<void> | undefined;
-    private forYouInFlight:        Promise<void> | undefined;
-    private notificationsInFlight: Promise<void> | undefined;
-    private activityInFlight:      Promise<void> | undefined;
+    // Step 4 caches: absent when the source is missing or switched off
+    private readonly discoverCache:      SignalCache<BskyFeedItem> | undefined;
+    private readonly notificationsCache: SignalCache<BskyNotification> | undefined;
+    private readonly activityCache:      SignalCache<MemoryToolItemData> | undefined;
 
     constructor(deps: LiveSignalsDeps | LiveSignalsDepsInternal) {
         this.deps = deps;
+
+        const { bskyClient, idleSignalsConfig, loadRecentActivityLog } = deps;
+        const now = (): number => this.getNowMs();
+        if(bskyClient && idleSignalsConfig?.bskyDiscoverEnabled) {
+            this.discoverCache = new SignalCache({
+                name:  'bsky-discover',
+                ttlMs: idleSignalsConfig.bskyDiscoverCacheMs,
+                load:  async () => {
+                    const { items } = await bskyClient.getFeed('discover', 5);
+                    return items;
+                },
+                now,
+            });
+        }
+        if(bskyClient && idleSignalsConfig?.bskyNotificationsEnabled) {
+            this.notificationsCache = new SignalCache({
+                name:  'bsky-notifications',
+                ttlMs: idleSignalsConfig.bskyNotificationsCacheMs,
+                load:  async () => {
+                    const { notifications } = await bskyClient.getNotifications(20);
+                    return notifications;
+                },
+                now,
+            });
+        }
+        if(loadRecentActivityLog && idleSignalsConfig?.activityLogEnabled) {
+            this.activityCache = new SignalCache({
+                name:  'activity-log',
+                ttlMs: idleSignalsConfig.activityLogCacheMs,
+                load:  () => loadRecentActivityLog(10),
+                now,
+            });
+        }
     }
 
     /**
@@ -336,7 +418,6 @@ export class LiveSignals {
             wrap(() => this.previousSignal()),
             // Step 4: network-fetched signals (async, TTL-cached)
             this.bskyDiscoverSignals(),
-            this.bskyForYouSignals(),
             this.bskyNotificationsSignal(),
             this.activitySignals(),
         ]);
@@ -499,222 +580,24 @@ export class LiveSignals {
     // Step 4: TTL-cached network signal helpers
     // -------------------------------------------------------------------------
 
-    /**
-     * Read from a TTL cache.
-     *
-     * @param cache   - Current cache state (undefined = never fetched)
-     * @param ttlMs   - Cache TTL in milliseconds
-     * @param nowMs   - Current wall-clock time
-     * @returns The cached items if still fresh; undefined if stale or cold
-     */
-    private readCache<T>(
-        cache: TtlCache<T> | undefined,
-        ttlMs: number,
-        nowMs: number
-    ): T[] | undefined {
-        if(cache === undefined) {
-            return undefined;
-        }
-        if(nowMs - cache.fetchedAt > ttlMs) {
-            return undefined;   // stale
-        }
-        // Stryker disable next-line llm: TtlCache.items is a non-nullable T[] written only from typed producers, so a nullish fallback is unreachable.
-        return cache.items;
-    }
-
-    /**
-     * Returns cached bsky-discover feed items as Signals.
-     *
-     * If no cache exists yet, awaits the first fetch with a short timeout
-     * (BOOTSTRAP_TIMEOUT_MS) so the very first idle snapshot can include data.
-     * If the cache is stale, returns the stale items immediately and kicks
-     * a background refresh.  If the cache is fresh, returns it directly.
-     */
+    /** Returns the cached bsky-discover feed items, one signal each. */
     private async bskyDiscoverSignals(): Promise<Signal[] | undefined> {
-        const { bskyClient, idleSignalsConfig } = this.deps;
-        if(!bskyClient || !idleSignalsConfig?.bskyDiscoverEnabled) {
-            return undefined;
-        }
-
-        const ttlMs = idleSignalsConfig.bskyDiscoverCacheMs;
-        const nowMs = this.getNowMs();
-        const cached = this.readCache(this.discoverCache, ttlMs, nowMs);
-
-        if(cached !== undefined) {
-            // Fresh cache hit — no refresh needed
-            return cached.map(item => ({
-                kind:    'bsky-discover',
-                label:   'bsky-discover',
-                content: formatFeedItemContent(item),
-            }));
-        }
-
-        if(this.discoverCache !== undefined) {
-            // Stale: kick background refresh and return the stale data immediately
-            void (this.discoverInFlight ?? this.startDiscoverRefresh(bskyClient));
-            return this.discoverCache.items.map(item => ({
-                kind:    'bsky-discover',
-                label:   'bsky-discover',
-                content: formatFeedItemContent(item),
-            }));
-        }
-
-        // Cold start: await first fetch with timeout
-        await waitForBootstrap(this.discoverInFlight ?? this.startDiscoverRefresh(bskyClient));
-
-        const afterWait = this.readCache<BskyFeedItem>(this.discoverCache, ttlMs, this.getNowMs());
-        if(afterWait === undefined) {
-            return [];
-        }
-        return afterWait.map(item => ({
+        const items = await this.discoverCache?.read();
+        return items?.map(item => ({
             kind:    'bsky-discover',
             label:   'bsky-discover',
             content: formatFeedItemContent(item),
         }));
     }
 
-    private startDiscoverRefresh(bskyClient: BlueskyClient): Promise<void> {
-        const promise = (async () => {
-            try {
-                const result = await bskyClient.getFeed('discover', 5);
-                this.discoverCache = { items: result.items, fetchedAt: this.getNowMs() };
-            } catch (err: unknown) {
-                logger.debug({
-                    error: err instanceof Error ? err.message : String(err),
-                    msg:   'LiveSignals: bsky-discover fetch failed',
-                });
-            } finally {
-                this.discoverInFlight = undefined;
-            }
-        })();
-        this.discoverInFlight = promise;
-        return promise;
-    }
-
-    /**
-     * Returns cached bsky-foryou feed items as Signals.
-     * Same TTL + first-call-await semantics as bskyDiscoverSignals.
-     */
-    private async bskyForYouSignals(): Promise<Signal[] | undefined> {
-        const { bskyClient, idleSignalsConfig } = this.deps;
-        if(!bskyClient || !idleSignalsConfig?.bskyForYouEnabled) {
-            return undefined;
-        }
-
-        const ttlMs = idleSignalsConfig.bskyForYouCacheMs;
-        const nowMs = this.getNowMs();
-        const cached = this.readCache(this.forYouCache, ttlMs, nowMs);
-
-        if(cached !== undefined) {
-            return cached.map(item => ({
-                kind:    'bsky-foryou',
-                label:   'bsky-foryou',
-                content: formatFeedItemContent(item),
-            }));
-        }
-
-        if(this.forYouCache !== undefined) {
-            void (this.forYouInFlight ?? this.startForYouRefresh(bskyClient));
-            return this.forYouCache.items.map(item => ({
-                kind:    'bsky-foryou',
-                label:   'bsky-foryou',
-                content: formatFeedItemContent(item),
-            }));
-        }
-
-        // Stryker disable next-line llm: forYouInFlight is a Promise or undefined and promises are always truthy, so || and ?? select the same operand.
-        await waitForBootstrap(this.forYouInFlight ?? this.startForYouRefresh(bskyClient));
-
-        const afterWait = this.readCache<BskyFeedItem>(this.forYouCache, ttlMs, this.getNowMs());
-        if(afterWait === undefined) {
-            return [];
-        }
-        return afterWait.map(item => ({
-            kind:    'bsky-foryou',
-            label:   'bsky-foryou',
-            content: formatFeedItemContent(item),
-        }));
-    }
-
-    private startForYouRefresh(bskyClient: BlueskyClient): Promise<void> {
-        const promise = (async () => {
-            try {
-                const result = await bskyClient.getFeed('for-you', 10);
-                this.forYouCache = { items: result.items, fetchedAt: this.getNowMs() };
-            } catch (err: unknown) {
-                logger.debug({
-                    error: err instanceof Error ? err.message : String(err),
-                    msg:   'LiveSignals: bsky-foryou fetch failed',
-                });
-            } finally {
-                this.forYouInFlight = undefined;
-            }
-        })();
-        this.forYouInFlight = promise;
-        return promise;
-    }
-
-    /**
-     * Returns a single bsky-notifications signal summarising recent notifications.
-     * Same TTL + first-call-await semantics as feed signals.
-     */
+    /** Returns a single bsky-notifications signal summarising recent notifications. */
     private async bskyNotificationsSignal(): Promise<Signal | undefined> {
-        const { bskyClient, idleSignalsConfig } = this.deps;
-        if(!bskyClient || !idleSignalsConfig?.bskyNotificationsEnabled) {
-            return undefined;
-        }
-
-        const ttlMs = idleSignalsConfig.bskyNotificationsCacheMs;
-        const nowMs = this.getNowMs();
-        // Stryker disable next-line llm: nowMs was read on the previous line with no await in between, so re-reading the clock here is only distinguishable by a scripted clock.
-        const cached = this.readCache(this.notificationsCache, ttlMs, nowMs);
-
-        if(cached !== undefined) {
-            const summary = summariseNotifications(cached);
-            if(summary === undefined) {
-                return undefined;
-            }
-            return { kind: 'bsky-notifications', label: 'bsky-notifications', content: summary };
-        }
-
-        if(this.notificationsCache !== undefined) {
-            void (this.notificationsInFlight ?? this.startNotificationsRefresh(bskyClient));
-            const summary = summariseNotifications(this.notificationsCache.items);
-            if(summary === undefined) {
-                return undefined;
-            }
-            return { kind: 'bsky-notifications', label: 'bsky-notifications', content: summary };
-        }
-
-        await waitForBootstrap(this.notificationsInFlight ?? this.startNotificationsRefresh(bskyClient));
-
-        const afterWait = this.readCache<BskyNotification>(this.notificationsCache, ttlMs, this.getNowMs());
-        if(afterWait === undefined) {
-            return undefined;
-        }
-        const summary = summariseNotifications(afterWait);
+        const items = await this.notificationsCache?.read();
+        const summary = items && summariseNotifications(items);
         if(summary === undefined) {
             return undefined;
         }
         return { kind: 'bsky-notifications', label: 'bsky-notifications', content: summary };
-    }
-
-    private startNotificationsRefresh(bskyClient: BlueskyClient): Promise<void> {
-        const promise = (async () => {
-            try {
-                const result = await bskyClient.getNotifications(20);
-                this.notificationsCache = { items: result.notifications, fetchedAt: this.getNowMs() };
-            } catch (err: unknown) {
-                logger.debug({
-                    error: err instanceof Error ? err.message : String(err),
-                    msg:   'LiveSignals: bsky-notifications fetch failed',
-                });
-            } finally {
-                this.notificationsInFlight = undefined;
-            }
-        })();
-        this.notificationsInFlight = promise;
-        return promise;
     }
 
     /**
@@ -723,31 +606,8 @@ export class LiveSignals {
      * logEvent (/events/{type}/{ts}) entries. Renders each as "type relative-time ago".
      */
     private async activitySignals(): Promise<Signal[] | undefined> {
-        const { loadRecentActivityLog, idleSignalsConfig } = this.deps;
-        if(!loadRecentActivityLog || !idleSignalsConfig?.activityLogEnabled) {
-            return undefined;
-        }
-
-        const ttlMs = idleSignalsConfig.activityLogCacheMs;
-        const nowMs = this.getNowMs();
-        const cached = this.readCache(this.activityCache, ttlMs, nowMs);
-
-        if(cached !== undefined) {
-            return this.buildActivitySignals(cached);
-        }
-
-        if(this.activityCache !== undefined) {
-            void (this.activityInFlight ?? this.startActivityRefresh(loadRecentActivityLog));
-            return this.buildActivitySignals(this.activityCache.items);
-        }
-
-        await waitForBootstrap(this.activityInFlight ?? this.startActivityRefresh(loadRecentActivityLog));
-
-        const afterWait = this.readCache<MemoryToolItemData>(this.activityCache, ttlMs, this.getNowMs());
-        if(afterWait === undefined) {
-            return [];
-        }
-        return this.buildActivitySignals(afterWait);
+        const items = await this.activityCache?.read();
+        return items && this.buildActivitySignals(items);
     }
 
     private buildActivitySignals(items: MemoryToolItemData[]): Signal[] {
@@ -779,23 +639,5 @@ export class LiveSignals {
             });
         }
         return signals;
-    }
-
-    private startActivityRefresh(loadFn: (limit: number) => Promise<MemoryToolItemData[]>): Promise<void> {
-        const promise = (async () => {
-            try {
-                const items = await loadFn(10);
-                this.activityCache = { items, fetchedAt: this.getNowMs() };
-            } catch (err: unknown) {
-                logger.debug({
-                    error: err instanceof Error ? err.message : String(err),
-                    msg:   'LiveSignals: activity-log fetch failed',
-                });
-            } finally {
-                this.activityInFlight = undefined;
-            }
-        })();
-        this.activityInFlight = promise;
-        return promise;
     }
 }

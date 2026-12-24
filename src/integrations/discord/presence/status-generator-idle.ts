@@ -6,8 +6,7 @@
  */
 
 import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from '@anthropic-ai/claude-agent-sdk';
-import type { ActivitiesOptions, ActivityType } from 'discord.js';
-import { renderPrefixedText } from './presence-view.js';
+import type { ActivityType } from 'discord.js';
 import { generateTextWithSystemPrompt, type Signal } from '@/agent';
 
 /**
@@ -15,34 +14,26 @@ import { generateTextWithSystemPrompt, type Signal } from '@/agent';
  */
 export interface IdleStatusGenerator {
     /**
-   * Generate creative idle status text using Claude Haiku.
-   * This is async and may fail - returns fallback "Idle" on error.
+   * Generate a creative idle phrase using Claude Haiku.
+   * This is async and may fail - returns no text on error, so the prefix is shown alone.
    *
    * A generation that is empty, multiline, over 80 characters, or shaped like reasoning/planning
    * narration rather than a status (see {@link rejectIdleStatusText}) is refused outright and
    * replaced with the last known-good status (itself re-validated) or `'Idle'` — never truncated
    * to fit, since truncating a runaway narration is how it would reach Discord looking like a
-   * status. Only a usable digest reaches the composition below.
+   * status.
    *
-   * With no `options` (or `options.prefix` omitted), behaves exactly as before: a `'💤 '`
-   * emoji prefix and a 128-code-unit budget. When `options.prefix` is given (the P11 composed
-   * presence prefix), that prefix is rendered in full and never truncated; the (already-usable)
-   * digest is word-boundary-truncated to whatever budget remains out of Discord's 128-code-unit
-   * limit (after the prefix, a ` • ` separator, and — when `options.compacting` — a `'compacting'`
-   * marker), and dropped entirely when fewer than 12 code units would remain for it.
-   *
-   * @param options - Optional composed prefix and compacting marker (P11)
-   * @returns Discord activity configuration
+   * @returns The phrase without any prefix; `PresenceManager` draws it under the composed one
    */
-    generate(options?: IdleStatusOptions): Promise<ActivitiesOptions>
+    generate(): Promise<IdlePhrase>
 }
 
-/** Optional composed-prefix inputs to {@link IdleStatusGenerator.generate} (P11). */
-export interface IdleStatusOptions {
-    /** The composed presence prefix (session indicators + task counts), rendered in full. */
-    prefix?:     string
-    /** When true, a `'compacting'` marker is inserted between the prefix and the digest. */
-    compacting?: boolean
+/** What {@link IdleStatusGenerator.generate} wrote. */
+export interface IdlePhrase {
+    /** The phrase, at most 80 code units; absent when the generation failed. */
+    text?: string
+    /** Discord activity type to show it with. */
+    type:  ActivityType
 }
 
 /**
@@ -62,10 +53,8 @@ export interface IdleStatusGeneratorDeps {
     identityContext:         () => Promise<string>
     /** Optional callback to retrieve live signals snapshot for the numbered menu */
     getLiveSignals?:         () => Promise<readonly Signal[]>
-    /** Optional callback to retrieve previous idle status text (anti-rut) */
+    /** Optional callback to retrieve previous idle status text (anti-rut), which `PresenceManager` records */
     getPreviousStatus?:      () => string | undefined
-    /** Optional callback to persist the generated idle status text after generation */
-    setPreviousStatus?:      (text: string) => void
     /** Optional callback to retrieve task context summary (legacy fallback path) */
     getTaskContext?:         () => Promise<string | undefined>
     /** Optional callback to retrieve recent conversation context (legacy fallback path) */
@@ -130,8 +119,7 @@ const USER_PROMPT_WITHOUT_CONTEXT = 'Status text (first person, under 50 chars):
 
 /**
  * The status text used when a generation produced nothing and there is no previous status to keep
- * showing. Matches the text of the hardcoded `'💤 Idle'` thrown-error fallback below, so the two
- * degraded paths look the same to anyone reading the presence.
+ * showing.
  */
 const DEFAULT_IDLE_TEXT = 'Idle';
 
@@ -144,12 +132,6 @@ const DEFAULT_IDLE_TEXT = 'Idle';
  * most common source of empty results.
  */
 const IDLE_GENERATION_TIMEOUT_MS = 30_000;
-
-/** The result of composing one idle-status render: the final name, and the digest actually used (if any). */
-interface ComposedIdleStatus {
-    name:        string
-    digestText?: string
-}
 
 /**
  * The system prompt's own stated "HARD MAX: 80 characters" — anything longer is a paragraph of
@@ -209,27 +191,6 @@ export function rejectIdleStatusText(text: string): string | null {
     return null;
 }
 
-/** A validated digest is at most 80 code units; with the emoji it is always below Discord's 128-unit limit. */
-function composeDefaultIdleStatus(rawText: string): ComposedIdleStatus {
-    return { name: `💤 ${rawText}`, digestText: rawText };
-}
-
-/** The composed prefix plus, when compacting, the `'compacting'` marker — never truncated. */
-function composeIdleBase(prefix: string, compacting: boolean): string {
-    return renderPrefixedText(prefix, compacting, undefined).name;
-}
-
-/**
- * P11 composed-prefix behaviour: `prefix` (and, when compacting, the `'compacting'` marker) is
- * rendered in full and never truncated; the generated text is word-boundary-truncated to
- * whatever budget remains, and dropped entirely (no digest at all) when too little budget would
- * remain for it — see {@link renderPrefixedText}, shared with the active-phase render path so the
- * two never drift apart on the budget/separator/truncation rules.
- */
-function composePrefixedIdleStatus(prefix: string, compacting: boolean, rawText: string): ComposedIdleStatus {
-    return renderPrefixedText(prefix, compacting, rawText);
-}
-
 /**
  * Render a list of signals as a numbered "Now-signals:" menu.
  */
@@ -246,7 +207,7 @@ function renderSignalMenu(signals: readonly Signal[]): string {
  * and uses the SYSTEM_PROMPT_DYNAMIC_BOUNDARY array form for cross-session caching.
  * Falls back to the legacy taskContext/recentContext/thinkingContext path when
  * getLiveSignals is absent.
- * On failure (API error, timeout, etc.), it falls back to a simple "Idle" status.
+ * On failure (API error, etc.), it returns no text.
  *
  * @param deps - Dependencies including logger and identity context
  * @returns IdleStatusGenerator instance
@@ -258,17 +219,16 @@ function renderSignalMenu(signals: readonly Signal[]): string {
  *   activityType: ActivityType.Custom,
  *   identityContext: 'I am a helpful AI assistant',
  *   getLiveSignals: () => liveSignals.snapshot(),
- *   setPreviousStatus: (text) => { lastIdleText = text; },
  * });
  *
- * const activity = await generator.generate();
- * // Returns: { name: '💤 Pondering the nature of being', type: ActivityType.Custom }
+ * const phrase = await generator.generate();
+ * // Returns: { text: 'Pondering the nature of being', type: ActivityType.Custom }
  * ```
  */
 export function createIdleStatusGenerator(
     deps: IdleStatusGeneratorDeps
 ): IdleStatusGenerator {
-    const { logger, activityType, identityContext, getLiveSignals, getPreviousStatus, setPreviousStatus, getTaskContext, getRecentContext, getLastThinkingContent } = deps;
+    const { logger, activityType, identityContext, getLiveSignals, getPreviousStatus, getTaskContext, getRecentContext, getLastThinkingContent } = deps;
 
     /**
      * Build system prompt + user prompt using the live-signals numbered-menu path.
@@ -350,12 +310,12 @@ export function createIdleStatusGenerator(
      * it rather than cache it" stance the session core's turn synopsis generator (`rejectSynopsis`
      * in `src/agent/session/synopsis-generator.ts`) takes for a response it would not want to show,
      * reached here by keeping the previous value rather than by returning null (this generator has
-     * no caller-side skip to return into: it must produce an activity every time).
+     * no caller-side skip to return into: it must produce a phrase every time).
      *
      * The cached previous status is itself re-validated with {@link rejectIdleStatusText} before
      * being reused: without this, a previously-cached bad status (e.g. one cached in-memory just
-     * before this fix deployed, or from any future regression) would be reused, truncated by the
-     * compose functions, and reintroduce the exact same bug via the fallback path instead of the
+     * before this fix deployed, or from any future regression) would be reused, truncated to fit
+     * under the prefix, and reintroduce the exact same bug via the fallback path instead of the
      * primary path.
      *
      * @param rawText - The trimmed generated text
@@ -375,7 +335,7 @@ export function createIdleStatusGenerator(
     }
 
     return {
-        async generate(options?: IdleStatusOptions): Promise<ActivitiesOptions> {
+        async generate(): Promise<IdlePhrase> {
             try {
                 logger.debug('Generating idle status with Haiku');
 
@@ -385,31 +345,16 @@ export function createIdleStatusGenerator(
                     ? await buildLiveSignalsPrompts(identity)
                     : await buildLegacyPrompts(identity);
 
-                const text = await generateTextWithSystemPrompt(systemPrompt, userPrompt, { stripMarkdown: true, timeoutMs: IDLE_GENERATION_TIMEOUT_MS, label: 'idle-status' });
+                const generated = await generateTextWithSystemPrompt(systemPrompt, userPrompt, { stripMarkdown: true, timeoutMs: IDLE_GENERATION_TIMEOUT_MS, label: 'idle-status' });
                 // Stryker disable next-line MethodExpression: trim() is defensive — generateText() already returns trimmed output
-                const rawText = resolveIdleText(text.trim().replace(SURROUNDING_QUOTES_PATTERN, '$1'));
+                const text = resolveIdleText(generated.trim().replace(SURROUNDING_QUOTES_PATTERN, '$1'));
 
-                const { name: finalStatus, digestText } = options?.prefix === undefined
-                    ? composeDefaultIdleStatus(rawText)
-                    : composePrefixedIdleStatus(options.prefix, options.compacting ?? false, rawText);
+                logger.info({ statusText: text }, 'Generated idle status');
 
-                logger.info({ statusText: finalStatus }, 'Generated idle status');
-
-                // Persist the generated text so the next refresh sees it in anti-rut block.
-                // Nothing to persist when the digest was dropped entirely for lack of budget.
-                if(digestText !== undefined) {
-                    setPreviousStatus?.(digestText);
-                }
-
-                return { name: finalStatus, type: activityType };
+                return { text, type: activityType };
             } catch (error) {
                 logger.error({ error }, 'Failed to generate idle status, using fallback');
-                // P11: a composed prefix (task counts, compacting marker) must survive a Haiku
-                // failure — dropping straight to the bare '💤 Idle' silently hid the task counts
-                // for as long as generation kept failing. Only the truly prefix-less legacy path
-                // (no options.prefix — pre-P11 callers) still gets the hardcoded fallback.
-                const name = options?.prefix === undefined ? '💤 Idle' : composeIdleBase(options.prefix, options.compacting ?? false);
-                return { name, type: activityType };
+                return { type: activityType };
             }
         },
     };

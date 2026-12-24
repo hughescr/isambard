@@ -102,8 +102,8 @@ export interface SynopsisGenerator {
      * Generate a contextual status synopsis for the current activity.
      *
      * @param context - The current activity context
-     * @returns Promise resolving to a status string (max 40 chars), or null if a Haiku call is
-     * in-flight, failed, or returned something that is not a status line (see {@link rejectSynopsis})
+     * @returns Promise resolving to a status string (max 40 chars), or null if a newer call
+     * replaced this one, the last call ended under 2 s ago, or the call failed or returned something that is not a status line (see {@link rejectSynopsis})
      */
     generateSynopsis(context: SynopsisContext): Promise<string | null>
 }
@@ -374,7 +374,7 @@ export function rejectSynopsis(text: string): string | null {
 interface CooldownLogContext {
     /** Logged (debug) when cancelling a previous in-flight Haiku call */
     inFlight:   Record<string, unknown> & { msg: string }
-    /** Logged (debug) when returning the cached status during cooldown */
+    /** Logged (debug) when returning no line during cooldown */
     cooldown:   Record<string, unknown> & { msg: string }
     /** Logged (debug) just before the generateTextWithSystemPrompt call */
     generating: Record<string, unknown> & { msg: string }
@@ -394,7 +394,8 @@ interface CooldownLogContext {
  * longer module-level — see this file's own top-of-file doc note).
  * @param now - Injected millisecond clock (#106) — the cooldown reads and records time through
  * this, never `Date.now()` directly.
- * @returns Promise resolving to a status string, or null on error or a rejected response
+ * @returns Promise resolving to a status string, or null within the cooldown, on error or on a
+ * rejected response
  */
 async function executeWithCooldown(
     promptBuilder: () => { systemPrompt: string | string[], userPrompt: string },
@@ -411,9 +412,10 @@ async function executeWithCooldown(
     // Rate limiting - check if we're within cooldown window (measured from last call completion)
     if(now() - state.lastHaikuCall < HAIKU_COOLDOWN_MS && state.cachedStatus) {
         logger.debug(logContext.cooldown);
-        return state.cachedStatus;
+        // Not the cached line: it may have been written for the previous turn.
+        return null;
     }
-    // No cache — fall through to make real call
+    // No line produced yet — fall through to make real call
 
     const controller = new AbortController();
     state.inFlightController = controller;
@@ -531,7 +533,7 @@ export function createSynopsisGenerator(
                 () => ({ systemPrompt, userPrompt: buildUserPrompt(context, state.cachedStatus) }),
                 {
                     inFlight:   { phase, msg: 'Cancelling previous in-flight synopsis call' },
-                    cooldown:   { phase, msg: 'Haiku call within cooldown, using cached status' },
+                    cooldown:   { phase, msg: 'Synopsis requested within cooldown, returning none' },
                     generating: { phase, userMessageLength: context.userMessage.length, msg: 'Generating synopsis with Haiku' },
                     success:    { phase, msg: 'Generated dynamic status' },
                     failure:    { phase, msg: 'Failed to generate synopsis' },

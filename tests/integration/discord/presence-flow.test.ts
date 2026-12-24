@@ -2,18 +2,21 @@
  * Integration tests for Discord presence flow.
  *
  * Drives `PresenceManager.applyView` with composed `PresenceView`s through the real active and
- * idle status generators and the real `renderPresenceText`; only the Discord client and the
+ * idle status generators and the real `renderPresenceText`, and whole turns through
+ * `setupConductorPresence` with a real ledger and throttle; only the Discord client and the
  * Anthropic text generation are mocked.
  */
 
 import { describe, it, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
 import { ActivityType, type Client  } from 'discord.js';
+import * as frames from '../../helpers/sdk-frames';
 import { mockGenerateText, mockGenerateTextWithSystemPrompt, originalGenerateText, originalGenerateTextWithSystemPrompt } from '../../setup';
-import { initialLedger, reduceLedger } from '@/agent';
+import { createLedgerStore, initialLedger, reduceLedger, type LedgerStore } from '@/agent';
 import { PresenceManager } from '@/integrations/discord/presence/manager';
-import { composePresence, type PresenceView } from '@/integrations/discord/presence/presence-view';
+import { composePresence, createPresenceThrottle, type PresenceView } from '@/integrations/discord/presence/presence-view';
 import { createActiveStatusGenerator } from '@/integrations/discord/presence/status-generator-active';
 import { createIdleStatusGenerator } from '@/integrations/discord/presence/status-generator-idle';
+import { IDLE_SETTLE_MS, setupConductorPresence, type ConductorPresenceSetupResult } from '@/integrations/discord/setup/presence-setup';
 
 describe('Discord Presence Flow (Integration)', () => {
     let setActivity: ReturnType<typeof mock>;
@@ -96,9 +99,14 @@ describe('Discord Presence Flow (Integration)', () => {
         };
         await presenceManager.applyView(idleView);
 
-        expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalled();
         expect(setActivity).toHaveBeenCalledTimes(2);
         expect(setActivity).toHaveBeenLastCalledWith({ name: '💤 • Contemplating digital dreams', type: ActivityType.Custom });
+
+        // A background task starting while idle changes the prefix only: no second model call.
+        await presenceManager.applyView({ ...idleView, prefix: '💤 • 1 🔬' });
+
+        expect(setActivity).toHaveBeenLastCalledWith({ name: '💤 • 1 🔬 • Contemplating digital dreams', type: ActivityType.Custom });
+        expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
 
         presenceManager.stop();
     });
@@ -129,5 +137,105 @@ describe('Discord Presence Flow (Integration)', () => {
         expect(name.match(/compacting/gi) ?? []).toHaveLength(1);
 
         presenceManager.stop();
+    });
+
+    describe('a short turn that the display throttle hides completely', () => {
+        let ledger: LedgerStore;
+        let presence: ConductorPresenceSetupResult;
+        let previousStatus: string | undefined;
+        /** One entry per model call, in call order: writes that call's answer. */
+        let answers: ((text: string) => void)[];
+
+        /** Lets a model answer travel through the generator and the manager to Discord. */
+        async function settle(): Promise<void> {
+            for(let i = 0; i < 30; i++) {
+                // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch)
+                await Promise.resolve();
+            }
+        }
+
+        function openTurn(): void {
+            ledger.dispatch({ type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date() }, at: new Date() });
+        }
+
+        function closeTurn(): void {
+            ledger.dispatch({ type: 'sdk_frame', frame: frames.resultSuccess(), at: new Date() });
+        }
+
+        beforeEach(async () => {
+            answers = [];
+            mockGenerateTextWithSystemPrompt.mockImplementation(() => new Promise<string>((resolve) => {
+                answers.push(resolve);
+            }));
+            previousStatus = undefined;
+            ledger = createLedgerStore('conversation', { logger: { error: mock() } });
+            presence = setupConductorPresence({
+                identityContext:   'Test Bot',
+                presenceConfig:    { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 },
+                readyClient:       mockDiscordClient,
+                ledgers:           [ledger],
+                throttle:          createPresenceThrottle(12_000, () => Date.now()),
+                getRecentContext:  () => Promise.resolve(undefined),
+                getPreviousStatus: () => previousStatus,
+                setPreviousStatus: (text) => {
+                    previousStatus = text;
+                },
+            });
+            await settle();
+        });
+
+        afterEach(() => {
+            presence.unsubscribeLedgers();
+            presence.presenceManager.stop();
+        });
+
+        it.each([
+            { desc: 'while the turn is open', closeFirst: false },
+            { desc: 'just after the turn closed', closeFirst: true },
+        ])('ends the idle period: an answer arriving $desc is dropped, and one new line is written after the settle delay', async ({ closeFirst }) => {
+            openTurn();
+            if(closeFirst) {
+                closeTurn();
+            }
+            answers[0]('Written before the turn');
+            await settle();
+            if(!closeFirst) {
+                closeTurn();
+            }
+
+            jest.advanceTimersByTime(IDLE_SETTLE_MS - 1);
+            await settle();
+            expect(setActivity).not.toHaveBeenCalled();
+            expect(previousStatus).toBeUndefined();
+            expect(answers).toHaveLength(1);
+
+            jest.advanceTimersByTime(1);
+            await settle();
+            expect(answers).toHaveLength(2);
+            answers[1]('Written after the turn');
+            await settle();
+
+            expect(setActivity.mock.calls).toEqual([[{ name: '💤 • Written after the turn', type: ActivityType.Custom }]]);
+            expect(previousStatus).toBe('Written after the turn');
+        });
+
+        it('a late answer from before the turn never becomes the line that an empty generation falls back to', async () => {
+            openTurn();
+            closeTurn();
+            jest.advanceTimersByTime(IDLE_SETTLE_MS);
+            await settle();
+            answers[1]('Current line');
+            await settle();
+            answers[0]('Late line');
+            await settle();
+
+            jest.advanceTimersByTime(300_000);
+            await settle();
+            answers[2]('');
+            await settle();
+
+            const current = [{ name: '💤 • Current line', type: ActivityType.Custom }];
+            expect(setActivity.mock.calls).toEqual([current, current]);
+        });
     });
 });

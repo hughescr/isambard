@@ -20,18 +20,16 @@ export {
 } from '@/errors';
 
 export { createActiveStatusGenerator } from './status-generator-active.js';
-export { createIdleStatusGenerator, type IdleStatusGeneratorDeps, type IdleStatusOptions } from './status-generator-idle.js';
+export { createIdleStatusGenerator, type IdlePhrase, type IdleStatusGeneratorDeps } from './status-generator-idle.js';
 export { PresenceManager, type PresenceManagerDeps } from './manager.js';
 
 // P11: presence composed from the conversation and perch ledgers
 export {
     composePresence,
     renderPresenceText,
-    renderPrefixedText,
     createPresenceThrottle,
     planPresenceUpdate,
     type PresenceView,
     type PresenceThrottle,
-    type PresencePlan,
-    type RenderedPrefixedText
+    type PresencePlan
 } from './presence-view.js';

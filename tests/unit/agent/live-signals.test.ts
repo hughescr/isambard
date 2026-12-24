@@ -605,11 +605,9 @@ describe('LiveSignals.snapshot()', () => {
     /** Full IdleSignalsConfig with all flags on and standard TTLs. */
     const FULL_CONFIG = {
         bskyDiscoverEnabled:      true,
-        bskyForYouEnabled:        true,
         bskyNotificationsEnabled: true,
         activityLogEnabled:       true,
         bskyDiscoverCacheMs:      30 * 60_000,
-        bskyForYouCacheMs:        30 * 60_000,
         bskyNotificationsCacheMs: 30 * 60_000,
         activityLogCacheMs:       15 * 60_000,
     } as const;
@@ -651,7 +649,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const discover = signals.filter(s => s.kind === 'bsky-discover');
@@ -669,7 +667,7 @@ describe('LiveSignals.snapshot()', () => {
             let nowMs = 1_000_000;
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
                 nowMs:             () => nowMs,
             }));
             await ls.snapshot();
@@ -696,7 +694,7 @@ describe('LiveSignals.snapshot()', () => {
             const ttlMs = 5000;
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyDiscoverCacheMs: ttlMs },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyDiscoverCacheMs: ttlMs },
                 nowMs:             () => nowMs,
             }));
             // First call: cold start, populates cache
@@ -724,7 +722,7 @@ describe('LiveSignals.snapshot()', () => {
             let nowMs = 1_000_000;
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyDiscoverCacheMs: 5000 },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyDiscoverCacheMs: 5000 },
                 nowMs:             () => nowMs,
             }));
             // First call: cold start, populates cache
@@ -760,7 +758,7 @@ describe('LiveSignals.snapshot()', () => {
             let nowMs = 1_000_000;
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client, nowMs:             () => nowMs,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyDiscoverCacheMs: 1 },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyDiscoverCacheMs: 1 },
             }));
             await ls.snapshot();
             nowMs += 2;
@@ -795,7 +793,7 @@ describe('LiveSignals.snapshot()', () => {
             try {
                 const ls = new LiveSignals(makeDefaultDeps({
                     bskyClient:        client,
-                    idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                    idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
                 }));
                 const signals = await ls.snapshot();
                 expect(signals.filter(s => s.kind === 'bsky-discover')).toHaveLength(0);
@@ -822,7 +820,7 @@ describe('LiveSignals.snapshot()', () => {
             try {
                 const ls = new LiveSignals(makeDefaultDeps({
                     bskyClient:        client,
-                    idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                    idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
                 }));
                 const signals = await ls.snapshot();
                 expect(signals.filter(s => s.kind === 'bsky-discover')).toHaveLength(1);
@@ -839,7 +837,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.filter(s => s.kind === 'bsky-discover')).toHaveLength(0);
@@ -847,12 +845,35 @@ describe('LiveSignals.snapshot()', () => {
             expect(getFeedMock.mock.calls.filter(args => args[0] === 'discover')).toHaveLength(0);
         });
 
-        test('missing bskyClient: bsky-discover signals are skipped without errors', async () => {
+        test('missing bskyClient: the Bluesky signals are skipped without errors', async () => {
+            const debugSpy = spyOn(loggerModule.logger, 'debug');
+            debugSpy.mockClear(); // the logger mock is shared, so it can hold calls from earlier tests
             const ls = new LiveSignals(makeDefaultDeps({
                 idleSignalsConfig: FULL_CONFIG,
             }));
             const signals = await ls.snapshot();
-            expect(signals.filter(s => s.kind === 'bsky-discover')).toHaveLength(0);
+            expect(signals.filter(s => s.kind.startsWith('bsky-'))).toHaveLength(0);
+            expect(debugSpy).not.toHaveBeenCalled();
+        });
+
+        test('a failed background refresh keeps the old items and is tried again on the next read', async () => {
+            const getFeed = mock(async () => ({ items: [makeFeedItem('Old post', 'alice.bsky')] }));
+            let nowMs = 1_000_000;
+            const ls = new LiveSignals(makeDefaultDeps({
+                bskyClient:        makeBskyClient({ getFeed }),
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyDiscoverCacheMs: 5000 },
+                nowMs:             () => nowMs,
+            }));
+            await ls.snapshot();
+            nowMs += 5001;
+            getFeed.mockRejectedValueOnce(new Error('discover is down'));
+            expect(await settlesWithoutWaitingForRefresh(ls.snapshot())).toBe(true); // drains the failed refresh too
+            expect(getFeed).toHaveBeenCalledTimes(2);
+
+            const signals = await ls.snapshot();
+
+            expect(signals.filter(s => s.kind === 'bsky-discover').map(s => s.content)).toEqual(['"Old post" — @alice.bsky']);
+            expect(getFeed).toHaveBeenCalledTimes(3);
         });
 
         test('bsky-discover error isolation: other signals still returned', async () => {
@@ -867,7 +888,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.find(s => s.kind === 'perch')).toBeDefined();
@@ -892,7 +913,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const discover = signals.find(s => s.kind === 'bsky-discover');
@@ -909,7 +930,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const discover = signals.find(s => s.kind === 'bsky-discover');
@@ -925,7 +946,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const discover = signals.find(s => s.kind === 'bsky-discover');
@@ -941,7 +962,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const discover = signals.find(s => s.kind === 'bsky-discover');
@@ -951,155 +972,6 @@ describe('LiveSignals.snapshot()', () => {
             // Without trim: content would be '" Line one Line two " — @alice.bsky'
             // With trim: content would be '"Line one Line two" — @alice.bsky'
             expect(discover!.content).toContain('"Line one Line two"');
-        });
-    });
-
-    // -------------------------------------------------------------------------
-    // bsky-foryou
-    // -------------------------------------------------------------------------
-    describe('bsky-foryou signals', () => {
-        afterEach(() => {
-            jest.restoreAllMocks();
-        });
-
-        test('happy path: populates from for-you feed', async () => {
-            const items = [
-                makeFeedItem('For you post 1', 'alice.bsky'),
-                makeFeedItem('For you post 2', 'bob.bsky'),
-            ];
-            const client = makeBskyClient({
-                getFeed: async (name: string) => (name === 'for-you' ? { items } : { items: [] }),
-            });
-            const ls = new LiveSignals(makeDefaultDeps({
-                bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
-            }));
-            const signals = await ls.snapshot();
-            const forYou = signals.filter(s => s.kind === 'bsky-foryou');
-            expect(forYou).toHaveLength(2);
-            expect(forYou[0].label).toBe('bsky-foryou');
-            expect(forYou[0].content).toContain('For you post 1');
-        });
-
-        test('cache hit: second call within TTL does not re-fetch for-you', async () => {
-            const client = makeBskyClient({
-                getFeed: async () => ({ items: [makeFeedItem('Post', 'alice.bsky')] }),
-            });
-            let nowMs = 2_000_000;
-            const ls = new LiveSignals(makeDefaultDeps({
-                bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
-                nowMs:             () => nowMs,
-            }));
-            await ls.snapshot();
-            nowMs += 60_000;
-            const signals = await ls.snapshot();
-            const getFeedMock = client.getFeed as ReturnType<typeof mock>;
-            expect(getFeedMock.mock.calls.filter(args => args[0] === 'for-you')).toHaveLength(1);
-            // Signal kind and label are correct from fresh cache path
-            const forYou = signals.filter(s => s.kind === 'bsky-foryou');
-            expect(forYou).toHaveLength(1);
-            expect(forYou[0].label).toBe('bsky-foryou');
-        });
-
-        test('cache miss: stale entry triggers background refresh; snapshot returns cached items', async () => {
-            const item = makeFeedItem('Old for-you post', 'bob.bsky');
-            let callCount = 0;
-            const client = makeBskyClient({
-                getFeed: async () => {
-                    callCount++;
-                    return { items: [item] };
-                },
-            });
-            let nowMs = 3_000_000;
-            const ls = new LiveSignals(makeDefaultDeps({
-                bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyForYouCacheMs: 5000 },
-                nowMs:             () => nowMs,
-            }));
-            // First call: cold start, populates cache
-            await ls.snapshot();
-            expect(callCount).toBe(1);
-            // Advance past TTL
-            nowMs += 10_000;
-            // Second call: stale — returns cached items and fires background refresh
-            const signals = await ls.snapshot();
-            // Returns the stale cached items immediately (non-blocking)
-            const forYou = signals.filter(s => s.kind === 'bsky-foryou');
-            expect(forYou).toHaveLength(1);
-            expect(forYou[0].label).toBe('bsky-foryou');
-            // Background refresh should eventually complete (await it)
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(callCount).toBe(2);
-        });
-
-        test('stale for-you snapshot does not wait for a blocked background refresh', async () => {
-            const old = makeFeedItem('Old for-you', 'old.bsky');
-            let release: ((value: { items: BskyFeedItem[] }) => void) | undefined;
-            let calls = 0;
-            const client = makeBskyClient({ getFeed: async () => {
-                calls++;
-                if(calls === 1) {
-                    return { items: [old] };
-                }
-                return new Promise((resolve) => {
-                    release = resolve;
-                });
-            } });
-            let nowMs = 2_000_000;
-            const ls = new LiveSignals(makeDefaultDeps({
-                bskyClient:        client, nowMs:             () => nowMs,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false, bskyForYouCacheMs: 1 },
-            }));
-            await ls.snapshot();
-            nowMs += 2;
-            const pending = ls.snapshot();
-            try {
-                expect(await settlesWithoutWaitingForRefresh(pending)).toBe(true);
-                const signals = await pending;
-                const signal = signals.find(s => s.kind === 'bsky-foryou');
-                expect(signal?.content).toContain('Old for-you');
-                expect(signal?.label).toBe('bsky-foryou');
-                expect(calls).toBe(2);
-            } finally {
-                release?.({ items: [makeFeedItem('New for-you', 'new.bsky')] });
-                await pending;
-            }
-        });
-
-        test('feature flag off: for-you is skipped', async () => {
-            const client = makeBskyClient({
-                getFeed: async () => ({ items: [makeFeedItem('Post', 'alice.bsky')] }),
-            });
-            const ls = new LiveSignals(makeDefaultDeps({
-                bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
-            }));
-            const signals = await ls.snapshot();
-            expect(signals.filter(s => s.kind === 'bsky-foryou')).toHaveLength(0);
-        });
-
-        test('bsky-foryou error does not break other signals', async () => {
-            const debugSpy = spyOn(loggerModule.logger, 'debug');
-            spies.push(debugSpy);
-            const client = makeBskyClient({
-                getFeed: async (name: string) => {
-                    if(name === 'for-you') {
-                        throw new Error('for-you broken');
-                    }
-                    return { items: [] };
-                },
-            });
-            const ls = new LiveSignals(makeDefaultDeps({
-                bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
-            }));
-            const signals = await ls.snapshot();
-            expect(signals.find(s => s.kind === 'perch')).toBeDefined();
-            expect(debugSpy).toHaveBeenCalledWith({
-                error: 'for-you broken', msg: 'LiveSignals: bsky-foryou fetch failed',
-            });
         });
     });
 
@@ -1121,7 +993,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1144,7 +1016,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1170,7 +1042,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1188,7 +1060,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.find(s => s.kind === 'bsky-notifications')).toBeUndefined();
@@ -1203,7 +1075,7 @@ describe('LiveSignals.snapshot()', () => {
             const client = makeBskyClient({ getNotifications: async () => ({ notifications: [unknownReason] }) });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.some(s => s.kind === 'bsky-notifications')).toBe(false);
@@ -1216,7 +1088,7 @@ describe('LiveSignals.snapshot()', () => {
             let nowMs = 3_000_000;
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
                 nowMs:             () => nowMs,
             }));
             await ls.snapshot();
@@ -1243,7 +1115,7 @@ describe('LiveSignals.snapshot()', () => {
             let nowMs = 3_000_000;
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client, nowMs:             () => nowMs,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false, bskyNotificationsCacheMs: 1 },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false, bskyNotificationsCacheMs: 1 },
             }));
             await ls.snapshot();
             nowMs += 2;
@@ -1267,7 +1139,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.find(s => s.kind === 'bsky-notifications')).toBeUndefined();
@@ -1283,7 +1155,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.find(s => s.kind === 'perch')).toBeDefined();
@@ -1303,7 +1175,7 @@ describe('LiveSignals.snapshot()', () => {
             } });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const failedSignals = await ls.snapshot();
             expect(failedSignals.find(s => s.kind === 'bsky-notifications')).toBeUndefined();
@@ -1323,7 +1195,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1346,7 +1218,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1376,7 +1248,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1400,7 +1272,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1425,7 +1297,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1448,7 +1320,7 @@ describe('LiveSignals.snapshot()', () => {
             });
             const ls = new LiveSignals(makeDefaultDeps({
                 bskyClient:        client,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             const notifSignal = signals.find(s => s.kind === 'bsky-notifications');
@@ -1476,13 +1348,8 @@ describe('LiveSignals.snapshot()', () => {
         ): LiveSignalsDepsInternal {
             return makeDefaultDeps({
                 loadRecentActivityLog: async (_limit: number) => items,
-                idleSignalsConfig:     {
-                    ...FULL_CONFIG,
-                    bskyDiscoverEnabled:      false,
-                    bskyForYouEnabled:        false,
-                    bskyNotificationsEnabled: false,
-                    ...configOverride,
-                },
+                idleSignalsConfig:     { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false,
+                    ...configOverride },
                 nowMs,
             });
         }
@@ -1525,7 +1392,7 @@ describe('LiveSignals.snapshot()', () => {
                     callCount++;
                     return items;
                 },
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false },
                 nowMs:             () => nowMs,
             }));
             await ls.snapshot();
@@ -1543,7 +1410,7 @@ describe('LiveSignals.snapshot()', () => {
                     callCount++;
                     return items;
                 },
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogCacheMs: 5000 },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogCacheMs: 5000 },
                 nowMs:             () => nowMs,
             }));
             await ls.snapshot();
@@ -1574,7 +1441,7 @@ describe('LiveSignals.snapshot()', () => {
                     });
                 },
                 nowMs:             () => nowMs,
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogCacheMs: 1 },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogCacheMs: 1 },
             }));
             await ls.snapshot();
             nowMs += 2;
@@ -1610,7 +1477,7 @@ describe('LiveSignals.snapshot()', () => {
                     callCount++;
                     return [];
                 },
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false, activityLogEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.filter(s => s.kind === 'activity')).toHaveLength(0);
@@ -1632,7 +1499,7 @@ describe('LiveSignals.snapshot()', () => {
                 loadRecentActivityLog: async () => {
                     throw new Error('DDB read failed');
                 },
-                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyForYouEnabled: false, bskyNotificationsEnabled: false },
+                idleSignalsConfig: { ...FULL_CONFIG, bskyDiscoverEnabled: false, bskyNotificationsEnabled: false },
             }));
             const signals = await ls.snapshot();
             expect(signals.find(s => s.kind === 'perch')).toBeDefined();
@@ -1776,7 +1643,7 @@ describe('LiveSignals.snapshot()', () => {
 
         test('orders notification categories and requests the bounded source limits', async () => {
             const client = makeBskyClient({
-                getFeed:          async () => ({ items: [] }),
+                getFeed:          async () => ({ items: [makeFeedItem('Post', 'alice.bsky')] }),
                 getNotifications: async () => ({ notifications: [makeNotification('mention', 'm'), makeNotification('like', 'l')] }),
             });
             const limits: number[] = [];
@@ -1785,11 +1652,12 @@ describe('LiveSignals.snapshot()', () => {
                 idleSignalsConfig:     FULL_CONFIG,
                 loadRecentActivityLog: async (limit) => {
                     limits.push(limit);
-                    return [];
+                    return [makeActivityItem('perch-end', '2026-05-03T09:00:00Z')];
                 },
             })).snapshot();
             expect(signals.find(signal => signal.kind === 'bsky-notifications')?.content).toBe('1 mention, 1 like — latest from @m');
-            expect((client.getFeed as ReturnType<typeof mock>).mock.calls).toEqual([['discover', 5], ['for-you', 10]]);
+            expect(signals.map(signal => signal.kind).slice(-3)).toEqual(['bsky-discover', 'bsky-notifications', 'activity']);
+            expect((client.getFeed as ReturnType<typeof mock>).mock.calls).toEqual([['discover', 5]]);
             expect((client.getNotifications as ReturnType<typeof mock>).mock.calls).toEqual([[20]]);
             expect(limits).toEqual([10]);
         });

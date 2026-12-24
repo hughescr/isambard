@@ -77,7 +77,7 @@ describe('PresenceManager Lifecycle', () => {
 
         mockIdleGenerator = {
             generate: mock(async () => ({
-                name: 'Dozing peacefully',
+                text: 'Dozing peacefully',
                 type: ActivityType.Custom,
             })),
         };
@@ -322,7 +322,7 @@ describe('PresenceManager Lifecycle', () => {
             await manager.applyView({ ...idleView, prefix: '💤 • 2 🪾' });
 
             expect(mockActiveGenerator.generate).not.toHaveBeenCalled();
-            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(2);
+            expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
         });
 
         it('active views call the active status generator with exactly the view phase and never the idle generator', async () => {

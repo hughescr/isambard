@@ -1216,7 +1216,6 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.bskyDiscoverEnabled).toBe(false);
-            expect(result.data.bskyForYouEnabled).toBe(false);
             expect(result.data.bskyNotificationsEnabled).toBe(false);
             expect(result.data.activityLogEnabled).toBe(false);
         }
@@ -1227,7 +1226,6 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.bskyDiscoverCacheMs).toBe(30 * 60_000);
-            expect(result.data.bskyForYouCacheMs).toBe(30 * 60_000);
             expect(result.data.bskyNotificationsCacheMs).toBe(30 * 60_000);
             expect(result.data.activityLogCacheMs).toBe(15 * 60_000);
         }
@@ -1238,7 +1236,7 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.bskyDiscoverEnabled).toBe(true);
-            expect(result.data.bskyForYouEnabled).toBe(false);
+            expect(result.data.bskyNotificationsEnabled).toBe(false);
         }
     });
 
@@ -1249,7 +1247,7 @@ describe('idleSignalsConfigSchema', () => {
             expect(result.data.bskyDiscoverCacheMs).toBe(5000);
             expect(result.data.activityLogCacheMs).toBe(60_000);
             // Other TTLs still default
-            expect(result.data.bskyForYouCacheMs).toBe(30 * 60_000);
+            expect(result.data.bskyNotificationsCacheMs).toBe(30 * 60_000);
         }
     });
 
@@ -1266,11 +1264,9 @@ describe('idleSignalsConfigSchema', () => {
     test('all flags on with custom TTLs round-trips correctly', () => {
         const input = {
             bskyDiscoverEnabled:      true,
-            bskyForYouEnabled:        true,
             bskyNotificationsEnabled: true,
             activityLogEnabled:       true,
             bskyDiscoverCacheMs:      10_000,
-            bskyForYouCacheMs:        20_000,
             bskyNotificationsCacheMs: 30_000,
             activityLogCacheMs:       40_000,
         };
@@ -1293,7 +1289,7 @@ describe('idleSignalsConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.presence?.idleSignals?.bskyDiscoverEnabled).toBe(true);
-            expect(result.data.presence?.idleSignals?.bskyForYouEnabled).toBe(false);
+            expect(result.data.presence?.idleSignals?.bskyNotificationsEnabled).toBe(false);
         }
     });
 

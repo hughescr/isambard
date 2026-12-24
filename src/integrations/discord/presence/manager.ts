@@ -10,6 +10,8 @@
  * - Active phases (thinking, responding, using_tool) are applied immediately, but an activity
  *   identical (name AND type) to the last one Discord accepted is dropped rather than re-sent
  * - Idle transitions are applied immediately - they mark end of work
+ * - A new idle phrase (a model call) is written only when an idle period starts and on each
+ *   refresh interval; any other idle view just redraws the current phrase under the new prefix
  * - Idle refresh loop runs independently on its own schedule, and is EXEMPT from the dedupe:
  *   it doubles as a presence keep-alive, since Discord clears a bot's activity on a fresh
  *   IDENTIFY (not RESUME) and nothing else re-applies presence after a reconnect. The idle
@@ -20,7 +22,7 @@
 import type { Client as DiscordClient, ActivitiesOptions } from 'discord.js';
 import { renderPresenceText, type PresenceView } from './presence-view.js';
 import type { ActiveStatusGenerator } from './status-generator-active.js';
-import type { IdleStatusGenerator } from './status-generator-idle.js';
+import type { IdlePhrase, IdleStatusGenerator } from './status-generator-idle.js';
 import type { PresenceConfig } from './types.js';
 import { withDiscordRetry } from '@/integrations/discord/retry';
 
@@ -37,14 +39,18 @@ export interface PresenceManagerDeps {
     /** Configuration for timing and rate limiting */
     config:                PresenceConfig
     /**
-     * Q3/B4: optional recompose hook consulted on every idle refresh (the periodic timer AND the
-     * immediate refresh `applyView` triggers), not only when a fresh view arrives via `applyView`.
-     * Part of the composed prefix (e.g. the `⏸ perch` pause marker) can change from wall-clock
-     * time alone: the daily cost ceiling clears at local midnight, and a quota-window pause clears
-     * when its window rolls over, neither with a ledger event. Without this, the idle refresh loop
-     * would keep rendering whatever prefix was cached at the last `applyView` call until the next
-     * ledger-driven one, which may never come while idle. When omitted, the refresh loop keeps
-     * rendering the prefix and compacting marker of the last idle view passed to `applyView`.
+     * Remembers the idle phrase just accepted, for the generator's `getPreviousStatus`. Called here
+     * and not by the generator, because only the manager knows that an answer came too late: a
+     * late one must not replace the line that a failed generation falls back to.
+     */
+    setPreviousStatus?:    (text: string) => void
+    /**
+     * Q3/B4: optional recompose hook consulted every time the idle line is drawn, not only when a
+     * fresh view arrives via `applyView`. Part of the composed prefix (e.g. the `⏸ perch` pause
+     * marker) can change from wall-clock time alone: the daily cost ceiling clears at local
+     * midnight, and a quota-window pause clears when its window rolls over, neither with a ledger
+     * event. When omitted, the prefix and compacting marker of the last idle view passed to
+     * `applyView` are drawn.
      */
     recomposeIdlePrefix?:  () => { prefix: string, compacting: boolean }
     /** Logger instance */
@@ -55,14 +61,24 @@ export interface PresenceManagerDeps {
     }
 }
 
+/** One unbroken stretch of idle views, from the first one until {@link PresenceManager.endIdlePeriod}. */
+interface IdlePeriod {
+    /** The refresh loop: writes a new phrase on every tick. */
+    readonly timer: NodeJS.Timeout
+    /** The last idle view passed to `applyView`. */
+    view:           PresenceView
+    /** The phrase on screen, kept apart from the prefix; `null` until the first one is written. */
+    phrase:         IdlePhrase | null
+}
+
 /**
  * Presence manager coordinating Discord presence updates.
  *
  * The manager coordinates all presence updates with:
  * - Immediate updates for all phases (conductor-mode throttling handled upstream by presence-setup.ts)
  * - Automatic idle status refresh on an interval
- * - Views composed from the session ledgers as its only input: an idle view starts (or
- *   refreshes) the idle loop, a non-idle view stops it and applies the rendered active text
+ * - Views composed from the session ledgers as its only input: an idle view starts the idle loop
+ *   (or redraws the idle line), a non-idle view stops it and applies the rendered active text
  * - Graceful error handling
  *
  * @example
@@ -87,15 +103,8 @@ export interface PresenceManagerDeps {
  * ```
  */
 export class PresenceManager {
-    /**
-     * The last view {@link applyView} applied (`null` until the first one). While it is idle,
-     * every idle refresh replaces it with a copy carrying the `recomposeIdlePrefix` result, so the
-     * refresh loop and its stale-result checks always read the current composed prefix.
-     */
-    private currentView:         PresenceView | null = null;
-    private idleRefreshInterval: NodeJS.Timeout | null = null;
-    /** The idle generation currently in flight, keyed by the composed prefix it was started for, so concurrent refreshes for the same prefix share one Haiku call (see refreshIdleStatus). */
-    private inFlightIdleRefresh: { prefix: string, promise: Promise<void> } | null = null;
+    /** The current idle period, or `null` while not idle. Its identity marks an answer as current or late. */
+    private idlePeriod:          IdlePeriod | null = null;
     /**
      * The last activity Discord actually accepted (name + type), used to drop an update that
      * would change nothing — the composition upstream can legitimately produce the same text
@@ -159,126 +168,103 @@ export class PresenceManager {
     }
 
     /**
-     * Generate and apply idle status.
+     * Asks the model for a new idle phrase and draws it.
      *
-     * The interval callback may already be queued when a non-idle view clears its timer, so
-     * check the current view before starting another idle generation.
+     * The interval callback may already be queued when `period` ends, so check that before
+     * spending a model call, and again when the answer arrives: the session can go busy while
+     * Haiku is writing, and drawing then would paint "💤" over an active status.
      */
-    private async refreshIdleStatus(): Promise<void> {
-        if(this.currentView?.phase.type !== 'idle') {
-            return; // No longer idle
-        }
-
-        // Q3/B4: recompose the prefix/compacting fresh on every refresh (not only when a new view
-        // arrives via applyView) so a wall-clock-driven pause change — the daily cost ceiling
-        // clearing at local midnight or a quota window rolling over, neither with a fresh
-        // applyView — is picked up by the very next periodic tick instead of lingering indefinitely.
-        const recomposed = this.deps.recomposeIdlePrefix?.();
-        if(recomposed) {
-            this.currentView = { ...this.currentView, prefix: recomposed.prefix, compacting: recomposed.compacting };
-        }
-
-        // Capture the composed prefix at start to detect stale results
-        const idleAtStart = { prefix: this.currentView.prefix, compacting: this.currentView.compacting };
-
-        // Coalesce concurrent refreshes for the SAME prefix: at boot both sessions go idle a few
-        // hundred ms apart, and each idle view calls in here while the first Haiku generation is
-        // still in flight — a second generation for an identical prefix would only produce a
-        // second, redundant Haiku call and presence update. A DIFFERENT prefix still starts its
-        // own generation (the in-flight one then discards itself as stale below).
-        if(this.inFlightIdleRefresh?.prefix === idleAtStart.prefix) {
-            return this.inFlightIdleRefresh.promise;
-        }
-        const promise = this.generateAndApplyIdle(idleAtStart).finally(() => {
-            if(this.inFlightIdleRefresh?.promise === promise) {
-                this.inFlightIdleRefresh = null;
-            }
-        });
-        this.inFlightIdleRefresh = { prefix: idleAtStart.prefix, promise };
-        return promise;
-    }
-
-    /** The generate-then-apply half of {@link refreshIdleStatus}, split out so the in-flight coalescing above can hold its promise. */
-    private async generateAndApplyIdle(idleAtStart: { prefix: string, compacting: boolean }): Promise<void> {
-        // A fresh options object, so a generator that mutates its input cannot corrupt the
-        // captured prefix the stale check below compares against.
-        const activity = await this.deps.idleStatusGenerator.generate({
-            prefix: idleAtStart.prefix, compacting: idleAtStart.compacting,
-        });
-
-        // The session went busy while Haiku was writing an idle line (a follow-up message
-        // interrupting a turn goes idle for a few hundred ms before the next turn opens) —
-        // applying it now would paint "💤" over an active status.
-        // Stryker disable next-line llm: equivalent — currentView is a PresenceView or null, so !this.currentView || … yields the same boolean as currentView?.phase.type !== 'idle' for every reachable value (null gives undefined !== 'idle' → true either way)
-        if(this.currentView?.phase.type !== 'idle') {
-            this.deps.logger.debug({ currentPhase: this.currentView?.phase.type }, 'Discarding stale idle status (no longer idle)');
+    private async refreshIdlePhrase(period: IdlePeriod): Promise<void> {
+        if(this.idlePeriod !== period) {
             return;
         }
 
-        // The composed prefix changed while generating - discard the stale result
-        if(this.currentView.prefix !== idleAtStart.prefix) {
-            this.deps.logger.debug({ prefixAtStart: idleAtStart.prefix, currentPrefix: this.currentView.prefix }, 'Discarding stale idle status (composed prefix changed during generation)');
+        const phrase = await this.deps.idleStatusGenerator.generate();
+
+        if(this.idlePeriod !== period) {
+            this.deps.logger.debug('Ignoring idle phrase, its idle period has ended');
             return;
         }
 
+        period.phrase = phrase;
+        if(phrase.text !== undefined) {
+            this.deps.setPreviousStatus?.(phrase.text);
+        }
         // Forced, not deduped: this periodic re-push is the presence keep-alive (see
         // forcePresenceUpdate) and the idle line is usually identical tick to tick.
-        await this.forcePresenceUpdate(activity);
+        await this.forcePresenceUpdate(this.composeIdleActivity(phrase, period.view));
+    }
+
+    /** `phrase` under the current prefix (see {@link PresenceManagerDeps.recomposeIdlePrefix}). */
+    private composeIdleActivity(phrase: IdlePhrase, view: PresenceView): ActivitiesOptions {
+        return { name: renderPresenceText({ ...view, ...this.deps.recomposeIdlePrefix?.() }, phrase.text), type: phrase.type };
     }
 
     /**
-     * Applies a composed {@link PresenceView} (P11 conductor-mode presence): idle views record the
-     * view and either start the idle refresh loop (first idle) or, when it is already running,
-     * refresh immediately with the new prefix — an idle-to-idle prefix change (a background task
-     * starting/finishing while otherwise idle) must reach Discord right away, not lag by up to
-     * `idleRefreshIntervalMs`; the loop itself is never restarted, so the periodic cadence is
+     * Applies a composed {@link PresenceView} (P11 conductor-mode presence): the first idle view
+     * starts an idle period, which writes a phrase at once and on every interval. A later idle
+     * view of the same period only redraws that phrase: an idle-to-idle prefix change (a
+     * background task starting/finishing while otherwise idle) must reach Discord right away, not
+     * lag by up to `idleRefreshIntervalMs`, but needs no model call, and an unchanged line is not
+     * sent again. The loop itself is never restarted, so the periodic cadence is
      * unaffected. Non-idle views stop the idle refresh loop and apply
      * `renderPresenceText(view, digest)`, where `digest` is the winning turn's synopsis
      * (`view.synopsis`) or, when it has none yet, `activeStatusGenerator.generate(view.phase).name`
      * — a static label. The activity type always comes from the active generator.
      */
     async applyView(view: PresenceView): Promise<void> {
-        this.currentView = view;
-
         if(view.phase.type === 'idle') {
-            await (this.idleRefreshInterval ? this.refreshIdleStatus() : this.startIdleRefresh());
+            await (this.idlePeriod ? this.redrawIdle(this.idlePeriod, view) : this.startIdleRefresh(view));
             return;
         }
 
-        this.stopIdleRefresh();
-        // Stryker disable next-line llm: equivalent — currentView was just assigned this view and no intervening manager operation reassigns it, so view.phase and this.currentView.phase are the same object
+        this.endIdlePeriod();
         const generated = this.deps.activeStatusGenerator.generate(view.phase);
         const text = renderPresenceText(view, view.synopsis ?? generated.name);
         await this.applyPresenceUpdate({ name: text, type: generated.type });
     }
 
-    /**
-     * Start periodic idle status refresh.
-     * Returns a promise that resolves after the first refresh completes.
-     */
-    private async startIdleRefresh(): Promise<void> {
-        // The periodic loop is registered SYNCHRONOUSLY, before the first (awaited) generation:
-        // registering it only after that await let a second caller arriving mid-generation (the
-        // second session going idle at boot) see a still-null interval and start a second loop —
-        // two Haiku idle refreshes every interval for the life of the process. Any caller that
-        // now sees the interval set goes through refreshIdleStatus() instead, which coalesces
-        // onto the generation already in flight.
-        this.idleRefreshInterval = setInterval(() => {
-            void this.refreshIdleStatus();
-        }, this.deps.config.idleRefreshIntervalMs);
-        this.deps.logger.debug({ intervalMs: this.deps.config.idleRefreshIntervalMs }, 'Started idle status refresh');
-
-        // Generate immediately and wait for it
-        await this.refreshIdleStatus();
+    /** Draws the phrase of `period` for a later idle view, without a model call and only if the line changed. */
+    private async redrawIdle(period: IdlePeriod, view: PresenceView): Promise<void> {
+        period.view = view;
+        // Nothing to redraw until the first phrase is written; it then lands under this view's prefix.
+        if(period.phrase !== null) {
+            await this.applyPresenceUpdate(this.composeIdleActivity(period.phrase, view));
+        }
     }
 
     /**
-     * Stop periodic idle status refresh.
+     * Start an idle period and its periodic refresh.
+     * Returns a promise that resolves after the first refresh completes.
      */
-    private stopIdleRefresh(): void {
-        if(this.idleRefreshInterval) {
-            clearInterval(this.idleRefreshInterval);
-            this.idleRefreshInterval = null;
+    private async startIdleRefresh(view: PresenceView): Promise<void> {
+        // The period is registered SYNCHRONOUSLY, before the first (awaited) generation:
+        // registering it only after that await let a second caller arriving mid-generation (the
+        // second session going idle at boot) see no period and start a second loop — two Haiku
+        // idle refreshes every interval for the life of the process.
+        const period: IdlePeriod = {
+            timer: setInterval(() => {
+                void this.refreshIdlePhrase(period);
+            }, this.deps.config.idleRefreshIntervalMs),
+            view,
+            phrase: null,
+        };
+        this.idlePeriod = period;
+        this.deps.logger.debug({ intervalMs: this.deps.config.idleRefreshIntervalMs }, 'Started idle status refresh');
+
+        // Generate immediately and wait for it
+        await this.refreshIdlePhrase(period);
+    }
+
+    /**
+     * Ends the idle period, if there is one: stops its periodic refresh and makes any answer still
+     * on its way late. {@link applyView} does this for a non-idle view; the caller must do it for
+     * a turn whose view it holds back, or the idle line could be drawn over that turn.
+     */
+    endIdlePeriod(): void {
+        if(this.idlePeriod) {
+            clearInterval(this.idlePeriod.timer);
+            this.idlePeriod = null;
             this.deps.logger.debug('Stopped idle status refresh');
         }
     }
@@ -296,6 +282,6 @@ export class PresenceManager {
      */
     stop(): void {
         this.deps.logger.info('Stopping presence manager');
-        this.stopIdleRefresh();
+        this.endIdlePeriod();
     }
 }

@@ -102,8 +102,6 @@ export type GuildId = z.infer<typeof guildIdSchema>;
 export const idleSignalsConfigSchema = z.object({
     /** Enable Bluesky discover feed signal (default: false — requires tuning) */
     bskyDiscoverEnabled:      z.boolean().default(false),
-    /** Enable Bluesky for-you feed signal (default: false — requires tuning) */
-    bskyForYouEnabled:        z.boolean().default(false),
     /** Enable Bluesky notifications signal (default: false) */
     bskyNotificationsEnabled: z.boolean().default(false),
     /** Enable activity-log signal (default: false) */
@@ -111,8 +109,6 @@ export const idleSignalsConfigSchema = z.object({
 
     /** Cache TTL for bsky-discover results (ms, default: 30 min) */
     bskyDiscoverCacheMs:      z.number().int().positive().default(30 * 60_000),
-    /** Cache TTL for bsky-foryou results (ms, default: 30 min) */
-    bskyForYouCacheMs:        z.number().int().positive().default(30 * 60_000),
     /** Cache TTL for bsky-notifications results (ms, default: 30 min) */
     bskyNotificationsCacheMs: z.number().int().positive().default(30 * 60_000),
     /** Cache TTL for activity-log results (ms, default: 15 min) */
