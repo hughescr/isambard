@@ -62,7 +62,6 @@ describe('createCaldavMCPServer', () => {
             getEvents:         mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [], unavailable: [] })),
             getContextEvents:  mock(async (): Promise<CalendarEventsResult> => ({ events: [mockEvent()], failed: [], unavailable: [] })),
             discoverCalendars: mock(async () => []),
-            invalidateCache:   mock(() => undefined),
         } as unknown as CalDAVClient;
 
         mockRegistry = {

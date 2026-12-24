@@ -623,7 +623,7 @@ describe('formatCalendarContext', () => {
 });
 
 describe('formatUnparsedEventsNote', () => {
-    const failed = (uid: string) => ({ uid, reason: 'secret detail', rrule: 'FREQ=NOPE' });
+    const failed = (uid: string) => ({ uid, reason: 'secret detail' });
 
     it('is undefined when every event was parsed', () => {
         expect(formatUnparsedEventsNote([])).toBeUndefined();

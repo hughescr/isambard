@@ -851,8 +851,7 @@ describe('createContextBuilder loading methods', () => {
             } as unknown as CalDAVClient;
 
             mockCalendarRegistry = {
-                getAllCalendars:       mock(async () => [fakeServer]),
-                listRegisteredUserIds: mock(async () => []),
+                getAllCalendars: mock(async () => [fakeServer]),
             } as unknown as CalendarRegistryBackend;
         });
 
@@ -2394,8 +2393,7 @@ describe('createContextBuilder loading methods', () => {
 
             const calendarService = {
                 registry: {
-                    listRegisteredUserIds: mock(async () => ['order-user']),
-                    getAllCalendars:       mock(async () => [{ serverId: 'server', description: 'Order', serverUrl: 'https://calendar.example', username: 'user', password: 'pass', calendars: [{ calendarPath: '/order', label: 'Order' }] }]),
+                    listAllServers: mock(async () => [{ serverId: 'server', description: 'Order', serverUrl: 'https://calendar.example', username: 'user', password: 'pass', calendars: [{ calendarPath: '/order', label: 'Order' }] }]),
                 },
                 client: {
                     getContextEvents: mock(async () => ({ events: [{ uid: 'calendar-order', summary: 'Calendar order marker', time: { kind: 'timed', start: new Date('2026-03-18T11:00:00.000Z'), end: new Date('2026-03-18T12:00:00.000Z') }, calendarLabel: 'Order', status: 'confirmed' as const }], failed: [], unavailable: [] })),
