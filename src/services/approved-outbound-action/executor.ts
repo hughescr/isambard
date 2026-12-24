@@ -1,11 +1,11 @@
 import { truncate } from 'lodash-es';
 import { ZodError } from 'zod';
 import type { ServiceHealthRegistry } from '../health-registry';
+import { DEFAULT_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, createSingleFlightLoop, type SingleFlightLoop } from '../single-flight-loop';
 import type { ServiceLogger, ServiceName } from '../types';
 import type { ApprovedOutboundActionBackend } from './backend';
 import { DEFAULT_VERIFY_DELAY_MS, createDeliveryVerification } from './delivery-verification';
 import { raceSendTimeout } from './send-timeout';
-import { DEFAULT_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, createSingleFlightLoop, type SingleFlightLoop } from './single-flight-loop';
 import {
     approvedOutboundActionTypeSchema,
     isClaimed,
@@ -426,11 +426,13 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
 
     const lanes: SingleFlightLoop<ExecuteOnceResult>[] = LANE_SERVICES.map(service => createSingleFlightLoop({
         run:            createLaneRun(service),
-        madeProgress:   result => result.executed > 0 || result.failed > 0 || result.unverified > 0,
         baseIntervalMs: deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
-        maxIntervalMs:  MAX_POLL_INTERVAL_MS,
+        backoff:        {
+            madeProgress:  result => result.executed > 0 || result.failed > 0 || result.unverified > 0,
+            maxIntervalMs: MAX_POLL_INTERVAL_MS,
+        },
         logger,
-        label:          `Approved outbound action ${service} lane`,
+        label: `Approved outbound action ${service} lane`,
     }));
 
     return {

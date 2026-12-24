@@ -385,8 +385,6 @@ describe('loadConfig', () => {
         test('should apply schema defaults when email settings are set', () => {
             const config = loadConfig(emailEnv());
 
-            expect(config.email?.pollFallbackMs).toBe(300_000);
-            expect(config.email?.sseReconnectDelayMs).toBe(5000);
             expect(config.email?.maxBodySizeBytes).toBe(50_000);
             expect(config.email?.sendReservoirCapacity).toBe(24);
             expect(config.email?.sendReservoirRefillRatePerHour).toBe(1);

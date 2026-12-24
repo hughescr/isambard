@@ -1205,17 +1205,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 logger,
             }));
 
-            // Start email listener (independent of Discord — email works even if Discord is offline)
+            // Start the email listener (independent of Discord — email works even if Discord is
+            // offline). Its first pass runs on its own: nothing below waits for the mail server.
             if(emailSetup) {
-                try {
-                    await emailSetup.listener.start();
-                    logger.info({ msg: 'Email listener started' });
-                } catch (err) {
-                    logger.error({
-                        error: err instanceof Error ? err.message : String(err),
-                        msg:   'Failed to start email listener',
-                    });
-                }
+                emailSetup.listener.start();
+                emailSetup.listener.wake();
+                logger.info({ msg: 'Email listener started' });
             }
 
             // Register slash commands (non-fatal — Discord may be connected but commands fail)

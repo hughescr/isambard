@@ -654,22 +654,6 @@ export class WildDuckClient {
     }
 
     /**
-     * Get the current authentication token (for use in SSE or other HTTP connections).
-     * Returns null if not yet authenticated or after shutdown.
-     */
-
-    getAuthToken(): string | null {
-        return this.token;
-    }
-
-    /**
-     * Get the base API URL for this client (for use in SSE or other HTTP connections).
-     */
-    getApiUrl(): string {
-        return this.options.url;
-    }
-
-    /**
      * Retrieve a message by UID.
      * Returns null if the message is not found (404). `signal` cancels the request (and the wait
      * for a shared re-authentication).

@@ -233,22 +233,6 @@ describe('emailConfigSchema', () => {
         wildDuckApiUrl: 'https://wildduck.example.com',
     };
 
-    test('should apply default sseReconnectDelayMs = 5000 when not provided', () => {
-        const result = emailConfigSchema.safeParse(validEmailBase);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.sseReconnectDelayMs).toBe(5000);
-        }
-    });
-
-    test('should apply default pollFallbackMs = 300000 when not provided', () => {
-        const result = emailConfigSchema.safeParse(validEmailBase);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.pollFallbackMs).toBe(300_000);
-        }
-    });
-
     test('should apply default maxBodySizeBytes = 50000 when not provided', () => {
         const result = emailConfigSchema.safeParse(validEmailBase);
         expect(result.success).toBe(true);
@@ -276,8 +260,6 @@ describe('emailConfigSchema', () => {
     test('should accept custom values for all optional fields', () => {
         const fullConfig = {
             ...validEmailBase,
-            sseReconnectDelayMs:            10_000,
-            pollFallbackMs:                 60_000,
             maxBodySizeBytes:               25_000,
             sendReservoirCapacity:          48,
             sendReservoirRefillRatePerHour: 2,
@@ -286,8 +268,6 @@ describe('emailConfigSchema', () => {
         const result = emailConfigSchema.safeParse(fullConfig);
         expect(result.success).toBe(true);
         if(result.success) {
-            expect(result.data.sseReconnectDelayMs).toBe(10_000);
-            expect(result.data.pollFallbackMs).toBe(60_000);
             expect(result.data.maxBodySizeBytes).toBe(25_000);
             expect(result.data.sendReservoirCapacity).toBe(48);
             expect(result.data.sendReservoirRefillRatePerHour).toBe(2);
@@ -601,8 +581,6 @@ describe('configSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.email?.wildDuckApiUrl).toBe('https://wildduck.example.com');
-            expect(result.data.email?.sseReconnectDelayMs).toBe(5000);
-            expect(result.data.email?.pollFallbackMs).toBe(300_000);
         }
     });
 
