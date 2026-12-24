@@ -20,9 +20,15 @@ function resultFrame(): SDKMessage {
     return { type: 'result', subtype: 'success' } as unknown as Extract<SDKMessage, { type: 'result' }>;
 }
 
-/** A minimal test-double InputQueue: nothing under test here actually drains it, and it never claims a result as an acknowledgement. */
+/** A minimal test-double InputQueue: it holds the one opening message that the SDK must read before it emits anything, and it never claims a result as an acknowledgement. */
 function stubQueue(): InputQueue {
-    return { close: () => undefined, claimAcknowledgement: () => false } as unknown as InputQueue;
+    return {
+        close:                () => undefined,
+        claimAcknowledgement: () => false,
+        async* [Symbol.asyncIterator]() {
+            yield { type: 'user', message: { role: 'user', content: 'opening' }, parent_tool_use_id: null };
+        },
+    } as unknown as InputQueue;
 }
 
 /** A real queue holding one pushed `shouldQuery:false` message, and the bare result that acknowledges it. */
@@ -33,9 +39,9 @@ function queueWithPendingAck(): { queue: InputQueue, ack: SDKMessage } {
     return { queue, ack };
 }
 
-/** Flushes enough microtask ticks for the reader loop's promise chain (pull -> yield -> for-await -> handleFrame) to settle. */
+/** Flushes enough microtask ticks for the first prompt to be read and the reader loop's promise chain (pull -> yield -> for-await -> handleFrame) to settle. */
 async function flush(): Promise<void> {
-    for(let i = 0; i < 6; i += 1) {
+    for(let i = 0; i < 12; i += 1) {
         // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
         await Promise.resolve();
     }
