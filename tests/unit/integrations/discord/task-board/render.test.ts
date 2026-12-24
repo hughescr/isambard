@@ -469,12 +469,10 @@ describe('renderTaskBoardEmbed', () => {
             expect(renderTaskBoardEmbed(view, at(4)).footer).toBe('Finished 8:36:47 PM');
         });
 
-        // `tests/setup.ts` replaces `Intl.DateTimeFormat` with a fixed-offset stub, so Los Angeles
-        // is UTC-8 here all year; the real zone database applies in production.
         test('the clock is rendered in the requested time zone', () => {
             const rendered = renderTaskBoardEmbed(board([boardTask()]), at(4), { timeZone: 'America/Los_Angeles' });
 
-            expect(rendered.footer).toBe('Updates every few seconds · Last update 12:36:47 PM');
+            expect(rendered.footer).toBe('Updates every few seconds · Last update 1:36:47 PM');
         });
 
         test('midnight UTC renders as 12:00:00 AM', () => {

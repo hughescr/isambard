@@ -5,7 +5,7 @@ import {
     computeSlotEndsAt
 } from '@/agent/perch/envelope';
 
-const now = new Date('2026-09-04T22:07:00Z');
+const now = new Date('2026-09-04T21:07:00Z');
 const timezone = 'America/Los_Angeles';
 const timeHeader = '## Current Time\n- Izzy: 2026-09-04T14:07:00 America/Los_Angeles (Friday afternoon)';
 
@@ -17,7 +17,7 @@ describe('computeSlotEndsAt', () => {
 
     test('uses a distinct duration correctly (ArithmeticOperator survivor guard)', () => {
         const endsAt = computeSlotEndsAt(now, 5);
-        expect(endsAt).toEqual(new Date('2026-09-04T22:12:00Z'));
+        expect(endsAt).toEqual(new Date('2026-09-04T21:12:00Z'));
     });
 });
 

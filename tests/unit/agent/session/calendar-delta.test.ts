@@ -1,4 +1,4 @@
-import { describe, test, expect, jest, spyOn, afterEach } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import {
     agendaKey,
     agendaFingerprint,
@@ -183,12 +183,12 @@ describe('diffAgenda', () => {
     });
 
     describe('occurrences of one series whose times were moved', () => {
-        // Midnight in Los Angeles is 08:00Z in this suite's fixed-offset Intl mock.
+        // Midnight in Los Angeles is 08:00Z in January.
         const night = (startUtc: string, endUtc: string, overrides: Partial<AgendaEntry> = {}) => makeEntry({ uid: 'sleep', recurrenceId: startUtc, start: startUtc, end: endUtc, ...overrides });
-        const lastNight = night('2026-03-08T07:00:00.000Z', '2026-03-08T15:00:00.000Z');
-        const tonight = night('2026-03-09T07:00:00.000Z', '2026-03-09T15:00:00.000Z');
-        const lastNightMoved = night('2026-03-08T06:30:00.000Z', '2026-03-08T14:30:00.000Z');
-        const tonightMoved = night('2026-03-09T06:30:00.000Z', '2026-03-09T14:30:00.000Z');
+        const lastNight = night('2026-01-08T07:00:00.000Z', '2026-01-08T15:00:00.000Z');
+        const tonight = night('2026-01-09T07:00:00.000Z', '2026-01-09T15:00:00.000Z');
+        const lastNightMoved = night('2026-01-08T06:30:00.000Z', '2026-01-08T14:30:00.000Z');
+        const tonightMoved = night('2026-01-09T06:30:00.000Z', '2026-01-09T14:30:00.000Z');
 
         test('are changed, each matched with the one that started on the same day', () => {
             const result = diff([lastNight, tonight], [lastNightMoved, tonightMoved]);
@@ -201,14 +201,22 @@ describe('diffAgenda', () => {
         });
 
         test('are matched without counting an unchanged occurrence on the same day', () => {
-            const unchanged = night('2026-03-08T03:00:00.000Z', '2026-03-08T04:00:00.000Z');
+            const unchanged = night('2026-01-08T03:00:00.000Z', '2026-01-08T04:00:00.000Z');
             const result = diff([unchanged, lastNight], [unchanged, lastNightMoved]);
             expect(result).toMatchObject({ added: [], removed: [], changed: [lastNightMoved], replaced: [lastNight] });
         });
 
         test('are not matched across midnight, however close', () => {
-            const afterMidnight = night('2026-03-08T08:00:00.000Z', '2026-03-08T15:00:00.000Z');
+            const afterMidnight = night('2026-01-08T08:00:00.000Z', '2026-01-08T15:00:00.000Z');
             expect(diff([lastNight], [afterMidnight])).toMatchObject({ added: [afterMidnight], removed: [lastNight], changed: [] });
+        });
+
+        test('are matched by the local day of summer time, when midnight is 07:00Z', () => {
+            const evening = night('2026-07-08T06:30:00.000Z', '2026-07-08T14:30:00.000Z');
+            const earlier = night('2026-07-08T06:00:00.000Z', '2026-07-08T14:00:00.000Z');
+            const midnight = night('2026-07-08T07:00:00.000Z', '2026-07-08T15:00:00.000Z');
+            expect(diff([evening], [earlier])).toMatchObject({ added: [], removed: [], changed: [earlier], replaced: [evening] });
+            expect(diff([evening], [midnight])).toMatchObject({ added: [midnight], removed: [evening], changed: [], replaced: [] });
         });
 
         test('are matched only with one of the same event', () => {
@@ -217,7 +225,7 @@ describe('diffAgenda', () => {
         });
 
         test('are removed and added when a day holds more than one, since which is which is unknown', () => {
-            const alsoMoved = night('2026-03-08T05:00:00.000Z', '2026-03-08T06:00:00.000Z');
+            const alsoMoved = night('2026-01-08T05:00:00.000Z', '2026-01-08T06:00:00.000Z');
             expect(diff([lastNight], [lastNightMoved, alsoMoved])).toMatchObject({ added: [lastNightMoved, alsoMoved], removed: [lastNight], changed: [] });
             expect(diff([lastNightMoved, alsoMoved], [lastNight])).toMatchObject({ added: [lastNight], removed: [lastNightMoved, alsoMoved], changed: [] });
         });
@@ -302,43 +310,7 @@ describe('diffAgenda', () => {
     });
 });
 
-// tests/setup.ts's global Intl.DateTimeFormat mock gives every zone a single fixed offset (no
-// DST — America/Los_Angeles is always PST/-8), so it cannot exercise a real spring-forward
-// transition on its own. This override makes Luxon's own offset query for America/Los_Angeles
-// flip across the real 2026 spring-forward instant (2026-03-08T10:00:00Z, 02:00 PST -> 03:00 PDT)
-// while every other zone/query shape keeps using the setup mock unchanged. Mirrors the pattern in
-// tests/unit/agent/session/cost-ceiling.test.ts's mockRealNewYorkDst.
-const LA_SPRING_TRANSITION_UTC = Date.parse('2026-03-08T10:00:00.000Z');
-const HOUR_MS = 60 * 60 * 1000;
-
-function mockRealLosAngelesDst(): void {
-    const original = Intl.DateTimeFormat.prototype.formatToParts;
-    spyOn(Intl.DateTimeFormat.prototype, 'formatToParts').mockImplementation(function(this: Intl.DateTimeFormat, date?: Date | number) {
-        const options = (this as unknown as { options: Intl.DateTimeFormatOptions }).options;
-        const isLuxonOffsetQuery = options.timeZone === 'America/Los_Angeles' && !options.weekday && !options.timeZoneName && !(options.hour && !options.minute);
-        if(!isLuxonOffsetQuery) {
-            return original.call(this, date);
-        }
-        const ms = date instanceof Date ? date.getTime() : (date ?? Date.now());
-        const isPdt = ms >= LA_SPRING_TRANSITION_UTC;
-        const offsetMs = (isPdt ? -7 : -8) * HOUR_MS;
-        const d = new Date(ms + offsetMs);
-        return [
-            { type: 'year', value: String(d.getUTCFullYear()) },
-            { type: 'month', value: String(d.getUTCMonth() + 1).padStart(2, '0') },
-            { type: 'day', value: String(d.getUTCDate()).padStart(2, '0') },
-            { type: 'hour', value: String(d.getUTCHours()).padStart(2, '0') },
-            { type: 'minute', value: String(d.getUTCMinutes()).padStart(2, '0') },
-            { type: 'second', value: String(d.getUTCSeconds()).padStart(2, '0') },
-        ] satisfies Intl.DateTimeFormatPart[];
-    });
-}
-
 describe('dayWindow', () => {
-    afterEach(() => {
-        jest.restoreAllMocks();
-    });
-
     test('America/Los_Angeles on a normal day spans a full 24 hours', () => {
         // 2026-01-15 is well clear of any DST transition in America/Los_Angeles.
         const nowMs = new Date('2026-01-15T20:00:00.000Z').getTime();
@@ -349,7 +321,6 @@ describe('dayWindow', () => {
 
     test('America/Los_Angeles on the spring-forward DST day is a short (23-hour) day', () => {
         // 2026-03-08 is the US spring-forward date: clocks jump 02:00 -> 03:00 local.
-        mockRealLosAngelesDst();
         const nowMs = new Date('2026-03-08T20:00:00.000Z').getTime();
         const { startMs, endMs } = dayWindow(nowMs, 'America/Los_Angeles');
 
@@ -470,7 +441,7 @@ describe('toAgenda', () => {
     test('sorts by display day, then all-day first, then resolved start, then agendaKey', () => {
         const allDay = (uid: string, start: string, endExclusive: string): CalendarEvent => makeEvent({ uid, time: { kind: 'all_day', start: createLocalDate(start), endExclusive: createLocalDate(endExclusive) } });
         const events = [
-            makeEvent({ uid: 'timed-0900', start: new Date('2026-03-08T17:00:00.000Z'), end: new Date('2026-03-08T17:30:00.000Z') }),
+            makeEvent({ uid: 'timed-0900', start: new Date('2026-03-08T16:00:00.000Z'), end: new Date('2026-03-08T16:30:00.000Z') }),
             makeEvent({ uid: 'floating-0830', time: { kind: 'floating', start: createLocalDateTime('2026-03-08T08:30:00'), end: createLocalDateTime('2026-03-08T08:45:00') } }),
             allDay('all-day-b', '2026-03-08', '2026-03-09'),
             makeEvent({ uid: 'floating-0930', time: { kind: 'floating', start: createLocalDateTime('2026-03-08T09:30:00'), end: createLocalDateTime('2026-03-08T09:45:00') } }),

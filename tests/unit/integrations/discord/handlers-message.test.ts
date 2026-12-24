@@ -2292,7 +2292,7 @@ describe('Discord Event Handlers', () => {
 
                 expect(loadUserTimezone).toHaveBeenCalledWith('111111111111111111');
                 const [envelope] = perchConductor.submit.mock.calls[0] as unknown as [{ text: string }];
-                expect(envelope.text).toContain('GMT'); // Europe/London abbreviation, from tests/setup.ts's Intl mock table (fixed, no DST)
+                expect(envelope.text).toContain('GMT'); // Europe/London: GMT in winter, GMT+1 in summer
             });
 
             it('a perch conductor submit() failure still advances the HANDLED watermark (this channel has no other recovery path)', async () => {

@@ -1,4 +1,4 @@
-import { describe, test, expect, spyOn, afterEach, jest } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import {
     formatRelativeTime,
     formatMemoryTimestamp,
@@ -171,16 +171,19 @@ describe('formatShortRelativeTime', () => {
 describe('formatEnvelopeStamp', () => {
     const now = new Date('2026-09-04T22:07:00Z');
 
-    test('formats Pacific time with the PST/PDT->PT fold', () => {
-        expect(formatEnvelopeStamp(now, 'America/Los_Angeles')).toBe('2026-09-04 14:07 PT');
-    });
-
-    test('formats Eastern time with the EST/EDT->ET fold', () => {
-        expect(formatEnvelopeStamp(now, 'America/New_York')).toBe('2026-09-04 17:07 ET');
+    // Every zone abbreviation that is folded, in winter (PST) and in summer (PDT).
+    test.each([
+        ['America/Los_Angeles', '2026-01-15 14:07 PT', '2026-09-04 15:07 PT'],
+        ['America/Denver', '2026-01-15 15:07 MT', '2026-09-04 16:07 MT'],
+        ['America/Chicago', '2026-01-15 16:07 CT', '2026-09-04 17:07 CT'],
+        ['America/New_York', '2026-01-15 17:07 ET', '2026-09-04 18:07 ET'],
+    ])('folds the zone abbreviation of %s in winter and in summer', (timezone, winter, summer) => {
+        expect(formatEnvelopeStamp(new Date('2026-01-15T22:07:00Z'), timezone)).toBe(winter);
+        expect(formatEnvelopeStamp(now, timezone)).toBe(summer);
     });
 
     test('passes an unmapped zone abbreviation through verbatim, including a day rollover', () => {
-        expect(formatEnvelopeStamp(now, 'Asia/Tokyo')).toBe('2026-09-05 07:07 JST');
+        expect(formatEnvelopeStamp(now, 'Asia/Tokyo')).toBe('2026-09-05 07:07 GMT+9');
     });
 
     test('passes UTC through verbatim', () => {
@@ -189,39 +192,6 @@ describe('formatEnvelopeStamp', () => {
 
     test('rejects an invalid timezone with a RangeError', () => {
         expect(() => formatEnvelopeStamp(now, 'Not/AZone')).toThrow(RangeError);
-    });
-});
-
-// This block spies on the process-global Intl.DateTimeFormat.prototype, so it must never run
-// concurrently with anything else (the leaked-timer guard fails concurrent tests anyway).
-describe('formatEnvelopeStamp — full DST abbreviation fold table', () => {
-    const now = new Date('2026-09-04T22:07:00Z');
-
-    afterEach(() => {
-        jest.restoreAllMocks();
-    });
-
-    // Drives every ENVELOPE_ZONE_ABBREVIATION_FOLD entry directly by faking the short
-    // timeZoneName Intl part; the tests/setup.ts Intl mock only ever reports fixed, DST-free
-    // abbreviations (PST/EST/...), so PDT/EDT/CST/CDT/MST/MDT are otherwise unreachable.
-    test.each([
-        ['PDT', 'PT'],
-        ['EDT', 'ET'],
-        ['CST', 'CT'],
-        ['CDT', 'CT'],
-        ['MST', 'MT'],
-        ['MDT', 'MT']
-    ])('folds the %s abbreviation to %s', (rawAbbreviation, foldedLabel) => {
-        const original = Intl.DateTimeFormat.prototype.formatToParts;
-        spyOn(Intl.DateTimeFormat.prototype, 'formatToParts').mockImplementation(function(this: Intl.DateTimeFormat, ...args: Parameters<typeof original>) {
-            const { options } = this as unknown as { options: Intl.DateTimeFormatOptions };
-            if(options.timeZoneName === 'short') {
-                return [{ type: 'timeZoneName', value: rawAbbreviation }] satisfies Intl.DateTimeFormatPart[];
-            }
-            return original.apply(this, args);
-        });
-
-        expect(formatEnvelopeStamp(now, 'UTC')).toBe(`2026-09-04 22:07 ${foldedLabel}`);
     });
 });
 

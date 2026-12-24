@@ -216,7 +216,7 @@ export class Embedder {
 }
 
 /**
- * Convenience alias for Embedder.load — matches the spike API.
+ * Convenience alias for Embedder.load.
  */
 // eslint-disable-next-line @typescript-eslint/unbound-method -- intentional alias; callers use it as a standalone function; `this` is unused in a static method
 export const loadEmbedder = Embedder.load;

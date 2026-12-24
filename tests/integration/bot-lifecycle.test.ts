@@ -122,6 +122,8 @@ describe('Bot Lifecycle Integration', () => {
             oauthToken:    'test-oauth-token-1234567890',
             mainModel:     'sonnet',
             fallbackModel: 'sonnet',
+            // Off, because the default gateway is a real server on this computer that is asked for the quota at the start.
+            gateway:       { enabled: false, baseUrl: 'http://gateway.test', reportRequestTimeoutMs: 1000 },
             // Session-peers block 5: the quotaConfigSchema defaults, verbatim.
             quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
         };

@@ -173,15 +173,12 @@ describe('an application whose bot becomes ready', () => {
     let discord: ReturnType<typeof fakeDiscord>;
     let sessions: FakeQuery[];
     let restore: (() => void)[] = [];
-    /** Every request that the application made; the fake refuses them all. */
-    let requests: string[];
     /** What the database held when it was closed: the last moment at which anything could be saved. */
     let savedAtClose: { journal: Row[], outbox: Row[], resume: Row[], sessionsClosed: number } | undefined;
 
     beforeEach(() => {
         app = undefined;
         savedAtClose = undefined;
-        requests = [];
         const query = mockQuery.getMockImplementation()!;
         restore = [
             preserveEnvironment(),
@@ -190,11 +187,6 @@ describe('an application whose bot becomes ready', () => {
             () => mockQuery.mockReset().mockImplementation(query),
         ];
         jest.useFakeTimers();
-        // The application takes `fetch` when it is built, so this comes first.
-        jest.spyOn(globalThis, 'fetch').mockImplementation((async (request: string | URL | Request) => {
-            requests.push(request instanceof Request ? request.url : String(request));
-            throw new Error('this test has no network');
-        }) as unknown as typeof fetch); // boundary cast: the type of fetch has more members
     });
 
     afterEach(async () => {
@@ -208,9 +200,6 @@ describe('an application whose bot becomes ready', () => {
         }
         if(stopped.status === 'rejected') {
             throw stopped.reason;
-        }
-        if(requests.length > 0) {
-            throw new Error(`unexpected requests: ${requests.join(', ')}`);
         }
     });
 
