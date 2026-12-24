@@ -691,7 +691,7 @@ describe('ContactCommandHandler - link subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        expect(backend.addIdentifier).toHaveBeenCalledTimes(1);
+        expect(backend.addIdentifier.mock.calls).toEqual([['alice-wonderland', { platform: 'email', value: 'alice@example.com' }]]);
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ content: expect.stringContaining('email') as unknown as string })
         );
@@ -874,7 +874,7 @@ describe('ContactCommandHandler - unlink subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        expect(backend.removeIdentifier).toHaveBeenCalledTimes(1);
+        expect(backend.removeIdentifier.mock.calls).toEqual([['alice-wonderland', 'email', 'alice@example.com']]);
         expect(editReply).toHaveBeenCalledWith(
             expect.objectContaining({ content: expect.stringContaining('alice@example.com') as unknown as string })
         );
@@ -1345,7 +1345,10 @@ describe('ContactApprovalHandler - handleButton()', () => {
 
         await handler.handleButton(interaction);
 
-        expect(backend.addIdentifier).toHaveBeenCalledTimes(2);
+        expect(backend.addIdentifier.mock.calls).toEqual([
+            ['alice-wonderland', { platform: 'email', value: 'alice@new.com' }],
+            ['alice-wonderland', { platform: 'bsky', value: 'alice.bsky.social' }],
+        ]);
     });
 
     test('approve — update action calls removeIdentifier for each removeIdentifier', async () => {
@@ -1363,7 +1366,7 @@ describe('ContactApprovalHandler - handleButton()', () => {
 
         await handler.handleButton(interaction);
 
-        expect(backend.removeIdentifier).toHaveBeenCalledTimes(1);
+        expect(backend.removeIdentifier.mock.calls).toEqual([['alice-wonderland', 'email', 'alice@old.com']]);
         expect(backend.addIdentifier).not.toHaveBeenCalled();
     });
 
@@ -1381,8 +1384,8 @@ describe('ContactApprovalHandler - handleButton()', () => {
 
         await handler.handleButton(interaction);
 
-        expect(backend.addIdentifier).toHaveBeenCalledTimes(1);
-        expect(backend.removeIdentifier).toHaveBeenCalledTimes(1);
+        expect(backend.addIdentifier.mock.calls).toEqual([['alice-wonderland', { platform: 'discord', value: 'alice#9999' }]]);
+        expect(backend.removeIdentifier.mock.calls).toEqual([['alice-wonderland', 'email', 'alice@old.com']]);
     });
 
     test('approve — update action with notes fetches existing and calls putContact', async () => {
