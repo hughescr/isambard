@@ -9,7 +9,7 @@
  * Duplicates are found by identity keys (DOI, arXiv id, URL) compared against a complete transient
  * scan of the library, because Zotero's search does not look at DOI, archiveID, url or extra. If the
  * scan fails nothing is created. The whole call holds the shared lock, so the two sessions cannot
- * race between the scan and the create.
+ * race between the scan and the create. An item that a person adds in between is not seen.
  */
 
 import pLimit, { type LimitFunction } from 'p-limit';

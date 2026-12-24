@@ -26,7 +26,12 @@ function outboxTypeForEnvelopeKind(kind: EnvelopeKind): OutboxItemType {
     return 'agent_response';
 }
 
-/** One response is one outbox row; sendText owns ordered chunking and prefix progress. */
+/**
+ * One response is one outbox row; sendText owns ordered chunking and prefix progress. The price of
+ * one row: a middle part that Discord refuses for good drops the parts after it too. And if the
+ * outbox write fails after some parts went out, nothing is committed, so boot recovery can post
+ * those parts again.
+ */
 async function sendViaCapability(
     discordCapability: DiscordCapability,
     targetChannelId:   ChannelId,

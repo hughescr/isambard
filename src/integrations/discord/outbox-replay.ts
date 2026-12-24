@@ -120,7 +120,8 @@ interface ResumePoint {
 /**
  * The bot's own messages among the newest 100 in `channel`. Only these can prove a delivery: any
  * other author could have posted a copy of a code. Rejects when the history cannot be read, or
- * when the client has no user id and so cannot say which messages are its own.
+ * when the client has no user id and so cannot say which messages are its own. A post that newer
+ * messages have pushed out of the 100 counts as not delivered, so a replay can post it again.
  */
 export async function fetchOwnMessages(channel: GuildTextBasedChannel): Promise<Message[]> {
     const history = await channel.messages.fetch({ limit: 100 });

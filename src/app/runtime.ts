@@ -111,7 +111,9 @@ export interface SessionSupervisor {
 /**
  * Stop host ingress and start the shutdown budget before the conductors drain, but keep
  * outbound tools alive until their turns have finished. The shared flush, host and app
- * fallback join the same work. With no host, the fallback starts the budget itself.
+ * fallback join the same work. With no host, the fallback starts the budget itself. At the
+ * deadline it stops waiting but cancels nothing: work left behind may write to a closed store and
+ * lose that write, so the next start can repeat it.
  */
 export function createProducerJoin(stop: () => readonly Promise<unknown>[], deadlineMs: number, clock: Clock, logger: Pick<Logger, 'warn'>): {
     begin:  (work: Promise<unknown>) => void

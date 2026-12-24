@@ -25,7 +25,7 @@ Each platform integration lives under `src/integrations/{platform}/`. For exampl
 
 ### Module boundary rules
 
-Module boundaries are enforced by the `@hughescr/module-boundaries/dependencies` Oxlint rule, configured by one policy file: `boundaries.config.mjs` calls the shared package's `defineBoundaries` and `oxlint.config.ts` extends the result (default deny — every permitted edge is listed under a module's `allow` key). It is not a single ladder: `agent` and `email` import each other (type-only, both directions), and so do `agent` and `bsky` (runtime values, both directions); `discord` may import every other platform integration, but no other platform integration may import `discord`. See `docs/architecture.md`'s Layering section for the full allow-list and worked examples — this guide follows the same rules rather than restating a different chain.
+Module boundaries are enforced by the `@hughescr/module-boundaries/dependencies` Oxlint rule, configured by one policy file: `boundaries.config.mjs` calls the shared package's `defineBoundaries` and `oxlint.config.ts` extends the result (default deny — every permitted edge is listed under a module's `allow` key). It is not a single ladder: `agent` and `email` import each other (type-only, both directions), and so do `agent` and `bsky` (runtime values, both directions); `discord` may import every other platform integration, but no other platform integration may import `discord`. `boundaries.config.mjs` is the full allow-list, and the Layering section of `docs/architecture.md` gives the reasons for it.
 
 ```
 utils → errors → config → storage → services → agent ⇄ {email, bsky} → {discord, caldav} → app

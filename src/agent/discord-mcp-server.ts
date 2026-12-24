@@ -407,6 +407,7 @@ async function prepareQuestionChannel(
     }
 
     if(createThread && 'threads' in channel) {
+        // An empty thread cannot carry a delivery code, so after a lost response nothing looks for it.
         const thread = await retryHelper.withRetry(
             () => channel.threads.create({
                 name: threadName ?? 'Q&A'

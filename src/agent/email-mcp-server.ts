@@ -301,6 +301,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
     /**
      * Build a rate limit warning string when the limiter is at its limit.
      * Returns an empty string when not at limit or when no limiter is configured.
+     * The limiter only warns: it never blocks a send.
      */
     function buildRateLimitWarning(): string {
         if(!rateLimiter?.isAtLimit()) {
