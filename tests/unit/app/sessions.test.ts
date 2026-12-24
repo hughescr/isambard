@@ -791,6 +791,8 @@ describe('createConversationConductor', () => {
             // has finished loading. Advancing it sooner could omit events from a concurrent retry.
             expect(contextPolicy.eventsSinceMs()).toBe(5000);
         } finally {
+            // #270: the rest of the bundle takes a while, and an event written meanwhile is not in it.
+            h.clock.advance(3000);
             eventsGate.resolve(events);
             compactResult = await compactResultPromise;
         }
@@ -798,9 +800,79 @@ describe('createConversationConductor', () => {
 
         expect(h.contextBuilder.loadRecentEventsSince).toHaveBeenCalledWith(10_000 - 5000, expect.any(Number), new Date(10_000));
         expect(compactContext).toContain('Foo happened');
-        // The mark has advanced to the clock's current time (10_000), not the pre-build 5_000 —
+        // The mark has advanced to the time of the read (10_000), not the end of the build (13_000) —
         // a later compaction's window starts from here rather than replaying this same event.
         expect(contextPolicy.eventsSinceMs()).toBe(10_000);
+    });
+
+    describe('state memories around a compaction in the middle of a turn (#270)', () => {
+        /** Opens a session whose state memory `/state/plan` is at `version`, which the test moves as perch would. */
+        async function openWithState() {
+            const h = build();
+            jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+            const world = { version: 'v0' };
+            const loadStateTopSet = h.contextBuilder.loadStateTopSet as ReturnType<typeof jest.fn>;
+            const loadHotState = h.contextBuilder.loadHotState as ReturnType<typeof jest.fn>;
+            loadStateTopSet.mockImplementation(() => Promise.resolve([{ path: '/state/plan', contentFingerprint: world.version }]));
+            loadHotState.mockImplementation(() => Promise.resolve(`plan ${world.version}`));
+            const { conductor, contextPolicy } = await createConversationConductor(h.params);
+            const openPromise = conductor.open();
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await openPromise;
+            const postCompact = async () => {
+                await h.instances[0].receivedParams?.options.hooks?.PostCompact?.[0]?.hooks[0]({ compact_summary: 'summary' } as never, undefined, undefined as never);
+            };
+            return { h, world, loadStateTopSet, loadHotState, contextPolicy, postCompact };
+        }
+
+        it.each(['before', 'after'])('a change written after the bundle showed the state is reported to the next turn (bundle built %s PostCompact)', async (bundleRuns) => {
+            const { h, world, contextPolicy, postCompact } = await openWithState();
+            const turnRead = await contextPolicy.stateTopSetDelta();
+            world.version = 'v1';
+
+            if(bundleRuns === 'after') {
+                await postCompact();
+            }
+            const bundle = await bootContextOf(h.instances[0], 'compact');
+            world.version = 'v2';
+            if(bundleRuns === 'before') {
+                await postCompact();
+            }
+            contextPolicy.markStateTopSetSeen(turnRead);
+
+            const { delta } = await contextPolicy.stateTopSetDelta();
+            expect(bundle).toContain('plan v1');
+            expect(delta).toEqual({ added: [], removed: [], changed: ['/state/plan'] });
+        });
+
+        it('a change written while the bundle is rendered is reported, since the fingerprints are read before the text', async () => {
+            const { h, world, loadHotState, contextPolicy, postCompact } = await openWithState();
+            loadHotState.mockImplementation(() => {
+                world.version = 'v1';
+                return Promise.resolve('plan v0');
+            });
+
+            await bootContextOf(h.instances[0], 'compact');
+            await postCompact();
+
+            const { delta } = await contextPolicy.stateTopSetDelta();
+            expect(delta.changed).toEqual(['/state/plan']);
+        });
+
+        it('a failed state read injects no bundle and moves no mark', async () => {
+            const { h, world, loadStateTopSet, contextPolicy, postCompact } = await openWithState();
+            contextPolicy.markEventsSeenAt(-5000);
+            loadStateTopSet.mockImplementationOnce(() => Promise.reject(new Error('database is locked')));
+
+            expect(await bootContextOf(h.instances[0], 'compact')).toBeUndefined();
+            await postCompact();
+            world.version = 'v1';
+
+            const { delta } = await contextPolicy.stateTopSetDelta();
+            expect(contextPolicy.eventsSinceMs()).toBe(-5000);
+            expect(delta.changed).toEqual([]);
+        });
     });
 
     it('R1: mutation guard — a restart_resume boot bundle never queries events, even when the context policy already carries an events mark (only \'compact\' reads the mark)', async () => {

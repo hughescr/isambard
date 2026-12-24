@@ -68,16 +68,19 @@ function makeFakeConductor(overrides: Record<string, unknown> = {}) {
         }),
         // R1: the merged boot envelope appends via this seam whenever it carries nothing worth
         // opening a turn for (an accumulation envelope) — see `submitMergedBootEnvelope`.
-        appendWithoutTurn: mock(() => undefined),
+        appendWithoutTurn: mock(() => true),
         ...overrides,
     };
 }
+
+/** When {@link makeFakeContextPolicy}'s `eventsDelta` read the events. */
+const EVENTS_READ_AT_MS = 777;
 
 /** A fake `ContextPolicy`, narrowed to the events-mark methods `runConductorInboxInit`'s merged boot envelope actually reads/writes (R1). */
 function makeFakeContextPolicy(overrides: Record<string, unknown> = {}) {
     return {
         markEventsSeenAt: mock(() => undefined),
-        eventsDelta:      mock(async () => [] as string[]),
+        eventsDelta:      mock(async () => ({ events: [] as string[], readAtMs: EVENTS_READ_AT_MS })),
         markEventsSeen:   mock(() => undefined),
         ...overrides,
     };
@@ -928,7 +931,7 @@ describe('runConductorInboxInit', () => {
         test('events only: a non-empty eventsDelta renders the "Events while you were away" section and still appends without a turn', async () => {
             const conductor = makeFakeConductor();
             const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) });
-            const contextPolicy = makeFakeContextPolicy({ eventsDelta: mock(async () => ['[2026-09-07 10:00] state/foo.md: Foo happened']) });
+            const contextPolicy = makeFakeContextPolicy({ eventsDelta: mock(async () => ({ events: ['[2026-09-07 10:00] state/foo.md: Foo happened'], readAtMs: EVENTS_READ_AT_MS })) });
 
             await runConductorInboxInit(conductorParams({
                 conversationConductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
@@ -1115,7 +1118,7 @@ describe('runConductorInboxInit', () => {
             });
             contextPolicy.eventsDelta.mockImplementation(async () => {
                 callOrder.push('eventsDelta');
-                return [];
+                return { events: [], readAtMs: EVENTS_READ_AT_MS };
             });
             contextPolicy.markEventsSeen.mockImplementation(() => {
                 callOrder.push('markEventsSeen');
@@ -1130,6 +1133,31 @@ describe('runConductorInboxInit', () => {
 
             expect(contextPolicy.markEventsSeenAt).toHaveBeenCalledWith(12_345);
             expect(callOrder).toEqual(['markEventsSeenAt', 'eventsDelta', 'markEventsSeen']);
+            expect(contextPolicy.markEventsSeen).toHaveBeenCalledWith(EVENTS_READ_AT_MS);
+        });
+
+        // #270: the mark is the time of the read, and only an envelope that went out moves it.
+        test.each([
+            ['a completed catch-up turn', 1, { status: 'completed' }, true, [[EVENTS_READ_AT_MS]]],
+            ['a failed catch-up turn', 1, { status: 'failed' }, true, [[EVENTS_READ_AT_MS]]],
+            ['a withdrawn catch-up turn', 1, { status: 'withdrawn' }, true, []],
+            ['an accepted append', 0, { status: 'completed' }, true, [[EVENTS_READ_AT_MS]]],
+            ['a refused append', 0, { status: 'completed' }, false, []],
+        ])('marks the events of the read as seen only when they were submitted: %s', async (_name, totalUnread, turnResult, appended, expectedMarks) => {
+            const conductor = makeFakeConductor({
+                submit:            mock(async () => ({ ...turnResult, response: null })),
+                appendWithoutTurn: mock(() => appended),
+            });
+            const inboxManager = makeFakeInboxManager({ getUnreadOverview: mock(() => ({ totalUnread, channels: [] })) });
+            const contextPolicy = makeFakeContextPolicy({ eventsDelta: mock(async () => ({ events: ['- an event'], readAtMs: EVENTS_READ_AT_MS })) });
+
+            await runConductorInboxInit(conductorParams({
+                conversationConductor: conductor as never, inboxManager: inboxManager as never, contextPolicy: contextPolicy as never,
+            }));
+
+            expect(conductor.submit).toHaveBeenCalledTimes(totalUnread);
+            expect(conductor.appendWithoutTurn).toHaveBeenCalledTimes(1 - totalUnread);
+            expect(contextPolicy.markEventsSeen.mock.calls).toEqual(expectedMarks as never);
         });
 
         test('falls back to now - bootEventsWindowMs seeding the mark when the journal carries no lastKnownAt boundary', async () => {

@@ -89,10 +89,10 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             contextPolicy: {
                 shouldInjectUserMemory: mock(() => false),
                 markInjected:           mock(() => undefined),
-                eventsDelta:            mock(() => Promise.resolve([])),
+                eventsDelta:            mock(() => Promise.resolve({ events: [], readAtMs: 0 })),
                 markEventsSeen:         mock(() => undefined),
-                stateTopSetDelta:       mock(() => Promise.resolve({ added: [], removed: [], changed: [] })),
-                markStateTopSetSeen:    mock(() => Promise.resolve()),
+                stateTopSetDelta:       mock(() => Promise.resolve({ delta: { added: [], removed: [], changed: [] }, sequence: 1, fingerprints: new Map() })),
+                markStateTopSetSeen:    mock(() => undefined),
                 calendarDelta:          mock(() => Promise.resolve({ agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false })),
                 markCalendarSeen:       mock(() => undefined),
                 healthNote:             mock(() => undefined),
