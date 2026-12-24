@@ -10,16 +10,14 @@ import { initialLedger, type Ledger, type LedgerQuota, type LedgerTask, type Led
 import type { VendorSnapshot } from '@/agent/session/provider-snapshot';
 
 const TIMEZONE = 'America/Los_Angeles';
-// tests/setup.ts mocks Intl.DateTimeFormat with a fixed, DST-free -8 offset for this zone, so
-// every stamp below is UTC-8 rather than the real September (PDT) offset.
-/** Wednesday 2026-09-09, 14:07 in {@link TIMEZONE}. */
+/** Wednesday 2026-09-09, 15:07 in {@link TIMEZONE}. */
 const NOW = new Date('2026-09-09T22:07:00Z');
-/** Same local day as {@link NOW}: 14:02. */
-const TODAY_1402 = new Date('2026-09-09T22:02:00Z');
-/** Same local day as {@link NOW}: 15:00. */
-const TODAY_1500 = new Date('2026-09-09T23:00:00Z');
-/** The next local day: Thursday 09:00. */
-const THU_0900 = new Date('2026-09-10T17:00:00Z');
+/** Same local day as {@link NOW}: 15:02. */
+const TODAY_1502 = new Date('2026-09-09T22:02:00Z');
+/** Same local day as {@link NOW}: 16:00. */
+const TODAY_1600 = new Date('2026-09-09T23:00:00Z');
+/** The next local day: Thursday 10:00. */
+const THU_1000 = new Date('2026-09-10T17:00:00Z');
 
 function turn(overrides: Partial<LedgerTurn> = {}): LedgerTurn {
     return { id: 'turn-1', kind: 'discord', startedAt: NOW, phase: null, interrupting: false, ...overrides };
@@ -59,9 +57,9 @@ describe('composeAmbientLines: the other-session line', () => {
     });
 
     it('renders `idle since <local time>` from the other ledger\'s last turn end', () => {
-        const other = ledger('perch', { lastTurnEndedAt: TODAY_1402 });
+        const other = ledger('perch', { lastTurnEndedAt: TODAY_1502 });
 
-        expect(compose({ other })).toEqual(['Perch: idle since 14:02']);
+        expect(compose({ other })).toEqual(['Perch: idle since 15:02']);
     });
 
     it('renders a bare `idle` when the other session has not finished a turn on this process', () => {
@@ -75,7 +73,7 @@ describe('composeAmbientLines: the other-session line', () => {
     it('zero-pads an hour before ten on a same-day stamp', () => {
         const other = ledger('perch', { lastTurnEndedAt: new Date('2026-09-09T16:05:00Z') });
 
-        expect(compose({ other })).toEqual(['Perch: idle since 08:05']);
+        expect(compose({ other })).toEqual(['Perch: idle since 09:05']);
     });
 
     describe('when the process default zone differs from the requested zone', () => {
@@ -85,25 +83,25 @@ describe('composeAmbientLines: the other-session line', () => {
         });
 
         it('judges "same local day" in the requested zone, not the process default zone', () => {
-            // 14:02 and 14:07 on 09-09 in Los Angeles, but 07:02 and 07:07 on 09-10 in Tokyo: the
+            // 15:02 and 15:07 on 09-09 in Los Angeles, but 07:02 and 07:07 on 09-10 in Tokyo: the
             // `now` day must be computed in the requested zone for the two to read as the same day.
             Settings.defaultZone = 'Asia/Tokyo';
-            const other = ledger('perch', { lastTurnEndedAt: TODAY_1402 });
+            const other = ledger('perch', { lastTurnEndedAt: TODAY_1502 });
 
-            expect(compose({ other })).toEqual(['Perch: idle since 14:02']);
+            expect(compose({ other })).toEqual(['Perch: idle since 15:02']);
         });
     });
 
     it('stamps an idle time from a previous local day with its weekday', () => {
         const other = ledger('perch', { lastTurnEndedAt: new Date('2026-09-08T22:02:00Z') });
 
-        expect(compose({ other })).toEqual(['Perch: idle since Tue 14:02']);
+        expect(compose({ other })).toEqual(['Perch: idle since Tue 15:02']);
     });
 
     it('renders the perch slot and its end time from the open perch turn\'s envelope meta', () => {
-        const other = ledger('perch', { turn: turn({ kind: 'perch' }), perch: { slot: 'reflection', endsAt: TODAY_1500 } });
+        const other = ledger('perch', { turn: turn({ kind: 'perch' }), perch: { slot: 'reflection', endsAt: TODAY_1600 } });
 
-        expect(compose({ other })).toEqual(['Perch: slot "reflection" until 15:00']);
+        expect(compose({ other })).toEqual(['Perch: slot "reflection" until 16:00']);
     });
 
     it('omits the `until` clause when the open perch turn carried no slot end', () => {
@@ -119,9 +117,9 @@ describe('composeAmbientLines: the other-session line', () => {
     });
 
     it('ignores the sticky perch slot once the perch turn has ended', () => {
-        const other = ledger('perch', { perch: { slot: 'reflection', endsAt: TODAY_1500 }, lastTurnEndedAt: TODAY_1402 });
+        const other = ledger('perch', { perch: { slot: 'reflection', endsAt: TODAY_1600 }, lastTurnEndedAt: TODAY_1502 });
 
-        expect(compose({ other })).toEqual(['Perch: idle since 14:02']);
+        expect(compose({ other })).toEqual(['Perch: idle since 15:02']);
     });
 
     it('ignores the sticky perch slot for a non-perch turn running on the perch session', () => {
@@ -195,9 +193,9 @@ describe('composeAmbientLines: the other-session line', () => {
     });
 
     it('counts one running workflow', () => {
-        const other = ledger('perch', { turn: turn({ kind: 'perch' }), perch: { slot: 'reflection', endsAt: TODAY_1500 }, tasks: [task({ kind: 'workflow' })] });
+        const other = ledger('perch', { turn: turn({ kind: 'perch' }), perch: { slot: 'reflection', endsAt: TODAY_1600 }, tasks: [task({ kind: 'workflow' })] });
 
-        expect(compose({ other })).toEqual(['Perch: slot "reflection" until 15:00, 1 workflow running']);
+        expect(compose({ other })).toEqual(['Perch: slot "reflection" until 16:00, 1 workflow running']);
     });
 
     it('pluralises workflows and counts every other running task separately', () => {
@@ -225,8 +223,8 @@ describe('composeAmbientLines: the other-session line', () => {
 });
 
 const QUOTA: LedgerQuota = {
-    fiveHour:  { utilization: 42, resetsAt: TODAY_1500, source: 'headers', observedAt: NOW },
-    sevenDay:  { utilization: 61, resetsAt: THU_0900, source: 'headers', observedAt: NOW },
+    fiveHour:  { utilization: 42, resetsAt: TODAY_1600, source: 'headers', observedAt: NOW },
+    sevenDay:  { utilization: 61, resetsAt: THU_1000, source: 'headers', observedAt: NOW },
     revisedAt: NOW,
 };
 
@@ -363,7 +361,7 @@ describe('composeAmbientLines: the quota line', () => {
     it('takes the other session\'s reading of a window when it is the newer of the two', () => {
         // rate_limit_event frames fold only into the emitting role's ledger, so a quiet
         // conversation can hold an arbitrarily old reading while perch's is current.
-        const self = ledger('conversation', { quota: quotaAt('headers', TODAY_1402, { fiveHour: { utilization: 20 } }) });
+        const self = ledger('conversation', { quota: quotaAt('headers', TODAY_1502, { fiveHour: { utilization: 20 } }) });
         const other = ledger('perch', { quota: quotaAt('headers', NOW, { fiveHour: { utilization: 80 }, sevenDay: { utilization: 70 } }) });
 
         const line = compose({ self, other })[1] ?? '';
@@ -374,7 +372,7 @@ describe('composeAmbientLines: the quota line', () => {
     it('keeps this session\'s reading of a window the newer ledger does not carry at all', () => {
         // quotaWindowsFromFrame files only the window that tripped the emit when the frame
         // carries no unifiedWindows, so the newer ledger can legitimately know less.
-        const self = ledger('conversation', { quota: quotaAt('headers', TODAY_1402, { sevenDay: { utilization: 61, resetsAt: THU_0900 } }) });
+        const self = ledger('conversation', { quota: quotaAt('headers', TODAY_1502, { sevenDay: { utilization: 61, resetsAt: THU_1000 } }) });
         const other = ledger('perch', { quota: quotaAt('headers', NOW, { fiveHour: { utilization: 80 } }) });
 
         const line = compose({ self, other })[1] ?? '';
@@ -385,7 +383,7 @@ describe('composeAmbientLines: the quota line', () => {
 
     it('keeps this session\'s reading of every window when it is the newer ledger', () => {
         const self = ledger('conversation', { quota: quotaAt('headers', NOW, { fiveHour: { utilization: 20 } }) });
-        const other = ledger('perch', { quota: quotaAt('headers', TODAY_1402, { fiveHour: { utilization: 80 }, sevenDay: { utilization: 70 } }) });
+        const other = ledger('perch', { quota: quotaAt('headers', TODAY_1502, { fiveHour: { utilization: 80 }, sevenDay: { utilization: 70 } }) });
 
         const line = compose({ self, other })[1] ?? '';
         expect(line).toContain('"used_percent": 20');
@@ -393,19 +391,19 @@ describe('composeAmbientLines: the quota line', () => {
     });
 
     it('keeps a genuinely stale retained window from out-aging a fresher sibling in the same ledger — the AC-2 regression', () => {
-        // self folded BOTH windows from a poll at TODAY_1402, then a headers frame at NOW that
+        // self folded BOTH windows from a poll at TODAY_1502, then a headers frame at NOW that
         // named only fiveHour: sevenDay legitimately stays the T0 poll reading (it was never
         // retouched), it must NOT inherit NOW just because fiveHour, its sibling, did.
         const self = ledger('conversation', {
             quota: {
                 fiveHour:  { utilization: 20, source: 'headers', observedAt: NOW },
-                sevenDay:  { utilization: 8, source: 'poll', observedAt: TODAY_1402 },
+                sevenDay:  { utilization: 8, source: 'poll', observedAt: TODAY_1502 },
                 revisedAt: NOW,
             },
         });
-        // other genuinely refreshed sevenDay in between (TODAY_1402 < THU_0900... use TODAY_1500,
-        // which sits strictly between TODAY_1402 and NOW).
-        const other = ledger('perch', { quota: quotaAt('headers', TODAY_1500, { sevenDay: { utilization: 70 } }) });
+        // other genuinely refreshed sevenDay in between (TODAY_1502 < THU_1000... use TODAY_1600,
+        // which sits strictly between TODAY_1502 and NOW).
+        const other = ledger('perch', { quota: quotaAt('headers', TODAY_1600, { sevenDay: { utilization: 70 } }) });
 
         const line = compose({ self, other })[1] ?? '';
         expect(line).toContain('"used_percent": 20');
@@ -430,7 +428,7 @@ describe('composeAmbientLines: the quota line', () => {
     });
 });
 
-function vendorSnapshot(usedPercent: number, reset = THU_0900): VendorSnapshot {
+function vendorSnapshot(usedPercent: number, reset = THU_1000): VendorSnapshot {
     return {
         generatedAt: NOW,
         expiresAt:   new Date(NOW.getTime() + 600_000),
@@ -475,7 +473,7 @@ describe('composeAmbientLines: provider reports', () => {
         snapshot.previous = prior;
         expect(compose({ providerSnapshot: snapshot })[0]).toContain('"shared_burn_percent_per_hour": 10');
 
-        priorCodex.quota!.quotas[0].resetsAt = new Date(THU_0900.getTime() - 1000);
+        priorCodex.quota!.quotas[0].resetsAt = new Date(THU_1000.getTime() - 1000);
         expect(compose({ providerSnapshot: snapshot })[0]).not.toContain('pp/h');
     });
 
@@ -511,7 +509,7 @@ describe('composeAmbientLines: provider reports', () => {
         snapshot.providers = [{
             provider:    'anthropic', status:      'partial', lastAttempt: NOW,
             freshness:   { cached: false, stale: false, ageSeconds: 0 }, quota:       undefined,
-            errors:      [{ section: 'quota', code: 'http_429', retryAt: TODAY_1500 }],
+            errors:      [{ section: 'quota', code: 'http_429', retryAt: TODAY_1600 }],
         }, ...snapshot.providers];
         const data = quotaJson(compose({
             self: ledger('conversation', { quota: QUOTA }), providerSnapshot: snapshot, anthropicQuotaSource: 'sdk',
@@ -552,7 +550,7 @@ describe('composeAmbientLines: provider reports', () => {
                 available:   true,
                 balances:    [],
                 spendLimits: [],
-                quotas:      [{ id: 'provider_five_hour', bucket: 'five_hour', kind: 'session', usedPercent: 17, durationSeconds: 18_000, resetsAt: TODAY_1500 }],
+                quotas:      [{ id: 'provider_five_hour', bucket: 'five_hour', kind: 'session', usedPercent: 17, durationSeconds: 18_000, resetsAt: TODAY_1600 }],
             },
         }, ...snapshot.providers];
         const data = quotaJson(compose({ self: ledger('conversation', { quota: QUOTA }), providerSnapshot: snapshot })[0]);
@@ -589,8 +587,8 @@ describe('composeAmbientLines: provider reports', () => {
         // does not.
         const self = ledger('conversation', {
             quota: {
-                fiveHour:  { utilization: 42, resetsAt: TODAY_1500, source: 'headers', observedAt: NOW },
-                sevenDay:  { utilization: 61, resetsAt: THU_0900, source: 'poll', observedAt: NOW },
+                fiveHour:  { utilization: 42, resetsAt: TODAY_1600, source: 'headers', observedAt: NOW },
+                sevenDay:  { utilization: 61, resetsAt: THU_1000, source: 'poll', observedAt: NOW },
                 revisedAt: NOW,
             },
         });

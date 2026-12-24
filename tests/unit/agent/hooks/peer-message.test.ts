@@ -45,7 +45,7 @@ function build(overrides: Partial<CreatePeerMessageHooksParams> = {}): Harness {
     const adoptPeerTurn = jest.fn();
     const timeHeader = jest.fn(() => TIME_HEADER);
     const logger = { warn: jest.fn() };
-    const clock = { now: jest.fn(() => Date.parse('2026-09-09T22:02:00Z')) };
+    const clock = { now: jest.fn(() => Date.parse('2026-09-09T21:02:00Z')) };
 
     return {
         hooks: createPeerMessageHooks({
@@ -267,14 +267,19 @@ describe('createPeerMessageHooks', () => {
     });
 
     it('propagates the configured timezone through to the envelope stamp rather than substituting a default', async () => {
-        // An empty timezone is not a valid IANA zone, so Luxon renders "Invalid DateTime" for
-        // it — proof the value reached the stamp unchanged rather than being defaulted to 'UTC'
-        // (which would render a well-formed "... UTC" stamp instead).
-        const h = build({ timezone: '' });
+        const h = build({ timezone: 'America/New_York' });
 
         await run(h);
 
-        expect(adopted(h).text).toContain('Invalid DateTime');
-        expect(adopted(h).text).not.toContain('UTC');
+        expect(adopted(h).text).toStartWith('[PEER · Izzy-probe-A · 2026-09-09 17:02 ET]');
+    });
+
+    it('does not replace an empty timezone by a default: the stamp fails, and the hook reports it', async () => {
+        const h = build({ timezone: '' });
+
+        expect(await run(h)).toEqual({ 'continue': true });
+
+        expect(h.adoptPeerTurn).not.toHaveBeenCalled();
+        expect(h.logger.warn).toHaveBeenCalledWith({ error: expect.any(RangeError) }, 'peer-message UserPromptSubmit hook failed');
     });
 });

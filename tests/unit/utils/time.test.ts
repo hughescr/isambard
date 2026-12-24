@@ -506,8 +506,8 @@ describe('createTimeHeaderFormatter', () => {
 
         try {
             // FIXED_TIME is 2026-02-09T22:30:00.000Z. The self zone (forced to UTC via TZ) sees
-            // hour 22 -> 'night'. America/Los_Angeles is fixed at UTC-8 in tests/setup.ts's
-            // Intl.DateTimeFormat mock (no DST), so it sees hour (22 - 8) = 14 -> 'afternoon'.
+            // hour 22 -> 'night'. America/Los_Angeles is at UTC-8 in February, so it
+            // sees hour (22 - 8) = 14 -> 'afternoon'.
             // The two zones land in different getTimeOfDay buckets so a mix-up between the
             // self timezone and userTimezone in the formatter is observable.
             const result = formatTimeHeader('America/Los_Angeles');
@@ -536,7 +536,7 @@ describe('createTimeHeaderFormatter', () => {
 
         try {
             // FIXED_TIME is 2026-02-09T22:30:00Z: Monday night in UTC, Tuesday 07:30 morning in
-            // Tokyo (+9), Monday 14:30 afternoon in Los Angeles (-8, as the Intl mock in tests/setup.ts has it).
+            // Tokyo (+9), Monday 14:30 afternoon in Los Angeles (-8).
             expect(formatTimeHeader('America/Los_Angeles').split('\n')).toEqual([
                 '## Current Time',
                 '- UTC: 2026-02-09T22:30:00.000Z (Monday night)',

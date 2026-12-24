@@ -1,5 +1,6 @@
 // Test setup and configuration
 /* eslint-disable import-x-js/order -- imports are intentionally interleaved with mock.module() calls to ensure correct mock ordering */
+import { networkGuard } from './helpers/network-guard'; // First: it replaces the global fetch before a package can keep the real one
 import { createRequire } from 'node:module';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, afterEach, beforeEach, jest, mock, type Mock } from 'bun:test';
@@ -25,33 +26,6 @@ export function textContent(item: ContentItem): string {
     }
     return item.text;
 }
-
-// Mock Anthropic SDK to avoid import cold-start cost (~5ms)
-class MockAnthropic {
-    apiKey: string;
-
-    constructor(config: { apiKey: string }) {
-        this.apiKey = config.apiKey;
-    }
-
-    messages = {
-        create: async () => ({
-            id:            'msg_mock',
-            type:          'message',
-            role:          'assistant',
-            content:       [{ type: 'text', text: 'Mock response' }],
-            model:         'claude-3-sonnet-20240229',
-            stop_reason:   'end_turn',
-            stop_sequence: null,
-            usage:         { input_tokens: 10, output_tokens: 10 },
-        }),
-    };
-}
-
-void mock.module('@anthropic-ai/sdk', () => ({
-    'default': MockAnthropic,
-    Anthropic: MockAnthropic,
-}));
 
 // Mock query from Claude Agent SDK
 // text-generator.ts uses query() for text generation
@@ -187,12 +161,6 @@ export function resetHeicConvertImpl(): void {
 void mock.module('heic-convert', () => ({
     'default': mockHeicConvert,
 }));
-
-// No-op placeholder for backward compatibility with tests that call resetPathValidatorMocks
-// Path validator is no longer globally mocked - tests use real implementation with mockFsPromises
-export function resetPathValidatorMocks(): void {
-    // No-op - path validator uses real implementation
-}
 
 // Mock node:fs/promises to avoid filesystem I/O cold-start cost
 // Returns in-memory fake filesystem without calling real FS APIs
@@ -433,202 +401,6 @@ export function resetMockFsPrefix(prefix: string): void {
 
 void mock.module('node:fs/promises', () => mockFsPromises);
 
-// Mock Intl.DateTimeFormat to avoid timezone API cold-start cost
-// Returns predictable fake data without calling real ICU APIs
-const TIMEZONE_OFFSETS: Record<string, number> = {
-    UTC:                   0,
-    'America/Los_Angeles': -8,
-    'America/New_York':    -5,
-    'Europe/London':       0,
-    'Asia/Tokyo':          9,
-    'Pacific/Kwajalein':   12,
-    'Pacific/Auckland':    13,
-};
-
-// Short timezone abbreviations for mock (fixed, no DST — matches test fixture offsets above)
-const TIMEZONE_ABBRS: Record<string, string> = {
-    UTC:                   'UTC',
-    'America/Los_Angeles': 'PST',
-    'America/New_York':    'EST',
-    'Europe/London':       'GMT',
-    'Asia/Tokyo':          'JST',
-    'Pacific/Kwajalein':   'MHT',
-    'Pacific/Auckland':    'NZDT',
-};
-
-function isLocaleList(locales: Intl.LocalesArgument): locales is readonly (string | Intl.Locale)[] {
-    return Array.isArray(locales);
-}
-
-class MockDateTimeFormat implements Intl.DateTimeFormat {
-    private options:  Intl.DateTimeFormatOptions;
-    private locale:   string;
-    private tzOffset: number;
-
-    constructor(locales?: Intl.LocalesArgument, options?: Intl.DateTimeFormatOptions) {
-        this.locale = (isLocaleList(locales) ? locales[0] : locales)?.toString() ?? 'en-US';
-        this.options = options ?? {};
-
-        // Throw for invalid timezones (like real API)
-        const tz = this.options.timeZone;
-        if(tz && !(tz in TIMEZONE_OFFSETS)) {
-            throw new RangeError(`Invalid time zone specified: ${tz}`);
-        }
-        this.tzOffset = tz ? TIMEZONE_OFFSETS[tz] : 0;
-    }
-
-    format(date?: Date | number): string {
-        const d = this.applyOffset(date);
-
-        // Handle weekday formatting
-        if(this.options.weekday === 'long') {
-            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-            return days[d.getUTCDay()];
-        }
-
-        // Handle hour-only formatting
-        if(this.options.hour && !this.options.minute && !this.options.second) {
-            return String(d.getUTCHours()).padStart(2, '0');
-        }
-
-        // Default to ISO-like format without Z
-        return d.toISOString().replace('Z', '');
-    }
-
-    formatToPartsImpl(date?: Date | number): Intl.DateTimeFormatPart[] {
-        const d = this.applyOffset(date);
-
-        // Handle weekday formatting
-        if(this.options.weekday === 'long') {
-            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-            return [
-                { type: 'weekday', value: days[d.getUTCDay()] },
-            ];
-        }
-
-        // Handle hour-only formatting
-        if(this.options.hour && !this.options.minute && !this.options.second) {
-            return [
-                { type: 'hour', value: String(d.getUTCHours()).padStart(2, '0') },
-            ];
-        }
-
-        // Handle timeZoneName: 'short' formatting (used by Luxon for ZZZZ format token)
-        if(this.options.timeZoneName === 'short') {
-            const tz = this.options.timeZone ?? 'UTC';
-            const abbr = TIMEZONE_ABBRS[tz] ?? `GMT${this.tzOffset >= 0 ? '+' : ''}${this.tzOffset}`;
-            return [
-                { type: 'timeZoneName', value: abbr },
-            ];
-        }
-
-        // Default full date-time format
-        return [
-            { type: 'year', value: String(d.getUTCFullYear()) },
-            { type: 'literal', value: '-' },
-            { type: 'month', value: String(d.getUTCMonth() + 1).padStart(2, '0') },
-            { type: 'literal', value: '-' },
-            { type: 'day', value: String(d.getUTCDate()).padStart(2, '0') },
-            { type: 'literal', value: ', ' },
-            { type: 'hour', value: String(d.getUTCHours()).padStart(2, '0') },
-            { type: 'literal', value: ':' },
-            { type: 'minute', value: String(d.getUTCMinutes()).padStart(2, '0') },
-            { type: 'literal', value: ':' },
-            { type: 'second', value: String(d.getUTCSeconds()).padStart(2, '0') },
-        ];
-    }
-
-    formatToParts(date?: Date | number): Intl.DateTimeFormatPart[] {
-        return Intl.DateTimeFormat.prototype.formatToParts.call(this, date);
-    }
-
-    formatRange(startDate: Date | number, endDate: Date | number): string {
-        return this.formatRangeToParts(startDate, endDate).map(part => part.value).join('');
-    }
-
-    formatRangeToParts(startDate: Date | number, endDate: Date | number): Intl.DateTimeRangeFormatPart[] {
-        if(this.applyOffset(startDate).getTime() > this.applyOffset(endDate).getTime()) {
-            throw new RangeError('Start date must be before or equal to end date');
-        }
-
-        const startParts = this.formatToParts(startDate);
-        const endParts = this.formatToParts(endDate);
-        if(startParts.map(part => part.value).join('') === endParts.map(part => part.value).join('')) {
-            return startParts.map(part => ({ ...part, source: 'shared' }));
-        }
-
-        return [
-            ...startParts.map((part): Intl.DateTimeRangeFormatPart => ({ ...part, source: 'startRange' })),
-            { type: 'literal', value: ' – ', source: 'shared' },
-            ...endParts.map((part): Intl.DateTimeRangeFormatPart => ({ ...part, source: 'endRange' })),
-        ];
-    }
-
-    private applyOffset(date?: Date | number): Date {
-        const d = date instanceof Date ? new Date(date) : new Date(date ?? Date.now());
-        d.setUTCHours(d.getUTCHours() + this.tzOffset);
-        return d;
-    }
-
-    resolvedOptions(): Intl.ResolvedDateTimeFormatOptions {
-        return {
-            locale:          this.locale,
-            calendar:        'gregory',
-            numberingSystem: 'latn',
-            timeZone:        this.options.timeZone ?? 'UTC',
-        };
-    }
-
-    static installFormatToParts(): void {
-        // Keep the native method on a typed holder so retained native instances still work.
-        const nativeFormatToParts = {
-            formatToParts(this: Intl.DateTimeFormat, _date?: Date | number): Intl.DateTimeFormatPart[] {
-                throw new TypeError('Native formatToParts was not installed');
-            },
-        };
-        const nativeDescriptor = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'formatToParts');
-        if(!nativeDescriptor || typeof nativeDescriptor.value !== 'function') {
-            throw new TypeError('Native formatToParts is unavailable');
-        }
-        Object.defineProperty(nativeFormatToParts, 'formatToParts', nativeDescriptor);
-        // Existing tests spy on the global prototype, so every mock instance delegates here.
-        Intl.DateTimeFormat.prototype.formatToParts = function(this: Intl.DateTimeFormat, date?: Date | number) {
-            if(!(this instanceof MockDateTimeFormat)) {
-                return nativeFormatToParts.formatToParts.call(this, date);
-            }
-            return this.formatToPartsImpl(date);
-        };
-    }
-
-    static supportedLocalesOf(locales?: Intl.LocalesArgument): string[] {
-        if(locales === undefined) {
-            return [];
-        }
-        return isLocaleList(locales)
-            ? locales.map(locale => locale.toString())
-            : [locales.toString()];
-    }
-}
-
-// DateTimeFormat can be called with or without `new`; the proxy preserves both signatures.
-Object.setPrototypeOf(MockDateTimeFormat.prototype, Intl.DateTimeFormat.prototype);
-MockDateTimeFormat.installFormatToParts();
-Intl.DateTimeFormat = new Proxy(Intl.DateTimeFormat, {
-    apply(_target, _thisArg, [locales, options]: Parameters<Intl.DateTimeFormatConstructor>) {
-        return new MockDateTimeFormat(locales, options);
-    },
-    construct(_target, [locales, options]: ConstructorParameters<Intl.DateTimeFormatConstructor>) {
-        return new MockDateTimeFormat(locales, options);
-    },
-    get(target, property, receiver) {
-        if(property === 'supportedLocalesOf') {
-            return (locales?: Intl.LocalesArgument) => MockDateTimeFormat.supportedLocalesOf(locales);
-        }
-        const value: unknown = Reflect.get(target, property, receiver);
-        return value;
-    },
-});
-
 // Phase 4 runtime safety net: reset fake timers after every test to prevent
 // timer-mode leakage between tests (fake timers from test A bleeding into test B).
 // Tests that need fake timers re-enable them in their own beforeEach.
@@ -679,6 +451,8 @@ beforeEach(() => {
 // 1.4.2), so the guard sees the state AFTER each file's own cleanup. Throwing here fails the test.
 afterEach(() => {
     jest.useRealTimers();
+    // A fake that a test file did not take back must not answer the next test.
+    globalThis.fetch = networkGuard.fetch;
     const leaks = timerGuard.collectLeaks('test');
     const problems: string[] = [];
     if(timerGuard.hasConcurrentTests()) {
@@ -687,6 +461,10 @@ afterEach(() => {
     if(leaks.length > 0) {
         problems.push(formatLeakedTimers(leaks, 'test'));
     }
+    const requests = networkGuard.takeRequests();
+    if(requests.length > 0) {
+        problems.push(`This test asked the network for ${requests.join(', ')}: supply a fetch, or turn off what asks.`);
+    }
     if(problems.length > 0) {
         throw new Error(problems.join('\n'));
     }
@@ -694,8 +472,13 @@ afterEach(() => {
 
 afterAll(() => {
     const leaks = timerGuard.collectLeaks('file');
-    if(leaks.length > 0) {
-        throw new Error(formatLeakedTimers(leaks, 'file'));
+    const problems = leaks.length > 0 ? [formatLeakedTimers(leaks, 'file')] : [];
+    const requests = networkGuard.takeRequests();
+    if(requests.length > 0) {
+        problems.push(`The end of this test file asked the network for ${requests.join(', ')}.`);
+    }
+    if(problems.length > 0) {
+        throw new Error(problems.join('\n'));
     }
 });
 

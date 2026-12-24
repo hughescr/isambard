@@ -748,8 +748,8 @@ describe('createConductorProcessor', () => {
             expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
                 calendarChanged: {
                     agenda:  expectedAgendaText,
-                    added:   ['08:00–09:00 Team sync', '09:00–09:30 Floating meeting'],
-                    removed: ['08:00–09:00 Old meeting'],
+                    added:   ['09:00–10:00 Team sync', '09:00–09:30 Floating meeting'],
+                    removed: ['09:00–10:00 Old meeting'],
                     changed: ['All day: Moved lunch'],
                     isFirst: false,
                 },
@@ -776,7 +776,7 @@ describe('createConductorProcessor', () => {
             await flush();
 
             expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
-                calendarChanged: expect.objectContaining({ added: ['13:00–14:30 Afternoon review'] }) as unknown,
+                calendarChanged: expect.objectContaining({ added: ['14:00–15:30 Afternoon review'] }) as unknown,
             }));
         });
 
@@ -948,7 +948,7 @@ describe('createConductorProcessor', () => {
             const event = makeCalendarEvent();
             const agendaText = formatCalendarContext([event], new Date(1000), 'America/Los_Angeles');
             expect(await envelopeTextFor({ events: [event], added: [makeAgendaEntry()], unread: { note: HOME_NOTE, isNew: false } }))
-                .toContain(`[Calendar]\n+08:00–09:00 Team sync\n${agendaText}\n\n${HOME_NOTE}\n\n`);
+                .toContain(`[Calendar]\n+09:00–10:00 Team sync\n${agendaText}\n\n${HOME_NOTE}\n\n`);
         });
 
         const UNPARSED_NOTE = "⚠️ 1 event couldn't be parsed and may be missing from this list, not cancelled.";

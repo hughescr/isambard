@@ -15,7 +15,7 @@ import {
 import type { Envelope } from '../../../../src/agent/session/types';
 import { createChannelId, createUserId, type EnvelopeSourceMessage, type PlatformImage } from '../../../../src/agent/types';
 
-const now = new Date('2026-09-04T22:07:00Z');
+const now = new Date('2026-09-04T21:07:00Z');
 const timezone = 'America/Los_Angeles';
 const timeHeader = '## Current Time\n- Izzy: 2026-09-04T14:07:00 America/Los_Angeles (Friday afternoon)';
 
@@ -471,7 +471,7 @@ describe('buildPerchEnvelope', () => {
             slotName:        'evening',
             now,
             timezone,
-            endsAt:          new Date('2026-09-05T02:45:00Z'),
+            endsAt:          new Date('2026-09-05T01:45:00Z'),
             suggestionLevel: 2,
             slotHint:        'Consider tidying up the backlog.',
             perchContext:    'Nothing urgent is pending.',
@@ -486,7 +486,7 @@ describe('buildPerchEnvelope', () => {
 
     test('renders the suggestion level with background summary when given', () => {
         const envelope = buildPerchEnvelope({
-            slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T02:45:00Z'), suggestionLevel: 3, backgroundSummary: 'quiet evening', slotHint: 'hint', perchContext: 'context', timeHeader,
+            slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T01:45:00Z'), suggestionLevel: 3, backgroundSummary: 'quiet evening', slotHint: 'hint', perchContext: 'context', timeHeader,
         });
 
         expect(envelope.text).toContain('Suggestion level: 3 of 3. Background: quiet evening');
@@ -494,7 +494,7 @@ describe('buildPerchEnvelope', () => {
 
     test('omits the background clause when no summary is given', () => {
         const envelope = buildPerchEnvelope({
-            slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T02:45:00Z'), suggestionLevel: 1, slotHint: 'hint', perchContext: 'context', timeHeader,
+            slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T01:45:00Z'), suggestionLevel: 1, slotHint: 'hint', perchContext: 'context', timeHeader,
         });
 
         expect(envelope.text).toContain('Suggestion level: 1 of 3.');
@@ -704,7 +704,7 @@ describe('toSdkUserMessage', () => {
         messages: [makeMessage()], authorId: createUserId('a'), authorName: 'craig', channelId: createChannelId('c'), channelName: 'general', isDM: false, now, timezone, timeHeader,
     };
     const perchParams = {
-        slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T02:45:00Z'), suggestionLevel: 1, slotHint: 'hint', perchContext: 'context', timeHeader,
+        slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T01:45:00Z'), suggestionLevel: 1, slotHint: 'hint', perchContext: 'context', timeHeader,
     };
     const everyBuilder: [string, () => Envelope, boolean][] = [
         ['discord', () => buildDiscordEnvelope(discordParams), true],
@@ -871,7 +871,7 @@ describe('surviving-mutant boundaries', () => {
         spyOn(crypto, 'randomUUID').mockReturnValue(uuid);
 
         expect(buildPerchEnvelope({
-            slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T02:45:00Z'), suggestionLevel: 2, slotHint: 'hint', perchContext: 'context', timeHeader,
+            slotName: 'evening', now, timezone, endsAt: new Date('2026-09-05T01:45:00Z'), suggestionLevel: 2, slotHint: 'hint', perchContext: 'context', timeHeader,
         }).id).toBe(uuid);
     });
 

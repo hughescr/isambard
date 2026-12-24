@@ -1,6 +1,5 @@
 /**
- * Host-owned input queue fed to the Agent SDK as the `query()` prompt iterable. Generalised
- * from the spike's `Inbox` (scripts/spike-long-lived-session.ts:231-264): a plain FIFO of
+ * Host-owned input queue fed to the Agent SDK as the `query()` prompt iterable: a plain FIFO of
  * {@link SDKUserMessage}, parking on a waiter when empty and draining what was queued before
  * ending once closed.
  *

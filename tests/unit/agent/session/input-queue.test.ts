@@ -1,6 +1,6 @@
 /**
  * Tests for {@link InputQueue}, the host-owned FIFO fed to the Agent SDK as the query's prompt
- * iterable. Generalised from the spike's Inbox (scripts/spike-long-lived-session.ts:231-264).
+ * iterable.
  */
 import { describe, test, expect } from 'bun:test';
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';

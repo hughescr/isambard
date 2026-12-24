@@ -134,7 +134,7 @@ describe('TaskBoardManager', () => {
             manager.applyViews([boardView()]);
             await settle();
 
-            expect(embedOf(sendPayloadToChannel.mock.calls, 0).data.footer?.text).toBe('Updates every few seconds · Last update 12:36:43 PM');
+            expect(embedOf(sendPayloadToChannel.mock.calls, 0).data.footer?.text).toBe('Updates every few seconds · Last update 1:36:43 PM');
         });
 
         test('sends one message per board key', async () => {
@@ -216,7 +216,7 @@ describe('TaskBoardManager', () => {
             await settle();
 
             expect(editMessage).toHaveBeenCalledTimes(2);
-            expect(embedOf(editMessage.mock.calls, 1).data.footer?.text).toBe('Updates every few seconds · Last update 12:36:46 PM');
+            expect(embedOf(editMessage.mock.calls, 1).data.footer?.text).toBe('Updates every few seconds · Last update 1:36:46 PM');
         });
 
         test('is used for the throttled edit, not only the first send', async () => {
@@ -227,7 +227,7 @@ describe('TaskBoardManager', () => {
             manager.applyViews([distinct('second')]);
             await settle();
 
-            expect(embedOf(editMessage.mock.calls, 0).data.footer?.text).toBe('Updates every few seconds · Last update 12:36:43 PM');
+            expect(embedOf(editMessage.mock.calls, 0).data.footer?.text).toBe('Updates every few seconds · Last update 1:36:43 PM');
         });
     });
 

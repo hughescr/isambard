@@ -29,6 +29,7 @@ describe('leaked-timer guard under the real runner', () => {
             '(fail) scenarios > SCENARIO AbortSignal.timeout leak',
             '(fail) scenarios > SCENARIO Bun.sleep leak',
             '(fail) scenarios > SCENARIO global setTimeout leak',
+            '(fail) scenarios > SCENARIO network request whose refusal is caught',
             '(fail) scenarios > SCENARIO node:timers setTimeout leak',
             '(fail) scenarios > SCENARIO node:timers/promises setTimeout leak',
             '(fail) scenarios > SCENARIO reconnection loop left running with an attempt in flight',
@@ -54,5 +55,8 @@ describe('leaked-timer guard under the real runner', () => {
         expect(output).toContain('Concurrent tests (test.concurrent / describe.concurrent) are not supported');
         // the module-scope timer is attributed to the file, at file teardown
         expect(output).toMatch(/after this test file finished[\s\S]*- setTimeout 60001ms/u);
+        // a request names its address, in a test and at file teardown
+        expect(output).toContain('This test asked the network for http://caught.test/: supply a fetch, or turn off what asks.');
+        expect(output).toContain('The end of this test file asked the network for http://file-end.test/.');
     }, 60_000);
 });

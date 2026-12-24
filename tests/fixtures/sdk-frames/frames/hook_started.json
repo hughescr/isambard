@@ -10,51 +10,6 @@
             "hook_event": "SessionStart",
             "uuid": "<uuid>",
             "session_id": "<session_id>"
-        },
-        {
-            "type": "system",
-            "subtype": "hook_started",
-            "hook_id": "<hook_id>",
-            "hook_name": "SessionStart:startup",
-            "hook_event": "SessionStart",
-            "uuid": "<uuid>",
-            "session_id": "<session_id>"
-        },
-        {
-            "type": "system",
-            "subtype": "hook_started",
-            "hook_id": "<hook_id>",
-            "hook_name": "SessionStart:startup",
-            "hook_event": "SessionStart",
-            "uuid": "<uuid>",
-            "session_id": "<session_id>"
-        },
-        {
-            "type": "system",
-            "subtype": "hook_started",
-            "hook_id": "<hook_id>",
-            "hook_name": "SessionStart:startup",
-            "hook_event": "SessionStart",
-            "uuid": "<uuid>",
-            "session_id": "<session_id>"
-        },
-        {
-            "type": "system",
-            "subtype": "hook_started",
-            "hook_id": "<hook_id>",
-            "hook_name": "SessionStart:compact",
-            "hook_event": "SessionStart",
-            "uuid": "<uuid>",
-            "session_id": "<session_id>"
-        },
-        {
-            "type": "system",
-            "subtype": "hook_started",
-            "hook_id": "<hook_id>",
-            "hook_name": "SessionStart:compact",
-            "hook_event": "SessionStart",
-            "uuid": "<uuid>",
-            "session_id": "<session_id>"
         }
     ]
 }

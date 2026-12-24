@@ -4,7 +4,7 @@
  * Discord) once the day's total crosses a configured USD ceiling, self-clears at local midnight,
  * and survives a process restart via an injected persistence adapter.
  */
-import { describe, test, expect, mock, jest, spyOn, afterEach } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { createCostCeiling, type CostCeilingSnapshot } from '@/agent/session/cost-ceiling';
 import { initialLedger, type Ledger, type LedgerEvent } from '@/agent/session/ledger';
@@ -36,50 +36,9 @@ const SPRING_LOCAL_MIDNIGHT = Date.parse('2026-03-08T05:00:00.000Z');
 const FALL_LOCAL_MIDNIGHT = Date.parse('2026-11-01T04:00:00.000Z');
 const HOUR_MS = 60 * 60 * 1000;
 
-// tests/setup.ts's global Intl.DateTimeFormat mock gives every zone a single fixed offset (no
-// DST — 'America/New_York' is always EST/-5), so it cannot exercise a real spring-forward/
-// fall-back transition. Real, once-off transition instants for 2026 (verified via Luxon outside
-// the mocked test environment): EDT (-4h) runs from 2026-03-08T07:00:00Z to 2026-11-01T06:00:00Z.
-const NY_SPRING_TRANSITION_UTC = Date.parse('2026-03-08T07:00:00.000Z');
-const NY_FALL_TRANSITION_UTC = Date.parse('2026-11-01T06:00:00.000Z');
-
-/**
- * Overrides `Intl.DateTimeFormat.prototype.formatToParts` so that, for `America/New_York` in
- * Luxon's own default-branch shape (the request `IANAZone.js`'s `makeDTF` issues — no `weekday`,
- * no `timeZoneName`, not hour-only), the offset actually flips across the real 2026 DST
- * transition instants above instead of staying pinned at the setup mock's fixed -5h. Every other
- * zone/shape delegates to the original (setup-mocked) implementation unchanged.
- */
-function mockRealNewYorkDst(): void {
-    const original = Intl.DateTimeFormat.prototype.formatToParts;
-    spyOn(Intl.DateTimeFormat.prototype, 'formatToParts').mockImplementation(function(this: Intl.DateTimeFormat, date?: Date | number) {
-        const options = (this as unknown as { options: Intl.DateTimeFormatOptions }).options;
-        const isLuxonOffsetQuery = options.timeZone === 'America/New_York' && !options.weekday && !options.timeZoneName && !(options.hour && !options.minute);
-        if(!isLuxonOffsetQuery) {
-            return original.call(this, date);
-        }
-        const ms = date instanceof Date ? date.getTime() : (date ?? Date.now());
-        const isEdt = ms >= NY_SPRING_TRANSITION_UTC && ms < NY_FALL_TRANSITION_UTC;
-        const offsetMs = (isEdt ? -4 : -5) * HOUR_MS;
-        const d = new Date(ms + offsetMs);
-        return [
-            { type: 'year', value: String(d.getUTCFullYear()) },
-            { type: 'month', value: String(d.getUTCMonth() + 1).padStart(2, '0') },
-            { type: 'day', value: String(d.getUTCDate()).padStart(2, '0') },
-            { type: 'hour', value: String(d.getUTCHours()).padStart(2, '0') },
-            { type: 'minute', value: String(d.getUTCMinutes()).padStart(2, '0') },
-            { type: 'second', value: String(d.getUTCSeconds()).padStart(2, '0') },
-        ] satisfies Intl.DateTimeFormatPart[];
-    });
-}
-
 function mockLogger(): { warn: ReturnType<typeof mock>, info: ReturnType<typeof mock> } {
     return { warn: mock(() => {}), info: mock(() => {}) };
 }
-
-afterEach(() => {
-    jest.restoreAllMocks();
-});
 
 describe('createCostCeiling — accumulation', () => {
     test('accumulates deltas from two distinct store identities into one shared day bucket', () => {
@@ -202,7 +161,6 @@ describe('createCostCeiling — local-midnight rollover', () => {
     });
 
     test('a DST 23-hour local day (America/New_York spring-forward) rolls over exactly once', () => {
-        mockRealNewYorkDst();
         const clock = new FakeClock(SPRING_LOCAL_MIDNIGHT);
         const ceiling = createCostCeiling({ clock, timezone: 'America/New_York', ceilingUsd: 10 });
         const store = { name: 'conversation' };
@@ -221,7 +179,6 @@ describe('createCostCeiling — local-midnight rollover', () => {
     });
 
     test('a DST 25-hour local day (America/New_York fall-back) rolls over exactly once', () => {
-        mockRealNewYorkDst();
         const clock = new FakeClock(FALL_LOCAL_MIDNIGHT);
         const ceiling = createCostCeiling({ clock, timezone: 'America/New_York', ceilingUsd: 10 });
         const store = { name: 'conversation' };
