@@ -1,6 +1,6 @@
 /**
  * Tests for presence-setup.ts (setupConductorPresence — the only presence setup function; it
- * drives the presence manager solely through applyView and recomposeIdlePrefix).
+ * drives the presence manager solely through applyView, endIdlePeriod and recomposeIdlePrefix).
  *
  * Covers:
  * - getPreviousStatus forwarding: verifies the callback is passed to createIdleStatusGenerator
@@ -34,16 +34,17 @@ function makeMockClient(): Client {
 
 describe('setupConductorPresence', () => {
     const spies: ReturnType<typeof spyOn>[] = [];
-    let mockPresenceManager: { start: ReturnType<typeof mock>, stop: ReturnType<typeof mock>, applyView: ReturnType<typeof mock> };
+    let mockPresenceManager: Record<'start' | 'stop' | 'applyView' | 'endIdlePeriod', ReturnType<typeof mock>>;
     let capturedPresenceManagerDeps: PresenceManagerDeps | undefined;
     let capturedIdleDeps: IdleStatusGeneratorDeps | undefined;
 
     beforeEach(() => {
         jest.useFakeTimers();
         mockPresenceManager = {
-            start:     mock(() => undefined),
-            stop:      mock(() => undefined),
-            applyView: mock(async (_view: PresenceView) => undefined),
+            start:         mock(() => undefined),
+            stop:          mock(() => undefined),
+            applyView:     mock(async (_view: PresenceView) => undefined),
+            endIdlePeriod: mock(() => undefined),
         };
         capturedPresenceManagerDeps = undefined;
         capturedIdleDeps = undefined;
@@ -59,7 +60,7 @@ describe('setupConductorPresence', () => {
             }),
             spyOn(presenceModule, 'createIdleStatusGenerator').mockImplementation((deps: IdleStatusGeneratorDeps) => {
                 capturedIdleDeps = deps;
-                return { generate: mock(async () => ({ name: 'Idle', type: ActivityType.Custom })) };
+                return { generate: mock(async () => ({ text: 'Idle', type: ActivityType.Custom })) };
             })
         );
     });
@@ -97,6 +98,22 @@ describe('setupConductorPresence', () => {
 
         expect(presenceModule.createIdleStatusGenerator).toHaveBeenCalled();
         expect(capturedIdleDeps?.getPreviousStatus).toBe(getPreviousStatus);
+    });
+
+    test('gives setPreviousStatus to the presence manager, which alone knows whether a phrase came too late', () => {
+        const setPreviousStatus = mock((_text: string) => undefined);
+
+        setupConductorPresence({
+            identityContext:  'Test identity',
+            presenceConfig:   MINIMAL_PRESENCE_CONFIG,
+            readyClient:      makeMockClient(),
+            ledgers:          [makeConversationLedger()],
+            throttle:         throttleAlways(),
+            getRecentContext: () => Promise.resolve(undefined),
+            setPreviousStatus,
+        });
+
+        expect(capturedPresenceManagerDeps?.setPreviousStatus).toBe(setPreviousStatus);
     });
 
     test('getPreviousStatus is undefined in createIdleStatusGenerator deps when not passed', () => {
@@ -324,6 +341,26 @@ describe('setupConductorPresence', () => {
         });
 
         expect(capturedPresenceManagerDeps?.recomposeIdlePrefix?.().prefix).not.toContain('⏸');
+    });
+
+    test('a turn whose view the throttle holds back still ends the idle period, and an idle view does not', () => {
+        const conversation = makeConversationLedger();
+        setupConductorPresence({
+            identityContext:  'Test identity',
+            presenceConfig:   MINIMAL_PRESENCE_CONFIG,
+            readyClient:      makeMockClient(),
+            ledgers:          [conversation],
+            throttle:         { shouldUpdate: () => false, record: () => undefined },
+            getRecentContext: () => Promise.resolve(undefined),
+        });
+        mockPresenceManager.applyView.mockClear();
+        conversation.dispatch({ type: 'tick', rssBytes: 1, at: new Date(0) });
+        expect(mockPresenceManager.endIdlePeriod).not.toHaveBeenCalled();
+
+        conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', queuedAt: new Date(1) }, at: new Date(1) });
+
+        expect(mockPresenceManager.applyView).not.toHaveBeenCalled();
+        expect(mockPresenceManager.endIdlePeriod).toHaveBeenCalledTimes(1);
     });
 
     test('return shape carries only unsubscribeLedgers — no legacy bridge unsubscribe handles', () => {

@@ -204,7 +204,6 @@ export function loadConfig(source: EnvSource = process.env): Config {
                 idleRefreshIntervalMs: 300_000,       // Refresh idle status every 5 minutes to maintain visibility
                 idleSignals:           {
                     bskyDiscoverEnabled:      true,
-                    bskyForYouEnabled:        false,  // 10-item payload would dominate the snapshot menu
                     bskyNotificationsEnabled: true,
                     activityLogEnabled:       true,
                 },

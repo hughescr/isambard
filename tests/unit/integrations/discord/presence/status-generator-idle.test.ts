@@ -171,12 +171,12 @@ describe('IdleStatusGenerator', () => {
 
             const result = await generator.generate();
 
-            expect(result.name).toBe('💤 Contemplating existence');
+            expect(result.text).toBe('Contemplating existence');
             expect(result.type).toBe(ActivityType.Custom);
         });
 
         test.each([
-            { property: 'name', check: (val: unknown) => typeof val === 'string' && val.length > 0 },
+            { property: 'text', check: (val: unknown) => typeof val === 'string' && val.length > 0 },
             { property: 'type', check: (val: unknown) => val !== undefined },
         ])('should return object with $property property (kills ObjectLiteral mutant)', async ({ property, check }) => {
             mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Deep in thought'));
@@ -190,7 +190,7 @@ describe('IdleStatusGenerator', () => {
             const result = await generator.generate();
 
             expect(result).toHaveProperty(property);
-            expect(check(result[property as keyof typeof result])).toBe(true);
+            expect(check(result[property])).toBe(true);
             expect(Object.keys(result).length).toBeGreaterThan(0);
         });
 
@@ -214,8 +214,8 @@ describe('IdleStatusGenerator', () => {
             // reasoning dump reached Discord (a runaway generation cut to fit rather than
             // refused), so text over 80 chars is now rejected outright ('too_long') and the
             // previous/default status is shown instead.
-            expect(result.name).toBe('💤 Idle');
-            expect(result.name).not.toContain(char.repeat(50));
+            expect(result.text).toBe('Idle');
+            expect(result.text).not.toContain(char.repeat(50));
         });
 
         test('should handle text with leading/trailing whitespace (trimmed by generateTextWithSystemPrompt)', async () => {
@@ -230,15 +230,14 @@ describe('IdleStatusGenerator', () => {
 
             const result = await generator.generate();
 
-            expect(result.name).toBe('💤 Waiting patiently');
+            expect(result.text).toBe('Waiting patiently');
         });
 
         test('rejects an over-80-char response outright rather than word-boundary-truncating it', async () => {
             // Was: word-boundary truncation for any length. That truncation is exactly how
             // #122's reasoning dump reached Discord (cut to fit rather than refused), so text
             // over 80 chars is now rejected outright, even ordinary space-separated text like
-            // this. truncateToWordBoundary's real behaviour is still exercised via the P11
-            // composed-prefix path below.
+            // this. Fitting a usable phrase under the prefix is renderPresenceText's job.
             const longText = 'hello world '.repeat(20); // 240 chars of "hello world " repeated
 
             mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(longText));
@@ -251,10 +250,10 @@ describe('IdleStatusGenerator', () => {
 
             const result = await generator.generate();
 
-            expect(result.name).toBe('💤 Idle');
+            expect(result.text).toBe('Idle');
         });
 
-        test('should fall back to "Idle" on generateTextWithSystemPrompt error', async () => {
+        test('returns no text on generateTextWithSystemPrompt error', async () => {
             mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.reject(new Error('API rate limit exceeded')));
 
             const generator = createIdleStatusGenerator({
@@ -265,7 +264,7 @@ describe('IdleStatusGenerator', () => {
 
             const result = await generator.generate();
 
-            expect(result.name).toBe('💤 Idle');
+            expect(result.text).toBeUndefined();
             expect(result.type).toBe(ActivityType.Custom);
         });
 
@@ -319,7 +318,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Still chewing on that trace');
+                expect(result.text).toBe('Still chewing on that trace');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: true, reason: 'empty' },
                     'Idle status generation produced no usable text'
@@ -338,7 +337,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).toBe('Idle');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: false, reason: 'empty' },
                     'Idle status generation produced no usable text'
@@ -357,7 +356,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).toBe('Idle');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: false, reason: 'empty' },
                     'Idle status generation produced no usable text'
@@ -376,22 +375,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Still chewing on that trace');
-            });
-
-            test('keeps the composed P11 prefix and appends the reused status', async () => {
-                mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(''));
-
-                const generator = createIdleStatusGenerator({
-                    logger:            mockLogger,
-                    activityType:      ActivityType.Custom,
-                    identityContext:   () => Promise.resolve('Test identity'),
-                    getPreviousStatus: () => 'Still chewing on that trace',
-                });
-
-                const result = await generator.generate({ prefix: '💤 2 tasks' });
-
-                expect(result.name).toBe('💤 2 tasks • Still chewing on that trace');
+                expect(result.text).toBe('Still chewing on that trace');
             });
 
             test('does not warn when the generation produced text', async () => {
@@ -405,7 +389,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Chasing a loose thread');
+                expect(result.text).toBe('Chasing a loose thread');
                 expect(mockLogger.warn).not.toHaveBeenCalled();
             });
         });
@@ -434,7 +418,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Still chewing on that trace');
+                expect(result.text).toBe('Still chewing on that trace');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: true, reason },
                     'Idle status generation produced no usable text'
@@ -458,7 +442,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).toBe('Idle');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: false, reason },
                     'Idle status generation produced no usable text'
@@ -477,7 +461,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).toBe('Idle');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: false, reason: 'reasoning' },
                     'Idle status generation produced no usable text'
@@ -496,26 +480,11 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).toBe('Idle');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: false, reason: 'multiline' },
                     'Idle status generation produced no usable text'
                 );
-            });
-
-            test('keeps the composed P11 prefix and appends the reused status when generation is rejected', async () => {
-                mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('I need to think about this'));
-
-                const generator = createIdleStatusGenerator({
-                    logger:            mockLogger,
-                    activityType:      ActivityType.Custom,
-                    identityContext:   () => Promise.resolve('Test identity'),
-                    getPreviousStatus: () => 'Still chewing on that trace',
-                });
-
-                const result = await generator.generate({ prefix: '💤 2 tasks' });
-
-                expect(result.name).toBe('💤 2 tasks • Still chewing on that trace');
             });
 
             test('the untruncated #122 production repro never appears in the published status', async () => {
@@ -531,8 +500,8 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).not.toContain(productionLeak);
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).not.toContain(productionLeak);
+                expect(result.text).toBe('Idle');
             });
         });
 
@@ -551,7 +520,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Dozing peacefully');
+                expect(result.text).toBe('Dozing peacefully');
             });
 
             test.each([
@@ -572,7 +541,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe(`💤 ${text}`);
+                expect(result.text).toBe(text);
             });
 
             test('strips the quotes BEFORE validating, so a quote-wrapped reasoning dump is still rejected (#122 regression: quotes previously bypassed the reasoning-opener check)', async () => {
@@ -587,28 +556,12 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
-                expect(result.name).not.toContain('I need to pick a status');
+                expect(result.text).toBe('Idle');
+                expect(result.text).not.toContain('I need to pick a status');
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     { usedPreviousStatus: false, reason: 'reasoning' },
                     'Idle status generation produced no usable text'
                 );
-            });
-
-            test('persists the dequoted text as the previous status, not the raw quoted form', async () => {
-                mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('"Dozing peacefully"'));
-                const mockSetPreviousStatus = mock((_text: string) => undefined);
-
-                const generator = createIdleStatusGenerator({
-                    logger:            mockLogger,
-                    activityType:      ActivityType.Custom,
-                    identityContext:   () => Promise.resolve('Test identity'),
-                    setPreviousStatus: mockSetPreviousStatus,
-                });
-
-                await generator.generate();
-
-                expect(mockSetPreviousStatus).toHaveBeenCalledWith('Dozing peacefully');
             });
         });
 
@@ -623,7 +576,7 @@ describe('IdleStatusGenerator', () => {
 
             const result = await generator.generate();
 
-            expect(result.name).toBe('💤 Idle');
+            expect(result.text).toBe('Idle');
             expect(result.type).toBe(ActivityType.Custom);
         });
 
@@ -664,7 +617,7 @@ describe('IdleStatusGenerator', () => {
             await generator.generate();
 
             expect(localMockLogger.info).toHaveBeenCalledWith(
-                { statusText: '💤 Generated status text' },
+                { statusText: 'Generated status text' },
                 'Generated idle status'
             );
         });
@@ -692,27 +645,6 @@ describe('IdleStatusGenerator', () => {
                 { error: testError },
                 'Failed to generate idle status, using fallback'
             );
-        });
-
-        test('should slice starting from index 0 (via a P11-squeezed digest, since an 80+ char digest is now rejected before slicing)', async () => {
-            // digest kept <=80 chars so it survives resolveIdleText's too_long rejection; a wide
-            // prefix squeezes the remaining budget below the digest's length so the real
-            // truncateToWordBoundary slice still runs and this proves it starts at index 0, not
-            // some other index.
-            const digest = `ABCDEFGHIJ${'X'.repeat(60)}`; // 70 chars
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(digest));
-            const prefix = 'Y'.repeat(100); // remaining budget: 128 - 100 - 3 = 25
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix });
-
-            expect(result.name).toStartWith(`${prefix} • A`);
-            expect(result.name).toStartWith(`${prefix} • ABCDEFGHIJ`);
         });
 
         // Tests for getRecentContext functionality
@@ -816,7 +748,7 @@ describe('IdleStatusGenerator', () => {
                 expect(userPromptArg).toContain(recentContext);
             });
 
-            test('should fall back to Idle when getRecentContext throws an error', async () => {
+            test('returns no text when getRecentContext throws an error', async () => {
                 const mockGetRecentContext = mock(() => Promise.reject(new Error('Context fetch failed')));
 
                 const generator = createIdleStatusGenerator({
@@ -828,7 +760,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).toBeUndefined();
                 expect(result.type).toBe(ActivityType.Custom);
             });
 
@@ -1046,7 +978,7 @@ describe('IdleStatusGenerator', () => {
                 expect(systemPromptArg).toContain(dynamicIdentity);
             });
 
-            test('should fall back to Idle when identityContext callback throws an error', async () => {
+            test('returns no text when identityContext callback throws an error', async () => {
                 const mockIdentityContext = mock(() => Promise.reject(new Error('Identity fetch failed')));
 
                 const generator = createIdleStatusGenerator({
@@ -1057,7 +989,7 @@ describe('IdleStatusGenerator', () => {
 
                 const result = await generator.generate();
 
-                expect(result.name).toBe('💤 Idle');
+                expect(result.text).toBeUndefined();
                 expect(result.type).toBe(ActivityType.Custom);
             });
 
@@ -1371,80 +1303,31 @@ describe('IdleStatusGenerator', () => {
             expect(userPromptArg).not.toContain('The idea is to make the status different');
         });
 
-        test('should call setPreviousStatus with statusText (without emoji prefix) after successful generate', async () => {
-            mockGenerateTextWithSystemPrompt.mockResolvedValue('Deep in thought');
-            const mockSetPreviousStatus = mock((_text: string) => undefined);
-            const signals = makeSignals();
-
-            const generator = createIdleStatusGenerator({
-                logger:            mockLogger,
-                activityType:      ActivityType.Custom,
-                identityContext:   () => Promise.resolve('Test identity'),
-                getLiveSignals:    () => Promise.resolve(signals),
-                setPreviousStatus: mockSetPreviousStatus,
-            });
-
-            await generator.generate();
-
-            expect(mockSetPreviousStatus).toHaveBeenCalledTimes(1);
-            expect(mockSetPreviousStatus).toHaveBeenCalledWith('Deep in thought');
-        });
-
-        test('should not call setPreviousStatus when not provided', async () => {
+        test('returns the phrase written from live signals with its activity type', async () => {
             mockGenerateTextWithSystemPrompt.mockResolvedValue('Deep in thought');
             const signals = makeSignals();
 
-            // Should not throw when setPreviousStatus is absent
             const generator = createIdleStatusGenerator({
                 logger:          mockLogger,
                 activityType:    ActivityType.Custom,
                 identityContext: () => Promise.resolve('Test identity'),
                 getLiveSignals:  () => Promise.resolve(signals),
-                // No setPreviousStatus
             });
 
-            await expect(generator.generate()).resolves.toEqual({ name: '💤 Deep in thought', type: ActivityType.Custom });
+            await expect(generator.generate()).resolves.toEqual({ text: 'Deep in thought', type: ActivityType.Custom });
         });
 
-        test('should call setPreviousStatus even when the generation is rejected as too_long (using the fallback text)', async () => {
-            // Was: 200 A's, truncated by composeDefaultIdleStatus. Now rejected outright as
-            // too_long before composition, so the fallback ('Idle', nothing cached) is what
-            // gets composed and persisted instead.
-            const longText = 'A'.repeat(200);
-            mockGenerateTextWithSystemPrompt.mockResolvedValue(longText);
-            const mockSetPreviousStatus = mock((_text: string) => undefined);
-            const signals = makeSignals();
-
+        test('returns no text on getLiveSignals error', async () => {
             const generator = createIdleStatusGenerator({
-                logger:            mockLogger,
-                activityType:      ActivityType.Custom,
-                identityContext:   () => Promise.resolve('Test identity'),
-                getLiveSignals:    () => Promise.resolve(signals),
-                setPreviousStatus: mockSetPreviousStatus,
-            });
-
-            await generator.generate();
-
-            // setPreviousStatus receives the fallback text ('Idle'), not the rejected generation
-            expect(mockSetPreviousStatus).toHaveBeenCalledTimes(1);
-            expect(mockSetPreviousStatus).toHaveBeenCalledWith('Idle');
-        });
-
-        test('should fall back to Idle on getLiveSignals error without calling setPreviousStatus', async () => {
-            const mockSetPreviousStatus = mock((_text: string) => undefined);
-
-            const generator = createIdleStatusGenerator({
-                logger:            mockLogger,
-                activityType:      ActivityType.Custom,
-                identityContext:   () => Promise.resolve('Test identity'),
-                getLiveSignals:    () => Promise.reject(new Error('signals failed')),
-                setPreviousStatus: mockSetPreviousStatus,
+                logger:          mockLogger,
+                activityType:    ActivityType.Custom,
+                identityContext: () => Promise.resolve('Test identity'),
+                getLiveSignals:  () => Promise.reject(new Error('signals failed')),
             });
 
             const result = await generator.generate();
 
-            expect(result.name).toBe('💤 Idle');
-            expect(mockSetPreviousStatus).not.toHaveBeenCalled();
+            expect(result.text).toBeUndefined();
         });
 
         test('should use legacy fallback path (no systemPrompt array) when getLiveSignals is not provided', async () => {
@@ -1484,199 +1367,6 @@ describe('IdleStatusGenerator', () => {
 
             const userPromptArg = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
             expect(userPromptArg).toContain('[channel] 5m ago: #general');
-        });
-    });
-
-    describe('generate with a composed prefix (P11)', () => {
-        test('default call (no options) still yields 💤 <text> within 128, unchanged', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Dozing peacefully'));
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate();
-
-            expect(result.name).toBe('💤 Dozing peacefully');
-            expect(result.name.length).toBeLessThanOrEqual(128);
-        });
-
-        test('generate({ prefix }) keeps the prefix intact and word-boundary-truncates the text to fit 128', async () => {
-            // Digest kept <=80 chars (so it survives resolveIdleText's own too_long rejection —
-            // #122's fix rejects the RAW generation over 80 chars before composition even runs);
-            // the prefix is widened so the remaining P11 budget (128 - 70 - 3 = 55) is still
-            // narrower than the 74-char digest, so renderPrefixedText's real word-boundary
-            // truncation is exercised here rather than at generation time.
-            const digest = 'word '.repeat(15).trim(); // 74 chars
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(digest));
-            const prefix = 'X'.repeat(70);
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix });
-
-            expect(result.name).toStartWith(`${prefix} • word word`);
-            expect(result.name).toEndWith('…');
-            expect(result.name).not.toContain(digest); // proves it was actually truncated
-            expect(result.name.length).toBeLessThanOrEqual(128);
-        });
-
-        test('generate({ prefix, compacting: true }) inserts the compacting marker before the text', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Mulling it over'));
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix: '💤', compacting: true });
-
-            expect(result.name).toBe('💤 • compacting • Mulling it over');
-        });
-
-        test('a very long prefix leaves the text dropped rather than the prefix cut', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Something to say'));
-            const bigPrefix = 'X'.repeat(120);
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix: bigPrefix });
-
-            expect(result.name).toBe(bigPrefix);
-        });
-
-        test('digest included when exactly 12 code units remain (the boundary)', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('twelve chars'));
-            // 128 - 3 (separator) - 12 (remaining) = 113
-            const prefix = 'X'.repeat(113);
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix });
-
-            expect(result.name).toBe(`${prefix} • twelve chars`);
-        });
-
-        test('digest dropped when exactly 11 code units remain (one below the boundary)', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('twelve chars'));
-            // 128 - 3 (separator) - 11 (remaining) = 114
-            const prefix = 'X'.repeat(114);
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix });
-
-            expect(result.name).toBe(prefix);
-        });
-
-        test('setPreviousStatus is not called when the digest is dropped for lack of budget', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Something to say'));
-            const mockSetPreviousStatus = mock((_text: string) => undefined);
-            const bigPrefix = 'X'.repeat(120);
-
-            const generator = createIdleStatusGenerator({
-                logger:            mockLogger,
-                activityType:      ActivityType.Custom,
-                identityContext:   () => Promise.resolve('Test identity'),
-                setPreviousStatus: mockSetPreviousStatus,
-            });
-
-            await generator.generate({ prefix: bigPrefix });
-
-            expect(mockSetPreviousStatus).not.toHaveBeenCalled();
-        });
-
-        test('setPreviousStatus receives the rendered (possibly truncated) digest text when it fits', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Mulling it over'));
-            const mockSetPreviousStatus = mock((_text: string) => undefined);
-
-            const generator = createIdleStatusGenerator({
-                logger:            mockLogger,
-                activityType:      ActivityType.Custom,
-                identityContext:   () => Promise.resolve('Test identity'),
-                setPreviousStatus: mockSetPreviousStatus,
-            });
-
-            await generator.generate({ prefix: '💤' });
-
-            expect(mockSetPreviousStatus).toHaveBeenCalledWith('Mulling it over');
-        });
-
-        test('falls back to the composed prefix (not the hardcoded "💤 Idle") when generation errors, so task counts survive a Haiku failure', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.reject(new Error('API rate limit exceeded')));
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix: '💤 • 1 🪾', compacting: false });
-
-            expect(result.name).toBe('💤 • 1 🪾');
-            expect(result.type).toBe(ActivityType.Custom);
-        });
-
-        test('falls back to the composed prefix with the compacting marker when generation errors', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.reject(new Error('API rate limit exceeded')));
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix: '💤 • 1 🪾', compacting: true });
-
-            expect(result.name).toBe('💤 • 1 🪾 • compacting');
-        });
-
-        test('falls back to the composed prefix with no compacting marker when generation errors and `compacting` is omitted', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.reject(new Error('API rate limit exceeded')));
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate({ prefix: '💤 • 1 🪾' });
-
-            expect(result.name).toBe('💤 • 1 🪾');
-            expect(result.name).not.toContain('compacting');
-        });
-
-        test('still falls back to the hardcoded "💤 Idle" when no prefix was composed (unchanged pre-P11 behaviour)', async () => {
-            mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.reject(new Error('API rate limit exceeded')));
-
-            const generator = createIdleStatusGenerator({
-                logger:          mockLogger,
-                activityType:    ActivityType.Custom,
-                identityContext: () => Promise.resolve('Test identity'),
-            });
-
-            const result = await generator.generate();
-
-            expect(result.name).toBe('💤 Idle');
         });
     });
 });

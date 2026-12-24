@@ -1500,8 +1500,8 @@ describe('SynopsisGenerator', () => {
                 mockGenerateTextWithSystemPrompt.mockResolvedValueOnce("I need to capture what's happening 9x7z");
                 expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' })).toBeNull();
 
-                // Within the rejected call's cooldown: the cache still holds the last GOOD status.
-                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' })).toBe('Chasing a good hunch 9x7z');
+                // Within the rejected call's cooldown: no line and no real call.
+                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' })).toBeNull();
                 expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
 
                 // And the next real call carries the good status forward, not the rejected text.
@@ -1650,32 +1650,19 @@ describe('SynopsisGenerator', () => {
                 await generator.generateSynopsis(context);
                 expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
 
-                // Second call within cooldown window should use cache
+                // Second call within the cooldown window makes no real call
                 await generator.generateSynopsis(context);
                 expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
             });
 
-            it('should use cached status when within cooldown', async () => {
-                mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('First status'));
+            it('returns no line within the cooldown, rather than the one written for the previous turn', async () => {
+                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Sorting apples');
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now });
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Sort the apples' })).toBe('Sorting apples');
 
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                const first = await generator.generateSynopsis(context);
-                expect(first).toBe('First status');
-
-                // Change the mock for second call (but it should use cache)
-                mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Second status'));
-
-                const second = await generator.generateSynopsis(context);
-                expect(second).toBe('First status'); // Should use cached value
+                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Mend the lawnmower' })).toBeNull();
+                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
             });
 
             it('should allow call after cooldown period expires', async () => {
@@ -1721,40 +1708,12 @@ describe('SynopsisGenerator', () => {
                 mockGenerateTextWithSystemPrompt.mockRejectedValueOnce(new Error('fail'));
                 await generator.generateSynopsis(context); // fails, null returned, cache stays null
 
-                // Second call within cooldown window - should NOT use null cache
+                // Second call within the 2 s window: no line was ever produced, so it is not held back
                 mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Success after fail');
                 const result = await generator.generateSynopsis(context);
 
-                // With && mutation to ||: would return null (cachedStatus)
-                // With original &&: makes real call since cachedStatus is null
                 expect(result).toBe('Success after fail');
                 expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-            });
-
-            it('should verify cache is updated and used on subsequent cooldown calls', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValue('Cached successfully');
-
-                // First call - should cache the result
-                const first = await generator.generateSynopsis(context);
-                expect(first).toBe('Cached successfully');
-
-                // Change mock to return different value
-                mockGenerateTextWithSystemPrompt.mockResolvedValue('Should not see this');
-
-                // Second call within cooldown - should use cached value
-                const second = await generator.generateSynopsis(context);
-                expect(second).toBe('Cached successfully');
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1); // Only called once
             });
 
             it('should call API when exactly at cooldown boundary (2000ms)', async () => {
@@ -1782,10 +1741,10 @@ describe('SynopsisGenerator', () => {
 
                 mockGenerateTextWithSystemPrompt.mockResolvedValue('Second call');
 
-                // Call 2: t=baseTime+1999ms, should use cache (within cooldown window)
+                // Call 2: t=baseTime+1999ms, no line and no API call (within cooldown window)
                 setSystemTime(new Date(baseTime + 1999));
                 const result1999 = await generator.generateSynopsis(context);
-                expect(result1999).toBe('First call');
+                expect(result1999).toBeNull();
                 expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
 
                 // Call 3: t=baseTime+2000ms, should call API again (exactly at boundary)
@@ -1852,14 +1811,19 @@ describe('SynopsisGenerator', () => {
                 });
                 mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Fresh call');
 
-                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now });
+                let t = 10_000;
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now: () => t });
                 const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
                 const stale = generator.generateSynopsis(context);
                 expect(await generator.generateSynopsis(context)).toBe('Fresh call');
                 releaseFirst();
                 expect(await stale).toBeNull();
-                expect(await generator.generateSynopsis(context)).toBe('Fresh call');
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
+
+                // The next real call names the line that was shown, not the stale one.
+                t += 2000;
+                await generator.generateSynopsis(context);
+                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(3);
+                expect(mockGenerateTextWithSystemPrompt.mock.calls[2][1]).toContain('## Previous status\nFresh call');
             });
 
             it('returns an aborted provider rejection silently', async () => {
@@ -1947,30 +1911,17 @@ describe('SynopsisGenerator', () => {
                 expect(capturedOptions?.stripMarkdown).toBe(true);
             });
 
-            it('should clear inFlightController after call completes so next call starts fresh', async () => {
-                // After a call completes successfully, the inFlightController should be null.
-                // A subsequent call within cooldown (with cache) should return cache, NOT null.
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+            it('does not cancel a call that has already completed', async () => {
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now });
+                const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
 
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
+                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context);
 
-                // First call completes successfully
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Cached status');
-                const first = await generator.generateSynopsis(context);
-                expect(first).toBe('Cached status');
-
-                // Second call within cooldown — should use cache (inFlightController is null)
-                const second = await generator.generateSynopsis(context);
-                expect(second).toBe('Cached status');
+                expect(mockLogger.debug).not.toHaveBeenCalledWith({ phase: 'thinking', msg: 'Cancelling previous in-flight synopsis call' });
             });
 
-            it('should clear inFlightController on error so subsequent cooldown calls use cache', async () => {
+            it('a failed call starts a cooldown too', async () => {
                 const baseTime = 1_000_000;
                 setSystemTime(new Date(baseTime));
 
@@ -1997,11 +1948,10 @@ describe('SynopsisGenerator', () => {
                 const second = await generator.generateSynopsis(context);
                 expect(second).toBeNull(); // Error returns null
 
-                // Third call within cooldown window of second call — should use cached status from first call
-                // If inFlightController were still set, this would behave differently
+                // Third call within cooldown window of second call — no line, and no real call
                 const third = await generator.generateSynopsis(context);
-                expect(third).toBe('Cached from success');
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2); // Only 2 real calls, third used cache
+                expect(third).toBeNull();
+                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
 
                 setSystemTime();
             });
@@ -2213,7 +2163,7 @@ describe('SynopsisGenerator', () => {
 
                 expect(mockLogger.debug).toHaveBeenCalledWith({
                     phase: 'thinking',
-                    msg:   'Haiku call within cooldown, using cached status',
+                    msg:   'Synopsis requested within cooldown, returning none',
                 });
             });
 

@@ -301,11 +301,10 @@ describe('loadConfig', () => {
             expect(presence.idleRefreshIntervalMs).toBe(300_000);
         });
 
-        test('enables bsky-discover, bsky-notifications, activity-log idle signals; keeps for-you disabled', () => {
+        test('enables bsky-discover, bsky-notifications, activity-log idle signals', () => {
             const idleSignals = loadConfig(makeEnv()).discord.presence?.idleSignals;
             expect(idleSignals).toBeDefined();
             expect(idleSignals!.bskyDiscoverEnabled).toBe(true);
-            expect(idleSignals!.bskyForYouEnabled).toBe(false);
             expect(idleSignals!.bskyNotificationsEnabled).toBe(true);
             expect(idleSignals!.activityLogEnabled).toBe(true);
         });
@@ -315,7 +314,6 @@ describe('loadConfig', () => {
             expect(idleSignals).toBeDefined();
             // Schema defaults: 30 min for bsky feeds, 15 min for activity log
             expect(idleSignals!.bskyDiscoverCacheMs).toBe(30 * 60_000);
-            expect(idleSignals!.bskyForYouCacheMs).toBe(30 * 60_000);
             expect(idleSignals!.bskyNotificationsCacheMs).toBe(30 * 60_000);
             expect(idleSignals!.activityLogCacheMs).toBe(15 * 60_000);
         });

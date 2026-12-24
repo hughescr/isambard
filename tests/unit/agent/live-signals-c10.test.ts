@@ -17,11 +17,9 @@ function deps(overrides: Partial<LiveSignalsDepsInternal> = {}): LiveSignalsDeps
         getPreviousStatus:  () => undefined,
         idleSignalsConfig:  {
             bskyDiscoverEnabled:      false,
-            bskyForYouEnabled:        false,
             bskyNotificationsEnabled: false,
             activityLogEnabled:       true,
             bskyDiscoverCacheMs:      60_000,
-            bskyForYouCacheMs:        60_000,
             bskyNotificationsCacheMs: 60_000,
             activityLogCacheMs:       60_000,
         },

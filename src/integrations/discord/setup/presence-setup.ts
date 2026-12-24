@@ -109,7 +109,6 @@ export function setupConductorPresence(params: {
         identityContext: () => identityCache.get(),
         getLiveSignals,
         getPreviousStatus,
-        setPreviousStatus,
         getTaskContext,
         getRecentContext,
         getLastThinkingContent,
@@ -120,6 +119,7 @@ export function setupConductorPresence(params: {
         config:              presenceConfig,
         activeStatusGenerator,
         idleStatusGenerator,
+        setPreviousStatus,
         logger,
         // Q3/B4: recompose fresh on every idle refresh tick (the periodic timer, not only a
         // ledger-driven applyView) so the `⏸ perch` marker clears when either pause cause resets:
@@ -199,6 +199,9 @@ export function setupConductorPresence(params: {
             clearTimeout(idleSettleTimer);
             idleSettleTimer = null;
         }
+        // Whether or not the throttle lets this view through: a short turn can open and close
+        // without ever being applied, and it still ends the idle period.
+        presenceManager.endIdlePeriod();
         // Keyed on the winning turn, not its phase: a new turn (even straight after another, with
         // no idle view in between) starts a new signature, so its first synopsis-less view is not
         // mistaken for a refinement of the previous turn's.
