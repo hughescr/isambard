@@ -10,7 +10,7 @@ import pLimit from 'p-limit';
 import type { SummarizeEventBatchesFn } from './event-summarizer';
 import { formatTimeHeader } from './time-header';
 import type { BlueskyClient, BskyRejectionBackend } from '@/integrations/bsky';
-import { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type UnavailableCalendar, type UnreadCalendars, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
+import { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type UnreadCalendars, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The perch context consumes public email display and draft-state contracts.
 import { formatAddressForDisplay, searchDraftsByReviewState } from '@/integrations/email';
 import type { ServiceHealthRegistry } from '@/services';
@@ -448,9 +448,9 @@ class ContextBuilderImpl implements ContextBuilder {
     }
 
     /**
-     * Build the calendar context section for all registered users (for perch sessions).
-     * Loads all users' calendars and merges their events, using Izzy's local timezone.
-     * Returns formatted calendar section string, or undefined if no service, no users,
+     * Build the calendar context section for perch sessions: the events of every stored calendar,
+     * personal and shared, each read once, using Izzy's local timezone.
+     * Returns formatted calendar section string, or undefined if no service
      * or there is nothing to show (see {@link renderCalendarSection}).
      */
     async #buildPerchCalendarSection(now: Date): Promise<string | undefined> {
@@ -460,32 +460,8 @@ class ContextBuilderImpl implements ContextBuilder {
         }
 
         try {
-            const userIds = await calendarService.registry.listRegisteredUserIds();
-            // Registry lookups are independent database reads. Gather them with
-            // bounded concurrency before using the stateful CalDAV client.
-            const registryLimit = pLimit(8);
-            // Drain every scheduled read even if one fails. Then apply the
-            // original per-user failure boundary before that user's CalDAV call.
-            const registryResults = await Promise.allSettled(userIds.map(userId => registryLimit(() => calendarService.registry.getAllCalendars(userId))));
-            const allEvents: CalendarEvent[]            = [];
-            const allFailed: FailedCalendarEvent[]      = [];
-            const allUnavailable: UnavailableCalendar[] = [];
-            for(const registryResult of registryResults) {
-                if(registryResult.status === 'rejected') {
-                    throw registryResult.reason;
-                }
-                const servers = registryResult.value;
-                if(servers.length > 0) {
-                    // eslint-disable-next-line no-await-in-loop -- getContextEvents shares CalDAV client cache and consecutive-failure health state across users
-                    const { events, failed, unavailable } = await calendarService.client.getContextEvents(servers, now);
-                    allEvents.push(...events);
-                    // Stryker disable next-line ArrayMethodSwap: only allFailed.length is observed, so aggregation order is unobservable.
-                    allFailed.push(...failed);
-                    allUnavailable.push(...unavailable);
-                }
-            }
-
-            return renderCalendarSection({ events: allEvents, failed: allFailed, unavailable: allUnavailable }, now, resolveTimezone());
+            const servers = await calendarService.registry.listAllServers();
+            return renderCalendarSection(await calendarService.client.getContextEvents(servers, now), now, resolveTimezone());
         } catch (error) {
             logger.warn({ error }, 'Failed to load perch calendar context');
             return renderCalendarFailure(error);

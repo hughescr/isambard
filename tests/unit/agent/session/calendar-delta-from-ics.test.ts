@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import * as ical from 'node-ical';
 import type { DAVCalendarObject } from 'tsdav';
 import { mockLogger } from '../../../setup';
 import { createContextPolicy } from '@/agent/session/context-policy';
@@ -40,9 +39,7 @@ function setup(reads: Record<string, string>[]) {
     };
     const dependencies: CalDAVClientDependencies = {
         // boundary cast: the double implements only the two transport calls that the client makes
-        createDAVClient:      (async () => dav) as unknown as CalDAVClientDependencies['createDAVClient'],
-        parseICS:             ical.sync.parseICS,
-        expandRecurringEvent: ical.expandRecurringEvent,
+        createDAVClient: (async () => dav) as unknown as CalDAVClientDependencies['createDAVClient'],
     };
     const client = new CalDAVClient({ cacheTtlMs: 0, dependencies });
     const policy = createContextPolicy({

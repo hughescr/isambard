@@ -1,20 +1,14 @@
 import { describe, test, expect, afterEach, beforeEach, jest, mock } from 'bun:test';
 import { createContextBuilder, type CalendarService } from '../../../src/agent/context-builder';
 import { CaldavAuthError, CaldavTimeoutError } from '../../../src/errors';
-import { createLocalDate, formatCalendarContext, type CalDAVClient, type CalendarRegistryBackend, type CalendarEventsResult, type CalendarServerEntry } from '../../../src/integrations/caldav';
+import { CalendarRegistryBackend, createCalendarServerId, createLocalDate, formatCalendarContext, type CalDAVClient, type CalendarEventsResult, type CalendarServerEntry } from '../../../src/integrations/caldav';
+import { ColumnCipher } from '../../../src/storage';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import { createMemoryPath } from '../../../src/storage/memory-tool/types';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
 
 const ALL_UNREAD_NOTE = '⚠️ The calendars could not be read, so their events are missing from this list, not cancelled.';
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 describe('createContextBuilder calendar context injection', () => {
     let db: ReturnType<typeof createTestDatabase>;
@@ -60,8 +54,8 @@ describe('createContextBuilder calendar context injection', () => {
         } as unknown as CalDAVClient;
 
         mockCalendarRegistry = {
-            getAllCalendars:       mock(async () => [fakeServer]),
-            listRegisteredUserIds: mock(async () => []),
+            getAllCalendars: mock(async () => [fakeServer]),
+            listAllServers:  mock(async () => [fakeServer]),
         } as unknown as CalendarRegistryBackend;
     });
 
@@ -73,8 +67,6 @@ describe('createContextBuilder calendar context injection', () => {
     describe('buildPerchContext with calendarService', () => {
         test('should include calendar section when calendarService is configured and users have calendars', async () => {
             setupBackendMocks();
-
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
 
             const calendarService: CalendarService = {
                 client:   mockCalDAVClient,
@@ -90,7 +82,7 @@ describe('createContextBuilder calendar context injection', () => {
 
         test('should include failed-event notes from every perch calendar user', async () => {
             setupBackendMocks();
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
                 events:      [fakeEvent],
                 failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
@@ -111,7 +103,7 @@ describe('createContextBuilder calendar context injection', () => {
 
         test('shows recurrence failures when perch has no displayable calendar events', async () => {
             setupBackendMocks();
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
                 events:      [],
                 failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
@@ -128,7 +120,7 @@ describe('createContextBuilder calendar context injection', () => {
 
         test('names the unread calendars after the events that were read (perch)', async () => {
             setupBackendMocks();
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
                 events:      [fakeEvent],
                 failed:      [{ uid: 'bad-uid', reason: 'Malformed RRULE' }],
@@ -144,7 +136,7 @@ describe('createContextBuilder calendar context injection', () => {
 
         test('names the unread calendars when there are no events and no recurrence failures (perch)', async () => {
             setupBackendMocks();
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({
                 events:      [],
                 failed:      [],
@@ -159,7 +151,7 @@ describe('createContextBuilder calendar context injection', () => {
 
         test('a complete read renders the formatted events and nothing else', async () => {
             setupBackendMocks();
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
+
             const now = new Date('2026-03-18T10:00:00Z');
             // The time header reads the clock, and the two contexts below must share it.
             jest.useFakeTimers();
@@ -173,25 +165,6 @@ describe('createContextBuilder calendar context injection', () => {
             expect(withCalendar.replace(section, '').trim()).toBe(withoutCalendar.trim());
         });
 
-        test('collects the unread calendars of every perch user, naming a shared one once', async () => {
-            setupBackendMocks();
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice', 'user-bob']);
-            mockCalendarRegistry.getAllCalendars = mock(async userId => [{ ...fakeServer, description: userId }]);
-            mockCalDAVClient.getContextEvents = mock(async (servers): Promise<CalendarEventsResult> => ({
-                events:      [],
-                failed:      [],
-                unavailable: [
-                    { server: servers[0]!.description, calendar: 'Home', reason: 'timed out' },
-                    { server: 'Shared', calendar: 'Family', reason: 'timed out' },
-                ],
-            }));
-
-            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
-            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-
-            expect(result).toContain('Some calendars could not be read, so their events are missing from this list, not cancelled: Home (user-alice), Family (Shared), Home (user-bob).');
-        });
-
         test('should NOT include calendar section when calendarService is not configured for perch', async () => {
             setupBackendMocks();
 
@@ -201,26 +174,9 @@ describe('createContextBuilder calendar context injection', () => {
             expect(result).not.toContain('## Calendar');
         });
 
-        test('should NOT include calendar section when no users have registered calendars', async () => {
-            setupBackendMocks();
-
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => []);
-
-            const calendarService: CalendarService = {
-                client:   mockCalDAVClient,
-                registry: mockCalendarRegistry,
-            };
-
-            const contextBuilder = createContextBuilder({ backend, calendarService });
-            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-
-            expect(result).not.toContain('## Calendar');
-        });
-
         test('should NOT include calendar section when getContextEvents returns empty for perch', async () => {
             setupBackendMocks();
 
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [], failed: [], unavailable: [] }));
 
             const calendarService: CalendarService = {
@@ -237,7 +193,7 @@ describe('createContextBuilder calendar context injection', () => {
         test('should return calendar unavailable message on error for perch', async () => {
             setupBackendMocks();
 
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => {
+            mockCalendarRegistry.listAllServers = mock(async () => {
                 throw new Error('database scan error');
             });
 
@@ -258,223 +214,42 @@ describe('createContextBuilder calendar context injection', () => {
             );
         });
 
-        test('calendar section should appear after Recent Events and before Email Inbox in perch context', async () => {
-            setupBackendMocks();
+        describe('with the real registry', () => {
+            const cipher = ColumnCipher.fromBase64Key(Buffer.alloc(32, 7).toString('base64'))!;
+            const serverNamed = (name: string, index: number): CalendarServerEntry => ({ ...fakeServer, serverId: createCalendarServerId(`550e8400-e29b-41d4-a716-44665544000${index}`), description: name });
+            const shared = serverNamed('shared', 1);
+            const alice = serverNamed('alice', 2);
+            const bob = serverNamed('bob', 3);
 
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
-
-            const calendarService: CalendarService = {
-                client:   mockCalDAVClient,
-                registry: mockCalendarRegistry,
-            };
-
-            const contextBuilder = createContextBuilder({ backend, calendarService });
-            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-
-            // Calendar should appear before the spot where inbox would appear
-            // We can only check it's present here since there's no inbox service
-            expect(result).toContain('## Calendar');
-        });
-
-        test('should call getAllCalendars for each registered user ID', async () => {
-            setupBackendMocks();
-
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice', 'user-bob']);
-            mockCalendarRegistry.getAllCalendars = mock(async () => [fakeServer]);
-
-            const calendarService: CalendarService = {
-                client:   mockCalDAVClient,
-                registry: mockCalendarRegistry,
-            };
-
-            const contextBuilder = createContextBuilder({ backend, calendarService });
-            await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-
-            expect(mockCalendarRegistry.getAllCalendars).toHaveBeenCalledWith('user-alice');
-            expect(mockCalendarRegistry.getAllCalendars).toHaveBeenCalledWith('user-bob');
-        });
-
-        test('bounds independent registry reads before ordered, sequential CalDAV calls', async () => {
-            setupBackendMocks();
-            const userIds = Array.from({ length: 10 }, (_, index) => `user-${index}`);
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => userIds);
-            const started: string[] = [];
-            const release = new Map<string, () => void>();
-            let activeRegistry = 0;
-            let maxActiveRegistry = 0;
-            let firstBatchReady!: () => void;
-            let allReady!: () => void;
-            const firstBatch = new Promise<void>((resolve) => {
-                firstBatchReady = resolve;
-            });
-            const allStarted = new Promise<void>((resolve) => {
-                allReady = resolve;
-            });
-            mockCalendarRegistry.getAllCalendars = mock((userId: string) => new Promise<CalendarServerEntry[]>((resolve) => {
-                started.push(userId);
-                activeRegistry++;
-                maxActiveRegistry = Math.max(maxActiveRegistry, activeRegistry);
-                release.set(userId, () => {
-                    activeRegistry--;
-                    resolve([{ ...fakeServer, description: userId }]);
+            test.each<[string, [string, CalendarServerEntry][], CalendarServerEntry[]]>([
+                ['two users have calendars', [['user-bob', bob], ['user-alice', alice]], [alice, bob, shared]],
+                ['no user has a calendar', [], [shared]],
+            ])('reads each stored calendar once, the shared one included, when %s', async (_name, personal, expected) => {
+                setupBackendMocks();
+                const registry = new CalendarRegistryBackend(db, cipher);
+                await registry.addSharedServer(shared);
+                for(const [userId, server] of personal) {
+                    // eslint-disable-next-line no-await-in-loop -- the order of the registrations is part of the test
+                    await registry.addServer(userId, server);
+                }
+                const now = new Date('2026-03-18T10:00:00Z');
+                const reads: CalendarServerEntry[][] = [];
+                mockCalDAVClient.getContextEvents = mock(async (servers: CalendarServerEntry[], at: Date): Promise<CalendarEventsResult> => {
+                    expect(at).toBe(now);
+                    reads.push(servers);
+                    return { events: servers.map(({ serverId, description }) => ({ ...fakeEvent, uid: serverId, summary: `Meeting of ${description}` })), failed: [], unavailable: [] };
                 });
-                if(started.length === 8) {
-                    firstBatchReady();
-                }
-                if(started.length === userIds.length) {
-                    allReady();
-                }
-            }));
-            const clientOrder: string[] = [];
-            let activeClient = 0;
-            let maxActiveClient = 0;
-            mockCalDAVClient.getContextEvents = mock(async (servers: CalendarServerEntry[]): Promise<CalendarEventsResult> => {
-                activeClient++;
-                maxActiveClient = Math.max(maxActiveClient, activeClient);
-                clientOrder.push(servers[0].description);
-                await Promise.resolve();
-                activeClient--;
-                return { events: [fakeEvent], failed: [], unavailable: [] };
+
+                const result = await createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry } }).buildPerchContext(now);
+
+                expect(reads.flat()).toEqual(expected);
+                expect([...result.matchAll(/Meeting of \w+/g)].map(([meeting]) => meeting)).toEqual(expected.map(({ description }) => `Meeting of ${description}`));
             });
-
-            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
-            const building = contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-            await firstBatch;
-            expect(started).toEqual(userIds.slice(0, 8));
-            expect(maxActiveRegistry).toBe(8);
-            expect(mockCalDAVClient.getContextEvents).not.toHaveBeenCalled();
-            for(const userId of userIds.slice(0, 8).toReversed()) {
-                release.get(userId)!();
-            }
-            await allStarted;
-            expect(mockCalDAVClient.getContextEvents).not.toHaveBeenCalled();
-            for(const userId of userIds.slice(8)) {
-                release.get(userId)!();
-            }
-            expect(await building).toContain('## Calendar');
-            expect(clientOrder).toEqual(userIds);
-            expect(maxActiveClient).toBe(1);
-        });
-
-        test('drains held registry reads, then preserves successful CalDAV prefix and input-order error', async () => {
-            setupBackendMocks();
-            const userIds = ['first', 'second', 'third', 'fourth'];
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => userIds);
-            const started: string[] = [];
-            let activeRegistry = 0;
-            let thirdReady!: () => void;
-            let rejectThird!: (error: Error) => void;
-            const thirdStarted = new Promise<void>((resolve) => {
-                thirdReady = resolve;
-            });
-            mockCalendarRegistry.getAllCalendars = mock(async (userId: string) => {
-                started.push(userId);
-                activeRegistry++;
-                try {
-                    if(userId === 'third') {
-                        const held = new Promise<CalendarServerEntry[]>((_resolve, reject) => {
-                            rejectThird = reject;
-                            thirdReady();
-                        });
-                        return await held;
-                    }
-                    if(userId === 'second') {
-                        throw new Error('second registry failed');
-                    }
-                    return [{ ...fakeServer, description: userId }];
-                } finally {
-                    activeRegistry--;
-                }
-            });
-            const clientOrder: string[] = [];
-            mockCalDAVClient.getContextEvents = mock(async (servers: CalendarServerEntry[]): Promise<CalendarEventsResult> => {
-                clientOrder.push(servers[0].description);
-                return { events: [fakeEvent], failed: [], unavailable: [] };
-            });
-
-            const contextBuilder = createContextBuilder({ backend, calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry } });
-            const building = contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-            let settled = false;
-            void building.then(() => {
-                settled = true;
-                return undefined;
-            });
-            await thirdStarted;
-            await drainMicrotasks();
-            expect(started).toEqual(userIds);
-            expect(settled).toBe(false);
-            expect(clientOrder).toEqual([]);
-
-            rejectThird(new Error('third registry failed'));
-            const result = await building;
-            expect(result).toContain(`[Calendar unavailable: second registry failed]\n${ALL_UNREAD_NOTE}`);
-            expect(clientOrder).toEqual(['first']);
-            expect(activeRegistry).toBe(0);
-        });
-
-        test('should merge events from multiple users', async () => {
-            setupBackendMocks();
-
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice', 'user-bob']);
-            mockCalendarRegistry.getAllCalendars = mock(async () => [fakeServer]);
-            mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [fakeEvent], failed: [], unavailable: [] }));
-
-            const calendarService: CalendarService = {
-                client:   mockCalDAVClient,
-                registry: mockCalendarRegistry,
-            };
-
-            const contextBuilder = createContextBuilder({ backend, calendarService });
-            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-
-            // Should include calendar section (events from both users merged)
-            expect(result).toContain('## Calendar');
-            expect(result).toContain('Team meeting');
-        });
-
-        test('preserves registered-user aggregation order when events have equal start times', async () => {
-            setupBackendMocks();
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice', 'user-bob']);
-            mockCalendarRegistry.getAllCalendars = mock(async userId => [{ ...fakeServer, description: userId }]);
-            mockCalDAVClient.getContextEvents = mock(async (servers): Promise<CalendarEventsResult> => ({
-                events:      [{ ...fakeEvent, uid: servers[0]!.description, summary: `${servers[0]!.description} meeting` }],
-                failed:      [],
-                unavailable: [],
-            }));
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                calendarService: { client: mockCalDAVClient, registry: mockCalendarRegistry },
-            });
-            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-
-            // Calendar formatting uses a stable time sort, so equal-time events retain the
-            // returned registry order through the combined perch agenda.
-            expect(result.indexOf('user-alice meeting')).toBeLessThan(result.indexOf('user-bob meeting'));
-        });
-
-        test('should skip user if getAllCalendars returns empty array', async () => {
-            setupBackendMocks();
-
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
-            mockCalendarRegistry.getAllCalendars = mock(async () => []);
-
-            const calendarService: CalendarService = {
-                client:   mockCalDAVClient,
-                registry: mockCalendarRegistry,
-            };
-
-            const contextBuilder = createContextBuilder({ backend, calendarService });
-            const result = await contextBuilder.buildPerchContext(new Date('2026-03-18T10:00:00Z'));
-
-            expect(result).not.toContain('## Calendar');
-            expect(mockCalDAVClient.getContextEvents).not.toHaveBeenCalled();
         });
 
         test('should use UTC timezone for perch calendar context', async () => {
             setupBackendMocks();
 
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => ['user-alice']);
             mockCalDAVClient.getContextEvents = mock(async (): Promise<CalendarEventsResult> => ({ events: [{
                 uid:           'evt-allday',
                 summary:       'UTC perch event',
@@ -497,7 +272,7 @@ describe('createContextBuilder calendar context injection', () => {
         test('should return timeout-specific message on CaldavTimeoutError for perch', async () => {
             setupBackendMocks();
 
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => {
+            mockCalDAVClient.getContextEvents = mock(async () => {
                 throw new CaldavTimeoutError('CalDAV operation timed out after 10000ms: fetchCalendars', { timeoutMs: 10_000, operation: 'fetchCalendars' });
             });
 
@@ -515,7 +290,7 @@ describe('createContextBuilder calendar context injection', () => {
         test('should return auth-specific message on CaldavAuthError for perch', async () => {
             setupBackendMocks();
 
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => {
+            mockCalendarRegistry.listAllServers = mock(async () => {
                 throw new CaldavAuthError('Auth failed');
             });
 
@@ -533,7 +308,7 @@ describe('createContextBuilder calendar context injection', () => {
         test('should return generic message for non-Error thrown value for perch', async () => {
             setupBackendMocks();
 
-            mockCalendarRegistry.listRegisteredUserIds = mock(async () => {
+            mockCalendarRegistry.listAllServers = mock(async () => {
                 throw 42; // non-Error value — testing String(error) branch
             });
 

@@ -89,11 +89,12 @@ export class CalendarRegistryBackend {
         return this.#removeCalendar(SHARED_SCOPE, serverId, calendarPath);
     }
 
-    /** Every user with a personal registration, in ascending user-id order. */
-    async listRegisteredUserIds(): Promise<string[]> {
-        return this.db.query<{ scope: string }, []>(`
-            SELECT scope FROM calendar_registrations WHERE scope <> 'SHARED' ORDER BY scope
-        `).all().map(row => row.scope);
+    /** Every stored server once: the personal ones in ascending user-id order, then the shared ones. */
+    async listAllServers(): Promise<CalendarServerEntry[]> {
+        const scopes = this.db.query<{ scope: string }, []>(`
+            SELECT scope FROM calendar_registrations ORDER BY scope = 'SHARED', scope
+        `).all();
+        return scopes.flatMap(({ scope }) => this.#getRecord(scope)?.servers ?? []);
     }
 
     #getRecord(scope: string, rejectInvalid = false): CalendarRegistryRecord | null {
