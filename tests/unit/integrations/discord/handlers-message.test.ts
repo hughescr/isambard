@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from '
 import type { Message, User, Guild, TextChannel, DMChannel, Client } from 'discord.js';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import type { SendOutcome, TurnResult } from '@/agent';
-import type { AnswerClassifier } from '@/agent/answer-classifier/classifier';
+import { AnswerClassifier } from '@/agent/answer-classifier/classifier';
 import type { ClassificationResult, MessageToClassify } from '@/agent/answer-classifier/types';
 import type { QuestionRegistry } from '@/agent/question-registry/registry';
 import type { PendingQuestion } from '@/agent/question-registry/types';
@@ -787,6 +787,47 @@ describe('Discord Event Handlers', () => {
                 mockAnswerClassifier = {
                     classify: mock<(question: PendingQuestion, message: MessageToClassify) => Promise<ClassificationResult>>(async (_question: PendingQuestion, _message: MessageToClassify) => 'answer'),
                 };
+            });
+
+            describe('answer word boundaries', () => {
+                let mockCoordinator: ReturnType<typeof createMockCoordinator>;
+                let handler: ReturnType<typeof createMessageHandler>;
+
+                beforeEach(() => {
+                    mockCoordinator = createMockCoordinator();
+                    handler = createMessageHandler({
+                        ingressGate:      createPassingIngressGate(),
+                        channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                        botUserId:        '999999999999999999' as UserId,
+                        coordinator:      mockCoordinator,
+                        questionRegistry: mockQuestionRegistry,
+                        answerClassifier: new AnswerClassifier({ classifyWithLLM: async () => 'interruption' }),
+                    });
+                });
+
+                it.each(['now, what about the weather?', 'yesterday was busy'])('routes "%s" to chat', async (content) => {
+                    Object.assign(mockMessage, { content, cleanContent: content });
+                    await handler(mockMessage);
+
+                    expect(mockQuestionRegistry.resolveWithAnswer).not.toHaveBeenCalled();
+                    expect(mockQuestionRegistry.cancel).toHaveBeenCalledWith('q123');
+                    expect(mockCoordinator.handleMessage).toHaveBeenCalledWith(expect.objectContaining({ content }), mockMessage, mockTextChannel);
+                });
+
+                it.each(['no thanks', 'yes!'])('resolves the pending question with "%s"', async (content) => {
+                    Object.assign(mockMessage, { content, cleanContent: content });
+                    await handler(mockMessage);
+
+                    expect(mockQuestionRegistry.resolveWithAnswer).toHaveBeenCalledWith('q123', {
+                        content,
+                        responderId: '111111111111111111',
+                        messageId:   '555555555555555555',
+                        channelId:   '333333333333333333',
+                        threadId:    undefined,
+                    });
+                    expect(mockQuestionRegistry.cancel).not.toHaveBeenCalled();
+                    expect(mockCoordinator.handleMessage).not.toHaveBeenCalled();
+                });
             });
 
             it('should resolve pending question when message is classified as answer', async () => {

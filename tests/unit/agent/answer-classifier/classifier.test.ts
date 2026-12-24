@@ -111,9 +111,18 @@ describe('AnswerClassifier', () => {
                 expect(await innerClassifier.classify(baseQuestion, message)).toBe('unrelated');
             });
 
+            it.each(['now check the logs', 'noteworthy change', 'yesterday was busy', 'okapi', 'of coursework', "it'sblue"])(
+                'does not treat %s as an answer',
+                async (content) => {
+                    expect(await classifier.classify(baseQuestion, { ...baseMessage, content })).toBe('unrelated');
+                }
+            );
+
             it.each<[string, string]>([
                 ['"yes"', 'yes'],
                 ['"no"', 'no'],
+                ['"no" before punctuation', 'no, thanks'],
+                ['"not really"', 'not really, thanks'],
                 ['"yep"', 'yep'],
                 ['"nope"', 'nope'],
                 ['"sure"', 'sure'],
