@@ -318,10 +318,10 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
     /**
      * Remove an amended draft's old UID that WildDuck's replace left behind: delete it (already
      * gone counts), or failing that mark it superseded. Returns a warning for the tool text when
-     * both failed, else ''. Runs holding `email-draft:<oldUid>`, so the supersede write is the
-     * held-lock one and never takes that key again. `signal` (the amend's budget) bounds the
-     * delete; once it has run out the delete fails at once and the old UID is marked instead, under
-     * the supersede write's own deadlines.
+     * both failed (the admin can then still approve either version), else ''. Runs holding
+     * `email-draft:<oldUid>`, so the supersede write is the held-lock one and never takes that key
+     * again. `signal` (the amend's budget) bounds the delete; once it has run out the delete fails
+     * at once and the old UID is marked instead, under the supersede write's own deadlines.
      *
      * Accepted limit (#211, closed as WONTFIX): the supersede write is not counted against
      * {@link AMEND_DEADLINE_MS}, so an amend can outlast it by that write's request deadlines while
@@ -470,7 +470,8 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
         // old metaData — never a decision, a reason, the old token or the old digest. The explicit To and Cc (empty lists included) win over the
         // recipients WildDuck would derive from the reply reference; the subject wins only when it
         // is not empty, so a reference is passed only with a non-empty one. A reply is threaded by
-        // its reference or by its own headers, never both.
+        // its reference or by its own headers, never both. Bcc is not carried (a known gap): the new
+        // version of a draft that had one has none, and no note says so.
         const cc = amendment.cc ?? original.cc ?? [];
         const subject = amendment.subject ?? original.subject ?? '';
         const threading = await resolveThreading(uid, original, subject, signal);
