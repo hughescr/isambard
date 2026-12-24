@@ -509,6 +509,34 @@ describe('createWebViewAdapter — evaluate mutex', () => {
         expect(r1).toBe('slow');
         expect(r2).toBe('fast');
     });
+
+    test('a script starts only when the script before it has ended, also when that one fails', async () => {
+        const adapter = createWebViewAdapter(defaultConfig, makeFactory(), immediateDelay);
+        await adapter.evaluate('1'); // trigger init so fakeView is set
+        const steps: string[] = [];
+        const page = Promise.withResolvers<undefined>();
+        fakeView.evaluate = mock(async (script: string): Promise<unknown> => {
+            steps.push(`${script} starts`);
+            try {
+                return await (script === 'first' ? page.promise : script);
+            } finally {
+                steps.push(`${script} ends`);
+            }
+        });
+
+        const first = adapter.evaluate('first');
+        const second = adapter.evaluate('second');
+        for(let turn = 0; turn < 20; turn += 1) {
+            // eslint-disable-next-line no-await-in-loop -- gives a second script every chance to start too early
+            await Promise.resolve();
+        }
+        expect(steps).toEqual(['first starts']);
+
+        page.reject(new Error('page gone'));
+        await expect(first).rejects.toThrow('page gone');
+        expect(await second).toBe('second');
+        expect(steps).toEqual(['first starts', 'first ends', 'second starts', 'second ends']);
+    });
 });
 
 // ---------------------------------------------------------------------------

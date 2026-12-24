@@ -7,10 +7,10 @@
  * method below is a genuine implementation of the interface, not a stub coerced into shape.
  *
  * Fidelity note: the real SDK emits NO frame (not even `system/init`) until it has read its first
- * user message from the prompt iterable; this fake emits whatever a test `emit`s, whenever it does,
- * so a test can model an impossible "init before any push" sequence. The conductor pins the real
- * ordering in its own open() tests (the opening handshake is always each instance's first
- * `consumedPrompts` entry).
+ * user message from the prompt iterable. This fake does the same: it holds what a test `emit`s
+ * until it has read a first prompt, so a session that opens without pushing one stays silent here
+ * too. A process can die or exit before it has read anything, so `fail` and `end` take effect at
+ * once, unless a held frame is ahead of them.
  *
  * Likewise the real SDK (0.3.280) answers EVERY `shouldQuery:false` message — the boot handshake
  * and each mid-session append alike — with its own bare `result` frame echoing that message's
@@ -50,13 +50,15 @@ export class FakeQuery implements SessionQuery {
     capturePromptDone: Promise<void> = Promise.resolve();
 
     private readonly buffer:           QueueItem[] = [];
+    /** What waits for the first prompt to be read. */
+    private readonly held:             QueueItem[] = [];
     private readonly waitingResolvers: ((item: QueueItem) => void)[] = [];
     private pendingInterrupts:         { resolve: (response: SDKControlInterruptResponse) => void, reject: (error: unknown) => void }[] = [];
     private contextUsageScript:        ContextUsageSummary | Error | (() => Promise<ContextUsageSummary>) = { percentage: 0, totalTokens: 0, maxTokens: 0 };
 
-    /** Push a frame the fake query "yields" to whatever is iterating it. */
+    /** Push a frame the fake query "yields" to whatever is iterating it, once it has read its first prompt. */
     emit(frame: SDKMessage): void {
-        this.deliver({ kind: 'frame', frame });
+        this.deliverInOrder({ kind: 'frame', frame });
     }
 
     /**
@@ -70,12 +72,12 @@ export class FakeQuery implements SessionQuery {
 
     /** End the iterator cleanly, as a real query does when the underlying process exits. */
     end(): void {
-        this.deliver({ kind: 'end' });
+        this.deliverInOrder({ kind: 'end' });
     }
 
     /** Make the iterator throw `error` the next time it is pulled. */
     fail(error: unknown): void {
-        this.deliver({ kind: 'error', error });
+        this.deliverInOrder({ kind: 'error', error });
     }
 
     /** Script the value (or rejection) that {@link getContextUsage} resolves with from now on. */
@@ -147,7 +149,15 @@ export class FakeQuery implements SessionQuery {
     /** Drain `iterable` into {@link consumedPrompts}, one message at a time, until it ends. */
     async capturePrompt(iterable: AsyncIterable<SDKUserMessage>): Promise<void> {
         for await (const message of iterable) {
-            this.consumedPrompts.push(message);
+            this.recordPrompt(message);
+        }
+    }
+
+    /** Read only the first message of `iterable` into {@link consumedPrompts}, and leave the rest unread. */
+    async captureFirstPrompt(iterable: AsyncIterable<SDKUserMessage>): Promise<void> {
+        const first = await iterable[Symbol.asyncIterator]().next();
+        if(first.done !== true) {
+            this.recordPrompt(first.value);
         }
     }
 
@@ -162,6 +172,23 @@ export class FakeQuery implements SessionQuery {
                 throw item.error;
             }
             yield item.frame;
+        }
+    }
+
+    /** Records a prompt that was read; the first one lets out what was held for it. */
+    private recordPrompt(message: SDKUserMessage): void {
+        this.consumedPrompts.push(message);
+        for(const item of this.held.splice(0)) {
+            this.deliver(item);
+        }
+    }
+
+    /** Delivers `item`, but holds a frame, and whatever comes after a held frame, until a prompt has been read. */
+    private deliverInOrder(item: QueueItem): void {
+        if(this.consumedPrompts.length === 0 && (item.kind === 'frame' || this.held.length > 0)) {
+            this.held.push(item);
+        } else {
+            this.deliver(item);
         }
     }
 
@@ -197,7 +224,8 @@ export interface FakeQueryFnOptions {
      * into {@link FakeQuery.consumedPrompts}. Defaults to draining every instance, which is what
      * the real SDK effectively does — it reads eagerly from the streaming prompt.
      *
-     * Set it to `false` for an instance whose queue must be left UNREAD, so a test can model the
+     * Set it to `false` for an instance that reads its first message (without one it would emit
+     * nothing) and leaves the rest of its queue UNREAD, so a test can model the
      * only state in which the conductor's reopen carry-over is observable: a message pushed onto
      * a session's queue that the SDK had not yet read when the handle died. With every instance
      * draining, `InputQueue.takePending()` is always empty by the time a reopen runs and the
@@ -213,7 +241,7 @@ export function fakeQueryFn(options: FakeQueryFnOptions = {}): { queryFn: Sessio
     const queryFn: SessionQueryFn = (params) => {
         const instance = new FakeQuery();
         instance.receivedParams = params;
-        instance.capturePromptDone = drainPrompts(instances.length) ? instance.capturePrompt(params.prompt) : Promise.resolve();
+        instance.capturePromptDone = drainPrompts(instances.length) ? instance.capturePrompt(params.prompt) : instance.captureFirstPrompt(params.prompt);
         // A prompt iterable a test scripts to throw would otherwise reject with nobody awaiting
         // it, surfacing as a cross-test unhandled rejection; capturePromptDone above is the
         // awaitable/assertable surface, this just marks the original promise as handled.

@@ -908,16 +908,16 @@ describe('createConductor', () => {
             await flush();
             await flush();
 
-            // Instance 0 never drained, so its own handshake is carried over too (unreachable on
-            // the real SDK, which reads the handshake before it emits init); it is a quiet message
-            // and is replayed like any other.
+            // Instance 0 read its own handshake, so instance 1 gets its handshake, the two appends
+            // that instance 0 left unread, and the turn that runs again.
             const prompts = h.instances[1].consumedPrompts;
             const texts = prompts.map(prompt => JSON.stringify(prompt.message));
+            expect(texts).toHaveLength(4);
             expect(texts.filter(text => text.includes('the crashed turn'))).toHaveLength(1);
             expect(texts.filter(text => text.includes('unread append'))).toHaveLength(1);
-            expect(texts[2]).toContain('earlier ordinary append');
-            expect(texts[3]).toContain('unread append');
-            const carried = prompts[3];
+            expect(texts[1]).toContain('earlier ordinary append');
+            expect(texts[2]).toContain('unread append');
+            const carried = prompts[2];
             h.instances[1].emitAck(carried);
             await flush();
             expect(consumed).toEqual([]);
@@ -6604,8 +6604,8 @@ describe('createConductor', () => {
         });
 
         it('replays an accumulate-only envelope the dying session never read onto the replacement', async () => {
-            // Instance 0 never reads its prompt iterable, modelling an SDK that has not yet
-            // drained what the host queued; instance 1 reads normally so the replay is visible.
+            // Instance 0 reads only its handshake, modelling an SDK that has not yet drained
+            // what the host queued after it; instance 1 reads normally so the replay is visible.
             const h = build({}, { drainPrompts: index => index > 0 });
             await openWith(h, 'sess-1');
 

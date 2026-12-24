@@ -23,13 +23,87 @@ async function* iterableOf<T>(items: T[]): AsyncGenerator<T> {
     }
 }
 
+/** A fake that has read its first prompt, so what a test emits comes out. */
+async function readyQuery(): Promise<FakeQuery> {
+    const query = new FakeQuery();
+    await query.capturePrompt(iterableOf([userMessage('first')]));
+    return query;
+}
+
+/** Collects every frame of `query`; `outputs` grows while it runs and `done` settles with the query. */
+function collect(query: FakeQuery): { outputs: string[][], done: Promise<void> } {
+    const outputs: string[][] = [];
+    const read = async (): Promise<void> => {
+        for await (const frame of query) {
+            outputs.push((frame as SDKAuthStatusMessage).output);
+        }
+    };
+    return { outputs, done: read() };
+}
+
+async function flush(): Promise<void> {
+    for(let turn = 0; turn < 10; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- gives a frame every chance to come out too early
+        await Promise.resolve();
+    }
+}
+
+describe('FakeQuery before and after its first prompt', () => {
+    it('emits nothing until the first prompt has been read, then everything in order', async () => {
+        const query = new FakeQuery();
+        const { outputs, done } = collect(query);
+        query.emit(authStatusFrame(['a']));
+        query.emit(authStatusFrame(['b']));
+        query.end();
+        await flush();
+        expect(outputs).toEqual([]);
+
+        await query.capturePrompt(iterableOf([userMessage('first')]));
+        await done;
+        expect(outputs).toEqual([['a'], ['b']]);
+    });
+
+    it('still emits nothing when its prompt iterable ends without a message', async () => {
+        const query = new FakeQuery();
+        const { outputs } = collect(query);
+        query.emit(authStatusFrame(['a']));
+        await query.capturePrompt(iterableOf([]));
+        await flush();
+        expect(outputs).toEqual([]);
+    });
+
+    it('a process that dies or exits before it has read anything does so at once', async () => {
+        const failing = new FakeQuery();
+        const failed = collect(failing).done;
+        failing.fail(new Error('spawn failed'));
+        await expect(failed).rejects.toThrow('spawn failed');
+
+        const exiting = new FakeQuery();
+        const exited = collect(exiting);
+        exiting.end();
+        await exited.done;
+        expect(exited.outputs).toEqual([]);
+    });
+
+    it('a failure after an emitted frame waits for that frame, so that no frame is lost', async () => {
+        const query = new FakeQuery();
+        const { outputs, done } = collect(query);
+        query.emit(authStatusFrame(['a']));
+        query.fail(new Error('crashed'));
+        await flush();
+        await query.capturePrompt(iterableOf([userMessage('first')]));
+        await expect(done).rejects.toThrow('crashed');
+        expect(outputs).toEqual([['a']]);
+    });
+});
+
 describe('FakeQuery', () => {
     afterEach(() => {
         jest.restoreAllMocks();
     });
 
     it('yields emitted frames in order to a for-await consumer', async () => {
-        const query = new FakeQuery();
+        const query = await readyQuery();
         query.emit(authStatusFrame(['a']));
         query.emit(authStatusFrame(['b']));
         query.end();
@@ -44,7 +118,7 @@ describe('FakeQuery', () => {
     });
 
     it('yields frames pushed after iteration has already started', async () => {
-        const query = new FakeQuery();
+        const query = await readyQuery();
         const seen: string[][] = [];
 
         const consume = (async () => {
@@ -73,7 +147,7 @@ describe('FakeQuery', () => {
     });
 
     it('fail() throws the given error from the iterator', async () => {
-        const query = new FakeQuery();
+        const query = await readyQuery();
         const boom = new Error('boom');
         query.emit(authStatusFrame(['ok']));
         query.fail(boom);
@@ -162,7 +236,7 @@ describe('FakeQuery', () => {
     });
 
     it('queues a second concurrent pull instead of stranding the first', async () => {
-        const query = new FakeQuery();
+        const query = await readyQuery();
         const iterA = query[Symbol.asyncIterator]();
         const iterB = query[Symbol.asyncIterator]();
 
@@ -215,6 +289,21 @@ describe('fakeQueryFn', () => {
         await instances[0]?.capturePromptDone;
 
         expect(instances[0]?.consumedPrompts).toEqual([message]);
+    });
+
+    it('an instance that does not drain reads its first prompt, emits, and leaves the rest unread', async () => {
+        const { queryFn, instances } = fakeQueryFn({ drainPrompts: () => false });
+        const prompts = iterableOf([userMessage('first'), userMessage('second')]);
+
+        queryFn({ prompt: prompts, options: {} });
+        const [query] = instances;
+        const { outputs } = collect(query);
+        query.emit(authStatusFrame(['a']));
+        await flush();
+
+        expect(query.consumedPrompts.map(({ message }) => message.content)).toEqual(['first']);
+        expect(outputs).toEqual([['a']]);
+        expect(await prompts.next()).toMatchObject({ done: false, value: { message: { content: 'second' } } });
     });
 
     it('exposes a rejecting capturePromptDone instead of an unhandled rejection when the prompt iterable throws', async () => {

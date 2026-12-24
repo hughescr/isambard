@@ -5,22 +5,12 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
-import {
-    BlueskyClient,
-    BskyHistoryProvider,
-    bskyDmContentKey,
-    bskyDmParamsSchema,
-    bskyReplyContentKey,
-    bskyReplyParamsSchema,
-    checkBskyDmDelivery,
-    checkBskyReplyDelivery,
-    type BskyReplyInput
-} from '@/integrations/bsky';
+import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
 import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, resolveChannelId, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
-import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, checkEmailSendDelivery, createBoundedRunner, startDraftPreview, submitApprovedDraft } from '@/integrations/email';
+import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
 import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createApprovedActionRetryListener, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
@@ -247,7 +237,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
     // Approval rows wake the executor as soon as they are durably written, so an approved send
     // goes out within seconds rather than on the next (up to 5-minute) poll. The executor is
-    // built further down — its send functions close over emailSetup and bskyClient — so the wake
+    // built further down — its send functions need emailSetup and bskyClient — so the wake
     // is late-bound, like discordReconnectFn below. Until it is bound, and while the executor is
     // not started, a wake is a no-op and the executor's first poll picks the row up; approval
     // clicks only arrive after the bot has started, so neither case arises in practice.
@@ -665,65 +655,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         onOutcomeRecorded: () => {
             approvedActionOutcomeReporter.wake();
         },
-        executors: {
-            bsky_reply: async (params, signal) => {
-                if(!bskyClient) {
-                    throw new InvariantViolationError('approvedActionExecutor.bsky_reply', 'Bluesky client not available');
-                }
-                // The flat stored shape is parsed (and AT-URI/CID branded) here; the domain
-                // BskyReplyInput is built from its fields.
-                const parsed = bskyReplyParamsSchema.parse(params);
-                const reply: BskyReplyInput = {
-                    parent: { uri: parsed.parentUri, cid: parsed.parentCid },
-                    root:   (parsed.rootUri !== undefined && parsed.rootCid !== undefined) ? { uri: parsed.rootUri, cid: parsed.rootCid } : undefined,
-                };
-                await bskyClient.replyToPost(parsed.text, reply, signal);
-            },
-            bsky_dm: async (params, signal) => {
-                if(!bskyClient) {
-                    throw new InvariantViolationError('approvedActionExecutor.bsky_dm', 'Bluesky client not available');
-                }
-                const parsed = bskyDmParamsSchema.parse(params);
-                await bskyClient.sendDirectMessage(parsed.convoId, parsed.text, signal);
-            },
-            email_send: async (params, signal, attempt) => {
-                if(!emailSetup) {
-                    throw new InvariantViolationError('approvedActionExecutor.email_send', 'Email not available');
-                }
-                // Re-reads the draft and submits it only if it still matches what was approved.
-                await submitApprovedDraft(emailSetup.wildDuckClient, params, attempt, signal);
-            },
-        },
-        // #108: when a send's outcome is unknown, look for it at its destination before any resend.
-        verifiers: {
-            bsky_reply: {
-                contentKey: bskyReplyContentKey,
-                check:      async (input) => {
-                    if(!bskyClient) {
-                        throw new InvariantViolationError('approvedActionExecutor.verifiers.bsky_reply', 'Bluesky client not available');
-                    }
-                    return checkBskyReplyDelivery(bskyClient, input);
-                },
-            },
-            bsky_dm: {
-                contentKey: bskyDmContentKey,
-                check:      async (input) => {
-                    if(!bskyClient) {
-                        throw new InvariantViolationError('approvedActionExecutor.verifiers.bsky_dm', 'Bluesky client not available');
-                    }
-                    return checkBskyDmDelivery(bskyClient, input);
-                },
-            },
-            email_send: {
-                contentKey: () => undefined,
-                check:      async (input) => {
-                    if(!emailSetup) {
-                        throw new InvariantViolationError('approvedActionExecutor.verifiers.email_send', 'Email not available');
-                    }
-                    return checkEmailSendDelivery(emailSetup.wildDuckClient, input);
-                },
-            },
-        },
+        // Both are final here: neither is assigned again below.
+        ...createApprovedActionHandlers({ bskyClient, emailSetup }),
         logger,
         activityLogger,
     });
