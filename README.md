@@ -76,7 +76,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) >= 1.0
+- [Bun](https://bun.sh/) >= 1.3.12
 - [1Password CLI](https://developer.1password.com/docs/cli/) (`op`), signed in, for the secrets
 - Homebrew's SQLite (`brew install sqlite`), which lets the vector index load the sqlite-vec extension; without it everything but semantic search still works
 
@@ -692,4 +692,4 @@ src/
 
 ## License
 
-MIT
+[Apache-2.0](LICENSE.md)
