@@ -1,8 +1,8 @@
 import { afterEach, describe, test, expect, expectTypeOf, jest, mock, spyOn } from 'bun:test';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
-import { ChannelNotFoundByIdError } from '../../../../src/errors';
-import { DiscordCapabilityImpl, type ChannelContent, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
+import { ChannelNotAccessibleError, ChannelNotFoundByIdError } from '../../../../src/errors';
+import { DiscordCapabilityImpl, sendApprovalCard, type ChannelContent, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
@@ -661,6 +661,60 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         expect(item.payload.components?.[0]).not.toBeInstanceOf(ActionRowBuilder);
         // eslint-disable-next-line unicorn/prefer-structured-clone -- JSON round trip verifies durable JSON serialisability, not cloning.
         expect(JSON.parse(JSON.stringify(item.payload))).toEqual(item.payload);
+    });
+});
+
+describe('sendApprovalCard', () => {
+    const adminChannel = createChannelId('admin');
+    const card = { embeds: [new EmbedBuilder().setTitle('Approval needed')] };
+
+    test('resolves for a card that was sent, with nothing queued', async () => {
+        const outbox = makeOutboxBackend();
+        const channel = makeChannel();
+        const { cap } = makeCapability(true, outbox);
+        cap.setClient(makeClient(channel));
+
+        await sendApprovalCard(cap, adminChannel, card, 'bsky_approval');
+
+        expect(channel.send).toHaveBeenCalledTimes(1);
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
+    test('resolves for a card that was queued, with its type and high priority', async () => {
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(false, outbox);
+
+        await sendApprovalCard(cap, adminChannel, card, 'contact_approval');
+
+        expect(outbox.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ destination: adminChannel, type: 'contact_approval', priority: 'high' }));
+    });
+
+    test('rejects when the channel cannot take messages, with nothing queued', async () => {
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(true, outbox);
+        cap.setClient(makeClient(null));
+
+        await expect(sendApprovalCard(cap, adminChannel, card, 'bsky_approval')).rejects.toEqual(new ChannelNotAccessibleError(adminChannel));
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
+    test('rejects once sending has stopped, with nothing queued', async () => {
+        const outbox = makeOutboxBackend();
+        const { cap } = makeCapability(false, outbox);
+        await cap.stop();
+
+        await expect(sendApprovalCard(cap, adminChannel, card, 'bsky_approval')).rejects.toEqual(new ChannelNotAccessibleError(adminChannel));
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
+    test('passes on a failure to queue the card', async () => {
+        const outbox = makeOutboxBackend();
+        outbox.enqueue = mock(async () => {
+            throw new Error('outbox down');
+        });
+        const { cap } = makeCapability(false, outbox);
+
+        await expect(sendApprovalCard(cap, adminChannel, card, 'bsky_approval')).rejects.toThrow('outbox down');
     });
 });
 

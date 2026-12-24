@@ -1,6 +1,7 @@
 /**
  * Notices telling Izzy that the outbox discarded one of their queued Discord messages undelivered
- * (#141), including a queued reply whose target was deleted and a message that expired in the queue.
+ * (#141), including a queued reply whose target was deleted and a message that expired in the queue,
+ * or one of the approval cards they wait for (#284).
  */
 import type { NotifyParams } from '@/agent';
 import { boundNoticeText, describeDroppedReply, messageChunksFor } from '@/integrations/discord/outbox-replay';
@@ -19,6 +20,13 @@ const QUIET_OUTPUT_KIND: Partial<Record<OutboxItemType, string>> = {
     catch_up_output: ' (catch-up output)',
 };
 
+/** What an approval card asks the admin to approve. */
+const APPROVAL_KIND: Partial<Record<OutboxItemType, string>> = {
+    email_approval:   'an email',
+    bsky_approval:    'a Bluesky reply or message',
+    contact_approval: 'a contact change',
+};
+
 /**
  * The notification Izzy receives when a queued message is discarded or expires. An item whose last
  * outcome is `unknown` may already have been posted, so the notice says so rather than claiming
@@ -29,7 +37,8 @@ const QUIET_OUTPUT_KIND: Partial<Record<OutboxItemType, string>> = {
  * only says there is no record of a post. After a partial delivery only the parts not yet posted are quoted. A
  * deleted reply target retains its own waking notice. For other reasons perch and catch-up output
  * is reported without waking Izzy, and so is a message sent during a notification turn, to avoid
- * a notification loop.
+ * a notification loop. A dropped approval card is also reported without waking Izzy: the notice names
+ * what waited for approval, not the card's content, and never claims that the card is not there.
  */
 export function describeDiscardedMessage(item: OutboxItem, reason: ReportedDiscardReason): NotifyParams {
     if(reason === 'reply_target_deleted') {
@@ -37,6 +46,16 @@ export function describeDiscardedMessage(item: OutboxItem, reason: ReportedDisca
     }
     const lastError = item.progress.lastError === undefined ? '' : ` (last error: ${item.progress.lastError})`;
     const cause = `${DISCARD_REASON_TEXT[reason]}${lastError}`;
+    const approval = APPROVAL_KIND[item.type];
+    if(approval !== undefined) {
+        const draft = item.completion === undefined ? '' : ` (draft UID ${item.completion.draftUid})`;
+        return {
+            source: 'discord-outbox',
+            key:    item.id,
+            wake:   false,
+            text:   `The queued request to approve ${approval}${draft} was dropped: ${cause}. The admin may never have seen its card in channel ${item.destination}, but the card can be there all the same. Look in the channel before you ask again.`,
+        };
+    }
     const posted = item.progress.deliveredParts;
     let partial = '';
     let unrecorded = 'it';
@@ -62,13 +81,12 @@ export function describeDiscardedMessage(item: OutboxItem, reason: ReportedDisca
 
 /**
  * A deleted reply target is reported regardless of the queued message's type. Other discards
- * report only Izzy's own words: replies and tool sends, perch output and catch-up output. The
- * notice and deletion commit together.
+ * are reported for every type but email notifications, which Izzy neither wrote nor waits for.
+ * The notice and deletion commit together.
  */
 export function createOutboxDiscardReporter(discard: (item: OutboxItem, notice: NotifyParams, reason: ReportedDiscardReason) => 'discarded' | false): OutboxDiscardReporter {
     return (item, reason) => {
-        const ownWords = item.type === 'agent_response' || QUIET_OUTPUT_KIND[item.type] !== undefined;
-        if(reason !== 'reply_target_deleted' && !ownWords) {
+        if(reason !== 'reply_target_deleted' && item.type === 'email_notification') {
             return true;
         }
         return discard(item, describeDiscardedMessage(item, reason), reason);

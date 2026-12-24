@@ -2717,6 +2717,17 @@ describe('Contact command pending-state and timestamp contracts', () => {
         expect(backend.createWithFreeId.mock.calls.map(call => call[0])).toEqual(['first-person', 'second-person']);
     });
 
+    test('a discarded pending request can no longer be approved, and another one still can', async () => {
+        approvals.storePendingRequest('unsent', { action: 'create', personId: createPersonId('first-person'), displayName: 'First', addIdentifiers: [] });
+        approvals.storePendingRequest('sent', { action: 'create', personId: createPersonId('second-person'), displayName: 'Second', addIdentifiers: [] });
+
+        approvals.discardPendingRequest('unsent');
+        await approvals.handleButton(makeButtonInteraction('contact-approve:unsent').interaction);
+        await approvals.handleButton(makeButtonInteraction('contact-approve:sent').interaction);
+
+        expect(backend.createWithFreeId.mock.calls.map(call => call[0])).toEqual(['second-person']);
+    });
+
     test('the delete-confirmation embed is titled exactly "Deleted ✓"', async () => {
         approvals.storePendingDeletion('delete-title', SAMPLE_CONTACT.personId);
         const { interaction, editReply } = makeButtonInteraction('contact-delete-confirm:delete-title');

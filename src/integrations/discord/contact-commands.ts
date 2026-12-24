@@ -622,6 +622,11 @@ export class ContactApprovalHandler {
         this.pendingRequests.set(uuid, request);
     }
 
+    /** Forget a pending request whose approval embed could not be sent. */
+    discardPendingRequest(uuid: string): void {
+        this.pendingRequests.delete(uuid);
+    }
+
     /**
      * Store a pending deletion before sending the confirmation embed.
      */

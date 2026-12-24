@@ -46,7 +46,7 @@ import * as staticConfigModule from '@/config/loader';
 import type { App } from '@/index';
 import * as staticIndexModule from '@/index';
 import * as staticBskyModule from '@/integrations/bsky';
-import { CalendarCommandHandler, UnavailableCalendarCommandHandler } from '@/integrations/discord';
+import { CalendarCommandHandler, ContactApprovalHandler, UnavailableCalendarCommandHandler } from '@/integrations/discord';
 import * as staticDiscordIndexModule from '@/integrations/discord';
 import * as staticDiscordModule from '@/integrations/discord/bot';
 import { DiscordCapabilityImpl } from '@/integrations/discord/capability';
@@ -1605,6 +1605,48 @@ describe('createApp', () => {
             const [channelId, , sendOptions] = sendToChannelSpy.mock.calls[0];
             expect(channelId).toBe(ADMIN_REVIEW_CHANNEL_ID);
             expect(sendOptions).toEqual({ priority: 'high', type: 'contact_approval' });
+        });
+
+        test('a contact approval request that was not sent fails and leaves no pending request', async () => {
+            wireHappyPath(spies, {}, {}, false, false);
+            const createMcpSharedDepsSpy = spyOn(staticMcpServersModule, 'createMcpSharedDeps');
+            const sendToChannelSpy = spyOn(DiscordCapabilityImpl.prototype, 'sendToChannel').mockResolvedValue({ status: 'unavailable' });
+            const storeSpy = spyOn(ContactApprovalHandler.prototype, 'storePendingRequest');
+            const discardSpy = spyOn(ContactApprovalHandler.prototype, 'discardPendingRequest');
+            const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+            });
+            spies.push(createMcpSharedDepsSpy, sendToChannelSpy, storeSpy, discardSpy, createConversationConductorSpy);
+
+            const { createApp } = staticIndexModule;
+            await createApp();
+
+            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendApprovalRequest;
+            await expect(sendApprovalRequest({ action: 'create', displayName: 'Alice', addIdentifiers: [] })).rejects.toThrow(`Discord channel not accessible: ${ADMIN_REVIEW_CHANNEL_ID}`);
+
+            expect(storeSpy).toHaveBeenCalledTimes(1);
+            expect(discardSpy.mock.calls).toEqual([[storeSpy.mock.calls[0][0]]]);
+        });
+
+        test('a contact approval request too long for its card fails and stores no pending request', async () => {
+            wireHappyPath(spies, {}, {}, false, false);
+            const createMcpSharedDepsSpy = spyOn(staticMcpServersModule, 'createMcpSharedDeps');
+            const sendToChannelSpy = spyOn(DiscordCapabilityImpl.prototype, 'sendToChannel').mockResolvedValue({ status: 'sent' });
+            const storeSpy = spyOn(ContactApprovalHandler.prototype, 'storePendingRequest');
+            const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+            });
+            spies.push(createMcpSharedDepsSpy, sendToChannelSpy, storeSpy, createConversationConductorSpy);
+
+            const { createApp } = staticIndexModule;
+            await createApp();
+
+            const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendApprovalRequest;
+            // Discord allows 1024 characters in an embed field
+            await expect(sendApprovalRequest({ action: 'create', displayName: 'Alice', addIdentifiers: [], notes: 'n'.repeat(1025) })).rejects.toThrow('Received one or more errors');
+
+            expect(storeSpy).not.toHaveBeenCalled();
+            expect(sendToChannelSpy).not.toHaveBeenCalled();
         });
 
         test('threads the top-level admin review channel into setupEmail\'s options', async () => {
