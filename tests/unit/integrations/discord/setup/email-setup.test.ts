@@ -20,7 +20,7 @@ import type { EmailApprovalCard } from '@/integrations/discord/approvals/email-a
 import { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { buildReviewEmbed, buildUnsafeAlert } from '@/integrations/discord/approvals/email-embeds';
 import { setupEmail, buildEmailApprovalCardTransport, buildEmailProcessorCallbacks, prepareInboundCard, type EmailSetupOptions, type PrepareInboundCardDeps } from '@/integrations/discord/setup/email-setup';
-import { EmailProcessor, type EmailClassifier, type EmailMetadata, type ClassifierVerdict, type ProcessEmailCallbacks, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
+import { EmailProcessor, EmailClassifier, type EmailMetadata, type ClassifierVerdict, type WildDuckEmailMetadata, WildDuckClient, ClassifierVerdictType, EmailFolder  } from '@/integrations/email';
 import type { ApprovedOutboundActionBackend } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 
@@ -120,8 +120,6 @@ function makeDeferred(): { promise: Promise<void>, resolve: () => void } {
 const MINIMAL_EMAIL_CONFIG = {
     user:                           'test@example.com',
     password:                       'secret',
-    pollFallbackMs:                 300_000,
-    sseReconnectDelayMs:            5000,
     maxBodySizeBytes:               50_000,
     wildDuckApiUrl:                 'http://localhost:8080',
     sendReservoirCapacity:          24,
@@ -180,6 +178,10 @@ describe('setupEmail — isSendableChannel type guard', () => {
             _deps:  { sleep: noopSleep },
             notify: makeNotify(),
         };
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
     });
 
     it('exposes the approval card presenter, wired to the email tools', async () => {
@@ -316,25 +318,44 @@ describe('setupEmail — isSendableChannel type guard', () => {
 
     it('wires its WildDuck client, preview URL function and retry sleep into the review and unsafe cards', async () => {
         const sleep = mock(async (_ms: number) => undefined);
-        const getFullMessage = mock(async (_folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => failure('wildduck down'));
-        const sendToChannel = mock(async (_channelId: string, _content: unknown, _options?: unknown) => ({ status: 'sent' as const }));
+        // The mail is read from the Inbox, and moved to Review, where reading it fails.
+        const getFullMessage = mock(async (folder: string, _uid: number): Promise<WildDuckEmailMetadata | null> => (
+            folder === EmailFolder.Inbox ? makeFullMessage() : failure('wildduck down')
+        ));
+        const classifySpy = spyOn(EmailClassifier.prototype, 'classify').mockResolvedValue(makeVerdict());
+        const cardSent = makeDeferred();
+        const sendToChannel = mock(async (_channelId: string, _content: unknown, _options?: unknown) => {
+            cardSent.resolve();
+            return { status: 'sent' as const };
+        });
         const inboundPreviewUrlFor = mock((folder: EmailFolder, uid: number, token: string): string | undefined => `https://preview.example/${folder}/${uid}/${token}`);
         options._deps = { sleep };
         options.discordCapability = { sendToChannel } as never;
         options.inboundPreviewUrlFor = inboundPreviewUrlFor;
         options.wildDuckClient = {
             ...options.wildDuckClient,
+            listMessages:          mock(async () => [{ id: 42 }]),
+            moveMessage:           mock(async () => 5),
             getFullMessage,
             getMessage:            mock(async () => ({ id: 1, metaData: {} })),
             updateMessageMetadata: mock(async () => undefined),
         } as unknown as WildDuckClient;
-        const result = await setupEmail(options);
-        // The listener holds the processor, which holds the callbacks setupEmail built.
-        const { callbacks } = (result.listener as unknown as { processor: { callbacks: ProcessEmailCallbacks } }).processor;
+        const { listener } = await setupEmail(options);
 
-        await callbacks.onReview?.(makeEmail({ uid: 5 }), makeVerdict());
+        jest.useFakeTimers();
+        try {
+            listener.start();
+            listener.wake();
+            jest.advanceTimersByTime(1);
+            await cardSent.promise;
+        } finally {
+            await listener.stop();
+            classifySpy.mockRestore();
+        }
 
-        expect(getFullMessage).toHaveBeenCalledTimes(3);
+        expect(getFullMessage.mock.calls).toEqual([
+            [EmailFolder.Inbox, 42], [EmailFolder.Review, 5], [EmailFolder.Review, 5], [EmailFolder.Review, 5],
+        ]);
         expect(sleep).toHaveBeenCalledTimes(2);
         expect(inboundPreviewUrlFor).toHaveBeenCalledTimes(1);
         const card = sendToChannel.mock.calls[0][1] as { embeds: { toJSON: () => { description?: string } }[], components: { toJSON: () => { components: unknown[] } }[] };
@@ -363,12 +384,14 @@ describe('setupEmail — isSendableChannel type guard', () => {
 
     it('targets the configured WildDuck API URL when it creates the client', async () => {
         options.wildDuckClient = undefined;
-        const initSpy = spyOn(WildDuckClient.prototype, 'init').mockResolvedValue(undefined);
+        const fetchSpy = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('server down'));
+        try {
+            await expect(setupEmail(options)).rejects.toThrow('server down');
 
-        const result = await setupEmail(options);
-
-        expect(result.wildDuckClient.getApiUrl()).toBe(MINIMAL_EMAIL_CONFIG.wildDuckApiUrl);
-        initSpy.mockRestore();
+            expect(fetchSpy.mock.calls[0][0]).toBe(`${MINIMAL_EMAIL_CONFIG.wildDuckApiUrl}/authenticate`);
+        } finally {
+            fetchSpy.mockRestore();
+        }
     });
 
     it('does not finish setup until a newly-created WildDuck client is initialized', async () => {
@@ -1293,14 +1316,15 @@ describe('buildEmailProcessorCallbacks — inbound cards', () => {
     });
 });
 
-describe('setupEmail — listener timing', () => {
+describe('setupEmail — listener', () => {
     afterEach(() => {
         jest.useRealTimers();
     });
 
-    it('schedules the fallback poll at pollFallbackMs, not at the SSE reconnect delay', async () => {
+    it('leaves the listener stopped, and gives it the health registry for the failed checks', async () => {
         jest.useFakeTimers();
-        const listMessages = mock(async () => []);
+        const listMessages = mock(async () => failure('server down'));
+        const sendEvent = mock((_service: string, _event: unknown) => undefined);
         const result = await setupEmail({
             emailConfig:           MINIMAL_EMAIL_CONFIG,
             client:                {} as unknown as Client,
@@ -1318,21 +1342,19 @@ describe('setupEmail — listener timing', () => {
             allowlistInteractionHandler: {} as unknown as AllowlistInteractionHandler,
             _deps:                       { sleep: noopSleep },
             notify:                      makeNotify(),
+            healthRegistry:              { sendEvent } as unknown as EmailSetupOptions['healthRegistry'],
         });
+        expect(jest.getTimerCount()).toBe(0);
 
-        await result.listener.start();
+        result.listener.start();
         try {
-            expect(listMessages).toHaveBeenCalledTimes(1);
-
-            // The SSE reconnect delay (5000 ms) elapses without a poll.
-            jest.advanceTimersByTime(MINIMAL_EMAIL_CONFIG.sseReconnectDelayMs);
-            await drainMicrotasks();
-            expect(listMessages).toHaveBeenCalledTimes(1);
-
-            // The poll fires once the full pollFallbackMs has elapsed.
-            jest.advanceTimersByTime(MINIMAL_EMAIL_CONFIG.pollFallbackMs - MINIMAL_EMAIL_CONFIG.sseReconnectDelayMs);
-            await drainMicrotasks();
-            expect(listMessages).toHaveBeenCalledTimes(2);
+            for(const checks of [1, 2, 3]) {
+                jest.advanceTimersByTime(300_000);
+                // eslint-disable-next-line no-await-in-loop -- each check must finish before the next timer fires
+                await drainMicrotasks();
+                expect(listMessages).toHaveBeenCalledTimes(checks);
+            }
+            expect(sendEvent.mock.calls).toEqual([['email', { type: 'CONNECTION_LOST', error: 'server down' }]]);
         } finally {
             await result.listener.stop();
         }

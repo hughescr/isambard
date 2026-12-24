@@ -12,6 +12,9 @@ export { ServiceHealthRegistryImpl } from './health-registry';
 export type { ReconnectionLoop } from './reconnection-loop';
 export { createReconnectionLoop } from './reconnection-loop';
 
+export type { SingleFlightLoop } from './single-flight-loop';
+export { createSingleFlightLoop } from './single-flight-loop';
+
 // Outbox
 export type { OutboxItem, OutboxItemType, OutboxPriority, OutboxService, OutboxDiscardReason, DrainerDiscardReason, ReportedDiscardReason, OutboxDiscardReporter, OutboxCompletion, PreviousApprovalCard } from './outbox';
 export { serializedDiscordPayloadSchema, outboxServiceSchema, OutboxBackend } from './outbox';

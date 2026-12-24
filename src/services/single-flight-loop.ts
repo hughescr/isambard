@@ -1,4 +1,4 @@
-import type { ServiceLogger } from '../types';
+import type { ServiceLogger } from './types';
 
 /** Default poll interval for the approved-outbound-action loops. */
 export const DEFAULT_POLL_INTERVAL_MS = 30_000;
@@ -13,13 +13,16 @@ export interface SingleFlightLoopDeps<T> {
      * included) and starts no other.
      */
     run:            (signal: AbortSignal) => Promise<T>
-    /** Whether a pass did work: progress resets the poll interval to base, none doubles it. */
-    madeProgress:   (result: T) => boolean
     baseIntervalMs: number
-    maxIntervalMs:  number
-    logger:         ServiceLogger
+    /** Longer waits while there is nothing to do. Omitted: every wait is `baseIntervalMs`. */
+    backoff?: {
+        /** Whether a pass did work: progress resets the poll interval to base, none doubles it. */
+        madeProgress:  (result: T) => boolean
+        maxIntervalMs: number
+    }
+    logger: ServiceLogger
     /** Prefix for the loop's debug log messages, e.g. `'Approved outbound action'`. */
-    label:          string
+    label:  string
 }
 
 export interface SingleFlightLoop<T> {
@@ -55,7 +58,7 @@ export interface SingleFlightLoop<T> {
  * setting a new one, so at most one timer is ever pending.
  */
 export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): SingleFlightLoop<T> {
-    const { run, madeProgress, baseIntervalMs, maxIntervalMs, logger, label } = deps;
+    const { run, baseIntervalMs, backoff, logger, label } = deps;
 
     let stopped = true;
     let inFlight: Promise<T> | undefined;
@@ -80,14 +83,17 @@ export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): Single
     }
 
     function adjustInterval(result: T): void {
-        if(madeProgress(result)) {
+        if(backoff === undefined) {
+            return;
+        }
+        if(backoff.madeProgress(result)) {
             if(currentIntervalMs !== baseIntervalMs) {
                 logger.debug({ intervalMs: baseIntervalMs }, `${label} poll interval reset to base`);
             }
             currentIntervalMs = baseIntervalMs;
             return;
         }
-        const next = Math.min(currentIntervalMs * 2, maxIntervalMs);
+        const next = Math.min(currentIntervalMs * 2, backoff.maxIntervalMs);
         if(next !== currentIntervalMs) {
             logger.debug({ intervalMs: next }, `${label} poll interval extended`);
         }

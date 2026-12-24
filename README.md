@@ -16,7 +16,7 @@ A core goal of Isambard is to use available model capacity economically. Izzy ca
 - **Persistent Memory** - SQLite-backed three-layer memory system (identity/state/events), with semantic search over the memories
 - **Message History** - Search and cache Discord message history for context
 - **Time Awareness** - Temporal context injection and relative time formatting
-- **Email Integration** - Inbox reading and outbound email via WildDuck HTTP API with SSE push notifications and admin approval workflow
+- **Email Integration** - Inbox reading and outbound email via WildDuck HTTP API, with an Inbox check every five minutes and an admin approval workflow
 - **Bluesky Integration** - AT Protocol client for feeds, posts, DMs, and social graph with Discord-based approval workflow
 - **Calendar Integration** - Read-only CalDAV access with personal/shared calendar registry via Discord slash commands. Calendar MCP event responses carry a discriminated `time` object: `all_day` local dates (`endExclusive`), `floating` zone-less local date-times, or `timed` ISO instants and optional source timezone; no top-level instant pair is synthesized for date-only or floating events.
 - **Zotero Library** - Optional access to the shared "Izzy-Craig Collab" Zotero group: search and read items (notes and reader annotations included), add papers by DOI, arXiv id or URL, add other items from supplied metadata, attach and download PDFs, edit fields, tags, notes and collections. Deleting means the group Trash only (see [docs/zotero.md](docs/zotero.md))
@@ -424,7 +424,7 @@ src/
 │   │   │   ├── conductor-processor.ts     # Bridges the conversation conductor onto MessageProcessor
 │   │   │   ├── discord-envelope-provider.ts # Builds the platform-agnostic DiscordEnvelopeInput a Discord turn hands to the conductor
 │   │   │   ├── event-handler-setup.ts     # Channel registry init, message processing, cleanup handlers
-│   │   │   ├── email-setup.ts             # Email MCP server init and WildDuck SSE listener lifecycle
+│   │   │   ├── email-setup.ts             # Builds the email components: Inbox listener, review and approval handlers, MCP server
 │   │   │   ├── bsky-setup.ts              # Bluesky integration setup and approval callbacks (wires src/integrations/bsky/dm-poller.ts)
 │   │   │   └── wake-delivery.ts           # Delivers a background-work wake turn's reply to Discord
 │   │   ├── presence/                # Dynamic status updates reflecting agent activity
@@ -468,10 +468,10 @@ src/
 │   │       ├── fetcher.ts           # Fetches image attachments from Discord URLs
 │   │       ├── formatting.ts        # Byte formatting and attachment info appending
 │   │       └── index.ts             # Public attachment utility exports
-│   ├── email/                       # Email integration (WildDuck HTTP API + SSE)
+│   ├── email/                       # Email integration (WildDuck HTTP API)
 │   │   ├── types.ts                     # Email types (EmailFolder, WildDuckMessage, SearchCriteria)
 │   │   ├── wildduck-client.ts           # WildDuck HTTP API client (search, flags, drafts, send)
-│   │   ├── wildduck-listener.ts         # WildDuck SSE listener with poll fallback
+│   │   ├── wildduck-listener.ts         # Reads unread Inbox mail at start and every five minutes
 │   │   ├── email-processor.ts           # Email processing pipeline
 │   │   ├── outbound-approvals.ts        # EmailOutboundApprovals: approve/reject operations (no Discord)
 │   │   ├── draft-review-state.ts        # Persisted review state for a draft awaiting admin approval
@@ -605,6 +605,7 @@ src/
 │   ├── health-registry.ts              # ServiceHealthRegistryImpl: registers services, tracks health, sendEvent()
 │   ├── lifecycle-orchestrator.ts       # serviceLifecycleMachine: per-service xstate health/reconnect state machine
 │   ├── reconnection-loop.ts            # Reconnection handling with exponential backoff
+│   ├── single-flight-loop.ts           # Coalescing polling loop shared by the action executor, outcome reporter and email listener
 │   ├── error-boundary.ts               # Process-level uncaughtException/unhandledRejection boundary handlers
 │   ├── types.ts                        # Service types (ServiceName, HealthState, minimal logger interface)
 │   ├── index.ts                        # Public exports
@@ -621,7 +622,6 @@ src/
 │   │   ├── outcome-reporter.ts         # Polling reporter that delivers each durable action outcome to Izzy and its approval card
 │   │   ├── outcome.ts                  # Builds the approval-card and Izzy notification copy for action outcomes
 │   │   ├── send-timeout.ts             # Races an external send against a deadline and clears its timer when settled
-│   │   ├── single-flight-loop.ts       # Coalescing, adaptive-polling loop shared by action executor and outcome reporter
 │   │   ├── waking-writer.ts            # Writer wrapper that wakes the executor after a durable approval write
 │   │   ├── retry-on-reconnect.ts       # Health listener resetting transient failures on reconnect
 │   │   ├── types.ts                    # approved/executed/failed schema and writer interface

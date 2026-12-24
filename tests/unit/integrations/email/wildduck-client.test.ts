@@ -1283,7 +1283,6 @@ describe('WildDuckClient', () => {
             auth.resolve(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
             expect(await patient).toEqual({ id: 42 });
             expect(server.authCalls()).toBe(1);
-            expect(client.getAuthToken()).toBe('refreshed-token');
         });
 
         test('a re-authentication answered 404 is an auth failure, told apart from a message answered 404', async () => {
@@ -3478,45 +3477,6 @@ describe('WildDuckClient', () => {
 
             // Only 3 calls: authenticate + loadMailboxes + failed POST (no re-authenticate)
             expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-    });
-
-    // -----------------------------------------------------------------------
-    // getAuthToken()
-    // -----------------------------------------------------------------------
-    describe('getAuthToken()', () => {
-        test('returns null before init()', () => {
-            const client = new WildDuckClient(CLIENT_OPTIONS);
-            expect(client.getAuthToken()).toBeNull();
-        });
-
-        test('returns the token after init()', async () => {
-            const client = await makeInitializedClient();
-            expect(client.getAuthToken()).toBe('test-auth-token');
-        });
-
-        test('returns null after shutdown()', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-            await client.shutdown();
-
-            expect(client.getAuthToken()).toBeNull();
-        });
-    });
-
-    // -----------------------------------------------------------------------
-    // getApiUrl()
-    // -----------------------------------------------------------------------
-    describe('getApiUrl()', () => {
-        test('returns the base URL provided in options', () => {
-            const client = new WildDuckClient(CLIENT_OPTIONS);
-            expect(client.getApiUrl()).toBe('https://wildduck-api.example.com');
-        });
-
-        test('returns the base URL after init()', async () => {
-            const client = await makeInitializedClient();
-            expect(client.getApiUrl()).toBe('https://wildduck-api.example.com');
         });
     });
 

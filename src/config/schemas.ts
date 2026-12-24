@@ -84,8 +84,6 @@ export type EmailPreviewConfig = z.infer<typeof emailPreviewConfigSchema>;
 export const emailConfigSchema = z.object({
     user:                           z.string().min(1),
     password:                       z.string().min(1),
-    pollFallbackMs:                 z.number().int().positive().default(300_000),    // 5 min
-    sseReconnectDelayMs:            z.number().int().positive().default(5000),
     maxBodySizeBytes:               z.number().int().positive().default(50_000),
     wildDuckApiUrl:                 z.url(),
     sendReservoirCapacity:          z.number().int().positive().default(24),

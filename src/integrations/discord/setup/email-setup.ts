@@ -16,7 +16,7 @@ import { createChannelId, type ChannelId } from '@/integrations/discord/types';
 import {
     EmailClassifier,
     EmailProcessor,
-    WildDuckListener,
+    createWildDuckListener,
     EmailFolder,
     formatMailboxMessageRef,
     WildDuckClient,
@@ -25,7 +25,8 @@ import {
     findingsSummary,
     newInboundPreviewMeta,
     withInboundPreviewMeta,
-    type ProcessEmailCallbacks
+    type ProcessEmailCallbacks,
+    type WildDuckListener
 } from '@/integrations/email';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionBackend, type ApprovedOutboundActionWriter, type ReconnectionLoop, type ServiceHealthRegistry } from '@/services';
 import type { PersonAllowlist } from '@/storage';
@@ -386,11 +387,7 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
     const rateLimiter = new TokenBucketRateLimiter({ capacity: emailConfig.sendReservoirCapacity, refillRatePerHour: emailConfig.sendReservoirRefillRatePerHour });
 
     // Create listener (not started yet — started in clientReady handler)
-    const listener = new WildDuckListener(wildDuckClient, processor, {
-        pollFallbackMs:      emailConfig.pollFallbackMs,
-        sseReconnectDelayMs: emailConfig.sseReconnectDelayMs,
-        healthRegistry:      options.healthRegistry,
-    });
+    const listener = createWildDuckListener({ wildDuckClient, processor, healthRegistry: options.healthRegistry });
 
     // The outbound approval operations — the only writer of an existing draft's metaData, under
     // `email-draft:<uid>` keys on the process-wide card gate — and their Discord adapter (handles

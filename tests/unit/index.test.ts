@@ -148,6 +148,8 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     createBotSpy:       ReturnType<typeof spyOn>
     recordMemoryAccess: ReturnType<typeof mock>
     emailSetupSpy:      ReturnType<typeof spyOn>
+    emailListenerStart: ReturnType<typeof mock>
+    emailListenerWake:  ReturnType<typeof mock>
     emailListenerStop:  ReturnType<typeof mock>
     bskySetupSpy?:      ReturnType<typeof spyOn>
     dmPollerStart:      ReturnType<typeof mock>
@@ -163,9 +165,11 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     // so letting it run for real while capturing its call args is cheaper and closer to production
     // than stubbing it.
     const jevClassifierSpy = spyOn(staticJevModule, 'createJevOutboxFailureClassifier');
+    const emailListenerStart = mock(() => undefined);
+    const emailListenerWake = mock(() => undefined);
     const emailListenerStop = mock(async () => {});
     const emailSetupSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-        listener:                     { start: mock(async () => {}), stop: emailListenerStop } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
+        listener:                     { start: emailListenerStart, wake: emailListenerWake, stop: emailListenerStop },
         reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
         emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
         outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
@@ -257,8 +261,6 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
                     email: {
                         user:                           'user@example.com',
                         password:                       'emailpass',
-                        pollFallbackMs:                 300_000,
-                        sseReconnectDelayMs:            5000,
                         maxBodySizeBytes:               50_000,
                         wildDuckApiUrl:                 'https://wildduck.example.com',
                         sendReservoirCapacity:          24,
@@ -292,7 +294,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     );
 
     return {
-        createBotSpy, recordMemoryAccess, emailSetupSpy, emailListenerStop, bskySetupSpy, dmPollerStart, dmPollerStop, jevClassifierSpy,
+        createBotSpy, recordMemoryAccess, emailSetupSpy, emailListenerStart, emailListenerWake, emailListenerStop, bskySetupSpy, dmPollerStart, dmPollerStop, jevClassifierSpy,
     };
 }
 
@@ -680,8 +682,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -734,8 +734,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -849,7 +847,7 @@ describe('createApp', () => {
 
             // Mock setupEmail to prevent real email integration setup
             const setupEmailSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-                listener:                     { start: mock(async () => {}), stop: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
+                listener:                     { start: mock(() => undefined), wake: mock(() => undefined), stop: mock(async () => undefined) },
                 reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
                 emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
                 outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
@@ -879,8 +877,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -985,6 +981,21 @@ describe('createApp', () => {
             expect(startSessionsSpy.mock.calls[0][0].host).toBe(createBotSpy.mock.results[0]!.value);
             expect(open).not.toHaveBeenCalled();
             await app.stop();
+        });
+
+        test('app.start() starts the email listener and wakes it, so the first mail check does not wait for the interval', async () => {
+            const { emailListenerStart, emailListenerWake } = wireHappyPath(spies);
+            const { createApp } = staticIndexModule;
+            const app = await createApp();
+            expect(emailListenerStart).not.toHaveBeenCalled();
+
+            await app.start();
+
+            expect(emailListenerStart).toHaveBeenCalledTimes(1);
+            expect(emailListenerWake).toHaveBeenCalledTimes(1);
+            // A wake before the start does nothing.
+            expect(emailListenerStart.mock.invocationCallOrder[0]).toBeLessThan(emailListenerWake.mock.invocationCallOrder[0]);
+            expect(mockLogger.info).toHaveBeenCalledWith({ msg: 'Email listener started' });
         });
 
         test('a repeated app.start() without an intervening stop reuses the lifecycle startSessions chain instead of launching a second one', async () => {
@@ -2184,7 +2195,7 @@ describe('createApp', () => {
 
             // Mock setupEmail to prevent real email integration setup
             const setupEmailSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-                listener:                     { start: mock(async () => {}), stop: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
+                listener:                     { start: mock(() => undefined), wake: mock(() => undefined), stop: mock(async () => undefined) },
                 reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
                 emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
                 outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
@@ -2214,8 +2225,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -2316,7 +2325,7 @@ describe('createApp', () => {
 
             // Mock setupEmail to prevent real email integration setup
             const setupEmailSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-                listener:                     { start: mock(async () => {}), stop: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
+                listener:                     { start: mock(() => undefined), wake: mock(() => undefined), stop: mock(async () => undefined) },
                 reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
                 emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
                 outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
@@ -2346,8 +2355,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -2450,7 +2457,7 @@ describe('createApp', () => {
 
             // Mock setupEmail to prevent real email integration setup
             const setupEmailSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-                listener:                     { start: mock(async () => {}), stop: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
+                listener:                     { start: mock(() => undefined), wake: mock(() => undefined), stop: mock(async () => undefined) },
                 reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
                 emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
                 outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
@@ -2480,8 +2487,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -2588,7 +2593,7 @@ describe('createApp', () => {
 
             // Mock setupEmail to prevent real email integration setup
             const setupEmailSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-                listener:                     { start: mock(async () => {}), stop: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
+                listener:                     { start: mock(() => undefined), wake: mock(() => undefined), stop: mock(async () => undefined) },
                 reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
                 emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
                 outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
@@ -2618,8 +2623,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -2686,8 +2689,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -2745,8 +2746,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -2799,8 +2798,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,
@@ -2918,7 +2915,7 @@ describe('createApp', () => {
 
             // Mock setupEmail to prevent real email integration setup
             const setupEmailSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-                listener:                     { start: mock(async () => {}), stop: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
+                listener:                     { start: mock(() => undefined), wake: mock(() => undefined), stop: mock(async () => undefined) },
                 reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
                 emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
                 outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
@@ -2948,8 +2945,6 @@ describe('createApp', () => {
                 email:   {
                     user:                           'user@example.com',
                     password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
                     maxBodySizeBytes:               50_000,
                     wildDuckApiUrl:                 'https://wildduck.example.com',
                     sendReservoirCapacity:          24,

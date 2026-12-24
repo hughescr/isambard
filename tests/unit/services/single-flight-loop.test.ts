@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
-import { createSingleFlightLoop, type SingleFlightLoop } from '@/services/approved-outbound-action/single-flight-loop';
+import { createSingleFlightLoop, type SingleFlightLoop } from '@/services/single-flight-loop';
 import type { ServiceLogger } from '@/services/types';
 
 const BASE = 1000;
@@ -41,9 +41,8 @@ describe('createSingleFlightLoop', () => {
         };
         loop = createSingleFlightLoop({
             run,
-            madeProgress:   result => result > 0,
             baseIntervalMs: BASE,
-            maxIntervalMs:  MAX,
+            backoff:        { madeProgress: result => result > 0, maxIntervalMs: MAX },
             logger,
             label:          'Test loop',
         });
@@ -427,6 +426,20 @@ describe('createSingleFlightLoop', () => {
             [{ intervalMs: BASE * 4 }, 'Test loop poll interval extended'],
             [{ intervalMs: MAX }, 'Test loop poll interval extended'],
         ]);
+    });
+
+    test('without a backoff every pass is followed by the base interval', async () => {
+        loop = createSingleFlightLoop({ run, baseIntervalMs: BASE, logger, label: 'Test loop' });
+        loop.start();
+        for(const index of [0, 1, 2]) {
+            // eslint-disable-next-line no-await-in-loop -- each interval is armed only after the previous pass has settled.
+            await jest.advanceTimersByTimeAsync(BASE);
+            // eslint-disable-next-line no-await-in-loop -- each pass must settle before the next timer is armed.
+            await finish(index);
+            expect(run).toHaveBeenCalledTimes(index + 1);
+        }
+
+        expect(logger.debug).not.toHaveBeenCalled();
     });
 
     test('a rejected timer pass is logged and polling continues at the same interval', async () => {
