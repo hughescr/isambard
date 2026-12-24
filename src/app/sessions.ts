@@ -528,12 +528,15 @@ export async function createConversationConductor(params: CreateConversationCond
      * renders zero events purely because nothing has called `markEventsSeenAt`/`markEventsSeen`
      * yet — strictly less context than the pre-R1 bundle would be a regression, not an
      * improvement. The mark advances via `markEventsSeen()` once the bundle has actually been
-     * built, so a later compaction's window starts from here rather than replaying the same
-     * events again.
+     * built, so a later compaction does not replay the same events again. It advances to the time
+     * just before the build read the events, so one written during the build is shown later. For the
+     * same reason the state fingerprints are read before the build renders the state (#270).
      */
     async function buildBootBundleText(kind: Exclude<BootKind, 'reopen'>, cause: SessionOpenCause): Promise<string> {
+        const readAtMs = clock.now();
+        const stateRead = kind === 'compact' ? await contextPolicy.stateTopSetDelta() : undefined;
         const eventsSinceMs = kind === 'compact'
-            ? contextPolicy.eventsSinceMs() ?? (clock.now() - DEFAULT_BOOT_EVENTS_WINDOW_MS)
+            ? contextPolicy.eventsSinceMs() ?? (readAtMs - DEFAULT_BOOT_EVENTS_WINDOW_MS)
             : undefined;
 
         const text = await bootBundleBuilder.build({
@@ -545,8 +548,9 @@ export async function createConversationConductor(params: CreateConversationCond
             activeTasks: coveredByReopenHandshake(kind, cause) ? [] : ledgerStore.get().tasks.map(task => task.description),
         });
 
-        if(kind === 'compact') {
-            contextPolicy.markEventsSeen();
+        if(stateRead) {
+            contextPolicy.markEventsSeen(readAtMs);
+            contextPolicy.markStateReseeded(stateRead);
         }
 
         return text;
@@ -568,8 +572,9 @@ export async function createConversationConductor(params: CreateConversationCond
             getInnerConductor().compactionCompleted();
             // Gap: re-arm both context-policy gates (per-user memory, events delta) as if this
             // were a cold start, so the next turn re-injects rather than assuming the compacted
-            // transcript still remembers what was already shown. The summary itself is not
-            // persisted (see conductor.ts's module doc).
+            // transcript still remembers what was already shown. The state that the compaction
+            // bundle showed stays the baseline. The summary itself is not persisted (see
+            // conductor.ts's module doc).
             contextPolicy.resetAll();
         },
     };

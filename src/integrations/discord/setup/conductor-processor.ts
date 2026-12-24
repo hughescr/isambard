@@ -156,7 +156,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         const storedTimezone = await contextBuilder.loadUserTimezone(first.userId);
         const timezone = resolveTimezone(storedTimezone);
 
-        const [names, channelList, newEvents, stateTopSetDelta, calendarDelta, memoryBlock] = await Promise.all([
+        const [names, channelList, eventsRead, stateRead, calendarDelta, memoryBlock] = await Promise.all([
             envelopeProvider.resolveNames(first),
             envelopeProvider.channelList(),
             contextPolicy.eventsDelta(),
@@ -199,8 +199,8 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             now,
             timezone,
             timeHeader:      timeHeader(timezone),
-            newEvents:       newEvents.length > 0 ? newEvents : undefined,
-            stateChanged:    stateChangedOrUndefined(stateTopSetDelta),
+            newEvents:       eventsRead.events.length > 0 ? eventsRead.events : undefined,
+            stateChanged:    stateChangedOrUndefined(stateRead.delta),
             calendarChanged: calendarChangedOrUndefined(calendarDelta, calendarAgendaText, timezone),
             healthNote:      healthNote?.text,
             // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- intentional: an empty-string memory block must collapse to undefined too, not just null/undefined, so `??` would be wrong here
@@ -237,27 +237,19 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         // Gap 2 (post-compaction reset inputs): only mark when the envelope actually reached the
         // SDK — a withdrawn envelope's memory block/events delta/state-top-set delta were never
         // shown to Claude, so marking them seen would wrongly skip the real injection next time
-        // (Q9: `markStateTopSetSeen` gated here exactly like `markEventsSeen`). `markInjected` is
+        // (Q9: `markStateTopSetSeen` gated here exactly like `markEventsSeen`). Every mark takes the
+        // read that this envelope was built from, not the present state (#270): what the perch
+        // session, or Izzy, wrote during the turn is new to the next one. `markInjected` is
         // unconditional on a non-withdrawn submit (R1) — not further gated on `shouldInjectMemory`
         // — because the fingerprint recorded is always the block actually loaded this turn: when
         // `shouldInjectMemory` was false the block was unchanged, so re-recording the same
         // fingerprint is a no-op; when it was true, this is exactly the mark the next turn's
         // comparison needs.
         if(result.status !== 'withdrawn') {
-            contextPolicy.markEventsSeen();
-            // Best-effort: unlike markEventsSeen/markInjected (synchronous, in-memory, cannot
-            // throw), markStateTopSetSeen performs a real database query. The turn has already
-            // settled and its response is about to be handed back to the caller — a transient
-            // throttle/network error here must not take the completed reply down with it. A
-            // missed mark only costs one extra (harmless) delta on the next turn.
-            try {
-                await contextPolicy.markStateTopSetSeen();
-            } catch (err) {
-                logger.warn({ err, envelopeId: envelope.id }, 'markStateTopSetSeen failed; state top-set baseline not updated this turn');
-            }
+            // All synchronous, in-memory marks: none can throw and take the completed reply down.
+            contextPolicy.markEventsSeen(eventsRead.readAtMs);
+            contextPolicy.markStateTopSetSeen(stateRead);
             contextPolicy.markInjected(input.authorId, memoryBlock);
-            // Q12: synchronous, in-memory marks (like markEventsSeen/markInjected above) — cannot
-            // throw, so no try/catch is needed here.
             contextPolicy.markCalendarSeen(first.userId, calendarDelta);
             contextPolicy.markHealthSeen(healthNote);
         }

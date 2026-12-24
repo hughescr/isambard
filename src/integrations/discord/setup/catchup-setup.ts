@@ -203,9 +203,9 @@ export interface RunConductorInboxInitParams {
     /**
      * R1: drives the merged boot envelope's events-since-mark section. Seeded here from the
      * journal-derived `lastKnownAt` boundary (or the `bootEventsWindowMs` fallback) before
-     * `eventsDelta()` is read, then advanced via `markEventsSeen()` once the envelope has
-     * submitted. Optional — when omitted, the merged envelope carries no events section, exactly
-     * like omitting `healthRegistry` leaves `ContextPolicy.healthNote()` permanently disabled.
+     * `eventsDelta()` is read, then advanced to the time of that read via `markEventsSeen()` once
+     * the envelope has submitted. Optional — when omitted, the merged envelope carries no events
+     * section, exactly like omitting `healthRegistry` leaves `ContextPolicy.healthNote()` permanently disabled.
      */
     contextPolicy?:        ContextPolicy
     /**
@@ -414,9 +414,10 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * create); submits with a turn (`submitAndDeliverConductorEnvelope`, `{ priority: 'normal' }`)
      * when the envelope is a query envelope (unread mail or a lost task), or appends it
      * without opening one (`conversationConductor.appendWithoutTurn`) otherwise; advances the
-     * mark via `markEventsSeen()` only AFTER submission, so a failure partway through does not
-     * mark events seen that were never actually surfaced. A no-op for the events section (and the
-     * mark call) when `contextPolicy` was not supplied.
+     * mark to the time of the read via `markEventsSeen()` only AFTER submission, so neither a
+     * failure partway through, a withdrawn turn nor a refused append marks events seen that were
+     * never actually surfaced. A no-op for the events section (and the mark call) when
+     * `contextPolicy` was not supplied.
      *
      * Submits NOTHING at all — never calls `submit` nor `appendWithoutTurn` — when there is
      * genuinely nothing to report (no unread mail, no lost task, no events delta, and no reply
@@ -426,13 +427,13 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * empty) either way, so there is nothing lost by moving the mark forward.
      */
     async function submitMergedBootEnvelope(lostTasks: string[]): Promise<void> {
-        const eventsDelta = contextPolicy ? await contextPolicy.eventsDelta() : undefined;
+        const eventsRead = await contextPolicy?.eventsDelta();
 
         const overview = inboxManager.getUnreadOverview();
         // Stryker disable next-line llm: InboxManager.getUnreadOverview sums filter(...).length values from zero, so totalUnread is never negative and `<= 0` is unreachable.
         const hasNothingToReport = overview.totalUnread === 0
           && lostTasks.length === 0
-          && (eventsDelta?.length ?? 0) === 0
+          && (eventsRead?.events.length ?? 0) === 0
           && redeliveredTexts.length === 0
           && queuedTexts.length === 0;
 
@@ -443,20 +444,25 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                 now:          new Date(),
                 timezone,
                 timeHeader:   timeHeader(),
-                eventsDelta,
+                eventsDelta:  eventsRead?.events,
                 lostTasks,
                 redelivered:  redeliveredTexts,
                 queued:       queuedTexts,
             });
 
             if(envelope.mode === 'query') {
-                await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
-            } else {
-                conversationConductor.appendWithoutTurn(envelope);
+                const { status } = await submitAndDeliverConductorEnvelope(envelope, envelopeDeps);
+                if(status === 'withdrawn') {
+                    return;
+                }
+            } else if(!conversationConductor.appendWithoutTurn(envelope)) {
+                return;
             }
         }
 
-        contextPolicy?.markEventsSeen();
+        if(eventsRead) {
+            contextPolicy?.markEventsSeen(eventsRead.readAtMs);
+        }
     }
 
     /**

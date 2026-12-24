@@ -11,7 +11,7 @@ import { DateTime } from 'luxon';
 import { makeHealthEntry, makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import * as agentModule from '@/agent';
 import {
-    type AgendaEntry, type CalendarDelta, type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
+    type AgendaEntry, type CalendarDelta, type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type EventsDelta, type StateTopSetDelta, type StateTopSetRead, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
 } from '@/agent';
 import type { Envelope } from '@/agent/session/types';
 import { createLocalDate, createLocalDateTime, formatCalendarContext, type CalendarEvent } from '@/integrations/caldav';
@@ -61,6 +61,12 @@ class FakeConductor implements Conductor {
         }));
     }
 
+    /** Completes the newest still-pending `submit()` call before the older ones. */
+    settleNewest(): Envelope {
+        this.pending.unshift(...this.pending.splice(-1));
+        return this.settleOldest();
+    }
+
     /** Resolves the oldest still-pending `submit()` call with the result `build` makes for its envelope id. */
     settleOldestWith(build: (envelopeId: string) => TurnResult): Envelope {
         const next = this.pending.shift();
@@ -105,17 +111,31 @@ class FakeConductor implements Conductor {
     compactionCompleted = (): void => { throw new Error('FakeConductor.compactionCompleted is unused by conductor-processor.ts'); };
 }
 
+/** When {@link makeContextPolicy}'s `eventsDelta` read the events. */
+const EVENTS_READ_AT_MS = 777;
+
+/** What `eventsDelta()` resolves with for `events`. */
+function eventsDeltaOf(events: string[]): EventsDelta {
+    return { events, readAtMs: EVENTS_READ_AT_MS };
+}
+
+/** What `stateTopSetDelta()` resolves with for `delta`. */
+function stateReadOf(delta: StateTopSetDelta): StateTopSetRead {
+    return { delta, sequence: 1, fingerprints: new Map([['state/a', 'fp-a']]) };
+}
+
 function makeContextPolicy(overrides: Partial<ContextPolicy> = {}): ContextPolicy {
     return {
         shouldInjectUserMemory: jest.fn(() => true),
         markInjected:           jest.fn(),
         resetAll:               jest.fn(),
-        eventsDelta:            jest.fn(() => Promise.resolve([])),
+        eventsDelta:            jest.fn(() => Promise.resolve(eventsDeltaOf([]))),
         markEventsSeen:         jest.fn(),
         eventsSinceMs:          jest.fn(() => undefined),
         markEventsSeenAt:       jest.fn(),
-        stateTopSetDelta:       jest.fn(() => Promise.resolve({ added: [], removed: [], changed: [] })),
-        markStateTopSetSeen:    jest.fn(() => Promise.resolve()),
+        stateTopSetDelta:       jest.fn(() => Promise.resolve(stateReadOf({ added: [], removed: [], changed: [] }))),
+        markStateTopSetSeen:    jest.fn(),
+        markStateReseeded:      jest.fn(),
         calendarDelta:          jest.fn(() => Promise.resolve({ agenda: [], events: [], added: [], removed: [], changed: [], isFirst: false, polled: false })),
         markCalendarSeen:       jest.fn(),
         healthNote:             jest.fn(() => undefined),
@@ -496,7 +516,7 @@ describe('createConductorProcessor', () => {
     it('passes newEvents through to buildDiscordEnvelope verbatim when eventsDelta() resolves a non-empty array', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const events = ['- event one', '- event two'];
-        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(events)) });
+        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(eventsDeltaOf(events))) });
         const eventsProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
@@ -511,7 +531,7 @@ describe('createConductorProcessor', () => {
     it('passes a singleton event delta through to the envelope', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const events = ['- one new event'];
-        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(events)) });
+        contextPolicy = makeContextPolicy({ eventsDelta: jest.fn(() => Promise.resolve(eventsDeltaOf(events))) });
         coordinator.setProcessor(createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         }));
@@ -562,7 +582,7 @@ describe('createConductorProcessor', () => {
     it('fetches stateTopSetDelta() alongside eventsDelta() and passes its resolved value through to buildDiscordEnvelope\'s stateChanged param', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: ['state/one'], removed: ['state/two'], changed: ['state/three'] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const stateChangedProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
@@ -584,19 +604,126 @@ describe('createConductorProcessor', () => {
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: undefined }));
     });
 
-    it('marks the state top set seen for a completed (non-withdrawn) turn', async () => {
+    it('marks exactly what the envelope\'s reads covered as seen for a completed (non-withdrawn) turn', async () => {
+        const stateRead = stateReadOf({ added: [], removed: [], changed: [] });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateRead)) });
+        coordinator.setProcessor(createConductorProcessor({
+            conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
+        }));
+
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
         await flush();
+        expect(contextPolicy.markStateTopSetSeen).not.toHaveBeenCalled();
         conductor.settleOldest();
         await flush();
 
+        expect(contextPolicy.markEventsSeen).toHaveBeenCalledWith(EVENTS_READ_AT_MS);
         expect(contextPolicy.markStateTopSetSeen).toHaveBeenCalledTimes(1);
+        expect((contextPolicy.markStateTopSetSeen as ReturnType<typeof jest.fn>).mock.calls[0][0]).toBe(stateRead);
+    });
+
+    describe('notes that the other session writes during a turn (#270)', () => {
+        let events: { path: string, content: string, updatedAt: string }[];
+        let state: { path: string, contentFingerprint: string }[];
+
+        function writeEvent(path: string): void {
+            events.push({ path, content: `content of ${path}`, updatedAt: new Date(Date.now()).toISOString() });
+        }
+
+        /** Starts a turn for `messageId` and returns the text of its envelope with the promise that settles with the turn. */
+        async function startTurn(messageId: string, signal: AbortSignal = new AbortController().signal) {
+            const settled = processor([makeContext({ messageId })], null, signal);
+            await flush();
+            return { settled, text: conductor.submitCalls.at(-1)!.envelope.text };
+        }
+
+        beforeEach(async () => {
+            events = [];
+            state = [{ path: '/state/plan', contentFingerprint: 'v1' }];
+            const policy = createContextPolicy({
+                now:            () => Date.now(),
+                contextBuilder: {
+                    loadRecentEventsSince: (windowMs, _limit, now) => Promise.resolve(
+                        events.filter(event => Date.parse(event.updatedAt) >= now!.getTime() - windowMs) as never
+                    ),
+                    loadStateTopSet:    () => Promise.resolve([...state] as never),
+                    loadCalendarAgenda: () => Promise.resolve({ events: [], failed: [], unread: [] }),
+                },
+            });
+            processor = createConductorProcessor({
+                conductor, contextPolicy: policy, envelopeProvider, contextBuilder, resolveTimezone, logger,
+            });
+            // A first turn, so that both marks exist.
+            const { settled } = await startTurn('msg-first');
+            conductor.settleOldest();
+            await settled;
+            jest.setSystemTime(2000);
+        });
+
+        it('shows an event and a state change that were written during a turn in the next turn, once', async () => {
+            const during = await startTurn('msg-1');
+            jest.setSystemTime(3000);
+            writeEvent('/events/perch-note');
+            state = [{ path: '/state/plan', contentFingerprint: 'v2' }];
+            jest.setSystemTime(4000);
+            conductor.settleOldest();
+            await during.settled;
+
+            const next = await startTurn('msg-2');
+            conductor.settleOldest();
+            await next.settled;
+            jest.setSystemTime(5000);
+            const last = await startTurn('msg-3');
+
+            expect(during.text).not.toContain('/events/perch-note');
+            expect(next.text).toContain('content of /events/perch-note');
+            expect(next.text).toContain('/state/plan');
+            expect(last.text).not.toContain('/events/perch-note');
+            expect(last.text).not.toContain('/state/plan');
+        });
+
+        it('shows them again after a withdrawn turn', async () => {
+            writeEvent('/events/perch-note');
+            state = [{ path: '/state/plan', contentFingerprint: 'v2' }];
+            const abort = new AbortController();
+            const withdrawn = await startTurn('msg-1', abort.signal);
+            jest.setSystemTime(3000);
+            abort.abort();
+            await withdrawn.settled;
+
+            const next = await startTurn('msg-2');
+
+            expect(withdrawn.text).toContain('/events/perch-note');
+            expect(next.text).toContain('/events/perch-note');
+            expect(next.text).toContain('/state/plan');
+        });
+
+        it('keeps the marks of the newer turn when an older one ends after it', async () => {
+            const older = await startTurn('msg-1');
+            jest.setSystemTime(3000);
+            writeEvent('/events/perch-note');
+            state = [{ path: '/state/plan', contentFingerprint: 'v2' }];
+            jest.setSystemTime(4000);
+            const newer = await startTurn('msg-2');
+            conductor.settleNewest();
+            await newer.settled;
+            conductor.settleOldest();
+            await older.settled;
+            jest.setSystemTime(5000);
+
+            const next = await startTurn('msg-3');
+
+            expect(newer.text).toContain('/events/perch-note');
+            expect(newer.text).toContain('/state/plan');
+            expect(next.text).not.toContain('/events/perch-note');
+            expect(next.text).not.toContain('/state/plan');
+        });
     });
 
     it('passes stateChanged through to buildDiscordEnvelope when only added is non-empty', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: ['state/x'], removed: [], changed: [] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const addedOnlyProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
@@ -611,7 +738,7 @@ describe('createConductorProcessor', () => {
     it('passes stateChanged through to buildDiscordEnvelope when only removed is non-empty', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: [], removed: ['state/y'], changed: [] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const removedOnlyProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
@@ -636,7 +763,7 @@ describe('createConductorProcessor', () => {
     it('passes stateChanged through to buildDiscordEnvelope when only one of the three delta lists is non-empty', async () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
         const delta = { added: [], removed: [], changed: ['state/x'] };
-        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(delta)) });
+        contextPolicy = makeContextPolicy({ stateTopSetDelta: jest.fn(() => Promise.resolve(stateReadOf(delta))) });
         const singleChangeProcessor = createConductorProcessor({
             conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
         });
@@ -646,24 +773,6 @@ describe('createConductorProcessor', () => {
         await flush();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: delta }));
-    });
-
-    it('does not drop a completed turn\'s response when markStateTopSetSeen rejects; logs a warning and still marks the memory injection instead', async () => {
-        const markStateTopSetSeenError = new Error('database throttled');
-        contextPolicy = makeContextPolicy({ markStateTopSetSeen: jest.fn(() => Promise.reject(markStateTopSetSeenError)) });
-        const flakyProcessor = createConductorProcessor({
-            conductor, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger,
-        });
-
-        const resultPromise = flakyProcessor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
-        await flush();
-        conductor.settleOldest({ response: 'the answer' });
-
-        const result = await resultPromise;
-
-        expect(result.response).toBe('the answer');
-        expect(contextPolicy.markInjected).toHaveBeenCalledWith('user-1', '');
-        expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: markStateTopSetSeenError }), 'markStateTopSetSeen failed; state top-set baseline not updated this turn');
     });
 
     describe('Q12: calendar delta and health note wiring', () => {

@@ -13,8 +13,11 @@
  *   unchanged block is never re-injected no matter how long it has been, and a changed block
  *   is re-injected immediately regardless of how little time has passed.
  * - Events delta: {@link ContextPolicy.eventsDelta} returns the memory-preview-formatted
- *   events recorded since the last {@link ContextPolicy.markEventsSeen} call (or `[]` before
- *   the first mark). {@link ContextPolicy.eventsSinceMs} exposes that same mark (an absolute
+ *   events recorded since the mark (or `[]` before the first one), together with the time of the
+ *   read. {@link ContextPolicy.markEventsSeen} takes that time once the events were submitted, so
+ *   what is written during the turn (also by Izzy's own tools) comes up in the next delta. The
+ *   query includes the mark itself, so an event of that very millisecond can appear twice, but
+ *   none is lost. {@link ContextPolicy.eventsSinceMs} exposes the mark (an absolute
  *   epoch ms) so a caller building its own windowed query (the boot bundle, after a
  *   compaction) can render "events since the mark" without going through `eventsDelta`'s own
  *   memory-preview formatting, and {@link ContextPolicy.markEventsSeenAt} seeds the mark
@@ -24,19 +27,22 @@
  *   compaction time.
  * - State top-set delta: {@link ContextPolicy.stateTopSetDelta} diffs the CURRENT state top set
  *   (`loadStateTopSet(now)` — the same top-8-full-plus-30-preview set `loadHotState` renders)
- *   against the set captured at the last {@link ContextPolicy.markStateTopSetSeen} call,
+ *   against the set last recorded by {@link ContextPolicy.markStateTopSetSeen},
  *   reporting paths that newly entered the set (`added`), paths that fell out of it
  *   (`removed`), and paths present at both marks whose content fingerprint
  *   (`StateTopSetItem.contentFingerprint`, a hash of the item's content — deliberately NOT its
  *   `updatedAt`, which `create` and an ordinary `update` stamp even when the content is
  *   unchanged) differs (`changed`). Empty before the first mark, matching `eventsDelta`.
- *   {@link ContextPolicy.markStateTopSetSeen} is deliberately async and itself fetches the
- *   top set, unlike the synchronous `markEventsSeen()`: a timestamp is enough to drive
- *   `eventsDelta`'s time-windowed query, but a set-membership-plus-fingerprint diff has no
- *   "since" query equivalent — the mark must capture the actual baseline set to compare
- *   against next time. This is a deliberate asymmetry with `markEventsSeen`, not an oversight.
+ *   `markStateTopSetSeen` takes the {@link StateTopSetRead} behind the submitted delta and reads
+ *   nothing itself, so a change written during the turn is still reported by the next delta.
  *
- * {@link ContextPolicy.resetAll} clears every user fingerprint mark, the state top-set mark,
+ * Both of these marks ignore a read that is older than the one already recorded (two turns can end
+ * in the opposite order), and one that is not newer than the last {@link ContextPolicy.resetAll}
+ * (what it showed was compacted away). State reads are numbered for this, since two can fall in one
+ * millisecond and the older one must not win; an event read in doubt is only shown twice.
+ *
+ * {@link ContextPolicy.resetAll} clears every user fingerprint mark, the state top-set mark
+ * (except what this compaction's own start text showed: {@link ContextPolicy.markStateReseeded}),
  * the calendar poll cache and baselines, and the health mark — but deliberately NOT the events
  * mark (R1): a compaction can run for minutes with perch active in parallel, and events written
  * during that window must still be captured by the next `eventsDelta`/`eventsSinceMs` read
@@ -195,6 +201,14 @@ export interface HealthNote {
     sequence: number
 }
 
+/** {@link ContextPolicy.eventsDelta}'s result: what to show, and what {@link ContextPolicy.markEventsSeen} needs to record it as shown. */
+export interface EventsDelta {
+    /** Memory-preview-formatted events recorded since the mark. */
+    events:   string[]
+    /** When the read began (absolute epoch ms). An event recorded later may be missing from `events`. */
+    readAtMs: number
+}
+
 /** The paths that changed between two state-top-set marks. */
 export interface StateTopSetDelta {
     /** Paths present now that were absent from the last mark's set. */
@@ -205,26 +219,37 @@ export interface StateTopSetDelta {
     changed: string[]
 }
 
+/** {@link ContextPolicy.stateTopSetDelta}'s result: what to show, and what {@link ContextPolicy.markStateTopSetSeen} needs to record it as shown. */
+export interface StateTopSetRead {
+    delta:        StateTopSetDelta
+    /** This read's position among all state reads of the policy, in the order in which they started, from 1; higher is newer. */
+    sequence:     number
+    /** The content fingerprint of each path in the set that was read. */
+    fingerprints: ReadonlyMap<string, string>
+}
+
 /** Per-user memory gate plus self-owned events-delta and state-top-set-delta tracking. */
 export interface ContextPolicy {
     /** True when no fingerprint is recorded for `userId` (since construction or the last `resetAll`), or the recorded fingerprint differs from `block`'s current content fingerprint. No time window (R1). */
     shouldInjectUserMemory: (userId: string, block: string) => boolean
     /** Records `block`'s content fingerprint as `userId`'s just-injected mark. */
     markInjected:           (userId: string, block: string) => void
-    /** Clears every user's fingerprint mark, the state-top-set mark, the calendar poll cache/baselines, and the health mark, re-arming every gate EXCEPT the events mark (see the module doc). */
+    /** Clears every user's fingerprint mark, the state-top-set mark (unless the state was re-seeded since the last `resetAll()`), the calendar poll cache/baselines, and the health mark, re-arming every gate EXCEPT the events mark (see the module doc). */
     resetAll:               () => void
-    /** Memory-preview-formatted events recorded since the last `markEventsSeen()`/`markEventsSeenAt()`; `[]` before the first mark. */
-    eventsDelta:            () => Promise<string[]>
-    /** Records the current clock time as the events high-water mark. */
-    markEventsSeen:         () => void
+    /** The events recorded since the last `markEventsSeen()`/`markEventsSeenAt()` (none before the first mark), and when they were read. */
+    eventsDelta:            () => Promise<EventsDelta>
+    /** Moves the events high-water mark forward to `readAtMs`, when the events that were shown were read. Ignores a read that is older than the mark, or not newer than the last `resetAll()`. */
+    markEventsSeen:         (readAtMs: number) => void
     /** The current events high-water mark (absolute epoch ms), or `undefined` before the first `markEventsSeen`/`markEventsSeenAt` call. Lets a caller (the boot bundle, after a compaction) render its own "events since the mark" window without going through `eventsDelta`'s formatting. */
     eventsSinceMs:          () => number | undefined
     /** Seeds the events high-water mark directly from a journal-derived boundary (e.g. after a restart) rather than "now". */
     markEventsSeenAt:       (ms: number) => void
-    /** Added/removed/changed paths in the state top set since the last `markStateTopSetSeen()`; all empty before the first mark. */
-    stateTopSetDelta:       () => Promise<StateTopSetDelta>
-    /** Fetches the current state top set and records it as the next comparison baseline. */
-    markStateTopSetSeen:    () => Promise<void>
+    /** Reads the state top set: its added/removed/changed paths since the last `markStateTopSetSeen()` (all empty before the first mark), and what was read. */
+    stateTopSetDelta:       () => Promise<StateTopSetRead>
+    /** Records the read behind the delta that was shown as the next comparison baseline. Ignores a read that is older than the baseline, or not newer than the last `resetAll()`. */
+    markStateTopSetSeen:    (read: StateTopSetRead) => void
+    /** Like `markStateTopSetSeen`, for the state that a compaction's start text showed: it also stays the baseline through that compaction's `resetAll()`, whichever of the two hooks runs first. */
+    markStateReseeded:      (read: StateTopSetRead) => void
     /** This user's day agenda delta — polls at most once per `calendarPollIntervalMs` (or on a local-day rollover), otherwise reuses the per-user cache. See the module doc for the poll/diff contract. */
     calendarDelta:          (userId: string, timezone: string) => Promise<CalendarDelta>
     /** Applies the changes that the `calendarDelta()` result shown to this user reported (its whole agenda when it was the first) to the diff baseline, and records its notes as shown if they were new. Ignores a delta that this policy did not return since the last `resetAll()`. */
@@ -278,7 +303,15 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
 
     const userMarks = new Map<string, string>();
     let lastEventsSeenMs: number | undefined;
-    let stateTopSetBaseline: Map<string, string> | undefined;
+    /** When `resetAll()` last ran. The events read up to then were compacted away, so they are never marked as seen. */
+    let lastResetMs = -Infinity;
+    let stateTopSetBaseline: StateTopSetRead['fingerprints'] | undefined;
+    /** What a compaction's start text showed, until the next `resetAll()` makes it the baseline. */
+    let reseededStateTopSet: StateTopSetRead['fingerprints'] | undefined;
+    /** The `sequence` of the last state read that started. */
+    let lastStateReadSequence = 0;
+    /** `markStateTopSetSeen()` ignores reads up to and including this `sequence`: the last one marked, or the last one started before a `resetAll()`. */
+    let settledStateReadSequence = lastStateReadSequence;
 
     interface CalendarPollCacheEntry {
         agenda:     AgendaEntry[]
@@ -333,6 +366,13 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
         return delta;
     }
 
+    function markStateTopSetSeen(read: StateTopSetRead): void {
+        if(read.sequence > settledStateReadSequence) {
+            settledStateReadSequence = read.sequence;
+            stateTopSetBaseline = read.fingerprints;
+        }
+    }
+
     return {
         shouldInjectUserMemory(userId: string, block: string): boolean {
             const mark = userMarks.get(userId);
@@ -344,8 +384,11 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
         },
 
         resetAll(): void {
+            lastResetMs = now();
             userMarks.clear();
-            stateTopSetBaseline = undefined;
+            stateTopSetBaseline = reseededStateTopSet;
+            reseededStateTopSet = undefined;
+            settledStateReadSequence = lastStateReadSequence;
             calendarPollCache = new Map();
             calendarBaselines.clear();
             shownUnreadNotes.clear();
@@ -355,18 +398,20 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             settledHealthNoteSequence = lastHealthNoteSequence;
         },
 
-        async eventsDelta(): Promise<string[]> {
+        async eventsDelta(): Promise<EventsDelta> {
+            const readAtMs = now();
             if(lastEventsSeenMs === undefined) {
-                return [];
+                return { events: [], readAtMs };
             }
 
-            const currentNow = now();
-            const items = await contextBuilder.loadRecentEventsSince(currentNow - lastEventsSeenMs, eventLimit, new Date(currentNow));
-            return items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, new Date(currentNow)));
+            const items = await contextBuilder.loadRecentEventsSince(readAtMs - lastEventsSeenMs, eventLimit, new Date(readAtMs));
+            return { events: items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, new Date(readAtMs))), readAtMs };
         },
 
-        markEventsSeen(): void {
-            lastEventsSeenMs = now();
+        markEventsSeen(readAtMs: number): void {
+            if(readAtMs > lastResetMs) {
+                lastEventsSeenMs = Math.max(lastEventsSeenMs ?? readAtMs, readAtMs);
+            }
         },
 
         eventsSinceMs(): number | undefined {
@@ -377,39 +422,40 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             lastEventsSeenMs = ms;
         },
 
-        async stateTopSetDelta(): Promise<StateTopSetDelta> {
-            if(stateTopSetBaseline === undefined) {
-                return { added: [], removed: [], changed: [] };
-            }
-
+        async stateTopSetDelta(): Promise<StateTopSetRead> {
             const baseline = stateTopSetBaseline;
+            lastStateReadSequence++;
+            const sequence = lastStateReadSequence;
             const currentItems = await contextBuilder.loadStateTopSet(new Date(now()));
-            const currentPaths = new Set<string>(currentItems.map(item => item.path));
+            const fingerprints = new Map<string, string>(currentItems.map(item => [item.path, item.contentFingerprint]));
 
             const added: string[] = [];
-            const changed: string[] = [];
-            for(const item of currentItems) {
-                const baselineFingerprint = baseline.get(item.path);
-                if(baselineFingerprint === undefined) {
-                    added.push(item.path);
-                } else if(baselineFingerprint !== item.contentFingerprint) {
-                    changed.push(item.path);
-                }
-            }
-
             const removed: string[] = [];
-            for(const path of baseline.keys()) {
-                if(!currentPaths.has(path)) {
-                    removed.push(path);
+            const changed: string[] = [];
+            if(baseline !== undefined) {
+                for(const [path, fingerprint] of fingerprints) {
+                    const baselineFingerprint = baseline.get(path);
+                    if(baselineFingerprint === undefined) {
+                        added.push(path);
+                    } else if(baselineFingerprint !== fingerprint) {
+                        changed.push(path);
+                    }
+                }
+                for(const path of baseline.keys()) {
+                    if(!fingerprints.has(path)) {
+                        removed.push(path);
+                    }
                 }
             }
 
-            return { added, removed, changed };
+            return { delta: { added, removed, changed }, sequence, fingerprints };
         },
 
-        async markStateTopSetSeen(): Promise<void> {
-            const items = await contextBuilder.loadStateTopSet(new Date(now()));
-            stateTopSetBaseline = new Map<string, string>(items.map(item => [item.path, item.contentFingerprint]));
+        markStateTopSetSeen,
+
+        markStateReseeded(read: StateTopSetRead): void {
+            markStateTopSetSeen(read);
+            reseededStateTopSet = read.fingerprints;
         },
 
         async calendarDelta(userId: string, timezone: string): Promise<CalendarDelta> {

@@ -96,13 +96,39 @@ describe('createContextPolicy — eventsSinceMs / markEventsSeenAt (R1)', () => 
         expect(policy.eventsSinceMs()).toBeUndefined();
     });
 
-    test('markEventsSeen sets eventsSinceMs to the current clock time', () => {
-        const t = T0;
+    test('markEventsSeen sets eventsSinceMs to the time of the read, not to the current clock time', () => {
+        const policy = createContextPolicy({ now: () => T0, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() } });
+
+        policy.markEventsSeen(T0 - 700);
+
+        expect(policy.eventsSinceMs()).toBe(T0 - 700);
+    });
+
+    test('markEventsSeen moves the mark forward, never back to an older read', () => {
+        const policy = createContextPolicy({ now: () => T0, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() } });
+
+        policy.markEventsSeen(T0 - 700);
+        policy.markEventsSeen(T0 - 300);
+        expect(policy.eventsSinceMs()).toBe(T0 - 300);
+
+        policy.markEventsSeen(T0 - 700);
+        expect(policy.eventsSinceMs()).toBe(T0 - 300);
+    });
+
+    test('markEventsSeen ignores a read that is not newer than the last resetAll', () => {
+        let t = T0;
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() } });
 
-        policy.markEventsSeen();
+        policy.markEventsSeenAt(T0 - 1000);
+        policy.resetAll();
+        t += 5000;
 
-        expect(policy.eventsSinceMs()).toBe(t);
+        policy.markEventsSeen(T0 - 1);
+        expect(policy.eventsSinceMs()).toBe(T0 - 1000);
+        policy.markEventsSeen(T0);
+        expect(policy.eventsSinceMs()).toBe(T0 - 1000);
+        policy.markEventsSeen(T0 + 1);
+        expect(policy.eventsSinceMs()).toBe(T0 + 1);
     });
 
     test('markEventsSeenAt seeds an arbitrary mark, independent of the current clock time', () => {
@@ -131,8 +157,28 @@ describe('createContextPolicy — eventsDelta / markEventsSeen', () => {
 
         const result = await policy.eventsDelta();
 
-        expect(result).toEqual([]);
+        expect(result).toEqual({ events: [], readAtMs: T0 });
         expect(loadRecentEventsSince).not.toHaveBeenCalled();
+    });
+
+    test('an event written after the read is still in the window of the next delta, however long the turn took (#270)', async () => {
+        let t = T0;
+        const loadRecentEventsSince = jest.fn<EventsDeltaSource['loadRecentEventsSince']>().mockImplementation(() => {
+            // The clock moves on while the query runs: the read is as old as its start.
+            t += 5;
+            return Promise.resolve([]);
+        });
+        const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince, loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() } });
+        policy.markEventsSeen(T0);
+        t = T0 + 1000;
+
+        const shown = await policy.eventsDelta();
+        expect(shown).toEqual({ events: [], readAtMs: T0 + 1000 });
+        t = T0 + 60_000;
+        policy.markEventsSeen(shown.readAtMs);
+        await policy.eventsDelta();
+
+        expect(loadRecentEventsSince).toHaveBeenLastCalledWith(59_000, 50, new Date(T0 + 60_000));
     });
 
     test('after markEventsSeen at t0, eventsDelta calls loadRecentEventsSince(t - t0, 50, new Date(t)) exactly once and formats results', async () => {
@@ -141,11 +187,11 @@ describe('createContextPolicy — eventsDelta / markEventsSeen', () => {
         const loadRecentEventsSince = jest.fn<EventsDeltaSource['loadRecentEventsSince']>().mockResolvedValue([item]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince, loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() } });
 
-        policy.markEventsSeen();
+        policy.markEventsSeen(t);
         const advanceMs = 90_000;
         t += advanceMs;
 
-        const result = await policy.eventsDelta();
+        const { events: result } = await policy.eventsDelta();
 
         expect(loadRecentEventsSince).toHaveBeenCalledTimes(1);
         expect(loadRecentEventsSince).toHaveBeenCalledWith(advanceMs, 50, new Date(t));
@@ -161,10 +207,10 @@ describe('createContextPolicy — eventsDelta / markEventsSeen', () => {
         const loadRecentEventsSince = jest.fn<EventsDeltaSource['loadRecentEventsSince']>().mockResolvedValue([itemA, itemB]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince, loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() } });
 
-        policy.markEventsSeen();
+        policy.markEventsSeen(t);
         t += 1000;
 
-        const result = await policy.eventsDelta();
+        const { events: result } = await policy.eventsDelta();
 
         expect(result).toHaveLength(2);
         expect(result[0]).toContain('/events/a');
@@ -178,7 +224,7 @@ describe('createContextPolicy — eventsDelta / markEventsSeen', () => {
         const loadRecentEventsSince = jest.fn<EventsDeltaSource['loadRecentEventsSince']>().mockResolvedValue([]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince, loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() }, eventLimit: 10 });
 
-        policy.markEventsSeen();
+        policy.markEventsSeen(t);
         t += 1000;
         await policy.eventsDelta();
 
@@ -190,11 +236,11 @@ describe('createContextPolicy — eventsDelta / markEventsSeen', () => {
         const loadRecentEventsSince = jest.fn<EventsDeltaSource['loadRecentEventsSince']>().mockResolvedValue([makeItem()]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince, loadStateTopSet: jest.fn(), loadCalendarAgenda: jest.fn() } });
 
-        policy.markEventsSeen();
+        policy.markEventsSeen(t);
         policy.resetAll();
         t += 1000;
 
-        const result = await policy.eventsDelta();
+        const { events: result } = await policy.eventsDelta();
 
         expect(result).toHaveLength(1);
         expect(loadRecentEventsSince).toHaveBeenCalledWith(1000, 50, new Date(t));
@@ -202,26 +248,134 @@ describe('createContextPolicy — eventsDelta / markEventsSeen', () => {
 });
 
 describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () => {
-    test('stateTopSetDelta returns {added:[],removed:[],changed:[]} before markStateTopSetSeen has ever been called', async () => {
-        const t = T0;
-        const loadStateTopSet = jest.fn<StateTopSetSource['loadStateTopSet']>();
-        const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
+    /** A policy whose clock and state memories (path to fingerprint) the test sets directly. */
+    function makeStatePolicy(initial: Record<string, string>) {
+        const world = { t: T0, state: initial };
+        const loadStateTopSet = jest.fn<StateTopSetSource['loadStateTopSet']>().mockImplementation(() => Promise.resolve(
+            Object.entries(world.state).map(([path, contentFingerprint]) => ({ path: createMemoryPath(path), contentFingerprint }))
+        ));
+        const policy = createContextPolicy({ now: () => world.t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
+        return { world, policy, loadStateTopSet };
+    }
+
+    test('the first stateTopSetDelta reports nothing, but carries the number and the fingerprints of its read', async () => {
+        const { policy, loadStateTopSet } = makeStatePolicy({ '/state/a': 'fp-a' });
 
         const result = await policy.stateTopSetDelta();
 
-        expect(result).toEqual({ added: [], removed: [], changed: [] });
-        expect(loadStateTopSet).not.toHaveBeenCalled();
+        expect(result).toEqual({
+            delta:        { added: [], removed: [], changed: [] },
+            sequence:     1,
+            fingerprints: new Map([['/state/a', 'fp-a']]),
+        });
+        expect(loadStateTopSet).toHaveBeenCalledTimes(1);
+        expect(loadStateTopSet).toHaveBeenCalledWith(new Date(T0));
     });
 
-    test('markStateTopSetSeen fetches the current top set via loadStateTopSet', async () => {
-        const t = T0;
-        const loadStateTopSet = jest.fn<StateTopSetSource['loadStateTopSet']>().mockResolvedValue([]);
-        const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
+    test('a change written after the read is reported by the next delta, and marking reads nothing (#270)', async () => {
+        const { world, policy, loadStateTopSet } = makeStatePolicy({ '/state/a': 'fp-a-v1' });
+        const shown = await policy.stateTopSetDelta();
+        world.state = { '/state/a': 'fp-a-v2', '/state/b': 'fp-b' };
+        world.t += 60_000;
 
-        await policy.markStateTopSetSeen();
-
+        policy.markStateTopSetSeen(shown);
         expect(loadStateTopSet).toHaveBeenCalledTimes(1);
-        expect(loadStateTopSet).toHaveBeenCalledWith(new Date(t));
+
+        const { delta } = await policy.stateTopSetDelta();
+        expect(delta).toEqual({ added: ['/state/b'], removed: [], changed: ['/state/a'] });
+    });
+
+    test('an unmarked read, as of a withdrawn turn, changes nothing: the next delta reports the same change again', async () => {
+        const { world, policy } = makeStatePolicy({});
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
+        world.state = { '/state/a': 'fp-a' };
+        world.t += 1;
+
+        const withdrawn = await policy.stateTopSetDelta();
+        const next = await policy.stateTopSetDelta();
+
+        expect(withdrawn.delta.added).toEqual(['/state/a']);
+        expect(next.delta.added).toEqual(['/state/a']);
+    });
+
+    test.each([
+        ['older', 'newer'],
+        ['newer', 'older'],
+    ] as const)('of two reads in the same millisecond, the newer one is the baseline when the turns end %s first, %s last', async (first, last) => {
+        const { world, policy } = makeStatePolicy({});
+        const older = await policy.stateTopSetDelta();
+        world.state = { '/state/a': 'fp-a' };
+        const newer = await policy.stateTopSetDelta();
+        const reads = { older, newer };
+
+        policy.markStateTopSetSeen(reads[first]);
+        policy.markStateTopSetSeen(reads[last]);
+
+        const { delta } = await policy.stateTopSetDelta();
+        expect(delta).toEqual({ added: [], removed: [], changed: [] });
+    });
+
+    test('in the millisecond of a resetAll, a read from before it does not become the baseline, and one from after it does', async () => {
+        const { world, policy } = makeStatePolicy({});
+        const beforeReset = await policy.stateTopSetDelta();
+        policy.resetAll();
+        world.state = { '/state/a': 'fp-a' };
+
+        policy.markStateTopSetSeen(beforeReset);
+
+        const afterReset = await policy.stateTopSetDelta();
+        expect(afterReset.delta).toEqual({ added: [], removed: [], changed: [] });
+        policy.markStateTopSetSeen(afterReset);
+        world.state = {};
+        const { delta } = await policy.stateTopSetDelta();
+        expect(delta.removed).toEqual(['/state/a']);
+    });
+
+    test('a read that was still running at a resetAll counts as older than it', async () => {
+        const gate = Promise.withResolvers<[]>();
+        const { policy, loadStateTopSet } = makeStatePolicy({ '/state/a': 'fp-a' });
+        loadStateTopSet.mockImplementationOnce(() => gate.promise);
+        const running = policy.stateTopSetDelta();
+        policy.resetAll();
+        gate.resolve([]);
+
+        policy.markStateTopSetSeen(await running);
+
+        const { delta } = await policy.stateTopSetDelta();
+        expect(delta.added).toEqual([]);
+    });
+
+    test.each(['before', 'after'])('the state that a compaction re-seeded is the baseline after its resetAll, when it is marked %s that', async (marked) => {
+        const { world, policy } = makeStatePolicy({ '/state/a': 'v0' });
+        const interruptedTurn = await policy.stateTopSetDelta();
+        world.state = { '/state/a': 'v1' };
+        if(marked === 'after') {
+            policy.resetAll();
+        }
+        policy.markStateReseeded(await policy.stateTopSetDelta());
+        if(marked === 'before') {
+            policy.resetAll();
+        }
+
+        policy.markStateTopSetSeen(interruptedTurn);
+        const unchanged = await policy.stateTopSetDelta();
+        world.state = { '/state/a': 'v2' };
+        const changed = await policy.stateTopSetDelta();
+
+        expect(unchanged.delta).toEqual({ added: [], removed: [], changed: [] });
+        expect(changed.delta).toEqual({ added: [], removed: [], changed: ['/state/a'] });
+    });
+
+    test('re-seeded state survives only one resetAll: a later compaction that re-seeded nothing leaves no baseline', async () => {
+        const { world, policy } = makeStatePolicy({ '/state/a': 'v0' });
+        policy.markStateReseeded(await policy.stateTopSetDelta());
+        policy.resetAll();
+        policy.resetAll();
+        world.state = { '/state/a': 'v1' };
+
+        const { delta } = await policy.stateTopSetDelta();
+
+        expect(delta).toEqual({ added: [], removed: [], changed: [] });
     });
 
     test('a path present now but absent from the last mark appears in added', async () => {
@@ -234,10 +388,10 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             ]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         expect(result.added).toEqual(['/state/b']);
         expect(result.removed).toEqual([]);
@@ -255,10 +409,10 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             .mockResolvedValueOnce([{ path: createMemoryPath('/state/a'), contentFingerprint: 'fp-a' }]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         expect(result.added).toEqual([]);
         expect(result.removed).toEqual(['/state/b']);
@@ -272,10 +426,10 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             .mockResolvedValueOnce([{ path: createMemoryPath('/state/a'), contentFingerprint: 'fp-a-v2' }]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         expect(result.added).toEqual([]);
         expect(result.removed).toEqual([]);
@@ -289,10 +443,10 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             .mockResolvedValueOnce([{ path: createMemoryPath('/state/a'), contentFingerprint: 'fp-a' }]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         expect(result).toEqual({ added: [], removed: [], changed: [] });
     });
@@ -308,10 +462,10 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             ]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         // A reversed (unshift) build would report ['/state/y', '/state/x'] instead.
         expect(result.added).toEqual(['/state/x', '/state/y']);
@@ -330,10 +484,10 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             ]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         // A reversed (unshift) build would report ['/state/y', '/state/x'] instead.
         expect(result.changed).toEqual(['/state/x', '/state/y']);
@@ -349,10 +503,10 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             .mockResolvedValueOnce([]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         // A reversed (unshift) build would report ['/state/y', '/state/x'] instead.
         expect(result.removed).toEqual(['/state/x', '/state/y']);
@@ -365,14 +519,14 @@ describe('createContextPolicy — stateTopSetDelta / markStateTopSetSeen', () =>
             .mockResolvedValueOnce([]);
         const policy = createContextPolicy({ now: () => t, contextBuilder: { loadRecentEventsSince: jest.fn(), loadStateTopSet, loadCalendarAgenda: jest.fn() } });
 
-        await policy.markStateTopSetSeen();
+        policy.markStateTopSetSeen(await policy.stateTopSetDelta());
         policy.resetAll();
         t += 1000;
 
-        const result = await policy.stateTopSetDelta();
+        const { delta: result } = await policy.stateTopSetDelta();
 
         expect(result).toEqual({ added: [], removed: [], changed: [] });
-        expect(loadStateTopSet).toHaveBeenCalledTimes(1);
+        expect(loadStateTopSet).toHaveBeenCalledTimes(2);
     });
 });
 
