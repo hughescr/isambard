@@ -2,7 +2,7 @@ import { logger } from '@hughescr/logger';
 import type { Client, Message } from 'discord.js';
 import pLimit from 'p-limit';
 import type { DiscordCapability } from '../capability';
-import type { ChannelRegistryManager, ResponseRouter } from '../channel-registry';
+import type { ResponseRouter } from '../channel-registry';
 import type { InboxManager } from '../inbox';
 import { MessageCoordinator } from '../message-coordinator';
 import type { DiscordRateLimiter } from '../rate-limiter';
@@ -22,7 +22,6 @@ interface SetupCoordinatorParams {
     responseRouter:     ResponseRouter
     rateLimiter:        DiscordRateLimiter
     readyClient:        Client
-    channelRegistry:    ChannelRegistryManager
     setLastSessionId?:  (sessionId: string | undefined) => void
     addRecentMessage?:  (content: string, author: ExchangeSpeaker) => void
     /** Push a channel into the recent-channels ring buffer on successful response send. */
@@ -206,7 +205,6 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
 
     const coordinator = new MessageCoordinator({
         debounceMs:      250,
-        registryReady:   () => params.channelRegistry.isReady(),
         onProcessingEnd: () => {
             // No-op: presence/activity-phase transitions are driven entirely by the conductor's
             // own ledger (composed in presence-setup.ts), never by the coordinator's

@@ -17,9 +17,8 @@ import { InvariantViolationError } from '@/errors';
 
 /**
  * The sole `channelList` entry rendered before the channel registry has finished its initial
- * hydration — mute state and channel names are simply not known yet, so a turn or boot bundle
- * built during that window gets a legible placeholder instead of silently reporting no channels
- * at all.
+ * hydration — some channel names are not known yet, so a turn or boot bundle built during that
+ * window gets a legible placeholder instead of a list that looks complete.
  */
 function channelListHydratingMarker(): string {
     return '(channel list still hydrating — registry not ready yet)';
@@ -57,7 +56,7 @@ function formatChannelEntry(channel: ChannelMetadata, client: Client): string {
  * Builds the list of channel-name strings visible to a turn or the boot bundle: unmuted only,
  * each formatted by {@link formatChannelEntry}. Returns the single {@link CHANNEL_LIST_HYDRATING_MARKER}
  * entry (never an empty array) while `registry.isReady()` is false, without even calling
- * `getUnmutedChannels` (mute state read from a cold cache would be wrong, not merely incomplete).
+ * `getUnmutedChannels` (until then it can return placeholder names).
  * @param registry The channel registry to read unmuted channels from.
  * @param client The Discord client whose guild cache resolves guild names.
  * @returns A closure a turn or the boot bundle can call fresh on every use (mute state changes).

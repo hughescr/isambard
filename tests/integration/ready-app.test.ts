@@ -21,7 +21,7 @@ import { createApp, type App } from '@/index';
 import { ChannelRegistryBackend } from '@/integrations/discord';
 import * as discordClientModule from '@/integrations/discord/client';
 import * as registerCommandsModule from '@/integrations/discord/register-commands';
-import { DM_SCOPE } from '@/integrations/discord/types';
+import { createGuildId, DM_SCOPE, type ChannelScope } from '@/integrations/discord/types';
 import { OutboxBackend } from '@/services';
 import { createSessionId, SessionJournalBackend, SessionResumeBackend } from '@/storage';
 
@@ -29,6 +29,10 @@ const BOT = '999999999999999999';
 const CRAIG = '423276934781468692';
 const DM = createChannelId('800000000000000001');
 const ADMIN = createChannelId('800000000000000002');
+const GARDEN = createChannelId('800000000000000003');
+const SLOW = createChannelId('800000000000000004');
+const HOME = createGuildId('111222333444555666');
+const AT = '2026-01-01T00:00:00.000Z';
 const SESSION = createSessionId('11111111-1111-4111-8111-111111111111');
 const PERCH_SESSION = createSessionId('22222222-2222-4222-8222-222222222222');
 
@@ -43,7 +47,7 @@ const AGENT = {
 
 const CONFIG = {
     app:                   { nodeEnv: 'test', logLevel: 'info', port: 1 },
-    discord:               { botToken: 't', applicationId: '1', homeGuildId: '111222333444555666' },
+    discord:               { botToken: 't', applicationId: '1', homeGuildId: HOME },
     agent:                 AGENT,
     session:               sessionConfigSchema.parse({}),
     storage:               { dbPath: TEST_APP_DB_PATH },
@@ -98,7 +102,13 @@ function fakeDiscord() {
         sendTyping: async () => undefined,
         messages:   { fetch: async () => new Map() },
     });
-    const channels = new Map([DM, ADMIN].map(id => [String(id), channelOf(id)]));
+    const channels = new Map<string, ReturnType<typeof channelOf>>([DM, ADMIN].map(id => [String(id), channelOf(id)]));
+    const server = { id: HOME, name: 'Home' };
+    const garden = { ...channelOf(GARDEN), type: 0, name: 'garden', guildId: server.id, isDMBased: () => false };
+    channels.set(GARDEN, garden);
+    const thread = { ...garden, id: '800000000000000005', name: 'roses', parentId: GARDEN, isThread: () => true };
+    // The channels whose lookup never ends.
+    const hanging = new Set<string>();
     // eslint-disable-next-line unicorn/prefer-event-target -- discord.js emits through Node's EventEmitter
     const emitter = (): EventEmitter => new EventEmitter();
     const client = Object.assign(emitter(), {
@@ -108,25 +118,26 @@ function fakeDiscord() {
         rest:     emitter(),
         user:     { id: BOT, tag: 'Izzy#1', setPresence: () => undefined, setActivity: () => undefined },
         guilds:   { cache: new Map() },
-        channels: { cache: channels, fetch: async (id: string) => channels.get(id) },
+        channels: { cache: channels, fetch: async (id: string) => (hanging.has(id) ? Promise.withResolvers<never>().promise : channels.get(id)) },
         users:    { fetch: async () => ({ createDM: async () => channels.get(DM) }) },
     });
+    const places = { dm: { channel: channels.get(DM)!, guild: null }, garden: { channel: garden, guild: server }, thread: { channel: thread, guild: server } };
     return {
         client: client as unknown as Client, // boundary cast: only the parts of a client that the application uses exist
         events: client as EventEmitter,
         posts,
         gate,
-        /** Craig writes `content` to Izzy in their direct-message channel. */
-        say:    (content: string) => client.emit('messageCreate', {
+        hanging,
+        /** Craig writes `content` to Izzy, in their direct-message channel unless `place` says otherwise. */
+        say:    (content: string, place: keyof typeof places = 'dm') => client.emit('messageCreate', {
             id:               '700000000000000009',
             content,
             cleanContent:     content,
             author:           { id: CRAIG, bot: false, username: 'craig', displayName: 'Craig' },
             member:           null,
-            channel:          channels.get(DM),
-            channelId:        DM,
-            guild:            null,
-            guildId:          null,
+            ...places[place],
+            channelId:        places[place].channel.id,
+            guildId:          places[place].guild?.id ?? null,
             createdAt:        new Date(),
             createdTimestamp: Date.now(),
             attachments:      new Map(),
@@ -429,6 +440,50 @@ describe('an application whose bot becomes ready', () => {
             { role: 'conversation', type: 'session_opened', sessionId: SESSION, outcome: 'resumed', cause: 'boot' },
             { role: 'perch', type: 'session_opened', sessionId: PERCH_SESSION, outcome: 'resumed', cause: 'boot' },
         ]);
+    });
+
+    describe('while the lookup of one stored channel hangs', () => {
+        /** Builds the application with a stored channel whose lookup hangs. */
+        async function buildSlow(guildId: ChannelScope): Promise<ChannelRegistryBackend> {
+            await build();
+            discord.hanging.add(SLOW);
+            const stored = new ChannelRegistryBackend(db);
+            await stored.upsertChannel({ channelId: SLOW, guildId, isMuted: false, createdAt: AT, updatedAt: AT });
+            return stored;
+        }
+
+        /** Every prompt that the session read after its opening one, as text. */
+        const prompts = (session: FakeQuery): string[] => session.consumedPrompts.slice(1).map(prompt => JSON.stringify(prompt.message.content));
+
+        test.each([['direct', DM_SCOPE], ['server', HOME]])('a message in another channel is answered once when the slow one is a %s channel', async (_kind, scope) => {
+            await buildSlow(scope);
+            const session = await becomeReady();
+            discord.say('Hello Izzy');
+            await until('the message reaches the session', () => prompts(session).length === 1, 1000);
+            session.emit(frames.resultSuccess({ result: 'Hello Craig' }));
+            await until('the answer is posted', () => discord.posts.length === 1);
+            await settle();
+
+            expect(prompts(session)).toEqual([expect.stringContaining('Hello Izzy')]);
+            expect(discord.posts).toEqual([{ channel: DM, content: 'Hello Craig' }]);
+        });
+
+        test('a muted server channel and a thread in it stay quiet, and a mention there is still read', async () => {
+            const stored = await buildSlow(HOME);
+            await stored.upsertChannel({ channelId: GARDEN, guildId: HOME, isMuted: true, createdAt: AT, updatedAt: AT });
+            const session = await becomeReady();
+            discord.say('The roses are out', 'garden');
+            discord.say('So are the tulips', 'thread');
+            discord.say(`<@${BOT}> water them`, 'garden');
+            await until('the mention reaches the session', () => prompts(session).length === 1, 1000);
+            session.emit(frames.resultSuccess({ result: 'Done' }));
+            await until('the answer is posted', () => discord.posts.length === 1);
+            await settle();
+
+            expect(prompts(session)).toEqual([expect.stringContaining('water them')]);
+            expect(prompts(session)[0]).not.toMatch(/roses are|tulips/);
+            expect(discord.posts).toEqual([{ channel: GARDEN, content: 'Done' }]);
+        });
     });
 
     test('a message queued while Discord was away is posted once Discord comes online', async () => {

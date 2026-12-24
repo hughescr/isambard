@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import type { ChannelId, ChannelScope } from '../types';
-import { channelStorageRecordSchema, type ChannelStorageRecord, WELL_KNOWN_CHANNELS, type WellKnownChannel } from './types';
+import { channelStorageRecordSchema, type ChannelStorageRecord, type WellKnownChannel } from './types';
 import { InvariantViolationError, ItemNotFoundError, ValidationError } from '@/errors';
 import { immediateTransaction } from '@/storage';
 
@@ -76,10 +76,10 @@ export class ChannelRegistryBackend {
     }
 
     /**
-     * Refreshes a channel's metadata (scope, mute flag, update time) for a writer that does not own
-     * the well-known role, such as channel discovery or the DM tracker working from its cached copy.
-     * An absent channel is inserted with no role; an existing channel keeps its role and creation
-     * time. A role on the input is ignored. Returns the record written by this transaction.
+     * Refreshes a channel's metadata (scope, update time) for a writer that does not own its settings,
+     * such as channel discovery or the DM tracker working from its cached copy. An absent channel is
+     * inserted with the given mute flag and no role; an existing channel keeps its mute flag, role and
+     * creation time. A role on the input is ignored. Returns the record written by this transaction.
      */
     async refreshChannelMetadata(record: Omit<ChannelStorageRecord, 'isWellKnown'>): Promise<ChannelStorageRecord> {
         const result = channelMetadataRefreshSchema.safeParse(record);
@@ -93,8 +93,7 @@ export class ChannelRegistryBackend {
             const row = this.db.query<ChannelRow, Record<string, string | number>>(`
                 INSERT INTO discord_channels (channel_id, scope, is_muted, well_known, created_at, updated_at)
                 VALUES ($channelId, $guildId, $isMuted, NULL, $createdAt, $updatedAt)
-                ON CONFLICT (channel_id) DO UPDATE SET scope = excluded.scope,
-                    is_muted = excluded.is_muted, updated_at = excluded.updated_at
+                ON CONFLICT (channel_id) DO UPDATE SET scope = excluded.scope, updated_at = excluded.updated_at
                 RETURNING ${CHANNEL_COLUMNS}
             `).get({ channelId, guildId, isMuted: isMuted ? 1 : 0, createdAt, updatedAt });
             if(row === null) {
@@ -138,15 +137,14 @@ export class ChannelRegistryBackend {
         return row === null ? null : decodeChannel(row);
     }
 
-    async getAllWellKnownChannels(): Promise<ChannelStorageRecord[]> {
-        const rows = this.db.query<ChannelRow, []>(`${SELECT_CHANNELS} WHERE well_known IS NOT NULL`).all();
-        const byRole = new Map(rows.map(row => [row.wellKnown, row]));
-        return WELL_KNOWN_CHANNELS.flatMap((role) => {
-            const row = byRole.get(role);
-            // Stryker disable next-line llm: row comes from Map.get, which yields a ChannelRow or undefined and never null, so === undefined and == null are the same test.
-            const record = row === undefined ? null : decodeChannel(row);
-            return record === null ? [] : [record];
-        });
+    async getAllChannels(): Promise<ChannelStorageRecord[]> {
+        const rows = this.db.query<ChannelRow, []>(`${SELECT_CHANNELS} ORDER BY channel_id`).all();
+        return rows.map(row => decodeChannel(row)).filter(row => row !== null);
+    }
+
+    /** Whether the channel is stored as muted. Reads only that setting, so a row that is damaged elsewhere still answers. */
+    async isChannelMuted(channelId: ChannelId): Promise<boolean> {
+        return this.db.query('SELECT 1 FROM discord_channels WHERE channel_id = $channelId AND is_muted = 1').get({ channelId }) !== null;
     }
 
     async muteChannel(channelId: ChannelId): Promise<void> {

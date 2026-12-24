@@ -2,11 +2,16 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import type { Channel, Client } from 'discord.js';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
+import { mockLogger } from '../../../../setup';
 import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
+import { discoverAllChannels } from '@/integrations/discord/channel-registry/discovery';
+import { DMTracker } from '@/integrations/discord/channel-registry/dm-tracker';
 import { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
+import { resolveChannelId } from '@/integrations/discord/channel-registry/resolve';
 import type { ChannelMetadata, WellKnownChannel } from '@/integrations/discord/channel-registry/types';
-import { createChannelId, createGuildId } from '@/integrations/discord/types';
+import { type ChannelId, createChannelId, createGuildId, createUserId, DM_SCOPE } from '@/integrations/discord/types';
 
+const AT = '2026-01-01T00:00:00.000Z';
 const homeGuildId = createGuildId('111222333444555666');
 const channelId = createChannelId('777888999000111222');
 const otherId = createChannelId('777888999000111333');
@@ -27,11 +32,17 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
     let backend: ChannelRegistryBackend;
     let manager: ChannelRegistryManager;
     let client: Client;
+    let held: Map<string, () => Promise<void>>;
 
     beforeEach(() => {
         db = createTestDatabase();
         backend = new ChannelRegistryBackend(db, () => new Date('2026-01-02T00:00:00.000Z'));
-        client = { channels: { cache: new Map(), fetch: async (id: string) => ({ id, name: 'general' }) } } as unknown as Client;
+        held = new Map();
+        const fetch = async (id: string) => {
+            await held.get(id)?.();
+            return { id, name: 'general' };
+        };
+        client = { channels: { cache: new Map(), fetch } } as unknown as Client;
         manager = new ChannelRegistryManager({ backend, homeGuildId, client });
     });
 
@@ -61,13 +72,13 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         expect(marked?.isWellKnown).toBe('general');
         const beforeRefresh = await manager.getChannel(channelId);
 
-        // A cached copy that still shows the old state, re-upserted, must not undo the role (or erase it).
+        // A cached copy that still shows the old state, re-upserted, must not undo the role (or erase it), or change the mute.
         await manager.upsertChannel(metadata({ isMuted: true, updatedAt: '2026-01-02T00:00:00.000Z' }));
 
         expect(await backend.getChannel(channelId)).toStrictEqual({
             channelId,
             guildId:     homeGuildId,
-            isMuted:     true,
+            isMuted:     false,
             isWellKnown: 'general',
             createdAt:   '2026-01-01T00:00:00.000Z',
             updatedAt:   '2026-01-02T00:00:00.000Z',
@@ -75,7 +86,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         const holder = await backend.getWellKnownChannel('general');
         expect(holder?.channelId).toBe(channelId);
         expect(beforeRefresh?.isWellKnown).toBe('general');
-        expect(await manager.getWellKnownChannel('general')).toMatchObject({ channelId, isWellKnown: 'general', isMuted: true });
+        expect(await manager.getWellKnownChannel('general')).toMatchObject({ channelId, isWellKnown: 'general', isMuted: false });
     });
 
     it('does not let a cached copy that names a role write it: the stored role stays whatever markAsWellKnown last set', async () => {
@@ -97,6 +108,156 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         const holder = await backend.getWellKnownChannel('general');
         expect(holder?.channelId).toBe(otherId);
         expect(await backend.getChannel(channelId)).not.toHaveProperty('isWellKnown');
+    });
+
+    /** Holds the lookup of `slowId`: `started` resolves when it begins, and `release` ends it. */
+    const holdLookup = (slowId: ChannelId): { started: Promise<void>, release: () => void } => {
+        const started = Promise.withResolvers<void>();
+        const end = Promise.withResolvers<void>();
+        held.set(slowId, async () => {
+            started.resolve();
+            await end.promise;
+        });
+        return { started: started.promise, release: end.resolve };
+    };
+
+    describe('mute setting', () => {
+        it('survives a direct message in the muted channel', async () => {
+            const tracker = new DMTracker(manager, client);
+            await tracker.trackFromMessage(createUserId('423276934781468692'), channelId, 'craig');
+            await manager.muteChannel(channelId);
+            await tracker.trackFromMessage(createUserId('423276934781468692'), channelId, 'craig');
+
+            expect(await backend.isChannelMuted(channelId)).toBe(true);
+            expect(await manager.getChannel(channelId)).toMatchObject({ guildId: DM_SCOPE, channelName: '@craig', isMuted: true });
+        });
+
+        it.each([
+            ['the channel that is being looked up', channelId],
+            ['a channel that is still to come', otherId],
+        ])('lasts when it is set during a load, for %s', async (_which, mutedId) => {
+            for(const id of [channelId, otherId]) {
+                // eslint-disable-next-line no-await-in-loop -- two writes to an in-memory database
+                await backend.refreshChannelMetadata({ channelId: id, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
+            }
+            const { started, release } = holdLookup(channelId);
+            const warm = manager.warmCache();
+            await started;
+            await manager.muteChannel(mutedId);
+            release();
+            await warm;
+            const channel = { id: mutedId, name: 'general', send: () => undefined };
+            const guild = { id: homeGuildId, channels: { fetch: async () => new Map([[mutedId, channel]]) } };
+            await discoverAllChannels({ guilds: { cache: new Map([[homeGuildId, guild]]) } } as unknown as Client, manager);
+
+            expect(await backend.isChannelMuted(mutedId)).toBe(true);
+            const unmuted = await manager.getUnmutedChannels();
+            expect(unmuted.map(({ channelId: id }) => id)).toEqual([channelId, otherId].filter(id => id !== mutedId));
+        });
+
+        it('keeps the cached setting of a channel that is no longer stored', async () => {
+            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: true, createdAt: AT, updatedAt: AT });
+            await manager.warmCache();
+            await backend.deleteChannel(channelId);
+            await manager.warmCache();
+            expect(manager.getAllChannels().map(({ isMuted }) => isMuted)).toEqual([true]);
+        });
+    });
+
+    describe('shouldProcess, before any channel is loaded', () => {
+        const ask = async (overrides: { isDM?: boolean, isMention?: boolean, isReplyToBot?: boolean } = {}) =>
+            manager.shouldProcess(channelId, overrides.isDM ?? false, overrides.isMention ?? false, overrides.isReplyToBot ?? false);
+
+        beforeEach(async () => {
+            mockLogger.error.mockClear();
+            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
+        });
+
+        it('follows each mute and unmute', async () => {
+            const answers = [await ask()];
+            await manager.muteChannel(channelId);
+            answers.push(await ask());
+            await manager.unmuteChannel(channelId);
+            answers.push(await ask());
+            expect(answers).toEqual([true, false, true]);
+        });
+
+        it('processes a channel that is not stored', async () => {
+            expect(await manager.shouldProcess(otherId, false, false, false)).toBe(true);
+        });
+
+        it.each(['isDM', 'isMention', 'isReplyToBot'] as const)('processes a muted channel for %s, also when the setting cannot be read', async (override) => {
+            await manager.muteChannel(channelId);
+            expect(await ask({ [override]: true })).toBe(true);
+            spyOn(backend, 'isChannelMuted').mockRejectedValue(new Error('disk gone'));
+            expect(await ask({ [override]: true })).toBe(true);
+            expect(mockLogger.error).not.toHaveBeenCalled();
+        });
+
+        it('stays quiet and logs when the setting cannot be read', async () => {
+            const err = new Error('disk gone');
+            spyOn(backend, 'isChannelMuted').mockRejectedValue(err);
+            expect(await ask()).toBe(false);
+            expect(mockLogger.error.mock.calls).toEqual([[{ err, channelId, msg: 'Cannot read the mute setting: skipping an ordinary channel message' }]]);
+        });
+    });
+
+    describe('while the lookup of one channel hangs', () => {
+        const slowId = createChannelId('777888999000111444');
+        const mutedId = createChannelId('777888999000111555');
+
+        beforeEach(async () => {
+            for(const record of [
+                { channelId, guildId: homeGuildId, isMuted: false },
+                { channelId: slowId, guildId: homeGuildId, isMuted: false },
+                { channelId: mutedId, guildId: homeGuildId, isMuted: true },
+                { channelId: otherId, guildId: DM_SCOPE, isMuted: false },
+            ]) {
+                // eslint-disable-next-line no-await-in-loop -- writes to an in-memory database
+                await backend.upsertChannel({ ...record, createdAt: AT, updatedAt: AT });
+            }
+        });
+
+        it('lists the stored unmuted channels of the server and the direct ones, without a lookup', async () => {
+            client.channels.cache.set(channelId, { id: channelId, name: 'garden' } as unknown as Channel);
+            const fetch = spyOn(client.channels, 'fetch');
+
+            const channels = await manager.getUnmutedChannels();
+
+            expect(channels.map(channel => [channel.channelId, channel.guildId, channel.channelName, channel.isMuted])).toEqual([
+                [channelId, homeGuildId, 'garden', false],
+                [slowId, homeGuildId, 'Unknown', false],
+                [otherId, DM_SCOPE, '@Unknown', false],
+            ]);
+            expect(fetch).not.toHaveBeenCalled();
+        });
+
+        it('knows the names of the channels that it has already found', async () => {
+            const { started } = holdLookup(slowId);
+            void manager.warmCache();
+            await started;
+            expect(resolveChannelId('#general', manager)).toBe(channelId);
+            expect(manager.isReady()).toBe(false);
+        });
+
+        it('does not bring back a role that was moved during a later load', async () => {
+            await manager.warmCache();
+            await manager.markAsWellKnown(channelId, 'fallback');
+            await manager.markAsWellKnown(slowId, 'general');
+            const roles = () => manager.getAllChannels().filter(channel => channel.isWellKnown).map(channel => [channel.channelId, channel.isWellKnown]);
+            const first = holdLookup(slowId);
+            const second = holdLookup(mutedId);
+            const warm = manager.warmCache();
+            await first.started;
+            expect(roles()).toEqual([[channelId, 'fallback'], [slowId, 'general']]);
+            await manager.markAsWellKnown(channelId, 'general');
+            first.release();
+            await second.started;
+
+            expect(roles()).toEqual([[channelId, 'general']]);
+            second.release();
+            await warm;
+        });
     });
 
     describe('role cache', () => {
@@ -177,21 +338,12 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             await manager.upsertChannel(metadata());
             await manager.upsertChannel(metadata({ channelId: otherId }));
             await manager.markAsWellKnown(channelId, 'general');
-            const fetching = Promise.withResolvers<void>();
-            const release = Promise.withResolvers<void>();
-            const fetch = client.channels.fetch.bind(client.channels);
-            spyOn(client.channels, 'fetch').mockImplementation(async (id): Promise<Channel | null> => {
-                if(id === channelId) {
-                    fetching.resolve();
-                    await release.promise;
-                }
-                return fetch(id);
-            });
+            const { started, release } = holdLookup(channelId);
 
             const warm = manager.warmCache();
-            await fetching.promise;
+            await started;
             await manager.markAsWellKnown(otherId, 'general');
-            release.resolve();
+            release();
             await warm;
 
             const databaseHolder = await backend.getWellKnownChannel('general');

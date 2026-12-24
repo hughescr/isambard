@@ -325,11 +325,11 @@ async function determineResponseContext(
     // Muting applies at the channel level only. Threads inherit their parent channel's mute state.
     // For thread messages, check parent channel mute state
     // If parent is muted, threads inherit the mute unless override conditions apply
-    let shouldRespond = channelRegistry.shouldProcess(channelId, isDM, isMention, isReplyToBot);
+    let shouldRespond = await channelRegistry.shouldProcess(channelId, isDM, isMention, isReplyToBot);
     if(shouldRespond && message.channel.isThread() && message.channel.parentId) {
         const parentChannelId = createChannelId(message.channel.parentId);
         // Check if parent channel is muted. Override conditions (mention, reply) still apply - if someone @mentions Izzy in a thread of a muted channel, still respond.
-        shouldRespond = channelRegistry.shouldProcess(parentChannelId, false, isMention, isReplyToBot);
+        shouldRespond = await channelRegistry.shouldProcess(parentChannelId, false, isMention, isReplyToBot);
     }
 
     return { isDM, isMention, isReplyToBot, shouldRespond };

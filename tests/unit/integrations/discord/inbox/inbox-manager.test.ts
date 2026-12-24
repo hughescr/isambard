@@ -590,6 +590,35 @@ describe('InboxManager', () => {
             }));
         });
 
+        test.each([
+            [14_999, false],
+            [15_000, true],
+        ])('waits for the search of one channel for at most 15 seconds (after %i ms: over %p), and keeps the mail of the others', async (ms, over) => {
+            const slowId = createChannelId('111111111');
+            managerForLoadedMessages([makeSearchMessage('100', nowIso)]);
+            mockChannelRegistry.getUnmutedChannels = mock(async () => [slowId, channelId].map(id => ({ channelId: id, channelName: '#c', guildId, isMuted: false }))) as unknown as ChannelRegistryManager['getUnmutedChannels'];
+            const search = mockMessageSearchService.searchMessages;
+            mockMessageSearchService.searchMessages = mock(async options => (options.channelId === slowId ? Promise.withResolvers<never>().promise : search(options)));
+            const inbox = new InboxManager({ checkpointManager: mockCheckpointManager, messageSearchService: mockMessageSearchService, channelRegistry: mockChannelRegistry });
+            let total: number | undefined;
+            const loading = (async () => {
+                total = await inbox.loadUnread();
+            })();
+            await jest.advanceTimersByTimeAsync(ms);
+            expect(total).toBe(over ? 1 : undefined);
+            // The limit of a finished search is gone.
+            expect(jest.getTimerCount()).toBe(over ? 0 : 1);
+            await jest.advanceTimersByTimeAsync(1);
+            await loading;
+
+            expect(inbox.getChannelMessages(channelId).map(({ id }) => id)).toEqual(['100']);
+            expect(mockLogger.warn.mock.calls.map(([entry]) => entry)).toEqual([{
+                channelId: slowId,
+                error:     expect.objectContaining({ name: 'MessageFetchError' }),
+                msg:       'Failed to load unread messages for channel: Failed to fetch messages from channel 111111111: no answer within 15 seconds',
+            }]);
+        });
+
         test('should log summary with success and fail counts', async () => {
             const channel1Id = createChannelId('111111111');
             const channel2Id = createChannelId('222222222');

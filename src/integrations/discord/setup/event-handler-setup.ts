@@ -41,7 +41,7 @@ async function sendRegistryErrorNotification(
 ): Promise<void> {
     try {
         // Notification content must include the error message so the operator can diagnose the failure.
-        const notificationContent = `⚠️ **Channel Registry Error**: Failed to load channel mute settings. I'm currently responding to ALL channels until this is resolved. Error: ${errorMsg}`;
+        const notificationContent = `⚠️ **Channel Registry Error**: Failed to load the channel list. I still answer direct messages, mentions and replies, but I skip other channel messages whenever I cannot read the channel's mute setting. Error: ${errorMsg}`;
 
         // Route to fallback channel for startup errors — no origin channel exists here.
         const routing = await responseRouter.routeToFallback(notificationContent);
@@ -204,8 +204,6 @@ export function setupMessageProcessing(params: SetupMessageProcessingParams): vo
         perch,
     } = params;
 
-    // Register message handler AFTER channel registry is initialized
-    // This ensures channelRegistry.shouldProcess() has data to work with
     client.on('messageCreate', safeAsyncHandler(createMessageHandler({
         botUserId: createUserId(readyClient.user!.id),
         channelRegistry,

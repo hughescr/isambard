@@ -18,7 +18,7 @@ import { logger } from '@hughescr/logger';
 import { hasUnhandled, type CheckpointManager } from './checkpoint-manager';
 import { type InboxConfig, DEFAULT_INBOX_CONFIG  } from './config';
 import type { DiscordChannelCheckpoint, UnreadMessage, UnreadOverview } from './types';
-import { ChannelNotAccessibleError } from '@/errors';
+import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { mapBounded } from '@/integrations/discord/map-bounded';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
@@ -53,6 +53,22 @@ interface InboxManagerOptions {
 
 /** A checkpoint that has a HANDLED watermark. */
 type WatermarkedCheckpoint = DiscordChannelCheckpoint & { handled: NonNullable<DiscordChannelCheckpoint['handled']> };
+
+/** The time limit of one channel's search in {@link InboxManager.loadUnread}: as long as discord.js waits for one request. */
+const UNREAD_SEARCH_LIMIT_SECONDS = 15;
+
+/** Settles as `search` does, but rejects at the time limit: at a start, every new message waits until the unread mail is loaded. */
+async function withinSearchLimit<T>(channelId: ChannelId, search: Promise<T>): Promise<T> {
+    const limit = Promise.withResolvers<never>();
+    const timer = setTimeout(() => {
+        limit.reject(new MessageFetchError(channelId, `no answer within ${UNREAD_SEARCH_LIMIT_SECONDS} seconds`));
+    }, UNREAD_SEARCH_LIMIT_SECONDS * 1000);
+    try {
+        return await Promise.race([search, limit.promise]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 /** Orders messages by snowflake: by creation time, and by Discord's own order within one millisecond. */
 function bySnowflake(a: { id: string }, b: { id: string }): number {
@@ -183,7 +199,7 @@ export class InboxManager {
      * 3. Calculate time gap since lastSeenAt
      * 4. Skip channels with gaps smaller than minGapDurationMs (avoid noise)
      * 5. Limit catch-up to maxCatchUpAgeDays to avoid overwhelming the inbox
-     * 6. Fetch messages using MessageSearchService
+     * 6. Fetch messages using MessageSearchService, for at most 15 seconds per channel
      * 7. Store messages in memory as UnreadMessage objects
      * 8. Log errors but continue processing other channels (resilient to failures)
      *
@@ -249,12 +265,12 @@ export class InboxManager {
                 // Limit catch-up age to prevent overwhelming the inbox
                 const effectiveStartTime = new Date(Math.max(lastSeen.getTime() + 1, this.oldestCatchUpMs(now.getTime())));
 
-                const response = await this.messageSearchService.searchMessages({
+                const response = await withinSearchLimit(channelId, this.messageSearchService.searchMessages({
                     channelId,
                     startTime: effectiveStartTime,
                     endTime:   now,
                     limit:     this.config.maxCatchUpMessages,
-                });
+                }));
                 if(response.metadata.coverage !== 'complete') {
                     logger.warn({ channelId, coverage: response.metadata.coverage, fetched: response.metadata.fetched, matchedInFetched: response.metadata.matchedInFetched }, 'Discord inbox catch-up reached message fetch limit');
                 }

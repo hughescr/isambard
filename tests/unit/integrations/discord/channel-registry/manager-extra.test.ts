@@ -48,17 +48,16 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
     beforeEach(() => {
         // Create mock backend
         backend = {
-            getAllChannels:          mock(() => Promise.resolve([])),
-            getChannel:              mock(() => Promise.resolve(null)),
-            upsertChannel:           mock(() => Promise.resolve()),
-            refreshChannelMetadata:  mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
-            getAllWellKnownChannels: mock(() => Promise.resolve([])),
-            deleteChannel:           mock(() => Promise.resolve()),
-            getChannelsByScope:      mock(() => Promise.resolve([])),
-            getWellKnownChannel:     mock(() => Promise.resolve(null)),
-            muteChannel:             mock(() => Promise.resolve()),
-            unmuteChannel:           mock(() => Promise.resolve()),
-            markAsWellKnown:         mock(() => Promise.resolve()),
+            getAllChannels:         mock(() => Promise.resolve([])),
+            getChannel:             mock(() => Promise.resolve(null)),
+            upsertChannel:          mock(() => Promise.resolve()),
+            refreshChannelMetadata: mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
+            deleteChannel:          mock(() => Promise.resolve()),
+            getChannelsByScope:     mock(() => Promise.resolve([])),
+            getWellKnownChannel:    mock(() => Promise.resolve(null)),
+            muteChannel:            mock(() => Promise.resolve()),
+            unmuteChannel:          mock(() => Promise.resolve()),
+            markAsWellKnown:        mock(() => Promise.resolve()),
         } as unknown as ChannelRegistryBackend;
 
         // Create mock Discord client
@@ -87,7 +86,7 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
             const wellKnown = createMockChannel({ isWellKnown: 'general' });
             const stored = createMockStorageRecord(wellKnown);
             backend.getChannelsByScope = mock(() => Promise.resolve([stored]));
-            backend.getAllWellKnownChannels = mock(() => Promise.resolve([stored]));
+            backend.getAllChannels = mock(() => Promise.resolve([stored]));
 
             await manager.warmCache();
 
@@ -199,16 +198,6 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
             expect(results).toHaveLength(0);
         });
 
-        it('should handle empty backend result in getUnmutedChannels', async () => {
-            backend.getChannelsByScope = mock(() => Promise.resolve([]));
-
-            const results = await manager.getUnmutedChannels();
-
-            expect(results).toHaveLength(0);
-            expect(backend.getChannelsByScope).toHaveBeenCalledTimes(1);
-            expect(backend.getChannelsByScope).toHaveBeenCalledWith(homeGuildId);
-        });
-
         it('should verify empty for loops do work when not empty', async () => {
             // Verify getChannelsByScope backend fallback loop actually adds to cache
             const channel1 = createMockChannel({ channelId: createChannelId('ch1'), guildId: homeGuildId });
@@ -223,28 +212,6 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
             const cached1 = await manager.getChannel(channel1.channelId);
             expect(cached1?.channelId).toBe(channel1.channelId);
             expect(backend.getChannel).not.toHaveBeenCalled(); // Cache hit
-        });
-
-        it('should verify getUnmutedChannels backend fallback loop works', async () => {
-            const channel1 = createMockChannel({ channelId: createChannelId('ch1'), isMuted: false });
-            const channel2 = createMockChannel({ channelId: createChannelId('ch2'), isMuted: true });
-
-            mockDiscordChannels([channel1, channel2]);
-            backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord(channel1), createMockStorageRecord(channel2)]));
-
-            const results = await manager.getUnmutedChannels();
-
-            // Verify both were cached
-            const cached1 = await manager.getChannel(channel1.channelId);
-            const cached2 = await manager.getChannel(channel2.channelId);
-            expect(cached1?.channelId).toBe(channel1.channelId);
-            expect(cached2?.channelId).toBe(channel2.channelId);
-            expect(backend.getChannel).not.toHaveBeenCalled(); // Cache hits
-
-            // Verify correct filtering
-            expect(results).toHaveLength(1);
-            expect(results[0].channelId).toBe(channel1.channelId);
-            expect(results[0].isMuted).toBe(false);
         });
     });
 
@@ -305,39 +272,6 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
                 expect(results.map(r => r.channelId)).toContain(unmuted1.channelId);
                 // Backend should NOT be called (proves cache block executed)
                 expect(backend.getChannelsByScope).not.toHaveBeenCalled();
-            });
-        });
-
-        describe('Line 303: shouldProcess isDM conditional', () => {
-            it('should return true for DM even with muted channel', async () => {
-                const mutedChannel = createMockChannel({ isMuted: true });
-                await manager.upsertChannel(mutedChannel);
-
-                // Kills mutant: if(isDM) -> false
-                // DM should process even though channel is muted
-                const result = manager.shouldProcess(
-                    mutedChannel.channelId,
-                    true,  // isDM
-                    false,
-                    false
-                );
-
-                expect(result).toBe(true);
-            });
-
-            it('should return false for non-DM muted channel without overrides', async () => {
-                const mutedChannel = createMockChannel({ isMuted: true });
-                await manager.upsertChannel(mutedChannel);
-
-                // Proves the negative case - isDM=false should check mute state
-                const result = manager.shouldProcess(
-                    mutedChannel.channelId,
-                    false, // isDM=false
-                    false,
-                    false
-                );
-
-                expect(result).toBe(false);
             });
         });
     });

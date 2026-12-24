@@ -158,14 +158,20 @@ describe('ChannelRegistryBackend', () => {
         expect(await registry.getChannel(firstId)).toStrictEqual({ ...first, updatedAt: UPDATED });
     });
 
-    test('lists configured well-known channels in the existing role order', async () => {
-        expect(await backend.getAllWellKnownChannels()).toStrictEqual([]);
-        const fallBack = { ...first, isWellKnown: 'fallback' as const };
+    test('lists the channels of every scope, in channel ID order', async () => {
+        expect(await backend.getAllChannels()).toStrictEqual([]);
+        const dm = { ...third, guildId: DM_SCOPE };
         const general = { ...second, isWellKnown: 'general' as const };
-        await backend.upsertChannel(fallBack);
+        await backend.upsertChannel(dm);
         await backend.upsertChannel(general);
-        await backend.upsertChannel(third);
-        expect(await backend.getAllWellKnownChannels()).toStrictEqual([general, fallBack]);
+        await backend.upsertChannel(first);
+        expect(await backend.getAllChannels()).toStrictEqual([first, general, dm]);
+    });
+
+    test('tells whether a channel is muted, and an unknown one is not', async () => {
+        await backend.upsertChannel(first);
+        await backend.upsertChannel(second);
+        expect(await Promise.all([firstId, secondId, thirdId].map(id => backend.isChannelMuted(id)))).toEqual([true, false, false]);
     });
 
     test('logs and ignores malformed channel rows in reads', async () => {
@@ -176,6 +182,9 @@ describe('ChannelRegistryBackend', () => {
         expect(await backend.getChannel(firstId)).toBeNull();
         expect(await backend.getWellKnownChannel('general')).toBeNull();
         expect(await backend.getChannelsByScope(guildId)).toStrictEqual([second]);
+        expect(await backend.getAllChannels()).toStrictEqual([second]);
+        // The mute setting of such a row is still good.
+        expect(await backend.isChannelMuted(firstId)).toBe(true);
         expect(warn).toHaveBeenCalledWith(
             expect.objectContaining({ channelId: firstId, issues: [expect.objectContaining({ path: ['updatedAt'] })] }),
             'ChannelRegistryBackend: stored row failed validation'
@@ -256,11 +265,11 @@ describe('ChannelRegistryBackend', () => {
             }]);
         });
 
-        test('updates scope, mute flag and update time of an existing channel, keeping its role and creation time', async () => {
-            await backend.upsertChannel({ ...first, isWellKnown: 'general' });
-            expect(await backend.refreshChannelMetadata(refreshed)).toStrictEqual({ ...refreshed, createdAt: CREATED, isWellKnown: 'general' });
+        test.each([[true, 1], [false, 0]])('updates scope and update time of an existing channel, keeping its role, creation time and mute flag (%p)', async (isMuted, stored) => {
+            await backend.upsertChannel({ ...first, isMuted, isWellKnown: 'general' });
+            expect(await backend.refreshChannelMetadata({ ...refreshed, isMuted: !isMuted })).toStrictEqual({ ...refreshed, isMuted, createdAt: CREATED, isWellKnown: 'general' });
             expect(db.query('SELECT * FROM discord_channels').all()).toStrictEqual([{
-                channel_id: firstId, scope: DM_SCOPE, is_muted: 0, well_known: 'general', created_at: CREATED, updated_at: UPDATED,
+                channel_id: firstId, scope: DM_SCOPE, is_muted: stored, well_known: 'general', created_at: CREATED, updated_at: UPDATED,
             }]);
         });
 
