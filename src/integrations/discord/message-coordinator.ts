@@ -61,12 +61,6 @@ export interface MessageCoordinatorConfig {
     onResponse?:      (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>
     /** Optional callback invoked when processing ends; an async callback is observed but does not delay the next run. */
     onProcessingEnd?: (info: { wasInterrupted: boolean, willContinue: boolean }) => void | Promise<void>
-    /**
-     * Optional synchronous callback that returns true when the channel registry is ready.
-     * When provided and returns false, incoming messages are dropped with a warn log.
-     * If not provided, messages are always processed (backward-compatible).
-     */
-    registryReady?:   () => boolean
 }
 
 /** Discord channel interface for typing indicator */
@@ -129,7 +123,6 @@ export class MessageCoordinator {
     private readonly debounceMs:       number;
     private readonly onResponse?:      (result: ProcessResult, discordMessage: Message | null, batch: Message[]) => Promise<void>;
     private readonly onProcessingEnd?: (info: { wasInterrupted: boolean, willContinue: boolean }) => void | Promise<void>;
-    private readonly registryReady?:   () => boolean;
     private readonly channelStates = new Map<ChannelId, ChannelState>();
     private processor:                 MessageProcessor | null = null;
 
@@ -137,7 +130,6 @@ export class MessageCoordinator {
         this.debounceMs = config?.debounceMs ?? 2000;
         this.onResponse = config?.onResponse;
         this.onProcessingEnd = config?.onProcessingEnd;
-        this.registryReady = config?.registryReady;
     }
 
     /**
@@ -441,17 +433,6 @@ export class MessageCoordinator {
     handleMessage(context: DiscordMessageContext, discordMessage: Message, channel?: TypingChannel): void {
         if(!this.processor) {
             throw new InvariantViolationError('handleMessage', 'Processor not set. Call setProcessor() before handling messages.');
-        }
-
-        // Registry-ready gate: drop messages while the channel registry is hydrating.
-        // Inbox checkpoint covers messages missed during this window.
-        if(this.registryReady !== undefined && !this.registryReady()) {
-            logger.warn({
-                channelId: context.channelId,
-                messageId: context.messageId,
-                msg:       'MessageCoordinator: dropping message — channel registry not ready',
-            });
-            return;
         }
 
         const state = this.getOrCreateState(context.channelId);

@@ -9,7 +9,6 @@ import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import type { Client, Message } from 'discord.js';
 import { mockGenerateText, mockLogger } from '../../../../setup';
 import { type StreamTracker, type SendOutcome  } from '@/agent';
-import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
 import * as messageCoordinatorModule from '@/integrations/discord/message-coordinator';
 import type { MessageCoordinatorConfig, MessageProcessor } from '@/integrations/discord/message-coordinator';
 import * as responseSenderModule from '@/integrations/discord/response-sender';
@@ -31,13 +30,6 @@ function makeMockClient(): Client {
     return {
         guilds: { cache: { get: mock(() => undefined) } },
     } as unknown as Client;
-}
-
-function makeMockChannelRegistry(): ChannelRegistryManager {
-    return {
-        isReady:            mock(() => true),
-        getUnmutedChannels: mock(async () => []),
-    } as unknown as ChannelRegistryManager;
 }
 
 function makeMockResponseRouter() {
@@ -75,7 +67,6 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             responseRouter:        makeMockResponseRouter(),
             rateLimiter:           makeMockRateLimiter(),
             readyClient:           makeMockClient(),
-            channelRegistry:       makeMockChannelRegistry(),
             conversationConductor: {
                 submit: mock(() => Promise.resolve({
                     status: 'completed', envelopeId: 'env-1', response: 'ok', sessionId: 'sess-1', contextUsagePercent: 0,

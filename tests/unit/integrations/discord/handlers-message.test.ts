@@ -466,7 +466,7 @@ describe('Discord Event Handlers', () => {
                 ['alternative', '<@!999999999999999999 malformed'],
             ])('does not treat an unterminated $0 mention as a bot mention', async (_format, content) => {
                 const mockCoordinator = createMockCoordinator();
-                const shouldProcess = mock((_channelId: ChannelId, _isDM: boolean, isMention: boolean) => isMention);
+                const shouldProcess = mock(async (_channelId: ChannelId, _isDM: boolean, isMention: boolean) => isMention);
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
                     channelRegistry: {
@@ -1280,7 +1280,7 @@ describe('Discord Event Handlers', () => {
 
                 // Mock channelRegistry to return false for muted parent channel
                 const mockChannelRegistry = {
-                    shouldProcess: mock((channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
+                    shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
                         // Thread itself is not muted, but parent is
                         if(channelId === threadChannelId && !isMention && !isReplyToBot) {
                             return true;
@@ -1377,7 +1377,7 @@ describe('Discord Event Handlers', () => {
 
                 // Mock channelRegistry to return false for muted parent channel (without overrides)
                 const mockChannelRegistry = {
-                    shouldProcess: mock((channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
+                    shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
                         // Mentions always override
                         if(isMention) {
                             return true;
@@ -1442,7 +1442,7 @@ describe('Discord Event Handlers', () => {
 
                 // Mock channelRegistry to return false for muted parent channel (without overrides)
                 const mockChannelRegistry = {
-                    shouldProcess: mock((channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
+                    shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
                         // Replies to bot always override
                         if(isReplyToBot) {
                             return true;

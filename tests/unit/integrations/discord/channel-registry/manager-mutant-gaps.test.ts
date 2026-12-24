@@ -48,18 +48,17 @@ describe('ChannelRegistryManager mutation contracts', () => {
 
     beforeEach(() => {
         backend = {
-            getAllChannels:          mock(() => Promise.resolve([])),
-            getChannel:              mock(() => Promise.resolve(null)),
-            upsertChannel:           mock(() => Promise.resolve()),
-            refreshChannelMetadata:  mock((input: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(input)),
-            getAllWellKnownChannels: mock(() => Promise.resolve([])),
-            deleteChannel:           mock(() => Promise.resolve()),
-            getChannelsByScope:      mock(() => Promise.resolve([])),
-            getWellKnownChannel:     mock(() => Promise.resolve(null)),
-            muteChannel:             mock(() => Promise.resolve()),
-            unmuteChannel:           mock(() => Promise.resolve()),
-            markAsWellKnown:         mock(() => Promise.resolve()),
-            unmarkAsWellKnown:       mock(() => Promise.resolve()),
+            getAllChannels:         mock(() => Promise.resolve([])),
+            getChannel:             mock(() => Promise.resolve(null)),
+            upsertChannel:          mock(() => Promise.resolve()),
+            refreshChannelMetadata: mock((input: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(input)),
+            deleteChannel:          mock(() => Promise.resolve()),
+            getChannelsByScope:     mock(() => Promise.resolve([])),
+            getWellKnownChannel:    mock(() => Promise.resolve(null)),
+            muteChannel:            mock(() => Promise.resolve()),
+            unmuteChannel:          mock(() => Promise.resolve()),
+            markAsWellKnown:        mock(() => Promise.resolve()),
+            unmarkAsWellKnown:      mock(() => Promise.resolve()),
         } as unknown as ChannelRegistryBackend;
         client = {
             channels: {
@@ -231,7 +230,7 @@ describe('ChannelRegistryManager mutation contracts', () => {
         backend.getChannelsByScope = mock((scope: ChannelScope) => Promise.resolve(
             scope === homeGuildId ? [record({ channelId: generalId }), record({ channelId: catchUpId })] : []
         ));
-        backend.getAllWellKnownChannels = mock(() => Promise.resolve([
+        backend.getAllChannels = mock(() => Promise.resolve([
             record({ channelId: generalId, isWellKnown: 'general' }),
             record({ channelId: catchUpId, isWellKnown: 'catch-up' }),
         ]));

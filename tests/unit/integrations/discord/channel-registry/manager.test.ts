@@ -60,18 +60,17 @@ describe('ChannelRegistryManager', () => {
         mockLogger.warn.mockClear();
         // Create mock backend
         backend = {
-            getAllChannels:          mock(() => Promise.resolve([])),
-            getChannel:              mock(() => Promise.resolve(null)),
-            upsertChannel:           mock(() => Promise.resolve()),
-            refreshChannelMetadata:  mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
-            getAllWellKnownChannels: mock(() => Promise.resolve([])),
-            deleteChannel:           mock(() => Promise.resolve()),
-            getChannelsByScope:      mock(() => Promise.resolve([])),
-            getWellKnownChannel:     mock(() => Promise.resolve(null)),
-            muteChannel:             mock(() => Promise.resolve()),
-            unmuteChannel:           mock(() => Promise.resolve()),
-            markAsWellKnown:         mock(() => Promise.resolve()),
-            unmarkAsWellKnown:       mock(() => Promise.resolve()),
+            getAllChannels:         mock(() => Promise.resolve([])),
+            getChannel:             mock(() => Promise.resolve(null)),
+            upsertChannel:          mock(() => Promise.resolve()),
+            refreshChannelMetadata: mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
+            deleteChannel:          mock(() => Promise.resolve()),
+            getChannelsByScope:     mock(() => Promise.resolve([])),
+            getWellKnownChannel:    mock(() => Promise.resolve(null)),
+            muteChannel:            mock(() => Promise.resolve()),
+            unmuteChannel:          mock(() => Promise.resolve()),
+            markAsWellKnown:        mock(() => Promise.resolve()),
+            unmarkAsWellKnown:      mock(() => Promise.resolve()),
         } as unknown as ChannelRegistryBackend;
 
         // Create mock Discord client
@@ -406,7 +405,7 @@ describe('ChannelRegistryManager', () => {
         it('should remove well-known channel from well-known cache', async () => {
             const wellKnown = createMockChannel({ isWellKnown: 'general' });
             mockDiscordChannels([wellKnown]);
-            backend.getAllWellKnownChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
+            backend.getAllChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
             backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord({ channelId: wellKnown.channelId, guildId: wellKnown.guildId, isMuted: wellKnown.isMuted, isWellKnown: wellKnown.isWellKnown })]));
             await manager.warmCache();
 
@@ -479,7 +478,7 @@ describe('ChannelRegistryManager', () => {
         it('should clear the well-known cache', async () => {
             const wellKnown = createMockChannel({ isWellKnown: 'general' });
             mockDiscordChannels([wellKnown]);
-            backend.getAllWellKnownChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
+            backend.getAllChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
             backend.getChannelsByScope = mock(() => Promise.resolve([
                 createMockStorageRecord({
                     channelId:   wellKnown.channelId,
@@ -871,42 +870,6 @@ describe('ChannelRegistryManager', () => {
             expect(results.map(r => r.channelId)).not.toContain(muted.channelId);
         });
 
-        it('should fallback to backend if cache is cold', async () => {
-            const unmuted = createMockChannel({ isMuted: false });
-
-            backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord({ channelId: unmuted.channelId, guildId: unmuted.guildId, isMuted: unmuted.isMuted, isWellKnown: unmuted.isWellKnown })]));
-
-            const results = await manager.getUnmutedChannels();
-
-            expect(results).toHaveLength(1);
-            expect(backend.getChannelsByScope).toHaveBeenCalledTimes(1);
-            expect(backend.getChannelsByScope).toHaveBeenCalledWith(homeGuildId);
-        });
-
-        it('should cache results from backend fallback', async () => {
-            const unmuted = createMockChannel({ isMuted: false });
-            const muted = createMockChannel({ channelId: createChannelId('muted'), isMuted: true });
-
-            backend.getChannelsByScope = mock(() => Promise.resolve([
-                createMockStorageRecord({ channelId: unmuted.channelId, guildId: unmuted.guildId, isMuted: unmuted.isMuted }),
-                createMockStorageRecord({ channelId: muted.channelId, guildId: muted.guildId, isMuted: muted.isMuted }),
-            ]));
-
-            // First call - cache miss
-            await manager.getUnmutedChannels();
-            expect(backend.getChannelsByScope).toHaveBeenCalledTimes(1);
-            expect(backend.getChannelsByScope).toHaveBeenCalledWith(homeGuildId);
-
-            // Both channels should now be cached
-            const cachedUnmuted = await manager.getChannel(unmuted.channelId);
-            const cachedMuted = await manager.getChannel(muted.channelId);
-            expect(cachedUnmuted?.channelId).toBe(unmuted.channelId);
-            expect(cachedUnmuted?.isMuted).toBe(false);
-            expect(cachedMuted?.channelId).toBe(muted.channelId);
-            expect(cachedMuted?.isMuted).toBe(true);
-            expect(backend.getChannel).not.toHaveBeenCalled();
-        });
-
         it('should return empty array if all channels are muted', async () => {
             const muted1 = createMockChannel({ channelId: createChannelId('muted-1'), isMuted: true });
             const muted2 = createMockChannel({ channelId: createChannelId('muted-2'), isMuted: true });
@@ -923,8 +886,8 @@ describe('ChannelRegistryManager', () => {
         });
     });
 
-    it.each(['getChannelsByScope', 'getUnmutedChannels'] as const)(
-        '%s fallback preserves record order for well-known cache writes', async (method) => {
+    it(
+        'getChannelsByScope fallback preserves record order for well-known cache writes', async () => {
             const firstId = createChannelId('first');
             const secondId = createChannelId('second');
             backend.getChannelsByScope = mock(() => Promise.resolve([
@@ -942,9 +905,7 @@ describe('ChannelRegistryManager', () => {
                 return Promise.resolve({ id: channelId, name: channelId } as unknown as Channel);
             });
 
-            const pending = method === 'getChannelsByScope'
-                ? manager.getChannelsByScope(homeGuildId)
-                : manager.getUnmutedChannels();
+            const pending = manager.getChannelsByScope(homeGuildId);
             await Promise.resolve();
             await Promise.resolve();
             expect(client.channels.fetch).toHaveBeenCalledTimes(1);
@@ -967,7 +928,7 @@ describe('ChannelRegistryManager', () => {
             const wellKnown = createMockChannel({ isWellKnown: 'general' });
 
             mockDiscordChannels([wellKnown]);
-            backend.getAllWellKnownChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
+            backend.getAllChannels = mock(() => Promise.resolve([createMockStorageRecord(wellKnown)]));
             backend.getChannelsByScope = mock(() => Promise.resolve([
                 createMockStorageRecord({ channelId: wellKnown.channelId, guildId: wellKnown.guildId, isMuted: wellKnown.isMuted, isWellKnown: wellKnown.isWellKnown }),
             ]));
@@ -1070,72 +1031,6 @@ describe('ChannelRegistryManager', () => {
         });
     });
 
-    describe('shouldProcess', () => {
-        it('should always process DM channels', () => {
-            const result = manager.shouldProcess(
-                createChannelId('dm-channel'),
-                true,  // isDM
-                false, // isMention
-                false  // isReplyToBot
-            );
-
-            expect(result).toBe(true);
-        });
-
-        it('should always process mentions', () => {
-            const result = manager.shouldProcess(
-                createChannelId('channel'),
-                false, // isDM
-                true,  // isMention
-                false  // isReplyToBot
-            );
-
-            expect(result).toBe(true);
-        });
-
-        it('should always process replies to bot', () => {
-            const result = manager.shouldProcess(
-                createChannelId('channel'),
-                false, // isDM
-                false, // isMention
-                true   // isReplyToBot
-            );
-
-            expect(result).toBe(true);
-        });
-
-        it('should process unknown channels (not in cache)', () => {
-            const result = manager.shouldProcess(
-                createChannelId('unknown-channel'),
-                false, // isDM
-                false, // isMention
-                false  // isReplyToBot
-            );
-
-            expect(result).toBe(true);
-        });
-
-        it.each([
-            ['should process unmuted channels from cache', false, false, false, true],
-            ['should NOT process muted channels (without overrides)', true, false, false, false],
-            ['should process muted channels with mention override', true, true, false, true],
-            ['should process muted channels with reply override', true, false, true, true],
-        ] as const)('%s', async (_name, isMuted, isMention, isReplyToBot, expected) => {
-            const channel = createMockChannel({ isMuted });
-            backend.getChannelsByScope = mock(() => Promise.resolve([createMockStorageRecord({ channelId: channel.channelId, guildId: channel.guildId, isMuted: channel.isMuted, isWellKnown: channel.isWellKnown })]));
-            await manager.warmCache();
-
-            const result = manager.shouldProcess(
-                channel.channelId,
-                false, // isDM
-                isMention,
-                isReplyToBot
-            );
-
-            expect(result).toBe(expected);
-        });
-    });
-
     describe('muteChannel', () => {
         it('should update cache and backend', async () => {
             const channel = createMockChannel({ isMuted: false });
@@ -1149,22 +1044,6 @@ describe('ChannelRegistryManager', () => {
             // Verify cache was updated
             const cached = await manager.getChannel(channel.channelId);
             expect(cached?.isMuted).toBe(true);
-        });
-
-        it('should affect shouldProcess', async () => {
-            const channel = createMockChannel({ isMuted: false });
-            await manager.upsertChannel(channel);
-
-            // Should process before muting
-            let result = manager.shouldProcess(channel.channelId, false, false, false);
-            expect(result).toBe(true);
-
-            // Mute channel
-            await manager.muteChannel(channel.channelId);
-
-            // Should NOT process after muting
-            result = manager.shouldProcess(channel.channelId, false, false, false);
-            expect(result).toBe(false);
         });
 
         it('should invalidate cache when backend fails', async () => {
@@ -1233,22 +1112,6 @@ describe('ChannelRegistryManager', () => {
             // Verify cache was updated
             const cached = await manager.getChannel(channel.channelId);
             expect(cached?.isMuted).toBe(false);
-        });
-
-        it('should affect shouldProcess', async () => {
-            const channel = createMockChannel({ isMuted: true });
-            await manager.upsertChannel(channel);
-
-            // Should NOT process before unmuting
-            let result = manager.shouldProcess(channel.channelId, false, false, false);
-            expect(result).toBe(false);
-
-            // Unmute channel
-            await manager.unmuteChannel(channel.channelId);
-
-            // Should process after unmuting
-            result = manager.shouldProcess(channel.channelId, false, false, false);
-            expect(result).toBe(true);
         });
 
         it('should invalidate cache when backend fails', async () => {

@@ -245,8 +245,7 @@ describe('initializeChannelRegistry', () => {
         const routeToFallbackMock = responseRouter.routeToFallback as ReturnType<typeof mock>;
         expect(routeToFallbackMock).toHaveBeenCalledTimes(1);
         const calledContent: string = routeToFallbackMock.mock.calls[0]?.[0] ?? '';
-        expect(calledContent).toContain('dns failure');
-        expect(calledContent).toContain('Channel Registry Error');
+        expect(calledContent).toBe("⚠️ **Channel Registry Error**: Failed to load the channel list. I still answer direct messages, mentions and replies, but I skip other channel messages whenever I cannot read the channel's mute setting. Error: dns failure");
     });
 
     test('a non-Error discovery rejection reaches the operator as its plain text, not its JSON encoding', async () => {
@@ -691,7 +690,7 @@ describe('initializeChannelRegistry', () => {
         expect(routeToFallbackMock).toHaveBeenCalledTimes(1);
         const calledContent: string = routeToFallbackMock.mock.calls[0]?.[0] ?? '';
         // String(err) would append the class name, yielding `Error: Error: database down`.
-        expect(/resolved\. Error: (.*)$/.exec(calledContent)?.[1]).toBe('database down');
+        expect(/setting\. Error: (.*)$/.exec(calledContent)?.[1]).toBe('database down');
 
         (receivedLoop.stop as () => void)();
     });

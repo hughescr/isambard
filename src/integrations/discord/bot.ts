@@ -910,9 +910,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 setPerchWakeTurnDelivery?.(perchWakeDelivery);
             }
 
-            // Initialize channel registry BEFORE setting up message handlers.
-            // startHydration() fires the reconnection loop asynchronously — do not await.
-            // The registry-ready gate in MessageCoordinator drops messages until hydration completes.
+            // Starts to load the channel registry in the background: one slow lookup must not hold back
+            // the messages, so nothing waits for it.
             initializeChannelRegistry(readyClient, channelRegistry, responseRouter, rateLimiter, healthRegistry);
 
             // The perch conductor's own delivery surface for a live perch-channel Discord message
@@ -1129,7 +1128,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     responseRouter,
                     rateLimiter,
                     readyClient,
-                    channelRegistry,
                     setLastSessionId,
                     addRecentMessage,
                     addRecentChannel,
@@ -1143,7 +1141,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     timeHeader:            options.timeHeader,
                 });
 
-                // Register message handler AFTER channel registry is initialized and coordinator is created
+                // Register message handler AFTER the coordinator is created
                 setupMessageProcessing({
                     client,
                     readyClient,

@@ -30,8 +30,8 @@ interface ChannelRegistryManagerConfig {
  * Cache strategy:
  * - warmCache(): Load all channels from the database on startup
  * - Cache-first reads: Check cache before the database
- * - Write-through: Update both cache and the database (a channel upsert refreshes metadata only and
- *   never writes the cached well-known role; role changes go through markAsWellKnown/unmarkAsWellKnown)
+ * - Write-through: Update both cache and the database (a channel upsert refreshes metadata only: it
+ *   never writes the cached role, or the mute setting of a stored channel; only the mute and mark methods do)
  */
 export class ChannelRegistryManager {
     // In-memory caches
@@ -180,47 +180,40 @@ export class ChannelRegistryManager {
     stop(): void {
         this.hydrationLoop?.stop();
         this.hydrationLoop = undefined;
-        // Reset ready to a fresh pending Promise so isReady() returns false and
-        // the gate in MessageCoordinator blocks traffic until the next warmCache succeeds.
+        // Reset ready to a fresh pending Promise, so that isReady() is false until the next warmCache succeeds.
         this.cacheWarmed = false;
         this.ready = this.initReadyPromise();
     }
 
     /**
-     * Load all channels from the database into cache.
-     * Fetches both home guild channels and DM channels in parallel.
-     * Fetches channel info from Discord API for each stored record.
-     * Should be called on startup for optimal performance.
+     * Load the stored channels of the home guild, and then the DM channels, into cache, with one
+     * Discord lookup for each. A lookup can be slow, so nothing that handles messages waits for this.
      */
     async warmCache(): Promise<void> {
-        const [guildRecords, dmRecords] = await Promise.all([
-            this.backend.getChannelsByScope(this.homeGuildId),
-            this.backend.getChannelsByScope(DM_SCOPE),
-        ]);
+        const { guildRecords, dmRecords } = await this.storedChannels();
 
         logger.info({ guildChannels: guildRecords.length, dmChannels: dmRecords.length, msg: 'Warming channel cache...' });
 
         const allRecords = [...guildRecords, ...dmRecords];
-        const warmedChannels: ChannelMetadata[] = [];
         for(const [i, record] of allRecords.entries()) {
             logger.debug({ index: i + 1, total: allRecords.length, channelId: record.channelId, msg: 'Warming channel...' });
             // eslint-disable-next-line no-await-in-loop -- keep Discord requests sequential during hydration
             const metadata = await this.fetchChannelMetadata(record);
             if(metadata) {
-                warmedChannels.push(metadata);
+                // Its name is usable at once, but its record can be older than a role change.
+                this.channelCache.set(record.channelId, { ...metadata, isWellKnown: this.channelCache.get(record.channelId)?.isWellKnown });
             }
         }
 
-        // Discord fetches can outlive a role reassignment. Read the roles after they finish,
-        // then publish both cache directions together without another await.
-        const roleRecords = await this.backend.getAllWellKnownChannels();
-        const rolesByChannel = new Map(roleRecords.map(record => [record.channelId, record.isWellKnown]));
-        for(const channel of warmedChannels) {
-            this.channelCache.set(channel.channelId, channel);
-        }
+        // Discord fetches can outlive a mute or a role reassignment. Read the settings after they
+        // finish, then publish both cache directions together without another await.
+        const current = await this.backend.getAllChannels();
+        const stored = new Map(current.map(record => [record.channelId, record]));
         this.wellKnownCache.clear();
         for(const channel of this.channelCache.values()) {
-            channel.isWellKnown = rolesByChannel.get(channel.channelId);
+            const record = stored.get(channel.channelId);
+            channel.isMuted = record?.isMuted ?? channel.isMuted;
+            channel.isWellKnown = record?.isWellKnown;
             if(channel.isWellKnown) {
                 this.wellKnownCache.set(channel.isWellKnown, channel.channelId);
             }
@@ -229,9 +222,18 @@ export class ChannelRegistryManager {
         logger.info({ channelCount: allRecords.length, msg: 'Channel cache warmed' });
 
         // Mark ready only on successful completion — if anything above throws, ready stays pending
-        // and isReady() returns false, so the gate in MessageCoordinator continues to drop messages.
+        // and isReady() returns false.
         this.cacheWarmed = true;
         this.resolveReady();
+    }
+
+    /** The stored channels that the cache is loaded from. */
+    private async storedChannels(): Promise<{ guildRecords: ChannelStorageRecord[], dmRecords: ChannelStorageRecord[] }> {
+        const [guildRecords, dmRecords] = await Promise.all([
+            this.backend.getChannelsByScope(this.homeGuildId),
+            this.backend.getChannelsByScope(DM_SCOPE),
+        ]);
+        return { guildRecords, dmRecords };
     }
 
     /**
@@ -308,9 +310,9 @@ export class ChannelRegistryManager {
      * Write-through to both cache and backend.
      */
     async upsertChannel(metadata: ChannelMetadata): Promise<void> {
-        // Convert runtime metadata to a storage record (strip Discord API fields). The well-known
-        // role is left out and the backend's metadata refresh never writes one, so a cached copy
-        // cannot undo a role change made elsewhere (markAsWellKnown/unmarkAsWellKnown own role changes).
+        // Convert runtime metadata to a storage record (strip Discord API fields). The backend's
+        // metadata refresh writes no role, and the mute setting only of a new channel, so a cached
+        // copy cannot undo a role or mute change made elsewhere.
         const storageRecord = {
             channelId: metadata.channelId,
             guildId:   metadata.guildId,
@@ -386,8 +388,8 @@ export class ChannelRegistryManager {
 
     /**
      * Get all unmuted channels.
-     * Cache-first with backend fallback.
-     * Fetches channel info from Discord API for uncached channels.
+     * Until the cache is loaded, they come from the database, and a channel that the Discord client
+     * has not seen yet has a placeholder name: the inbox must not wait for a slow lookup.
      */
     async getUnmutedChannels(): Promise<ChannelMetadata[]> {
         // If cache is warmed, filter from cache
@@ -401,17 +403,10 @@ export class ChannelRegistryManager {
             return results;
         }
 
-        // Fallback to backend
-        const storedRecords = await this.backend.getChannelsByScope(this.homeGuildId);
-        const results: ChannelMetadata[] = [];
-        for(const record of storedRecords) {
-            // eslint-disable-next-line no-await-in-loop -- ordered cache writes preserve last-record-wins well-known channel mappings
-            const metadata = await this.fetchAndCacheChannel(record);
-            if(metadata && !metadata.isMuted) {
-                results.push(metadata);
-            }
-        }
-        return results;
+        const { guildRecords, dmRecords } = await this.storedChannels();
+        return [...guildRecords, ...dmRecords]
+            .filter(record => !record.isMuted)
+            .map(record => this.buildChannelMetadata(record, this.client.channels.cache.get(record.channelId)));
     }
 
     /**
@@ -474,30 +469,20 @@ export class ChannelRegistryManager {
      * - Mentions
      * - Replies to bot
      *
-     * Otherwise, check mute state from cache.
+     * Otherwise, the mute setting in the database decides, so a muted channel is also quiet while the
+     * cache loads. A channel that is not stored is not muted. If the setting cannot be read, the
+     * message is skipped: it can be in a muted channel.
      */
-    shouldProcess(channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean): boolean {
-        // Override conditions - always process
-        // Stryker disable next-line llm: isDM is a boolean parameter, so `isDM || false` is the identity.
-        if(isDM) {
+    async shouldProcess(channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean): Promise<boolean> {
+        if(isDM || isMention || isReplyToBot) {
             return true;
         }
-        if(isMention) {
-            return true;
+        try {
+            return !await this.backend.isChannelMuted(channelId);
+        } catch (err) {
+            logger.error({ err, channelId, msg: 'Cannot read the mute setting: skipping an ordinary channel message' });
+            return false;
         }
-        if(isReplyToBot) {
-            return true;
-        }
-
-        // Check mute state from cache
-        const channel = this.channelCache.get(channelId);
-        if(!channel) {
-            // Unknown channel - process it (will be discovered)
-            return true;
-        }
-
-        // Muted channels are not processed (unless override)
-        return !channel.isMuted;
     }
 
     /**
@@ -611,7 +596,7 @@ export class ChannelRegistryManager {
      */
     private buildChannelMetadata(
         record: ChannelStorageRecord,
-        discordChannel: Channel
+        discordChannel: Channel | undefined
     ): ChannelMetadata {
         let channelName: string;
         // boundary cast: Discord Channel lacks a shared name property; channel-specific variants expose it at runtime.
