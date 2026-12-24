@@ -643,7 +643,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         backend: approvedOutboundActionBackend,
         deliver: createApprovedActionOutcomeDelivery({
             // The raw client lookup, not discordCapability.fetchChannel: that one resolves null on
-            // ANY failure, which would make a transient REST error look like a deleted channel
+            // every failure except a deleted channel, which would make a transient REST error look like a deleted channel
             // and give up on the card for good.
             fetchChannel:   channelId => discordInfra.discordClient.channels.fetch(channelId),
             isDiscordReady: () => discordCapability.isReady(),
