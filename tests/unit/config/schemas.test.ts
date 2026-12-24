@@ -155,7 +155,7 @@ describe('agentConfigSchema', () => {
         expect(result.success).toBe(false);
     });
 
-    // Session-peers block 5 (docs/plans/session-peers-and-quota.md): quota thresholds and the
+    // Session-peers block 5: quota thresholds and the
     // perch ceiling.
     test('should fill in the whole quota block when it is not provided', () => {
         const result = agentConfigSchema.safeParse({ oauthToken: 'test-token' });

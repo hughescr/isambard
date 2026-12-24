@@ -5,7 +5,7 @@
  * Every export here is a pure function of `(view, now, options)` — no clock, no locale defaults,
  * no I/O — so the manager can compare two rendered embeds and skip an edit when nothing changed.
  * Text follows the approved mockup
- * (https://claude.ai/code/artifact/a37143aa-57d5-4dc2-b9b2-180a99993f79) and `docs/plans/task-board.md`.
+ * (https://claude.ai/code/artifact/a37143aa-57d5-4dc2-b9b2-180a99993f79).
  *
  * @module integrations/discord/task-board/render
  */

@@ -313,6 +313,14 @@ type BackgroundTasksChangedFrame = Extract<SDKMessage, { type: 'system', subtype
  * A `task_progress` frame as the CLI actually emits it: the SDK `.d.ts` does not declare
  * `workflow_progress`, which every workflow progress frame carries, so it is read as `unknown`
  * and parsed defensively by {@link parseWorkflowProgress} — never cast into an assumed shape.
+ *
+ * Expected: an array of entries, each with a `type`. This comes from reading the CLI of SDK
+ * 0.3.258; it is UNVERIFIED against a real frame, and no recorded fixture holds one.
+ * - `workflow_phase`: `{ index, title, kind }`; every declared phase is announced up front.
+ * - `workflow_agent`: `{ index, label, phaseIndex, phaseTitle, state, agentType?, model?, tokens?,
+ *   toolCalls?, startedAt?, lastProgressAt?, queuedAt?, cached?, error?, blocked? }`, with `state`
+ *   `'start' | 'done' | 'error'`.
+ * - `workflow_log`: ignored.
  */
 type TaskProgressWithWorkflow = TaskProgressFrame & { workflow_progress?: unknown };
 
@@ -703,7 +711,7 @@ function parseWorkflowProgress(raw: unknown): LedgerTaskWorkflow | undefined {
  * Records the latest `task_progress` on a running task; an unknown `task_id` is ignored (progress
  * never creates a task). Workflow frames additionally refresh {@link LedgerTask.workflow}, and the
  * first `workflow_progress` array seen for a task id is logged raw at debug level so the shape the
- * CLI actually emits can be checked against `docs/plans/task-board.md` on the first real run. That
+ * CLI actually emits can be checked against {@link TaskProgressWithWorkflow} on a real run. That
  * one debug line (plus the stale-run drop below) is this module's only side effect; the fold itself
  * stays pure. A frame naming a different run than the tracked record's is dropped (#240); one
  * naming a run for a record that knows none yet gives the record that run id.

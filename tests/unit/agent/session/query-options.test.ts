@@ -291,7 +291,7 @@ describe('buildSessionQueryOptions', () => {
         expect(opts.allowedTools).not.toContain('mcp__health__*');
     });
 
-    // Block-0 probe, 2026-09-09 (docs/plans/session-peers-and-quota.md "P1"): `Options.title`
+    // Block-0 probe, 2026-09-09: `Options.title`
     // sets the persisted session title (and `session_title` on every hook payload) but NEVER
     // reaches the peer registry — a peer addressed by the title got
     // `No agent named 'Izzy-probe-B' is reachable`. The only knob that sets the messaging

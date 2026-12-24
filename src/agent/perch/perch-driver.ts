@@ -217,6 +217,7 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
 
         if(pending) {
             pending = false;
+            // The slot of this moment, not of the deferred trigger: time has passed since then.
             const currentSlot = getSlotForHour(getCurrentLocalHour());
             runSlot(currentSlot);
         }

@@ -132,7 +132,7 @@ function phaseFromTaskProgress(frame: TaskProgressFrame, prev: ActivityPhase | n
  * from `Date.now()`/`new Date()` here. Returning `prev` by reference (rather than an
  * equal-but-new object) lets callers detect "nothing changed" with `===`.
  *
- * Rule table (see docs/plans/long-lived-session-phase1.md P4):
+ * Rule table:
  * - `result` (any subtype) -> `null` (turn closed, no phase)
  * - `assistant` with a `tool_use` block -> `using_tool` named after the LAST such block;
  *   returns `prev` by reference when `prev` is already `using_tool` with that same name

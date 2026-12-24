@@ -1,5 +1,5 @@
 /**
- * The per-turn ambient lines (docs/plans/session-peers-and-quota.md block 4): the other
+ * The per-turn ambient lines (session-peers block 4): the other
  * session's one-line summary and the shared-subscription quota line, composed purely from the
  * two ledgers. No clock is read — `now` is passed in, exactly as every envelope builder does.
  */
