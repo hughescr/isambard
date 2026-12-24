@@ -2837,6 +2837,31 @@ describe('ambient-line wiring on the conductors', () => {
     });
 });
 
+describe('#282: each conductor factory passes on that its session is lost', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    it.each(['conversation', 'perch'] as const)('%s', async (role) => {
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+        const onSessionLost = jest.fn();
+        const h = role === 'perch' ? buildPerch({ onSessionLost }) : build({ onSessionLost });
+        const { conductor } = role === 'perch' ? await createPerchConductor(h.params) : await createConversationConductor(h.params as CreateConversationConductorParams);
+        const opening = conductor.open();
+        await flush();
+        h.instances[0].emit(frames.init('sess-1'));
+        await opening;
+        for(const attempt of [0, 1, 2]) {
+            expect(onSessionLost).not.toHaveBeenCalled();
+            h.instances[attempt].fail(new Error('the CLI does not start'));
+            // eslint-disable-next-line no-await-in-loop -- each attempt starts only after the one before it has failed
+            await flush();
+        }
+
+        expect(onSessionLost).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('#39: each conductor factory wires its own turn synopsis producer', () => {
     beforeEach(() => {
         // #117: a setup-module mock retains calls from earlier files; counts must start at this test.

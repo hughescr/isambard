@@ -27,10 +27,53 @@ export interface RegisterSignalHandlersParams {
     exit:       (code: number) => void
 }
 
+/** Parameters for {@link stopThenExit}; the shared ones are described on {@link RegisterSignalHandlersParams}. */
+export interface StopThenExitParams extends Pick<RegisterSignalHandlersParams, 'stop' | 'deadlineMs' | 'clock' | 'exit'> {
+    logger:   Pick<Logger, 'error'>
+    /** The exit code after a `stop()` that finished in time. */
+    exitCode: number
+    /** Why the process ends, added to the log entry of a stop that failed or took too long. */
+    cause:    Record<string, string>
+}
+
 /**
- * Registers SIGINT/SIGTERM handlers exactly once: the first signal received calls `stop()`,
- * racing it against a `deadlineMs + 10s` hard timer — `stop()` settling first exits `0`, the
- * timer firing first (or `stop()` rejecting) exits `1`. Every signal after the first, while a
+ * Calls `stop()`, racing it against a `deadlineMs + 10s` hard timer, and then ends the process:
+ * with `exitCode` when `stop()` settles first, with `1` when the timer fires first or `stop()`
+ * rejects.
+ * @param params See {@link StopThenExitParams}.
+ */
+export function stopThenExit({ stop, deadlineMs, clock, logger, exit, exitCode, cause }: StopThenExitParams): void {
+    let hardExitTimer: TimerHandle | undefined;
+    const hardExitDeadline = new Promise<'timed-out'>((resolve) => {
+        hardExitTimer = clock.setTimer(() => resolve('timed-out'), deadlineMs + HARD_EXIT_GRACE_MS);
+    });
+
+    // Stryker disable next-line ArrowFunction: the mapper's microtask boundary is required, while returning undefined still takes the same non-timeout exit path as 'stopped'
+    Promise.race([stop().then((): 'stopped' => 'stopped'), hardExitDeadline])
+        .then((outcome) => {
+            if(hardExitTimer !== undefined) {
+                clock.clearTimer(hardExitTimer);
+            }
+            if(outcome === 'timed-out') {
+                logger.error({ ...cause, deadlineMs, msg: 'Shutdown exceeded its deadline; forcing exit' });
+                exit(1);
+            } else {
+                exit(exitCode);
+            }
+            return undefined;
+        })
+        .catch((error: unknown) => {
+            if(hardExitTimer !== undefined) {
+                clock.clearTimer(hardExitTimer);
+            }
+            logger.error({ error: error instanceof Error ? error.message : String(error), ...cause, msg: 'Shutdown failed' });
+            exit(1);
+        });
+}
+
+/**
+ * Registers SIGINT/SIGTERM handlers exactly once: the first signal received stops the application
+ * and exits `0` through {@link stopThenExit}. Every signal after the first, while a
  * shutdown is already running, is logged and otherwise ignored — `stop()` is never called twice
  * and the process never double-exits.
  * @param params See {@link RegisterSignalHandlersParams}.
@@ -49,33 +92,7 @@ export function registerSignalHandlers(params: RegisterSignalHandlersParams): ()
         }
         shuttingDown = true;
         logger.info({ signal, msg: 'Received shutdown signal, shutting down gracefully...' });
-
-        let hardExitTimer: TimerHandle | undefined;
-        const hardExitDeadline = new Promise<'timed-out'>((resolve) => {
-            hardExitTimer = clock.setTimer(() => resolve('timed-out'), deadlineMs + HARD_EXIT_GRACE_MS);
-        });
-
-        // Stryker disable next-line ArrowFunction: the mapper's microtask boundary is required, while returning undefined still takes the same non-timeout exit path as 'stopped'
-        Promise.race([stop().then((): 'stopped' => 'stopped'), hardExitDeadline])
-            .then((outcome) => {
-                if(hardExitTimer !== undefined) {
-                    clock.clearTimer(hardExitTimer);
-                }
-                if(outcome === 'timed-out') {
-                    logger.error({ signal, deadlineMs, msg: 'Shutdown exceeded its deadline; forcing exit' });
-                    exit(1);
-                } else {
-                    exit(0);
-                }
-                return undefined;
-            })
-            .catch((error: unknown) => {
-                if(hardExitTimer !== undefined) {
-                    clock.clearTimer(hardExitTimer);
-                }
-                logger.error({ error: error instanceof Error ? error.message : String(error), signal, msg: 'Shutdown failed' });
-                exit(1);
-            });
+        stopThenExit({ stop, deadlineMs, clock, logger, exit, exitCode: 0, cause: { signal } });
     }
 
     function sigintHandler(): void {

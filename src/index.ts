@@ -4,7 +4,7 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
+import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
 import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
@@ -131,6 +131,14 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
     );
 }
 
+/** The stop of the whole application, as one lifecycle sees it when a session is lost for good (#282). */
+interface AppStop {
+    /** Stops the whole application. */
+    begin:    () => Promise<void>
+    /** True from the moment a stop of this lifecycle is accepted, also while it waits for a start to finish. */
+    hasBegun: () => boolean
+}
+
 /**
  * Creates the Isambard application with all components wired together.
  *
@@ -145,16 +153,17 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
  * - Missing required config (Discord, OAuth token) throws immediately
  * - Factory functions throw with descriptive errors if initialization fails
  *
+ * @param appStop See {@link AppStop}
  * @returns Application instance with start/stop methods
  * @throws {Error} If required configuration is missing or invalid
  */
-async function createAppLifecycle(): Promise<App> {
+async function createAppLifecycle(appStop: AppStop): Promise<App> {
     const cleanupSteps: ShutdownStep[] = [];
     const registerCleanup = (step: Omit<ShutdownStep, 'onFailure'>): void => {
         cleanupSteps.unshift({ ...step, onFailure: 'propagate' });
     };
     try {
-        return await buildAppLifecycle(registerCleanup);
+        return await buildAppLifecycle(registerCleanup, appStop);
     } catch (error) {
         try {
             await runShutdownSteps(cleanupSteps);
@@ -179,7 +188,7 @@ function buildZoteroDeps(config: Config): ZoteroDeps | undefined {
 
 const noop = (): void => undefined;
 
-async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void): Promise<App> {
+async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onFailure'>) => void, appStop: AppStop): Promise<App> {
     // Load configuration (required). The database key then leaves the environment, before anything
     // below can start a child process; globalThis keeps it across hot reloads.
     const config = withholdDatabaseKey(globalThis, process.env, () => loadConfig());
@@ -871,6 +880,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             ambience,
             crossVendorRoutes:       gateway.enabled,
             onThinkingContentUpdate: setLastThinkingContent,
+            onSessionLost:           () => { onSessionLost('conversation'); },
         });
         function getConversationSessionId(): string | undefined {
             return builtConductor.conductor.status().sessionId;
@@ -925,6 +935,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             ambience,
             crossVendorRoutes:       gateway.enabled,
             onThinkingContentUpdate: setLastThinkingContent,
+            onSessionLost:           () => { onSessionLost('perch'); },
         });
         function getPerchSessionId(): string | undefined {
             return builtPerchConductor.conductor.status().sessionId;
@@ -1031,8 +1042,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         // scheduler and presence composer (bot.ts); Discord's own turns are never gated by this.
         // Session-peers block 5 ORs the quota ceiling into the same predicate, so a nearly-spent
         // five-hour window pauses perch through the machinery that already exists (scheduler.ts's
-        // skip and presence's `⏸ perch` marker), and self-clears when that window resets.
-        isPerchPaused:            () => costCeiling.isPaused() || quotaNotes.isPaused(),
+        // skip and presence's `⏸ perch` marker), and self-clears when that window resets. A perch
+        // session that is gone for good (#282) uses the same skip and marker until the next start.
+        isPerchPaused:            () => perchConductor?.status().lifecycle === 'failed' || costCeiling.isPaused() || quotaNotes.isPaused(),
         getLastThinkingContent:   () => lastThinkingContent,
         // Q5 / B1: the shared notification bridge's notify function — a safe no-op until
         // notificationBridge.attachConductor() has run (above). Q6-Q8 wire the actual
@@ -1084,11 +1096,26 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         stopIngress:   () => {
             bot.stopIngress();
         },
-        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- the one place this process terminates on a failed conversation open; the supervisor's injected exit
+        stopApp:   appStop.begin,
+        // The outbox keeps the notice when Discord is not available; the next start then posts it.
+        tellOwner: (text) => {
+            discordCapability.sendToChannel(config.adminDiscordChannelId, `<@${config.adminDiscordUserId}> ${text}`, { priority: 'high' }).catch((err: unknown) => {
+                logger.error({ error: err instanceof Error ? err.message : String(err), msg: 'Could not tell the owner that a session was lost' });
+            });
+        },
+        // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- the one place this process terminates on a failed or lost conversation session; the supervisor's injected exit
         exit:  code => process.exit(code),
         clock: systemClock,
         logger,
     });
+    // The supervisor opens the sessions, so it exists before one can be lost.
+    // A session that is lost during a stop changes nothing, and an exit would also end the next
+    // application of a hot reload. The conductor starts its own shutdown only late in the stop.
+    function onSessionLost(role: SessionRole): void {
+        if(!appStop.hasBegun()) {
+            sessionSupervisor.sessionLost(role);
+        }
+    }
 
     // Collect slash command builders for bulk registration at startup
     const commandBuilders = [buildCalendarCommand, buildContactCommand, buildAllowlistCommand];
@@ -1308,9 +1335,11 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
 /** Rebuild closed owners on a new start while keeping each lifecycle's stop one-shot. */
 export async function createApp(): Promise<App> {
-    let current = await createAppLifecycle();
-    let tail: Promise<void> = Promise.resolve();
+    // Set when a stop is accepted, and cleared when a start has replaced the lifecycle that it stops.
     let lastStop: Promise<void> | null = null;
+    const appStop: AppStop = { begin: stopApp, hasBegun: () => lastStop !== null };
+    let current = await createAppLifecycle(appStop);
+    let tail: Promise<void> = Promise.resolve();
     let pendingStart: Promise<void> | null = null;
     let pendingStop: Promise<void> | null = null;
     let latestOperation: 'start' | 'stop' | null = null;
@@ -1323,7 +1352,7 @@ export async function createApp(): Promise<App> {
         return outcome;
     };
 
-    return {
+    const app: App = {
         get config() { return current.config; },
         start: () => {
             if(latestOperation === 'start' && pendingStart !== null) {
@@ -1333,7 +1362,7 @@ export async function createApp(): Promise<App> {
             const outcome = enqueue(async () => {
                 if(previousStop !== null) {
                     await previousStop;
-                    current = await createAppLifecycle();
+                    current = await createAppLifecycle(appStop);
                     stopped = false;
                     if(lastStop === previousStop) {
                         lastStop = null;
@@ -1395,6 +1424,11 @@ export async function createApp(): Promise<App> {
             return outcome;
         },
     };
+    // Only a session that has opened can be lost, so nothing calls this before `app` exists.
+    function stopApp(): Promise<void> {
+        return app.stop();
+    }
+    return app;
 }
 
 // Application entry point - only run if this is the main module

@@ -405,6 +405,12 @@ export interface CreateConductorParams {
      * logged; it never affects the conductor or any other caller.
      */
     onWakeTurnSettled?:        (envelope: TaskQueryEnvelope, result: TurnResult) => void | Promise<void>
+    /**
+     * Called once when an open session has gone away and neither a resume nor a fresh open could
+     * replace it (#282): every later submit is refused. Not called for a failed {@link Conductor.open},
+     * which rejects, nor once {@link Conductor.shutdown} has begun. It may call `shutdown`. Must not throw.
+     */
+    onSessionLost?:            () => void
 }
 
 /** A caller's delivery result, distinguishing durable delivery from intentional non-delivery. */
@@ -736,7 +742,7 @@ function isLaterRunOf(before: LedgerTask | undefined, after: LedgerTask): before
 export function createConductor(params: CreateConductorParams): Conductor {
     const {
         role, queryFn, buildOptions, clock, readRss, ledgerStore, config, retryPolicy,
-        journal, resumeStore, buildBootBundle, renderBootBundleFallback, logger, onTurnFrame, taskLaunches, onWakeTurnSettled,
+        journal, resumeStore, buildBootBundle, renderBootBundleFallback, logger, onTurnFrame, taskLaunches, onWakeTurnSettled, onSessionLost,
     } = params;
     const classifyError = params.classifyError ?? classifyClaudeError;
 
@@ -805,6 +811,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * is a no-op, so holding the last one costs nothing.
      */
     let reopenInFlight: Promise<void> = Promise.resolve();
+    /** True once {@link trackReopen} has reported the session as lost. */
+    let lossReported = false;
     let currentSessionId: string | undefined;
     let currentHandleRef: SessionHandle | undefined;
     let currentQueue: InputQueue | undefined;
@@ -2249,9 +2257,22 @@ export function createConductor(params: CreateConductorParams): Conductor {
             cutOffTurn:      settleCutOffAdoptedTurn(interrupted),
         };
         settleCrashedAbortedTurn(interrupted);
-        reopenInFlight = reopenReplacementSession(handshake, itemToResend(interrupted), carryOver, 'crash_reopen');
-        // Stryker disable next-line AwaitDrop: onClosed discards this wrapper promise, while lifecycle synchronization observes the separately assigned reopenInFlight promise directly.
-        await reopenInFlight;
+        // Stryker disable next-line AwaitDrop: onClosed discards this wrapper promise, while lifecycle synchronization observes the reopenInFlight promise that trackReopen assigns.
+        await trackReopen(reopenReplacementSession(handshake, itemToResend(interrupted), carryOver, 'crash_reopen'));
+    }
+
+    /**
+     * Makes `reopen` the one {@link shutdown} waits for, and reports the session as lost if it
+     * leaves none (#282). The report comes only after the reopen has settled, because it can start
+     * a shutdown. Overlapping reopens can each give up, but the loss is reported once.
+     */
+    async function trackReopen(reopen: Promise<void>): Promise<void> {
+        reopenInFlight = reopen;
+        await reopen;
+        if(currentLifecycle() === 'failed' && !lossReported) {
+            lossReported = true;
+            onSessionLost?.();
+        }
     }
 
     /**
@@ -2408,8 +2429,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         warnIfReopenCutsWorkShort(pending);
         pendingReopen = undefined;
-        reopenInFlight = startRequestedReopen(pending.reason, handle);
-        void reopenInFlight;
+        void trackReopen(startRequestedReopen(pending.reason, handle));
     }
 
     function requestReopen(reason: string): void {

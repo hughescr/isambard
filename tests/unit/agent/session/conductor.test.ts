@@ -3748,6 +3748,124 @@ describe('createConductor', () => {
         });
     });
 
+    describe('a session that cannot be replaced (#282)', () => {
+        const crash = (h: Harness): void => {
+            h.instances[0].fail(new Error('worker crashed'));
+        };
+        const requestReopen = (h: Harness): void => {
+            h.conductor.requestReopen('an identity change');
+        };
+
+        /** Opens a session, lets `start` take it away, and fails both attempts to replace it. */
+        async function loseSession(h: Harness, start: (h: Harness) => void): Promise<void> {
+            await openWith(h, 'sess-1');
+            start(h);
+            await flush();
+            h.instances[1].fail(new Error('resume failed'));
+            await flush();
+            h.instances[2].fail(new Error('fresh open failed'));
+            await flush();
+        }
+
+        it.each([
+            ['a crash', crash],
+            ['a requested reopen', requestReopen],
+        ])('reports the loss once after %s, when submits are already refused', async (_name, start) => {
+            const lifecycles: string[] = [];
+            const h = build({ onSessionLost: () => {
+                lifecycles.push(h.conductor.status().lifecycle);
+            } });
+            await loseSession(h, start);
+
+            expect(lifecycles).toEqual(['failed']);
+        });
+
+        it('lets the report shut the conductor down without waiting for a deadline', async () => {
+            let shutDown = false;
+            const h = build({ onSessionLost: () => {
+                void h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 }).then(() => {
+                    shutDown = true;
+                    return undefined;
+                });
+            } });
+            await loseSession(h, crash);
+
+            expect(shutDown).toBe(true);
+            expect(h.conductor.status().lifecycle).toBe('closed');
+        });
+
+        it('gives up quietly when nobody listens', async () => {
+            const h = build();
+            await loseSession(h, crash);
+
+            expect(h.conductor.status().lifecycle).toBe('failed');
+        });
+
+        it('reports nothing when the session is replaced', async () => {
+            const onSessionLost = jest.fn();
+            const h = build({ onSessionLost });
+            await openWith(h, 'sess-1');
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].fail(new Error('resume failed'));
+            await flush();
+            h.instances[2].emit(frames.init('sess-2'));
+            await flush();
+
+            expect(h.conductor.status().lifecycle).toBe('open');
+            expect(onSessionLost).not.toHaveBeenCalled();
+        });
+
+        it('reports nothing when a shutdown has begun', async () => {
+            const onSessionLost = jest.fn();
+            const h = build({ onSessionLost });
+            await openWith(h, 'sess-1');
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            const stopping = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            h.instances[1].fail(new Error('resume failed'));
+            await stopping;
+            await flush();
+
+            expect(h.conductor.status().lifecycle).toBe('closed');
+            expect(onSessionLost).not.toHaveBeenCalled();
+        });
+
+        it('reports once when a replacement dies before it is saved, and both reopens then fail', async () => {
+            const onSessionLost = jest.fn();
+            const save = deferred<void>();
+            let saves = 0;
+            const resumeStore = {
+                load: () => Promise.resolve(undefined),
+                save: () => {
+                    saves += 1;
+                    return saves === 2 ? save.promise : Promise.resolve();
+                },
+            };
+            const h = build({ onSessionLost, resumeStore });
+            await openWith(h, 'sess-1');
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            h.instances[1].fail(new Error('the replacement crashed too'));
+            await flush();
+            save.reject(new Error('database busy'));
+            await flush();
+            expect(h.instances).toHaveLength(4);
+
+            h.instances[3].fail(new Error('the fresh open of the first reopen failed'));
+            await flush();
+            h.instances[2].fail(new Error('the resume of the second reopen failed'));
+            await flush();
+            h.instances[4].fail(new Error('the fresh open of the second reopen failed'));
+            await flush();
+
+            expect(h.conductor.status().lifecycle).toBe('failed');
+            expect(onSessionLost).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('submit() with an AbortSignal', () => {
         it('a signal already aborted before submit() is called resolves withdrawn immediately, without ever reaching the SDK', async () => {
             const h = build();
