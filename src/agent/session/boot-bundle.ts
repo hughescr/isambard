@@ -47,9 +47,9 @@
  * Two role variants share one builder: `conversation` re-seeds the sections above; `perch`
  * re-seeds the task list and `ContextBuilder.buildPerchContext`'s own block verbatim
  * for `fresh`/`compact` (it already carries a time header, top state and recent events, so
- * those sections are not rendered separately for perch, and there is no channel list) and, for
- * `restart_resume`, only lost tasks/undelivered/active tasks — no task list or perch context
- * fetch at all.
+ * those sections are not rendered separately for perch, and there is no channel list), plus lost
+ * tasks/undelivered for `fresh` and active tasks for `compact`; and, for `restart_resume`, only
+ * lost tasks/undelivered/active tasks — no task list or perch context fetch at all.
  *
  * NO bundle of any kind carries an `## Identity` section (WP4a): identity is rendered into the
  * session's own SDK `systemPrompt` instead, and a change to it drives a controlled
@@ -168,11 +168,11 @@ export interface BootBundleParts {
     perchContext?:    string
     /** Conversation only; fresh only. */
     recentUsers:      string[]
-    /** Rendered for every kind except `compact` (nothing was lost across a compaction). */
+    /** Nothing is lost across a compaction: conversation does not render this for `compact`, and the perch caller passes `[]`. */
     lostTasks:        string[]
-    /** Rendered for every kind except `compact`. */
+    /** As for `lostTasks`. */
     undelivered:      string[]
-    /** Conversation: every kind. Perch: `restart_resume` only (fresh/compact never rendered it). */
+    /** Conversation: every kind. Perch: `restart_resume` and `compact`. */
     activeTasks:      string[]
 }
 
@@ -242,6 +242,7 @@ function perchSections(parts: BootBundleParts): (string | undefined)[] {
     return [
         renderHeadingSection('Task list', parts.taskListSummary),
         parts.perchContext,
+        parts.kind === 'compact' ? renderListSection('Background tasks', parts.activeTasks) : undefined,
         renderListSection('Background tasks lost at restart', parts.lostTasks),
         renderListSection('Envelopes without a delivered response', parts.undelivered),
     ];

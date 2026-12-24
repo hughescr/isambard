@@ -115,6 +115,11 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
                 query.emit(frames.assistantText('photos done'));
                 await flush();
             },
+            /** The CLI compacts the session; resolves with the text that rebuilds its context. */
+            compact: async () => {
+                const output = await hooks!.SessionStart![0].hooks[0]({ ...HOOK, hook_event_name: 'SessionStart', source: 'compact' }, undefined, SIGNAL);
+                return (output as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+            },
         };
     }
 
@@ -151,6 +156,36 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         expect(second.lostAtBoot).toContain('Index the photos');
         const third = await start();
         expect(third.lostAtBoot).not.toContain('Index the photos');
+    });
+
+    test('a compaction lists a running task as running, and leaves lost tasks and unsent replies to the next start', async () => {
+        const session = await start();
+        await askAndLaunch(session);
+        const turn = session.conductor.submit({
+            id:        'env-2',
+            mode:      'query',
+            kind:      'discord',
+            text:      'how is it going?',
+            createdAt: new Date(clock.now()),
+            channelId: CHANNEL,
+            authorId:  AUTHOR,
+            origin:    { role: 'human', platform: 'discord' },
+        }, { priority: 'urgent' });
+        await flush();
+        await session.finish('Not sent yet');
+        expect(await turn).toMatchObject({ status: 'completed', response: 'Not sent yet' });
+
+        const rebuilt = await session.compact();
+        expect(rebuilt.split('\n\n')).toContain('## Background tasks\nIndex the photos');
+        expect(rebuilt).not.toContain('Background tasks lost at restart');
+        expect(rebuilt).not.toContain('Envelopes without a delivered response');
+        expect(rebuilt).not.toContain('Not sent yet');
+
+        // The same journal, read by a process that did restart.
+        const next = await start();
+        expect(next.lostAtBoot).toContain('Index the photos');
+        // Conversation leaves an unsent reply to the Discord catch-up.
+        expect(next.handshake.includes('Not sent yet')).toBe(role === 'perch');
     });
 
     test('the result of a task launched before the restart goes to the person and channel that asked for it', async () => {
