@@ -4,6 +4,7 @@ export { createQuotaPoller, DEFAULT_QUOTA_POLL_INTERVAL_MS, DEFAULT_QUOTA_RESULT
 export { PendingNotices } from './pending-notices';
 export { createStorageLayer } from './storage-layer';
 export { createContextLayer } from './context-layer';
+export { createApprovedActionHandlers, type ApprovedActionClients, type ApprovedActionHandlers } from './approved-action-handlers';
 export { createBrowserIntegration, type BrowserIntegration } from './browser-integration';
 export { createCalendarIntegration, type CalendarIntegration } from './calendar-integration';
 export { withholdDatabaseKey } from './database-key';

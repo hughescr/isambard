@@ -35,6 +35,7 @@ import * as staticPluginLoaderModule from '@/agent/plugin-loader';
 import * as staticQuestionRegistryModule from '@/agent/question-registry';
 import { createChannelId } from '@/agent/types';
 import * as staticAppModule from '@/app';
+import * as staticApprovedActionHandlersModule from '@/app/approved-action-handlers';
 import * as staticAppLifecycleModule from '@/app/lifecycle';
 import * as staticMcpServersModule from '@/app/mcp-servers';
 import * as staticRuntimeModule from '@/app/runtime';
@@ -2026,6 +2027,28 @@ describe('createApp', () => {
             });
 
             expect(listSpy).toHaveBeenCalledWith('failed');
+        });
+    });
+
+    describe('Approved outbound action executor wiring', () => {
+        test('sends through the clients that the app built, and a recorded approval wakes it', async () => {
+            const { emailSetupSpy } = wireHappyPath(spies, {}, {}, true);
+            const wake = mock(() => undefined);
+            const createHandlersSpy = spyOn(staticApprovedActionHandlersModule, 'createApprovedActionHandlers');
+            const createExecutorSpy = spyOn(staticServicesModule, 'createApprovedOutboundActionExecutor')
+                .mockReturnValue({ start: mock(), stop: mock(async () => undefined), wake, executeOnce: mock() });
+            spies.push(createHandlersSpy, createExecutorSpy, spyOn(staticServicesModule.ApprovedOutboundActionBackend.prototype, 'create').mockResolvedValue(true));
+
+            await staticIndexModule.createApp();
+
+            const { bskyClient, emailSetup } = createHandlersSpy.mock.calls[0][0];
+            expect(bskyClient).toBe((staticBskyModule.BlueskyClient as unknown as ReturnType<typeof mock>).mock.results[0].value);
+            expect(emailSetup).toBe(await emailSetupSpy.mock.results[0].value);
+            expect(createExecutorSpy.mock.calls[0][0]).toMatchObject(createHandlersSpy.mock.results[0].value as object);
+
+            const { approvedActions } = emailSetupSpy.mock.calls[0][0] as Parameters<typeof staticEmailSetupModule.setupEmail>[0];
+            await approvedActions.create({} as Parameters<typeof approvedActions.create>[0]);
+            expect(wake).toHaveBeenCalledTimes(1);
         });
     });
 
