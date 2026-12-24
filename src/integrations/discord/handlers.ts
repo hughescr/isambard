@@ -172,7 +172,7 @@ interface MessageHandlerOptions {
  * delivery (see `createPerchConductor`'s own boot-bundle recovery, `src/app/sessions.ts`).
  */
 export interface PerchRoutingDeps {
-    conductor:          Pick<Conductor, 'submit' | 'deliver'>
+    conductor:          Pick<Conductor, 'submit' | 'deliver' | 'status'>
     responseRouter:     ResponseRouter
     client:             Client
     rateLimiter:        DiscordRateLimiter
@@ -479,18 +479,24 @@ export function dispatchToCoordinator(
  * `inboxManager.recordHandled` — a perch-channel batch (one message here; the coordinator's own
  * batching does not apply to this path) is "handled" once its turn has settled, whether or not it
  * produced a reply.
+ * @returns `false`, with nothing submitted or recorded, when the perch session is lost for good
+ *   (#282): it refuses every submit, so the caller must send the message elsewhere.
  */
 async function submitPerchChannelMessage(
     message: Message,
     perch: PerchRoutingDeps,
     inboxManager?: InboxManager
-): Promise<void> {
+): Promise<boolean> {
     const channelId = createChannelId(message.channel.id);
     const channel = message.channel as TextChannel;
     // Same `discord`-kind envelope convention conductor-processor.ts uses for the conversation
     // path: the author's own stored timezone, falling back to resolveTimezone()'s server-zone
     // default when nothing is stored (or no contextBuilder was supplied at all).
     const storedTimezone = await perch.contextBuilder?.loadUserTimezone(message.author.id);
+    // After the last lookup, because the session can be lost during one; there is no await from here to the submit.
+    if(perch.conductor.status().lifecycle === 'failed') {
+        return false;
+    }
     const timezone = resolveTimezone(storedTimezone);
 
     const envelope = buildDiscordEnvelope({
@@ -563,6 +569,7 @@ async function submitPerchChannelMessage(
             logger.warn({ err, channelId: message.channel.id, msg: 'Failed to record handled watermark for perch-channel message' });
         }
     }
+    return true;
 }
 
 /**
@@ -622,8 +629,8 @@ export async function dispatchAdmittedMessage(
         } catch (err) {
             logger.error({ err, channelId: message.channel.id, msg: 'Failed to resolve the well-known perch-time channel; routing to the coordinator instead' });
         }
-        if(perchChannel !== null && perchChannel.channelId === message.channel.id) {
-            await submitPerchChannelMessage(message, perch, inboxManager);
+        // When the perch session is lost, the coordinator gets the message, as when perch did not open at the start.
+        if(perchChannel !== null && perchChannel.channelId === message.channel.id && await submitPerchChannelMessage(message, perch, inboxManager)) {
             return;
         }
     }

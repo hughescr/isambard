@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
 import type { Message, User, Guild, TextChannel, DMChannel, Client } from 'discord.js';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
-import type { SendOutcome, TurnResult } from '@/agent';
+import type { Conductor, SendOutcome, TurnResult } from '@/agent';
 import { AnswerClassifier } from '@/agent/answer-classifier/classifier';
 import type { ClassificationResult, MessageToClassify } from '@/agent/answer-classifier/types';
 import type { QuestionRegistry } from '@/agent/question-registry/registry';
@@ -1913,10 +1913,41 @@ describe('Discord Event Handlers', () => {
                             throw error;
                         }
                     }),
+                    status: mock((): ReturnType<Conductor['status']> => ({ role: 'perch', sessionId: 'perch-sess-1', lifecycle: 'open', queueLength: 0, turn: null })),
                     deliveredPayloads,
                     deliveryErrors,
                 };
             }
+
+            it('hands a perch-channel message to the coordinator, not yet handled, when the perch session is lost, even during the timezone lookup (#282)', async () => {
+                const mockCoordinator = createMockCoordinator();
+                const mockInboxManager = createMockInboxManager();
+                const perchConductor = createFakePerchConductor({ response: 'Nothing much to report.' });
+                const loadUserTimezone = mock(async () => {
+                    perchConductor.status.mockReturnValue({ role: 'perch', sessionId: 'perch-sess-1', lifecycle: 'failed', queueLength: 0, turn: null });
+                    return 'UTC';
+                });
+
+                await createMessageHandler({
+                    channelRegistry: createMockChannelRegistry(PERCH_CHANNEL_ID),
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     mockCoordinator,
+                    inboxManager:    mockInboxManager,
+                    ingressGate:     createMockIngressGate(() => 'pass'),
+                    perch:           {
+                        conductor:      perchConductor,
+                        responseRouter: {} as unknown as ResponseRouter,
+                        client:         {} as unknown as Client,
+                        rateLimiter:    {} as unknown as DiscordRateLimiter,
+                        contextBuilder: { loadUserTimezone },
+                    },
+                })(mockMessage);
+
+                expect(loadUserTimezone).toHaveBeenCalledTimes(1);
+                expect(perchConductor.submit).not.toHaveBeenCalled();
+                expect(mockInboxManager.recordHandled).not.toHaveBeenCalled();
+                expect(mockCoordinator.handleMessage).toHaveBeenCalledTimes(1);
+            });
 
             it('submits an admitted perch-channel message to the perch conductor with priority \'other\', never touching the coordinator', async () => {
                 const mockCoordinator = createMockCoordinator();
@@ -2341,10 +2372,8 @@ describe('Discord Event Handlers', () => {
                 const mockInboxManager = createMockInboxManager();
                 const channelRegistry = createMockChannelRegistry(PERCH_CHANNEL_ID);
                 const ingressGate = createMockIngressGate(() => 'pass');
-                const perchConductor = {
-                    submit:  mock(() => Promise.reject(new Error('perch conductor is shutting down'))),
-                    deliver: mock(async () => ({ outcome: 'committed' as const, disposition: 'sent' as const })),
-                };
+                const perchConductor = createFakePerchConductor({ response: null });
+                perchConductor.submit.mockRejectedValue(new Error('perch conductor is shutting down'));
 
                 const handler = createMessageHandler({
                     channelRegistry,

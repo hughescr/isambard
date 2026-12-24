@@ -148,7 +148,9 @@ function supervisorFor(bot: DiscordBot, options: TestBotOptions): SessionSupervi
         stopIngress:   () => {
             bot.stopIngress();
         },
-        exit: options.exit ?? ((code: number): void => {
+        stopApp:   () => bot.stop(),
+        tellOwner: () => undefined,
+        exit:      options.exit ?? ((code: number): void => {
             throw new Error(`harness: exit(${code}) called without an injected exit mock`);
         }),
         clock:  options.clock ?? systemClock,
@@ -1707,7 +1709,7 @@ describe('createDiscordBot', () => {
 
             expect(deps.exit).toHaveBeenCalledTimes(1);
             expect(deps.exit).toHaveBeenCalledWith(1);
-            expect(errorLog).toHaveBeenCalledWith({ error: 'boom', msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+            expect(errorLog).toHaveBeenCalledWith({ error: 'boom', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
         });
 
         test('never wires the coordinator without hanging forever when open() never settles', async () => {
@@ -1747,7 +1749,7 @@ describe('createDiscordBot', () => {
             expect(setupCoordinatorIntegrationSpy).not.toHaveBeenCalled();
             expect(conductor.subscribeTurn).not.toHaveBeenCalled();
             expect(deps.exit).toHaveBeenCalledWith(1);
-            expect(errorLog).toHaveBeenCalledWith({ error: 'conductor.open() timed out', msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+            expect(errorLog).toHaveBeenCalledWith({ error: 'conductor.open() timed out', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
         });
 
         test('message processing receives a logged rate limiter and LLM-backed answer classifier', async () => {

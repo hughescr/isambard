@@ -75,6 +75,8 @@ function build(overrides: Partial<CreateSessionSupervisorParams> = {}) {
     const logger = makeLogger();
     const exit = mock((_code: number) => undefined);
     const stopIngress = mock(() => undefined);
+    const stopApp = mock(async () => undefined);
+    const tellOwner = mock((_text: string) => undefined);
     const conversation = { conductor: makeConductor(), journal: makeJournal() };
     const perch = { conductor: makeConductor(), journal: makeJournal() };
     const params: CreateSessionSupervisorParams = {
@@ -83,12 +85,14 @@ function build(overrides: Partial<CreateSessionSupervisorParams> = {}) {
         turnWaitMs: 7000,
         deadlineMs: 9000,
         stopIngress,
+        stopApp,
+        tellOwner,
         exit,
         clock,
         logger,
         ...overrides,
     };
-    return { supervisor: createSessionSupervisor(params), clock, logger, exit, stopIngress, conversation, perch };
+    return { supervisor: createSessionSupervisor(params), clock, logger, exit, stopIngress, stopApp, tellOwner, conversation, perch };
 }
 
 afterEach(() => {
@@ -228,7 +232,7 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         expect(exit).toHaveBeenCalledTimes(1);
         expect(exit).toHaveBeenCalledWith(1);
         expect(logger.error).toHaveBeenCalledTimes(1);
-        expect(logger.error).toHaveBeenCalledWith({ error: 'boom', msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+        expect(logger.error).toHaveBeenCalledWith({ error: 'boom', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
         expect(perch.conductor.open).not.toHaveBeenCalled();
         expect(supervisor.shutdown).toBeUndefined();
     });
@@ -240,7 +244,7 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
 
         await supervisor.openSessions();
 
-        expect(logger.error).toHaveBeenCalledWith({ error: 'plain failure', msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+        expect(logger.error).toHaveBeenCalledWith({ error: 'plain failure', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
     });
 
     test('an Error is logged by its own message even when that message is undefined', async () => {
@@ -250,7 +254,7 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
 
         await supervisor.openSessions();
 
-        expect(logger.error).toHaveBeenCalledWith({ error: undefined, msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+        expect(logger.error).toHaveBeenCalledWith({ error: undefined, msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
     });
 
     test('a conversation open that never settles times out at 30s and exits 1', async () => {
@@ -268,7 +272,7 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
 
         expect(outcome).toEqual({ conversation: 'failed', perch: 'absent' });
         expect(exit).toHaveBeenCalledWith(1);
-        expect(logger.error).toHaveBeenCalledWith({ error: 'conductor.open() timed out', msg: 'Conductor open() failed — exiting so the deploy supervisor restarts this process' });
+        expect(logger.error).toHaveBeenCalledWith({ error: 'conductor.open() timed out', msg: 'Conductor open() failed — exiting; start Izzy again by hand' });
         expect(perch.conductor.open).not.toHaveBeenCalled();
     });
 
@@ -286,6 +290,57 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         await opening;
 
         expect(exit).toHaveBeenCalledWith(1);
+    });
+});
+
+describe('createSessionSupervisor.sessionLost (#282)', () => {
+    test('a lost conversation stops ingress, tells the owner, then stops the application, and exits 1 only once that has finished', async () => {
+        const stopped = deferred<undefined>();
+        const stopApp = mock(() => stopped.promise);
+        const { supervisor, clock, logger, exit, stopIngress, tellOwner } = build({ stopApp });
+
+        supervisor.sessionLost('conversation');
+        await flush();
+
+        expect(logger.error.mock.calls).toEqual([[{ msg: 'Conversation session lost and could not be reopened — shutting down; start Izzy again by hand' }]] as never);
+        expect(tellOwner.mock.calls).toEqual([["Izzy's conversation session ended at <t:1000000:f> and could not be reopened, so Izzy shut down. They answer nothing until someone starts them again by hand. The log has the error."]]);
+        const order = [stopIngress, tellOwner, stopApp].map(step => step.mock.invocationCallOrder);
+        expect(order.flat()).toEqual(order.flat().toSorted((a, b) => a - b));
+        expect(order.map(calls => calls.length)).toEqual([1, 1, 1]);
+        expect(exit).not.toHaveBeenCalled();
+
+        stopped.resolve(undefined);
+        await flush();
+        expect(exit.mock.calls).toEqual([[1]]);
+        expect(clock.pending()).toBe(0);
+    });
+
+    test('a lost conversation ends the process even when the application never finishes its stop', async () => {
+        const { supervisor, clock, logger, exit } = build({ stopApp: never });
+
+        supervisor.sessionLost('conversation');
+        clock.advance(18_999);
+        await flush();
+        expect(exit).not.toHaveBeenCalled();
+
+        clock.advance(1);
+        await flush();
+        expect(exit.mock.calls).toEqual([[1]]);
+        expect(logger.error).toHaveBeenCalledWith({ reason: 'conversation session lost', deadlineMs: 9000, msg: 'Shutdown exceeded its deadline; forcing exit' });
+    });
+
+    test('a lost perch session is reported, and everything else keeps running', async () => {
+        const { supervisor, clock, logger, exit, stopIngress, stopApp, tellOwner } = build();
+
+        supervisor.sessionLost('perch');
+        await flush();
+
+        expect(logger.error.mock.calls).toEqual([[{ msg: 'Perch session lost and could not be reopened — perch disabled for this process, no restart' }]] as never);
+        expect(tellOwner.mock.calls).toEqual([["Izzy's perch session ended at <t:1000000:f> and could not be reopened. Perch time is off until the next restart; everything else keeps running. The log has the error."]]);
+        for(const untouched of [exit, stopIngress, stopApp]) {
+            expect(untouched).not.toHaveBeenCalled();
+        }
+        expect(clock.pending()).toBe(0);
     });
 });
 
@@ -778,6 +833,7 @@ describe('startSessions', () => {
                 return outcome;
             }),
             shutdown,
+            sessionLost: mock(() => undefined),
             runRecovery: mock(async (adapter: BootRecoveryAdapter) => {
                 order.push('runRecovery');
                 await adapter.recover({} as BootRecoveryRuntime);

@@ -14,7 +14,7 @@
  * `createConversationConductor` BUILDS but never OPENS the conductor. The session supervisor
  * (`src/app/runtime.ts`) opens it, sequenced by `startSessions` after the Discord bot signals
  * readiness (the guild cache and channel registry exist). A conversation open that rejects or
- * times out exits the process with code 1 so the deploy supervisor restarts it; there is no
+ * times out exits the process with code 1, to be started again by hand; there is no
  * fallback agent.
  *
  * Two completeness-critic gaps this module closes (see the work-package brief):
@@ -361,6 +361,8 @@ export interface CreateConversationConductorParams {
 
     /** Fed every turn's accumulated thinking content by this session's turn synopsis producer (the idle Discord status's context buffer in `src/index.ts`). */
     onThinkingContentUpdate?: (content: string) => void
+    /** Passed to the conductor: called once when the open session is gone and could not be reopened (#282). */
+    onSessionLost?:           () => void
 }
 
 /** What {@link createConversationConductor} returns. */
@@ -409,7 +411,7 @@ export async function createConversationConductor(params: CreateConversationCond
     const {
         config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, healthRegistry,
         identityCache, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
-        onThinkingContentUpdate,
+        onThinkingContentUpdate, onSessionLost,
     } = params;
 
     // Session-peers block 4: every time header this role produces — here (the peer-message hook)
@@ -657,6 +659,7 @@ export async function createConversationConductor(params: CreateConversationCond
         logger,
         taskLaunches:    taskLaunchRegistry,
         onWakeTurnSettled,
+        onSessionLost,
     });
     function getInnerConductor(): Conductor {
         return innerConductor;
@@ -779,6 +782,8 @@ export interface CreatePerchConductorParams {
 
     /** See {@link CreateConversationConductorParams.onThinkingContentUpdate}. */
     onThinkingContentUpdate?: (content: string) => void
+    /** See {@link CreateConversationConductorParams.onSessionLost}. */
+    onSessionLost?:           () => void
 }
 
 /** What {@link createPerchConductor} returns. */
@@ -841,7 +846,7 @@ export interface PerchConductorResult {
 export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchConductorResult> {
     const {
         config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
-        onThinkingContentUpdate,
+        onThinkingContentUpdate, onSessionLost,
     } = params;
 
     // Session-peers block 4: see createConversationConductor's identical provider comment.
@@ -1014,6 +1019,7 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         logger,
         taskLaunches: taskLaunchRegistry,
         onWakeTurnSettled,
+        onSessionLost,
     });
     function getConductor(): Conductor {
         return conductor;

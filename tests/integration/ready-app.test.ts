@@ -420,6 +420,104 @@ describe('an application whose bot becomes ready', () => {
         ]);
     });
 
+    /** The process of the open session number `index` dies and cannot be resumed. Returns the last attempt to replace it, still opening. */
+    async function loseAllButTheLastAttempt(index: number): Promise<FakeQuery> {
+        const next = sessions.length;
+        sessions[index].fail(new Error('the CLI crashed'));
+        const resumed = await opening(next);
+        resumed.fail(new Error('the CLI does not start'));
+        return opening(next + 1);
+    }
+
+    /** The process of the open session number `index` dies, and neither attempt to replace it starts. */
+    async function lose(index: number): Promise<void> {
+        const fresh = await loseAllButTheLastAttempt(index);
+        fresh.fail(new Error('the CLI does not start'));
+    }
+
+    test('a conversation session that cannot be reopened is reported to Craig, and the application stops and exits with code 1', async () => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build();
+        await becomeReady();
+        await lose(0);
+        await until('the process ends', () => exit.mock.calls.length > 0);
+
+        expect(exit.mock.calls).toEqual([[1]]);
+        expect(discord.posts).toEqual([{ channel: ADMIN, content: expect.stringMatching(new RegExp(`^<@${CRAIG}> Izzy's conversation session ended at <t:\\d+:f> and could not be reopened, so Izzy shut down\\.`)) }]);
+        expect(savedAtClose!.journal.map(entry => entry.type)).toEqual(['session_opened', 'session_ended', 'shutdown']);
+        expect(sessions).toHaveLength(3);
+    });
+
+    test('a perch session that cannot be reopened is reported to Craig and starts no more slots, and Izzy still answers', async () => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build({ ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } });
+        const conversation = await startOpening();
+        conversation.emit(frames.init(SESSION));
+        const perch = await opening(1);
+        perch.emit(frames.init(PERCH_SESSION));
+        await until('messages are handled', () => discord.events.listenerCount('messageCreate') > 0);
+        await lose(1);
+        await until('Craig is told', () => discord.posts.length > 0);
+
+        expect(discord.posts).toEqual([{ channel: ADMIN, content: expect.stringMatching(new RegExp(`^<@${CRAIG}> Izzy's perch session ended at <t:\\d+:f> and could not be reopened\\.`)) }]);
+        mockLogger.info.mockClear();
+        jest.advanceTimersByTime(3 * 3_600_000);
+        await settle();
+        expect(mockLogger.info).not.toHaveBeenCalledWith(expect.anything(), 'Triggering perch time');
+
+        await ask(conversation, 'Hello Izzy');
+        conversation.emit(frames.resultSuccess({ result: 'Hello Craig' }));
+        await until('the answer is posted', () => discord.posts.length === 2);
+        expect(discord.posts[1]).toEqual({ channel: DM, content: 'Hello Craig' });
+        expect(exit).not.toHaveBeenCalled();
+    });
+
+    // A hot reload stops the application and then starts the next one in this same process, so an exit here would end both.
+    test.each([['conversation', 0], ['perch', 1]] as const)('a %s session that is lost after a stop has begun is not reported and does not end the process', async (_name, index) => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build({ ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } });
+        const conversation = await startOpening();
+        conversation.emit(frames.init(SESSION));
+        const perch = await opening(1);
+        perch.emit(frames.init(PERCH_SESSION));
+        await until('messages are handled', () => discord.events.listenerCount('messageCreate') > 0);
+        const lastAttempt = await loseAllButTheLastAttempt(index);
+
+        const stopping = stop();
+        lastAttempt.fail(new Error('the CLI does not start'));
+        await finish(stopping);
+
+        expect(exit).not.toHaveBeenCalled();
+        expect(discord.posts).toEqual([]);
+        expect(savedAtClose!.outbox).toEqual([]);
+    });
+
+    test('a session that is lost while a stop waits for the start to finish does not end the process', async () => {
+        const exit = jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build();
+        const commands = Promise.withResolvers<undefined>();
+        jest.spyOn(registerCommandsModule, 'registerAllCommands').mockReturnValue(commands.promise);
+        const starting = app!.start();
+        await until('the application registers its commands', () => jest.mocked(registerCommandsModule.registerAllCommands).mock.calls.length > 0);
+        discord.events.emit('clientReady', discord.client);
+        const session = await opening(0);
+        session.emit(frames.init(SESSION));
+        await until('messages are handled', () => discord.events.listenerCount('messageCreate') > 0);
+        const lastAttempt = await loseAllButTheLastAttempt(0);
+
+        const stopping = stop();
+        lastAttempt.fail(new Error('the CLI does not start'));
+        await settle();
+        expect([stopping.done, savedAtClose]).toEqual([false, undefined]);
+        commands.resolve(undefined);
+        await starting;
+        await finish(stopping);
+
+        expect(exit).not.toHaveBeenCalled();
+        expect(discord.posts).toEqual([]);
+        expect(savedAtClose!.outbox).toEqual([]);
+    });
+
     test('a message queued while Discord was away is posted once Discord comes online', async () => {
         await build();
         await new OutboxBackend(db).enqueue({
