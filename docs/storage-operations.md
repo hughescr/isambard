@@ -19,13 +19,13 @@ Operator's guide to Izzy's storage. Everything Izzy stores (memories, contacts, 
 | Default | `~/Library/Application Support/Isambard/isambard.sqlite` |
 | Rule for the setting | `ISAMBARD_DB_PATH` must be absolute. A relative value stops Izzy and every tool that reads the setting with `storage.dbPath must be an absolute path`. |
 | Tool arguments | A database path given to a tool as an argument may be relative; the tool makes it absolute once (against the current directory) and uses that for every check, the open and its report. It must be a plain filesystem path: a `file:` URI (any case) or `:memory:` is refused with exit 2 before anything is opened. |
-| Side files | `isambard.sqlite-wal` and `isambard.sqlite-shm` beside the file (and, only after a crash in rollback mode, `-journal`). See below. |
+| Side files | Beside the file, named after it: `<file>-wal` and `<file>-shm` (and, only after a crash in rollback mode, `<file>-journal`). SQLite finds them only by that name, so rename them whenever you rename the file. See below. |
 | Permissions | The directory is mode `0700`; the file and its side files are mode `0600`. Izzy and the tools that write refuse anything more open (see "When Izzy refuses to start"). |
 
 The database runs in WAL mode (write-ahead log). The newest commits sit in the `-wal` file until SQLite folds them into the main file (a checkpoint). Consequences:
 
-- Never move, copy or delete `isambard.sqlite` alone while any process has it open. A plain `cp` of the main file while Izzy runs can miss committed data.
-- After a crash or a forced stop, the `-wal` file can hold committed data that is not yet in the main file. Keep every side file that remains with the main file; never delete one.
+- Never move, copy or delete the main file alone while any process has it open. A plain `cp` of the main file while Izzy runs can miss committed data.
+- After a crash or a forced stop, the `-wal` file can hold committed data that is not yet in the main file. Keep every side file that remains with the main file; never delete one. **A main file without its `-wal` file opens and passes every check, but lacks the newest writes.**
 - When the last connection closes cleanly, SQLite folds the log into the main file and removes both side files, so a file with no side files is normal. Read-only opens (`storage-check`, `sqlite3 -readonly`) can leave an empty `-wal` and a `-shm` behind; that is harmless.
 - Keep the file on a local disk, never on a network or synced filesystem (WAL needs shared memory).
 
@@ -91,6 +91,21 @@ DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's IS
 1. Create the file: `bun --no-env-file tools/storage-init.ts "$DB"; echo "exit code: $?"`. Success: `Initialized SQLite storage at <DB>` and `exit code: 0`. Exit 1 "already exists": stop; this is not a new instance (see "Reset"). Any other output: read the table above.
 2. Start Izzy. Success: the log shows `Memory system initialized with SQLite: <path>` with exactly the path of `$DB`. A `missing-file` refusal naming another path means the launch environment sets `ISAMBARD_DB_PATH` differently: stop Izzy and fix the setting.
 
+### Set the current files aside
+
+The reset, "Going back from a reset" and "Restore the whole file" use these steps. Set `DB` first, as those procedures say. The files get the standard name `isambard.sqlite` in the set-aside directory, whatever `$DB` is called.
+
+1. Stop Izzy (Ctrl-C in its terminal). After a forced stop, the `-wal` file holds the newest writes; the steps below keep it. Do not start Izzy again until the procedure that sent you here says so.
+2. Confirm nothing has the file open: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process listed and `exit code: 1`. If a process is listed, stop it first. Close any `sqlite3` shell or database browser on the file.
+3. List the files: `ls -la "$(dirname "$DB")"`. Note which of the main file, `-wal`, `-shm` and `-journal` exist, and their sizes. If the main file is not there, compare `$DB` with the path in Izzy's log before you go on.
+4. Make a private set-aside directory: `Q=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$Q"`. Success: a path is printed (the directory is mode `0700`). Write it down; it is where the old data lives from now on.
+5. Move the main file: `mv "$DB" "$Q/isambard.sqlite"; echo "exit code: $?"`. Success: `exit code: 0`. On any error, stop and read it; nothing has moved. Go on only if step 3 showed that the file is really gone.
+6. Move each side file that exists, one command each; stop at the first non-zero exit code:
+   - `[ ! -e "$DB-wal" ] || mv "$DB-wal" "$Q/isambard.sqlite-wal"; echo "exit code: $?"`
+   - `[ ! -e "$DB-shm" ] || mv "$DB-shm" "$Q/isambard.sqlite-shm"; echo "exit code: $?"`
+   - `[ ! -e "$DB-journal" ] || mv "$DB-journal" "$Q/isambard.sqlite-journal"; echo "exit code: $?"`
+7. Check: `ls -la "$Q" "$(dirname "$DB")"`. Success: `$Q` holds every file of step 3 with the same size, now named `isambard.sqlite`, `isambard.sqlite-wal` and so on; the database directory holds none of them.
+
 ### Reset to base state
 
 **This throws away everything Izzy knows.** The old file is kept, set aside, so you can go back.
@@ -99,26 +114,25 @@ DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's IS
 DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's ISAMBARD_DB_PATH
 ```
 
-1. Stop Izzy (Ctrl-C in its terminal). Success: the process exits without `Shutdown exceeded its deadline; forcing exit` or `Shutdown failed`. Do not restart it until step 8.
-2. Confirm nothing else has the file open: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: no process listed and `exit code: 1`. If a process is listed, stop it first. Close any `sqlite3` shell or database browser on the file.
-3. Make a private set-aside directory: `Q=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$Q"`. Success: a path is printed (the directory is mode `0700`). Write it down; it is where the old data lives from now on.
-4. Move the main file: `mv "$DB" "$Q/"; echo "exit code: $?"`. Success: `exit code: 0`. On any error, stop and read it; nothing else has moved.
-5. Move each side file that exists, one command each; stop at the first non-zero exit code:
-   - `[ ! -e "$DB-wal" ] || mv "$DB-wal" "$Q/"; echo "exit code: $?"`
-   - `[ ! -e "$DB-shm" ] || mv "$DB-shm" "$Q/"; echo "exit code: $?"`
-   - `[ ! -e "$DB-journal" ] || mv "$DB-journal" "$Q/"; echo "exit code: $?"`
-6. Check: `ls -la "$Q" "$(dirname "$DB")"`. Success: `$Q` holds `isambard.sqlite` and any side files that existed; the database directory holds no `isambard.sqlite*` file.
-7. Create the empty file: `bun --no-env-file tools/storage-init.ts "$DB"; echo "exit code: $?"`. Success: `Initialized SQLite storage at …` and `exit code: 0`.
-8. Start Izzy and check the `Memory system initialized with SQLite:` line names `$DB`. With vector indexing enabled, Izzy creates the vector tables at start.
+1. Follow "Set the current files aside".
+2. Create the empty file: `bun --no-env-file tools/storage-init.ts "$DB"; echo "exit code: $?"`. Success: `Initialized SQLite storage at …` and `exit code: 0`.
+3. Start Izzy and check the `Memory system initialized with SQLite:` line names `$DB`. With vector indexing enabled, Izzy creates the vector tables at start.
 
-**Going back from a reset** (everything written since the reset is set aside, not merged):
+**Going back from a reset** (everything written since the reset is set aside, not merged). The same steps undo "Restore the whole file".
 
-1. Stop Izzy and confirm with `pgrep -lf 'src/index.ts'` (no process, exit code 1).
-2. `Q2=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$Q2"` for the files written since the reset.
-3. Move the new set into `$Q2`: `mv "$DB" "$Q2/"`, then for each of `-wal`, `-shm`, `-journal` the `[ ! -e … ] || mv … "$Q2/"` form of reset step 5. Stop at the first error.
-4. Move the old main file back: `mv "$Q/isambard.sqlite" "$DB"`.
-5. Move back the old `-wal` and `-journal` if they exist: `[ ! -e "$Q/isambard.sqlite-wal" ] || mv "$Q/isambard.sqlite-wal" "$DB-wal"` and `[ ! -e "$Q/isambard.sqlite-journal" ] || mv "$Q/isambard.sqlite-journal" "$DB-journal"`. Never move a `-shm` back (SQLite rebuilds it), and never pair a main file with side files from another set.
-6. `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`. Then start Izzy.
+```sh
+DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's ISAMBARD_DB_PATH
+OLD="$HOME/isambard-set-aside.XXXXXX"                             # the directory you wrote down at the reset
+```
+
+1. List the old files: `ls -la "$OLD"`. Success: it holds `isambard.sqlite` and perhaps side files; note which. If the files have another name, first rename the main file and every side file to `isambard.sqlite`, `isambard.sqlite-wal` and so on.
+2. Follow "Set the current files aside". It makes a new `$Q` for the files written since the reset.
+3. Move the old main file back: `mv "$OLD/isambard.sqlite" "$DB"; echo "exit code: $?"`. Success: `exit code: 0`. Otherwise stop.
+4. Move back the old `-wal` and `-journal` if they exist; each must print `exit code: 0`. Never move a `-shm` back (SQLite rebuilds it), and never pair a main file with side files from another set.
+   - `[ ! -e "$OLD/isambard.sqlite-wal" ] || mv "$OLD/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`
+   - `[ ! -e "$OLD/isambard.sqlite-journal" ] || mv "$OLD/isambard.sqlite-journal" "$DB-journal"; echo "exit code: $?"`
+5. Check: `ls -la "$OLD" "$(dirname "$DB")"`. Success: `$OLD` is empty or holds only `isambard.sqlite-shm`; every other file of step 1 is beside `$DB`, named after it.
+6. `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"`. Success: the row counts you expect, and last line `CLEAN` with `exit code: 0` (or, for files from an older build, the one `user_version` problem that step 5 of "Get a copy from Time Machine" accepts). Then start Izzy.
 
 ## Checking a database
 
@@ -173,45 +187,59 @@ Time Machine is the only backup. It copies from a point-in-time snapshot of the 
 | A bad schema change | The migration is one transaction, so a failed step leaves the file at its old version. A migration that succeeds but is unwanted is undone by restoring from Time Machine; no copy is made beside the database. |
 | Disk or machine loss, accidental deletion, a bug that damages rows | Time Machine. Recovery reaches back only as far as Time Machine keeps (hourly for a day, daily for a month, weekly after), and only while the backup disk is reachable. |
 
+### Get a copy from Time Machine
+
+"Restore the whole file" and "Restore one memory" use these steps. Set `DB` first, as those procedures say.
+
+1. Make a private directory for the copy: `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`.
+2. In Time Machine, pick the backup and select the database file under its real name, `basename "$DB"` (or the name it had when the backup was made). If the backup has a file of that name with `-wal` at the end, select it too. Choose "Restore to…" `$R`. Both files must come from the same backup. Do not restore `-shm`. If the backup shows a `-journal` file, pick another backup.
+
+   **Look for the `-wal` file yourself.** Without it the newest writes are missing, and no check below reports that.
+3. Give both files the standard name; each command must print `exit code: 0`:
+   - `N=$(basename "$DB"); echo "$N"` (if the file had another name in the backup, set `N` to that name)
+   - `[ "$N" = isambard.sqlite ] || mv "$R/$N" "$R/isambard.sqlite"; echo "exit code: $?"`
+   - `[ "$N" = isambard.sqlite ] || [ ! -e "$R/$N-wal" ] || mv "$R/$N-wal" "$R/isambard.sqlite-wal"; echo "exit code: $?"`
+4. Check: `ls -la "$R"`. Success: it holds `isambard.sqlite`, also `isambard.sqlite-wal` if the backup had a `-wal` file, and nothing else.
+5. Check the content: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Accept `CLEAN` (exit 0), or `NOT CLEAN:` (exit 1) **only** when the sole problem is `user_version: N, but this code expects 3` for N = 1 or 2. For any other problem, start again with another backup and a fresh `$R`.
+
 ### Restore the whole file
 
-**What this loses:** the restored file replaces every write made after the backup's snapshot (memories, contacts, journal, approvals, reading positions). The current file is set aside, never deleted. Restoring rewinds Izzy's own records of deliveries and approvals, but not what already happened outside: a Discord message, email or Bluesky post sent after the snapshot stays sent, and the restored file may say it is still to be sent. Step 9 deals with that before Izzy starts. A snapshot also rewinds `pending_notices`: Izzy can see a notice twice or miss one queued after the snapshot. Treat notices as sensitive message content.
+**What this loses:** the restored file replaces every write made after the backup's snapshot (memories, contacts, journal, approvals, reading positions). The current file is set aside, never deleted. Restoring rewinds Izzy's own records of deliveries and approvals, but not what already happened outside: a Discord message, email or Bluesky post sent after the snapshot stays sent, and the restored file may say it is still to be sent. Step 4 deals with that before Izzy starts. A snapshot also rewinds `pending_notices`: Izzy can see a notice twice or miss one queued after the snapshot. Treat notices as sensitive message content.
 
 ```sh
 DB="$HOME/Library/Application Support/Isambard/isambard.sqlite"   # or Izzy's ISAMBARD_DB_PATH
 S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 ```
 
-1. Stop Izzy (Ctrl-C in its terminal). Graceful or forced, do not restart it until step 13.
-2. Confirm nothing has the file open: `pgrep -lf 'src/index.ts'; echo "exit code: $?"`. Success: nothing listed, `exit code: 1`. Close any `sqlite3` shell or database browser on the file.
-3. Make a private set-aside directory for the current files: `Q=$(mktemp -d "$HOME/isambard-set-aside.XXXXXX"); echo "$Q"`. Write the path down.
-4. Move the current main file: `mv "$DB" "$Q/"; echo "exit code: $?"`. Success: `exit code: 0`. (If the file is already gone, `mv` says `No such file or directory`; go on.)
-5. Move each current side file that exists, one command each, stopping at the first non-zero exit code: `[ ! -e "$DB-wal" ] || mv "$DB-wal" "$Q/"`, then the same for `"$DB-shm"` and `"$DB-journal"`. Check with `ls -la "$Q" "$(dirname "$DB")"`: the database directory holds no `isambard.sqlite*` file.
-6. Make a private directory for the restored copy: `R=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$R"`.
-7. In Time Machine, pick the backup, select `isambard.sqlite` and, if that backup has it, `isambard.sqlite-wal`, and choose "Restore to…" `$R`. Both files must come from the same backup. Do not restore `-shm`.
-8. Check the restored copy: `bun --no-env-file tools/storage-check.ts "$R/isambard.sqlite"; echo "exit code: $?"`. Accept `CLEAN` (exit 0), or `NOT CLEAN:` (exit 1) **only** when the sole problem is `user_version: N, but this code expects 3` for N = 1 or 2. Izzy upgrades that copy at the next start. If rolling back, use a backup no newer than the build you will start and run its check. With the version 2 build and a version 1 copy, `user_version: 1, but this code expects 2` as the only problem is also acceptable: that build upgrades version 1 at startup. Then confirm it holds what you expect, for example a memory you know: `"$S" -readonly "$R/isambard.sqlite" "SELECT count(*), max(updated_at) FROM memories;"`. For any other problem or unexpected content, pick another backup (a fresh `$R`).
-9. Reconcile outbound work. List what the restored file would still send, beside what the current file says about the same rows:
+1. Follow "Set the current files aside".
+2. Follow "Get a copy from Time Machine". Izzy upgrades a version 1 or 2 copy at the next start. If rolling back, use a backup no newer than the build you will start and run its check. With the version 2 build and a version 1 copy, `user_version: 1, but this code expects 2` as the only problem is also acceptable: that build upgrades version 1 at startup.
+3. Confirm the copy holds what you expect: `"$S" -readonly "$R/isambard.sqlite" "SELECT count(*), max(updated_at) FROM memories;"`. Note the output for step 7. If it is not what you expect, repeat step 2 with another backup.
+4. Reconcile outbound work. List what the restored file would still send, beside what the current file says about the same rows:
    ```sh
    "$S" -readonly "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; SELECT r.id, r.type, r.state AS restored, c.state AS current FROM approved_actions r LEFT JOIN cur.approved_actions c USING (id) WHERE r.state IN ('approved', 'sending', 'unverified') OR (r.state = 'failed' AND r.failure_kind = 'transient') ORDER BY r.id; SELECT r.seq, r.dedupe_key, c.seq IS NOT NULL AS still_queued_now FROM outbox r LEFT JOIN cur.outbox c USING (service, priority, dedupe_key) ORDER BY r.seq;"
    ```
-   If `$Q/isambard.sqlite` does not exist (the current file was already gone at step 4), run this instead of the command above:
+   If `$Q/isambard.sqlite` does not exist (the current file was already gone at step 1), run this instead of the command above:
    ```sh
    "$S" -readonly "$R/isambard.sqlite" "SELECT id, type, state FROM approved_actions WHERE state IN ('approved','sending','unverified') OR (state='failed' AND failure_kind='transient') ORDER BY id; SELECT seq, dedupe_key FROM outbox ORDER BY seq;"
    ```
-   Check every listed row by hand (its destination, as the last bullet below describes), then go to step 11; the bullets below and step 10 do not apply to this case.
+   Check every listed row by hand (its destination, as the last bullet below describes), then go to step 6; the bullets below and step 5 do not apply to this case.
 
-   Nothing listed: go to step 11. Otherwise:
-   - Use the checker from the build that wrote the set-aside file. If that file passes `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"` (exit 0, `CLEAN`), it is the better record of what was sent after the snapshot. Step 10 copies its newer approval rows and drops the outbox items it no longer holds (they were delivered or dropped since the snapshot).
-   - On rollback the older checker reports a version 3 set-aside file as `NOT CLEAN`. Check it with the version 3 build instead. Use step 10 only if that check says `CLEAN`; if you cannot verify it, skip step 10 and check every destination by hand. Never lower `user_version` to force a match.
+   Nothing listed: go to step 6. Otherwise:
+   - Use the checker from the build that wrote the set-aside file. If that file passes `bun --no-env-file tools/storage-check.ts "$Q/isambard.sqlite"` (exit 0, `CLEAN`), it is the better record of what was sent after the snapshot. Step 5 copies its newer approval rows and drops the outbox items it no longer holds (they were delivered or dropped since the snapshot).
+   - On rollback the older checker reports a version 3 set-aside file as `NOT CLEAN`. Check it with the version 3 build instead. Use step 5 only if that check says `CLEAN`; if you cannot verify it, skip step 5 and check every destination by hand. Never lower `user_version` to force a match.
    - A row whose `current` column is empty, or any row when the set-aside file is not readable or not CLEAN: check its destination by hand (the email's Sent folder, the Bluesky profile, the Discord channel). Do not start Izzy until you have decided each one; this guide has no tool that marks one sent.
-10. Only if the set-aside file is CLEAN, copy its newer state into the restored copy (one transaction):
+5. Only if the set-aside file is CLEAN, copy its newer state into the restored copy (one transaction):
     ```sh
     "$S" -cmd ".timeout 5000" "$R/isambard.sqlite" "ATTACH 'file:$Q/isambard.sqlite?mode=ro' AS cur; BEGIN IMMEDIATE; INSERT OR REPLACE INTO approved_actions SELECT c.* FROM cur.approved_actions c JOIN approved_actions r USING (id) WHERE c.updated_at > r.updated_at; DELETE FROM outbox WHERE NOT EXISTS (SELECT 1 FROM cur.outbox c WHERE c.service = outbox.service AND c.priority = outbox.priority AND c.dedupe_key = outbox.dedupe_key); COMMIT;"; echo "exit code: $?"
     ```
-    Success: `exit code: 0`. If the exit code is not 0, stop: none of the corrections were committed. Run the listing of step 9 again; only rows you decided by hand, approved-action rows whose `current` equals `restored`, and outbox rows with `still_queued_now` = 1 may remain.
-11. Install the restored copy: `mv "$R/isambard.sqlite" "$DB"; echo "exit code: $?"`, then, only if the backup had one, `[ ! -e "$R/isambard.sqlite-wal" ] || mv "$R/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`. Leave any `-shm` in `$R`. Each must print `exit code: 0`.
-12. Check modes and content: `ls -ld "$(dirname "$DB")" "$DB"` must show `drwx------` and `-rw-------` (and the `-wal`, if present, `-rw-------`). Fix with `chmod 700 "$(dirname "$DB")"`, `chmod 600 "$DB"` and, only if it exists, `chmod 600 "$DB-wal"`. Then `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"` must meet the same criteria as step 8 (the upgrade has not run yet).
-13. Start Izzy and check the `Memory system initialized with SQLite:` line names `$DB`. Reading positions are as of the snapshot, so Izzy reads some inbound messages again and may answer some a second time on Discord. At the first embedding pass the worker removes vector rows whose memory is gone and re-embeds every memory whose text or model differs, so semantic search catches up on its own.
+    Success: `exit code: 0`. If the exit code is not 0, stop: none of the corrections were committed. Run the listing of step 4 again; only rows you decided by hand, approved-action rows whose `current` equals `restored`, and outbox rows with `still_queued_now` = 1 may remain.
+6. Install the restored copy. Install the `-wal` file with the main file whenever `$R` holds one now, even if the backup had none. Never install `-shm`; leave it in `$R`. Each command must print `exit code: 0`:
+   - `mv "$R/isambard.sqlite" "$DB"; echo "exit code: $?"`
+   - `[ ! -e "$R/isambard.sqlite-wal" ] || mv "$R/isambard.sqlite-wal" "$DB-wal"; echo "exit code: $?"`
+7. Check the files: `ls -la "$R" "$(dirname "$DB")"`. Success: `$R` is empty or holds only `isambard.sqlite-shm`. In the listing of the database directory, `.` is `drwx------`, and the main file and the `-wal` (if there is one) are `-rw-------`. Fix modes with `chmod 700 "$(dirname "$DB")"`, `chmod 600 "$DB"` and, only if it exists, `chmod 600 "$DB-wal"`.
+
+   Then check the content. `bun --no-env-file tools/storage-check.ts "$DB"; echo "exit code: $?"` must meet the same criteria as in step 2 (the upgrade has not run yet), and `"$S" -readonly "$DB" "SELECT count(*), max(updated_at) FROM memories;"` must print the same as in step 3.
+8. Start Izzy and check the `Memory system initialized with SQLite:` line names `$DB`. Reading positions are as of the snapshot, so Izzy reads some inbound messages again and may answer some a second time on Discord. At the first embedding pass the worker removes vector rows whose memory is gone and re-embeds every memory whose text or model differs, so semantic search catches up on its own.
 
 Calendars need the encryption key that was in use when the backup was made (see "The database encryption key"). Passwords that the restored file holds in plain text are encrypted at the next start.
 
@@ -227,17 +255,15 @@ S=/opt/homebrew/opt/sqlite3/bin/sqlite3
 MEM=/identity/example            # the memory's path; one without a single quote
 ```
 
-1. Make a private directory for the backup copy: `C=$(mktemp -d "$HOME/isambard-restore.XXXXXX"); echo "$C"`. The script must read a detached copy, never the live file or a link to it (its same-file guard compares paths only).
-2. In Time Machine, select `isambard.sqlite` (and `isambard.sqlite-wal` from the same backup, if present) and choose "Restore to…" `$C`.
-3. Check the copy: `bun --no-env-file tools/storage-check.ts "$C/isambard.sqlite"; echo "exit code: $?"`. Success: last line `CLEAN`, `exit code: 0`. For a version 1 or 2 copy the check ends in `NOT CLEAN:` and `  user_version: N, but this code expects 3`, with `exit code: 1`: that one problem alone is fine for this restore, because the script reads versions 1, 2 and 3; any other problem line is not.
-4. Check the record in the copy: `"$S" -readonly "$C/isambard.sqlite" "SELECT path, updated_at, expires_at, unixepoch() AS now FROM memories WHERE path = '$MEM';"`. Success: one row, with `expires_at` empty or greater than `now`. No row: pick another backup. An expired row would be restored and deleted again by the next hourly pass: create the memory afresh instead.
-5. Check whether the live database has the path: `"$S" -readonly "$DB" "SELECT path, updated_at FROM memories WHERE path = '$MEM';"`. No row: go to step 8.
-6. The live database has a version, and the script never overwrites. Save the whole current database first, as a consistent copy: `"$S" -readonly "$DB" ".backup '$C/current-before-restore.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. (That copy is in your private `$C`; the script can restore the current version from it later if needed.)
-7. Delete the live version, either by asking Izzy to delete it with the memory tool, or with:
+1. Follow "Get a copy from Time Machine". The script must read a detached copy, never the live file or a link to it (its same-file guard compares paths only). It reads schema versions 1, 2 and 3.
+2. Check the record in the copy: `"$S" -readonly "$R/isambard.sqlite" "SELECT path, updated_at, expires_at, unixepoch() AS now FROM memories WHERE path = '$MEM';"`. Success: one row, with `expires_at` empty or greater than `now`. No row: pick another backup. An expired row would be restored and deleted again by the next hourly pass: create the memory afresh instead.
+3. Check whether the live database has the path: `"$S" -readonly "$DB" "SELECT path, updated_at FROM memories WHERE path = '$MEM';"`. No row: go to step 6.
+4. The live database has a version, and the script never overwrites. Save the whole current database first, as a consistent copy: `"$S" -readonly "$DB" ".backup '$R/current-before-restore.sqlite'"; echo "exit code: $?"`. Success: `exit code: 0`. (That copy is in your private `$R`; the script can restore the current version from it later if needed.)
+5. Delete the live version, either by asking Izzy to delete it with the memory tool, or with:
    `"$S" -cmd ".timeout 5000" "$DB" "PRAGMA foreign_keys = ON; DELETE FROM memories WHERE path = '$MEM'; SELECT changes();"`. Success: prints `1`. `PRAGMA foreign_keys = ON` is required: without it the memory's tags stay behind as foreign-key violations, and Izzy refuses to start on the next start. The vector row of the deleted memory stays as an orphan that search never returns; the next start removes it. For an `identity`, `state` or `users` memory the delete is also kept as a revision (see "Memory revisions"), whoever makes it.
-8. Restore: `ISAMBARD_DB_PATH="$DB" bun --no-env-file scripts/restore-memory.ts "$C/isambard.sqlite" "$MEM"; echo "exit code: $?"`. Success: a line beginning `Restored <path> from <copy> into <DB>:` and `exit code: 0`. Other outcomes: the table below.
-9. A restored `/identity/` memory reaches a running Izzy only after a restart: the identity text is loaded at session start and a running session is not rewritten.
-10. Delete `$C` with `rm -r "$C"` when you no longer need the backup copy (it holds private data, and calendar passwords in plain text if it dates from before those were encrypted).
+6. Restore: `ISAMBARD_DB_PATH="$DB" bun --no-env-file scripts/restore-memory.ts "$R/isambard.sqlite" "$MEM"; echo "exit code: $?"`. Success: a line beginning `Restored <path> from <copy> into <DB>:` and `exit code: 0`. Other outcomes: the table below.
+7. A restored `/identity/` memory reaches a running Izzy only after a restart: the identity text is loaded at session start and a running session is not rewritten.
+8. Delete `$R` with `rm -r "$R"` when you no longer need the backup copy (it holds private data, and calendar passwords in plain text if it dates from before those were encrypted).
 
 The script copies the memory (content, content type, metadata, access counters, timestamps, expiry) and its tags into the live database in one transaction, under a new row id. It never overwrites: if the path already exists in the live database (even as an expired row that the hourly pass has not yet deleted), nothing changes and the script says so. It validates and formats everything it prints before it writes, so once the transaction commits nothing can fail but closing the databases. It does not write a vector: when vector indexing is on and the model loaded, the embedding worker embeds the restored (non-expired) memory at its next wake (the next memory write, or the hourly expiry pass).
 
@@ -246,7 +272,7 @@ The script copies the memory (content, content type, metadata, access counters, 
 | 0 | `Restored <path> from <backup> into <live>: N tags, created <time>, updated <time>, expires <time or never>.` (`1 tag` in the singular) | Done. Further lines: a warning if the restored memory has already expired (the hourly pass deletes it again), and `No vector was written. …`. |
 | 1 | `Memory <path> is not in the backup <file>; nothing was changed.` | The path is not in that backup. |
 | 1 | `Memory <path> in the backup <file> has an expiry (<n> epoch seconds) that is not a valid time; nothing was changed.` | The backup row is unusable. |
-| 1 | `Memory <path> already exists in the live database <file>; nothing was changed. Delete it there first if you want the backup's version.` | Steps 6 and 7 first. |
+| 1 | `Memory <path> already exists in the live database <file>; nothing was changed. Delete it there first if you want the backup's version.` | Steps 4 and 5 first. |
 | 1 | `The backup <file> has schema version N, but this code reads versions 1, 2 and 3; nothing was changed. …` | Restore the whole file, or use the code version that wrote the backup. The script reads only `memories` and `memory_tags` columns shared by versions 1, 2 and 3. |
 | 1 | `Cannot open the backup <file>: <error>`, a `Refusing to open the database …` message, or `Unexpected error: <error>` | The backup cannot be read, the live database fails its open checks (see "When Izzy refuses to start"), or the write failed (nothing was written). |
 | 2 | `Usage: bun scripts/restore-memory.ts <backup-db-file> <memory-path>`, `The backup must be a plain filesystem path, not ':memory:' or a file: URI: <arg>`, an `Invalid memory path …` line, or `The backup and the live database are the same file: …` | Bad arguments; nothing was opened. |
