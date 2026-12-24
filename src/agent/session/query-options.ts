@@ -167,12 +167,16 @@ export function buildSubagentAgents(subagentSystemPrompt: () => string, includeC
  * The name each session role registers in the machine-wide Claude Code peer registry — the
  * string a peer passes to `SendMessage({ to })` and sees in `ListAgents`.
  *
- * Set two ways below, because they are two different things (block-0 probe, 2026-09-09, see
- * `docs/plans/session-peers-and-quota.md` "P1"): `Options.title` sets the persisted session
+ * Set two ways below, because they are two different things (block-0 probe,
+ * 2026-09-09): `Options.title` sets the persisted session
  * title and the `session_title` field on every hook payload, but it NEVER reaches the peer
  * registry (a peer addressed by title got `No agent named 'Izzy-probe-B' is reachable`). The
  * only knob that sets the messaging identity is the `CLAUDE_CODE_SESSION_NAME` environment
  * variable. Both are set to this same string so the two identities cannot drift.
+ *
+ * Registration needs a writable `/tmp/cc-socks`, where the CLI binds its socket. If it is not
+ * writable (in a sandbox, for example), the bind fails without an error from the SDK: the session
+ * runs, but no peer can see or message it (same probe).
  *
  * The `Izzy-` prefix is load-bearing: `src/agent/prompts/system-prompt.ts` tells both sessions
  * that a listed peer WITHOUT it is most likely one of Craig's own Claude Code sessions, and

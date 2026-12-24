@@ -16,8 +16,7 @@ export const appConfigSchema = z.object({
 });
 
 /**
- * Subscription-quota thresholds and the perch ceiling (session-peers block 5,
- * `docs/plans/session-peers-and-quota.md`). Percents are 0-100, matching
+ * Subscription-quota thresholds and the perch ceiling (session-peers block 5). Percents are 0-100, matching
  * `src/agent/session/ledger.ts`'s `QuotaWindow.utilization` (the SDK's 0-1 fraction is
  * normalised once, in the ledger). `notifyAtPercents` is coerced per element so the loader can
  * hand it the comma-separated env-var form verbatim.
@@ -162,7 +161,7 @@ export const DEFAULT_INBOX_CONFIG: InboxConfig = {
 
 /**
  * Task board configuration — the live-edited Discord embed that mirrors the sub-agents,
- * workflows and background shell commands one turn launched (see `docs/plans/task-board.md`).
+ * workflows and background shell commands one turn launched.
  */
 export const TaskBoardConfigSchema = z.object({
     /** Whether the board is posted at all; disabling it leaves the ledger tracking untouched. */

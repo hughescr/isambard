@@ -13,6 +13,10 @@
  * never deliver the bundle twice, and the log line says when to re-evaluate. `clear`/`fork` pass
  * through untouched.
  *
+ * The SDK writes hook output over about 45 KB to a file and leaves a pointer to it in the context.
+ * That is intended for a large bundle: do not trim it to fit. Izzy reads the rest when needed, so a
+ * compaction does not refill the context at once.
+ *
  * @module agent/hooks/boot-bundle
  */
 import type { HookCallbackMatcher, HookEvent, SessionStartHookInput } from '@anthropic-ai/claude-agent-sdk';

@@ -1,5 +1,5 @@
 /**
- * Agent/Workflow naming hook (session-peers block 1, `docs/plans/session-peers-and-quota.md`).
+ * Agent/Workflow naming hook (session-peers block 1).
  *
  * Every Claude Code process on the machine — Izzy's two sessions, Craig's own terminals, and
  * every sub-agent and workflow either of them launches — registers in one shared peer registry

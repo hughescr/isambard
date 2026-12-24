@@ -3,8 +3,6 @@
  *
  * All Isambard error classes are exported from this module.
  * Import errors from '@/errors' or '@/errors/<module>'.
- *
- * @see ./README.md for hierarchy diagram and usage guidelines
  */
 
 export { ErrorCode } from './codes';

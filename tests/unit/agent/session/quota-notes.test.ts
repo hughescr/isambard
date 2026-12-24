@@ -1,6 +1,6 @@
 /**
  * Tests for the quota threshold/reset note coalescer and the perch quota ceiling
- * (docs/plans/session-peers-and-quota.md, block 5).
+ * (session-peers block 5).
  */
 import { describe, test, expect, beforeEach, mock, type Mock } from 'bun:test';
 import type { Ledger, QuotaWindow, QuotaWindowObservation } from '@/agent/session/ledger';

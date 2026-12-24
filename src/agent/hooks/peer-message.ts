@@ -1,5 +1,5 @@
 /**
- * Peer-message hook (session-peers block 2, `docs/plans/session-peers-and-quota.md`).
+ * Peer-message hook (session-peers block 2).
  *
  * Every Claude Code process on this machine registers in one shared peer registry; a
  * `SendMessage` from another process is delivered to this session as a plain user prompt wrapped
