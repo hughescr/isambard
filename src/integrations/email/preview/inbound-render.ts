@@ -16,7 +16,10 @@ const NO_WARNINGS = '—';
 /** The most characters of a finding's evidence the panel shows. */
 const EVIDENCE_LIMIT = 200;
 
-/** The two kinds whose range runs to the end of the text; the markers show them instead of a mark. */
+/**
+ * The two kinds whose range runs to the end of the text. They are not findings about the text: the
+ * markers show them, and the panel leaves them out, as the Discord card does.
+ */
 const POSITION_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>(['past-card-excerpt', 'past-default-cut']);
 /** The kinds that flag invisible characters, which are drawn as chips inside their range. */
 const CHARACTER_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>(['invisible-character', 'bidi-control', 'control-character', 'tag-character']);
@@ -27,8 +30,8 @@ const CUT_WORDS: Record<NonNullable<Finding['cut']>, string> = {
     straddles: 'crosses Izzy\'s default cut',
 };
 
-const CUT_MARKER_TEXT = 'Izzy\'s default view ends here. Izzy reads the text below only if they open the full-body file — the classifier never saw it.';
-const CARD_MARKER_TEXT = 'The Discord card excerpt ends here.';
+const CUT_MARKER = '<span class="marker cut">Izzy\'s default view ends here. Izzy reads the text below only if they open the full-body file — the classifier never saw it.</span>';
+const CARD_MARKER = '<span class="marker card">The Discord card excerpt ends here.</span>';
 
 const INBOUND_STYLE = `.chip{font:11px/1 ui-monospace,monospace;background:#b00020;color:#fff;border-radius:3px;padding:1px 3px;margin:0 1px;white-space:nowrap}
 mark{background:#ffe08a;color:#1d1d1f}
@@ -115,14 +118,14 @@ function countsByLabel(omitted: readonly IndexedFinding[]): string {
  * per label, never dropped silently.
  */
 function findingsSection(findings: readonly Finding[], undrawn: ReadonlySet<number>): string {
-    const indexed = findings.map((finding, index): IndexedFinding => ({ finding, index }));
+    const indexed = findings.map((finding, index): IndexedFinding => ({ finding, index })).filter(({ finding }) => !POSITION_KINDS.has(finding.kind));
     const other = indexed.filter(({ finding }) => finding.field !== 'body');
     const inBody = indexed.filter(({ finding }) => finding.field === 'body');
     const listed = [...other.slice(0, LISTED_OTHER_FINDINGS_LIMIT), ...inBody.slice(0, LISTED_BODY_FINDINGS_LIMIT)];
     const omitted = [...other.slice(LISTED_OTHER_FINDINGS_LIMIT), ...inBody.slice(LISTED_BODY_FINDINGS_LIMIT)];
     const more = omitted.length > 0 ? `\n<p>${omitted.length} more not listed: ${countsByLabel(omitted)}</p>` : '';
-    const list = findings.length === 0 ? '<p class="none">No findings.</p>' : `<ul class="findings">\n${listed.map(entry => findingItem(entry, undrawn)).join('\n')}\n</ul>${more}`;
-    return `<h2>Findings (${findings.length})</h2>\n<p>Heuristic findings are prompts for your judgement, not verdicts.</p>\n${list}\n`;
+    const list = indexed.length === 0 ? '<p class="none">No findings.</p>' : `<ul class="findings">\n${listed.map(entry => findingItem(entry, undrawn)).join('\n')}\n</ul>${more}`;
+    return `<h2>Findings (${indexed.length})</h2>\n<p>Heuristic findings are prompts for your judgement, not verdicts.</p>\n${list}\n`;
 }
 
 function headersSection(email: WildDuckEmailMetadata): string {
@@ -168,12 +171,6 @@ function highlightsOf(findings: readonly Finding[]): Highlights {
     };
 }
 
-/** The marker element for a position finding, carrying that finding's anchor id when there is one. */
-function marker(className: string, text: string, kind: FindingKind, findings: readonly Finding[]): string {
-    const index = findings.findIndex(finding => finding.kind === kind);
-    return `<span class="marker ${className}"${index === -1 ? '' : ` id="f-${index}"`}>${text}</span>`;
-}
-
 /** How the number of character ranges covering a position changes there: +1 where one starts, -1 where one ends. */
 function chipDeltas(chipRanges: readonly MarkedRange[]): Map<number, number> {
     const deltas = new Map<number, number>();
@@ -207,11 +204,9 @@ function markedText(text: string, active: ReadonlySet<MarkedRange>, carrier: Mar
  * drawn or not, and nowhere else (emoji contain legitimate joiners).
  */
 function bodyHtml(review: InboundReview, highlights: Highlights): string {
-    const { body, cutIndex, excerptEnd, findings } = review;
+    const { body, cutIndex, excerptEnd } = review;
     const { drawn, chipRanges } = highlights;
     const cardAt = excerptEnd < body.length ? excerptEnd : undefined;
-    const cutMarker = marker('cut', CUT_MARKER_TEXT, 'past-default-cut', findings);
-    const cardMarker = marker('card', CARD_MARKER_TEXT, 'past-card-excerpt', findings);
     const startsAt = Map.groupBy(drawn, range => range.start);
     const endsAt = Map.groupBy(drawn, range => range.end);
     const chipDelta = chipDeltas(chipRanges);
@@ -233,8 +228,8 @@ function bodyHtml(review: InboundReview, highlights: Highlights): string {
         chipDepth += chipDelta.get(start) ?? 0;
         const [carrier] = opening;
         html.push(
-            cutIndex === start ? cutMarker : '',
-            cardAt === start ? cardMarker : '',
+            cutIndex === start ? CUT_MARKER : '',
+            cardAt === start ? CARD_MARKER : '',
             ...starting.filter(range => range !== carrier).map(range => `<a id="f-${range.index}"></a>`)
         );
         // After the last position there is nothing left: `slice` runs to the end of the body, which is empty there, and no range is still open.

@@ -285,7 +285,8 @@ export function createIdleStatusGenerator(
         // Both static prefix and instructions precede the boundary — all fully cacheable.
         // SYSTEM_PROMPT_DYNAMIC_BOUNDARY at the end signals that nothing follows it (all dynamic
         // content is in the user prompt).
-        const staticPrefix = SYSTEM_PROMPT_STATIC_PREFIX.replace('{identityContext}', identity);
+        // A function, because `$&` and the like have a meaning in a replacement string.
+        const staticPrefix = SYSTEM_PROMPT_STATIC_PREFIX.replace('{identityContext}', () => identity);
         const systemPrompt = [staticPrefix, SYSTEM_PROMPT_INSTRUCTIONS, SYSTEM_PROMPT_DYNAMIC_BOUNDARY];
 
         const menuText = signals.length > 0
@@ -310,7 +311,8 @@ export function createIdleStatusGenerator(
      * Used when getLiveSignals is not provided.
      */
     async function buildLegacyPrompts(identity: string): Promise<{ systemPrompt: string, userPrompt: string }> {
-        const staticPrefix = SYSTEM_PROMPT_STATIC_PREFIX.replace('{identityContext}', identity);
+        // A function, because `$&` and the like have a meaning in a replacement string.
+        const staticPrefix = SYSTEM_PROMPT_STATIC_PREFIX.replace('{identityContext}', () => identity);
         const systemPrompt = `${staticPrefix}\n\n${SYSTEM_PROMPT_INSTRUCTIONS}`;
 
         const taskContext = await getTaskContext?.();

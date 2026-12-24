@@ -538,29 +538,31 @@ describe('createTaskListReader', () => {
         expect(await reader.buildTaskListSummary()).toBe('Recently done: First, Second');
     });
 
-    test('should limit to top 10 tasks', async () => {
-        const mockFiles: Dirent[] = Array.from({ length: 15 }, (_, i) => ({
-            name:   `task${i}.json`,
-            isFile: () => true,
-        } as Dirent));
-        mockReaddir = mock(() => Promise.resolve(mockFiles));
-        mockReadFile = mock(() => Promise.resolve(JSON.stringify({
-            id:      'task',
-            subject: 'Task',
-            status:  'pending',
-        })));
-
-        const reader = createTaskListReader({
+    /** The summary of tasks with these statuses, in directory order; each subject is the status's first letter and the task's index. */
+    async function summaryOf(statuses: ('pending' | 'in_progress' | 'completed')[]): Promise<string | undefined> {
+        const completedAt = new Date().toISOString();
+        return createTaskListReader({
             getCurrentSessionId: mockGetCurrentSessionId,
             logger:              mockLogger,
-            readdir:             mockReaddir,
-            readFile:            mockReadFile,
-        });
+            readdir:             mock(async () => statuses.map((_status, index) => ({ name: `${index}.json`, isFile: () => true } as Dirent))) as never,
+            readFile:            mock(async (file: string) => {
+                const index = Number(nodePath.basename(file, '.json'));
+                return JSON.stringify({ id: `${index}`, subject: `${statuses[index][0]}${index}`, status: statuses[index], metadata: { completedAt } });
+            }) as never,
+        }).buildTaskListSummary();
+    }
 
-        const result = await reader.buildTaskListSummary();
+    test('counts every pending task, and shows an active task that comes after them', async () => {
+        const waiting = Array.from({ length: 15 }, () => 'pending' as const);
 
-        // Should cap at 10 tasks
-        expect(result).toBe('10 pending tasks');
+        expect(await summaryOf([...waiting, 'in_progress'])).toBe('Working on: i15\n15 pending tasks');
+    });
+
+    test('names at most 10 tasks, the active ones before the completed ones', async () => {
+        const completed = Array.from({ length: 9 }, () => 'completed' as const);
+
+        expect(await summaryOf([...completed, 'pending', 'in_progress', 'in_progress']))
+            .toBe('Working on: i10, i11\n1 pending tasks\nRecently done: c0, c1, c2, c3, c4, c5, c6, c7');
     });
 
     test('should truncate long subjects', async () => {

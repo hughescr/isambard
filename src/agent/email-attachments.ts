@@ -314,13 +314,14 @@ async function saveOneEmailAttachment(
             const data = await wildDuckClient.getAttachment(mailboxName, uid, meta.id);
             await writeFile(filePath, data);
         }
+        const saved = `${relativeDirectory}/attachment-${attachmentHash}/${safeFilename} (${meta.contentType})`;
         if(meta.contentType.startsWith('video/')) {
-            const videoLines = await renderVideoAttachment(filePath, attachmentPath, safeFilename, envSource);
-            if(videoLines) {
-                return videoLines;
+            const description = await describeVideoAttachment(filePath, attachmentPath, safeFilename, envSource);
+            if(description !== undefined) {
+                return [`- Video: ${saved} — ${description}`];
             }
         }
-        return [`- ${relativeDirectory}/attachment-${attachmentHash}/${safeFilename} (${meta.contentType})`];
+        return [`- ${saved}`];
     } catch (error) {
         // The failure's own text (WildDuck's response body, say) goes to the log only.
         const failure = recordEmailToolFailure('getEmailContent', error);
@@ -329,19 +330,17 @@ async function saveOneEmailAttachment(
     }
 }
 
-async function renderVideoAttachment(filePath: string, attachmentPath: string, safeFilename: string, envSource: EnvSource | undefined): Promise<string[] | null> {
+/** The metadata and text of a saved video, or undefined (logged) when it cannot be processed. Its frames are not saved, so they are not mentioned. */
+async function describeVideoAttachment(filePath: string, attachmentPath: string, safeFilename: string, envSource: EnvSource | undefined): Promise<string | undefined> {
     try {
         const videoOutputDir = path.join(attachmentPath, `video-${safeFilename}`);
         const videoResult = await processLocalVideo(filePath, videoOutputDir, {
             run: createSpawnRunner(buildChildEnvironment(envSource)), binaryRun: createBinarySpawnRunner(buildChildEnvironment(envSource)),
         });
-        return [
-            `- Video: ${safeFilename} — ${videoResult.metadataMarkdown}`,
-            ...videoResult.frames.map(frame => `  - Frame: ${videoOutputDir}/${frame.filename}`),
-        ];
+        return videoResult.metadataMarkdown;
     } catch (videoError) {
         logger.warn({ error: videoError instanceof Error ? videoError.message : String(videoError), filename: safeFilename, msg: 'Video processing failed, using generic attachment reference' });
-        return null;
+        return undefined;
     }
 }
 

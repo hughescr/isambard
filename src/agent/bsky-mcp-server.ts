@@ -318,7 +318,7 @@ export function createBskyMCPServer(options: BskyMCPServerOptions) {
                 {
                     text: z.string().describe('The text content of the post'),
                 },
-                withWriteHealthGuard(options.healthRegistry, 'bsky', 'discord', options.reconnectionLoop,
+                withHealthGuard(options.healthRegistry, 'bsky', options.reconnectionLoop,
                     withToolErrorHandling('sendPost', async (args): Promise<CallToolResult> => {
                         const result           = await client.sendPost(args.text);
                         const rateLimitWarning = buildRateLimitWarning();

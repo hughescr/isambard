@@ -90,6 +90,10 @@ function rejection(): Error {
     return Object.assign(new Error('Missing Access'), { status: 403, code: 50_001 });
 }
 
+function unknownChannel(): Error {
+    return Object.assign(new Error('Unknown Channel'), { status: 404, code: 10_003 });
+}
+
 function timeout(): Error {
     return Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
 }
@@ -758,6 +762,78 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
 
             expect(send).not.toHaveBeenCalled();
             expect(rows().map(({ progress }) => [progress.attemptCount, progress.outcome])).toEqual([[1, kept]]);
+        });
+
+        test.each([
+            ['a row never sent', undefined, `${NOTICE_SUBJECT} and NOT delivered: Discord rejected it with an error judged permanent (last error: its channel no longer exists). Undelivered text:\n\nHello`],
+            ['an uncertain row', 'unknown', `${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and Discord rejected it with an error judged permanent (last error: its channel no longer exists). Check the channel before sending it again. Unconfirmed text:\n\nHello`],
+        ] as const)('%s whose channel was deleted is discarded and reported at the first try', async (_name, outcome, notice) => {
+            const { channel, send } = fakeChannel();
+            await backend.enqueue(makeItem({ progress: { attemptCount: 0, outcome } }));
+            const drainer = startProcess(channel, {
+                fetchChannel: async () => {
+                    throw unknownChannel();
+                },
+            });
+
+            expect(await drainer.drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([notice]);
+        });
+    });
+
+    // discord.js answers from its cache, so a deletion can show first when the channel is used.
+    describe('when the cached channel was deleted', () => {
+        const GONE = 'Discord rejected it with an error judged permanent (last error: its channel no longer exists)';
+
+        test('a rejected send discards the row and reports it as not delivered', async () => {
+            const { channel, send } = fakeChannel([unknownChannel()]);
+            await backend.enqueue(makeItem());
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([`${NOTICE_SUBJECT} and NOT delivered: ${GONE}. Undelivered text:\n\nHello`]);
+        });
+
+        test('a rejected later part discards the row and reports only the rest', async () => {
+            const { channel, send } = fakeChannel(['post', unknownChannel()]);
+            const text = threeParts();
+            await backend.enqueue(makeItem({ payload: { text } }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(rows()).toEqual([]);
+            expect(notices).toHaveLength(1);
+            expect(notices[0]).toStartWith(`${NOTICE_SUBJECT} and NOT delivered: ${GONE}. The first 1 of 3 parts were already posted; only the rest is shown.`);
+        });
+
+        test('a rejected history read discards an uncertain row, which stays reported as uncertain', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            fetchHistory.mockRejectedValueOnce(unknownChannel());
+            await backend.enqueue(makeItem({ progress: { attemptCount: 0, outcome: 'unknown' } }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual({ ...NOTHING, discarded: 1 });
+
+            expect(send).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
+            expect(notices).toEqual([`${NOTICE_SUBJECT}, but it may already have been posted: the outbox has no record of its delivery, and ${GONE}. Check the channel before sending it again. Unconfirmed text:\n\nHello`]);
+        });
+
+        test('a history read refused for another reason keeps the uncertain row', async () => {
+            const { channel, send, fetchHistory } = fakeChannel();
+            fetchHistory.mockRejectedValueOnce(rejection());
+            await backend.enqueue(makeItem({ progress: { attemptCount: 0, outcome: 'unknown' } }));
+
+            expect(await startProcess(channel).drain('discord')).toEqual(NOTHING);
+
+            expect(send).not.toHaveBeenCalled();
+            expect(rows().map(({ progress }) => [progress.attemptCount, progress.outcome, progress.lastError])).toEqual([[1, 'unknown', 'Discord delivery verification remains indeterminate']]);
+            expect(notices).toEqual([]);
         });
     });
 });

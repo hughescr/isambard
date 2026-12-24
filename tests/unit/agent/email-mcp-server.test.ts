@@ -1551,7 +1551,7 @@ describe('createEmailMCPServer', () => {
             expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getEmailContent', reference, status: 502, detail: 'WildDuck API error: 502 Bad Gateway: <html>upstream page</html>' }));
         });
 
-        test('should show processed video frames and fall back to the saved file after processing fails', async () => {
+        test('should list the saved video with its metadata, and only the saved file after processing fails', async () => {
             mockWildDuck.getFullMessage = mock(async () => ({
                 uid:            52,
                 messageId:      '',
@@ -1584,9 +1584,8 @@ describe('createEmailMCPServer', () => {
                 const videoOutputDir = savedPath.replace(/\/clip\.mp4$/, '/video-clip.mp4');
 
                 expect(first.isError).toBeUndefined();
-                expect(getText(first)).toContain('- Video: clip.mp4 — Duration: 1s');
-                expect(getText(first)).toContain(`  - Frame: ${videoOutputDir}/frame-001.jpg`);
-                expect(getText(first)).not.toContain(`- ${savedPath.slice(process.cwd().length + 1)} (video/mp4)`);
+                expect(getText(first)).toEndWith(`\n- Video: ${savedPath.slice(process.cwd().length + 1)} (video/mp4) — Duration: 1s`);
+                expect(getText(first)).not.toContain('frame-001.jpg'); // the frames are only in memory
                 expect(second.isError).toBeUndefined();
                 expect(getText(second)).toContain(`- ${savedPath.slice(process.cwd().length + 1)} (video/mp4)`);
                 expect(processSpy).toHaveBeenCalledTimes(2);

@@ -116,6 +116,18 @@ describe('renderInboundPage', () => {
             expect(section(render(review('Hello')), 'Findings')).toBe('<h2>Findings (0)</h2>\n<p>Heuristic findings are prompts for your judgement, not verdicts.</p>\n<p class="none">No findings.</p>\n');
         });
 
+        test('leaves out the two position marks, as the Discord card does, and keeps the anchors of the others', () => {
+            const marks = [finding({ kind: 'past-card-excerpt', range: { start: 1, end: 3 } }), finding({ kind: 'past-default-cut', range: { start: 2, end: 3 } })];
+
+            expect(section(render(review('abc', marks)), 'Findings')).toBe(section(render(review('abc')), 'Findings'));
+
+            const page = render(review('abc', [...marks, finding()]));
+            expect(page).toContain('<h2>Findings (1)</h2>');
+            expect(items(page)).toHaveLength(1);
+            expect(items(page)[0]).toContain('<a href="#f-2">Show in the text</a>');
+            expect(bodyHtml(page)).toBe('<mark id="f-2" class="k-injection" data-f="2">a</mark>bc');
+        });
+
         test('lists a heuristic body finding with its label, reason, place, evidence and link', () => {
             const page = render(review('ignore previous', [finding({ range: { start: 0, end: 6 }, evidence: 'ignore', cut: 'above', pastCardExcerpt: false })], { cutIndex: 15 }));
 
@@ -451,15 +463,11 @@ describe('renderInboundPage', () => {
     });
 
     describe('the markers', () => {
-        test('puts the default-cut marker at the cut, with the cut finding\'s id', () => {
+        test('puts the default-cut marker at the cut', () => {
             const cutFinding = finding({ kind: 'past-default-cut', range: { start: 3, end: 8 } });
             const page = render(review('abcdefgh', [cutFinding], { cutIndex: 3 }));
 
-            expect(bodyHtml(page)).toBe(`abc<span class="marker cut" id="f-0">${CUT_TEXT}</span>defgh`);
-        });
-
-        test('has no id on a cut marker when there is no such finding', () => {
-            expect(bodyHtml(render(review('abcdefgh', [], { cutIndex: 3 })))).toBe(`abc<span class="marker cut">${CUT_TEXT}</span>defgh`);
+            expect(bodyHtml(page)).toBe(`abc<span class="marker cut">${CUT_TEXT}</span>defgh`);
         });
 
         test('shows no cut marker when the body was not cut', () => {
@@ -474,14 +482,10 @@ describe('renderInboundPage', () => {
             expect(bodyHtml(render(review('abc', [], { cutIndex: 3 })))).toBe(`abc<span class="marker cut">${CUT_TEXT}</span>`);
         });
 
-        test('puts the card marker at the end of the excerpt, with its finding\'s id', () => {
+        test('puts the card marker at the end of the excerpt', () => {
             const cardFinding = finding({ kind: 'past-card-excerpt', range: { start: 2, end: 6 } });
 
-            expect(bodyHtml(render(review('abcdef', [cardFinding], { excerptEnd: 2 })))).toBe(`ab<span class="marker card" id="f-0">${CARD_TEXT}</span>cdef`);
-        });
-
-        test('has no id on a card marker when there is no such finding', () => {
-            expect(bodyHtml(render(review('abcdef', [], { excerptEnd: 2 })))).toBe(`ab<span class="marker card">${CARD_TEXT}</span>cdef`);
+            expect(bodyHtml(render(review('abcdef', [cardFinding], { excerptEnd: 2 })))).toBe(`ab<span class="marker card">${CARD_TEXT}</span>cdef`);
         });
 
         test('shows no card marker when the excerpt reaches the end of the body', () => {
@@ -505,15 +509,6 @@ describe('renderInboundPage', () => {
             const page = render(review('abcdef', findings, { cutIndex: 3 }));
 
             expect(bodyHtml(page)).toBe(`a<mark id="f-0" class="k-injection" data-f="0">bc</mark><span class="marker cut">${CUT_TEXT}</span><mark class="k-injection" data-f="0">de</mark>f`);
-        });
-
-        test('links a position finding to its marker and still reproduces the body', () => {
-            const findings = [finding({ kind: 'past-default-cut', range: { start: 3, end: 6 } })];
-            const page = render(review('abcdef', findings, { cutIndex: 3 }));
-
-            expect(items(page)[0]).toContain('<a href="#f-0">Show in the text</a>');
-            expect(bodyHtml(page)).toContain('id="f-0"');
-            expect(shownBody(page)).toBe('abcdef');
         });
     });
 

@@ -287,6 +287,18 @@ describe('IdleStatusGenerator', () => {
             expect(systemPromptArg).toContain(testIdentityContext);
         });
 
+        test.each([
+            ['legacy', undefined],
+            ['live-signals', async () => []],
+        ])('puts replacement patterns in the identity text into the %s prompt unchanged', async (_name, getLiveSignals) => {
+            const identity = "costs $& or $$5, $` and $'";
+            await createIdleStatusGenerator({ logger: mockLogger, activityType: ActivityType.Custom, identityContext: async () => identity, getLiveSignals }).generate();
+
+            const prompt = [mockGenerateTextWithSystemPrompt.mock.calls[0][0]].flat().join('\n');
+            expect(prompt).toContain(identity);
+            expect(prompt).not.toContain('{identityContext}');
+        });
+
         /**
          * A generation that comes back empty (the 15s default deadline firing on a slow boot-time
          * Haiku call was the observed cause) used to be composed and applied verbatim, so Discord

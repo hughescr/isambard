@@ -1103,8 +1103,8 @@ describe('createMessageFetcher', () => {
                 id:          '123456789012345678',
                 isTextBased: () => true,
                 messages:    {
-                    fetch: mock(async (id: string) => {
-                        throw new Error(`Message ${id} not found`);
+                    fetch: mock(async () => {
+                        throw Object.assign(new Error('Unknown Message'), { code: 10_008 });
                     }),
                 },
             } as unknown as TextChannel;
@@ -1116,6 +1116,18 @@ describe('createMessageFetcher', () => {
             const result = await fetcher.fetchById('123456789012345678', 'nonexistent');
 
             expect(result).toBeNull();
+        });
+
+        test.each([
+            ['a network failure', new Error('socket hang up'), { name: 'MessageFetchError', context: { channelId: '123456789012345678', reason: 'socket hang up' } }],
+            ['lost access', Object.assign(new Error('Missing Access'), { code: 50_001 }), { name: 'ChannelNotAccessibleError' }],
+            ['undefined', undefined, { name: 'MessageFetchError', context: { reason: 'Unknown error' } }],
+            ['null', null, { name: 'MessageFetchError', context: { reason: 'Unknown error' } }],
+        ])('reports %s instead of saying that the message does not exist', async (_name, error, expected) => {
+            const channel = { isTextBased: () => true, messages: { fetch: mock().mockRejectedValue(error) } } as unknown as TextChannel;
+            const fetcher = createMessageFetcher(createMockClient(new Map([['123456789012345678', channel]])));
+
+            await expect(fetcher.fetchById('123456789012345678', '1')).rejects.toMatchObject({ ...expected, cause: error });
         });
     });
 

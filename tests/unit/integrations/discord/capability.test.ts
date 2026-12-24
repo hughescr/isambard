@@ -948,6 +948,22 @@ describe('DiscordCapabilityImpl.fetchChannel', () => {
         expect(logger.warn).toHaveBeenCalledWith({ error: 'network error', channelId: 'ch-1' }, 'Discord fetchChannel failed, returning null');
     });
 
+    test('when Discord says that the channel does not exist: passes its error on', async () => {
+        const deleted = Object.assign(new Error('Unknown Channel'), { status: 404, code: 10_003 });
+        const { cap, logger } = makeCapability(true);
+        cap.setClient({ channels: { fetch: mock().mockRejectedValue(deleted) } } as unknown as Client);
+
+        await expect(cap.fetchChannel(createChannelId('ch-1'))).rejects.toBe(deleted);
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    test('when Discord refuses access: returns null, because access can come back', async () => {
+        const { cap } = makeCapability(true);
+        cap.setClient({ channels: { fetch: mock().mockRejectedValue(Object.assign(new Error('Missing Access'), { status: 403, code: 50_001 })) } } as unknown as Client);
+
+        expect(await cap.fetchChannel(createChannelId('ch-1'))).toBeNull();
+    });
+
     test('when fetch throws: logs a warning', async () => {
         const errorClient = {
             channels: {

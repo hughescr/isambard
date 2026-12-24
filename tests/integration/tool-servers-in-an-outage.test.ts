@@ -88,9 +88,6 @@ const SERVERS: Record<string, { tools: string[] } & ({ service: Service, doNotRe
 /** Tools that can end in an approval card in Discord, so they refuse while Discord is down. */
 const MAY_NEED_APPROVAL = { bsky: ['replyToPost', 'sendDirectMessage'], email: ['sendEmail', 'replyToEmail', 'amendAndResubmitDraft'] };
 
-/** NOT a rule: these never ask for approval, but today their guard refuses while Discord is down. Remove a name here when its guard is repaired. */
-const REFUSES_TODAY_WITHOUT_NEED = { bsky: ['sendPost'], email: [] };
-
 /** Arguments that satisfy the tools that run; a tool that refuses never looks at them. */
 const ARGUMENTS = { channelId: '800000000000000001', content: 'Hello', text: 'Hello' };
 
@@ -238,10 +235,10 @@ describe('the tools of a session in an outage', () => {
             .toEqual(['discord', 'bsky', 'email'].map(loop => (loop === service ? refuse.length : 0)));
     });
 
-    test.each(['bsky', 'email'] as const)('%s: while Discord is down, only what may need an approval refuses, and what refuses today without need', async (name) => {
+    test.each(['bsky', 'email'] as const)('%s: while Discord is down, only what may need an approval refuses', async (name) => {
         const servers = await serversWith({ discord: false, bsky: true, email: true });
         const refuse = await refusing(servers[name], SERVERS[name].tools, `The ${name} service is online, but discord (needed for admin approval) is currently offline.`);
-        expect(new Set(refuse)).toEqual(new Set([...MAY_NEED_APPROVAL[name], ...REFUSES_TODAY_WITHOUT_NEED[name]]));
+        expect(new Set(refuse)).toEqual(new Set(MAY_NEED_APPROVAL[name]));
     });
 
     test('a plain Discord message is queued while Discord is down; one with a thread, which cannot wait, is refused', async () => {
