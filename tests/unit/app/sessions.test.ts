@@ -1965,45 +1965,30 @@ describe('createPerchConductor', () => {
         expect(startupContext).not.toContain('env-no-text');
     });
 
-    it('a compaction bundle\'s own recovery read lists only the undelivered envelope that has response text', async () => {
+    it('#289: a compaction lists the ledger\'s running tasks, by id where one has no description, and neither lost tasks nor unsent replies', async () => {
         const h = buildPerch();
+        (h.contextBuilder.buildPerchContext as ReturnType<typeof jest.fn>).mockResolvedValue('## Perch context\nQuiet night.');
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
 
-        const { conductor } = await createPerchConductor(h.params);
+        const { conductor, ledgerStore } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
         await flush();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
+        ledgerStore.dispatch({ type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-named', description: 'Summarize last week' }), at: new Date(0) });
+        ledgerStore.dispatch({ type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-unnamed', description: '' }), at: new Date(0) });
+        // In the journal, running work and a reply on its way look just like what a restart loses.
         h.journal.scriptReadSince([
-            { type: 'envelope_submitted', at: new Date(0), envelopeId: 'env-no-text', kind: 'discord' },
-            { type: 'turn_completed', at: new Date(1), envelopeId: 'env-no-text', kind: 'discord' },
-            { type: 'envelope_submitted', at: new Date(2), envelopeId: 'env-with-text', kind: 'discord' },
-            { type: 'turn_completed', at: new Date(3), envelopeId: 'env-with-text', kind: 'discord', responseText: 'an unsent reply' },
+            { type: 'task_started', at: new Date(0), taskId: 'task-named', description: 'Summarize last week' },
+            { type: 'envelope_submitted', at: new Date(2), envelopeId: 'env-1', kind: 'discord' },
+            { type: 'turn_completed', at: new Date(3), envelopeId: 'env-1', kind: 'discord', responseText: 'an unsent reply' },
         ]);
         const compactContext = await bootContextOf(h.instances[0], 'compact');
 
-        expect(compactContext?.split('\n\n')).toContain('## Envelopes without a delivered response\nan unsent reply');
-        expect(compactContext).not.toContain('env-no-text');
-    });
-
-    it('a compaction whose recovery read fails renders neither recovery section, and logs the degrade', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor } = await createPerchConductor(h.params);
-        const openPromise = conductor.open();
-        await flush();
-        h.instances[0].emit(frames.init('sess-1'));
-        await openPromise;
-
-        h.journal.scriptReadSinceRejection(new Error('database unavailable'));
-        const compactContext = await bootContextOf(h.instances[0], 'compact');
-
-        expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
+        expect(compactContext).toEndWith('\n\n## Perch context\nQuiet night.\n\n## Background tasks\nSummarize last week\ntask-unnamed');
         expect(compactContext).not.toContain('Background tasks lost at restart');
         expect(compactContext).not.toContain('Envelopes without a delivered response');
-        expect(h.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'Perch boot-bundle recovery read failed; continuing with an empty recovery section');
     });
 
     it('R1: loadBootRecovery reads the perch journal from exactly 24h (RECOVERY_WINDOW_MS) before the clock\'s current time, at construction', async () => {
@@ -2017,7 +2002,7 @@ describe('createPerchConductor', () => {
         expect(readSinceSpy).toHaveBeenCalledWith(100_000 - 24 * 60 * 60 * 1000);
     });
 
-    it('the boot bundle takes its recovery from the conductor\'s own read, so a boot open reads the journal only at construction and in open() itself; a compaction reads fresh, from the clock\'s current time at that point', async () => {
+    it('the boot bundle takes its recovery from the conductor\'s own read, so a boot open reads the journal only at construction and in open() itself; a compaction does not read it', async () => {
         const h = buildPerch();
         h.clock.advance(100_000);
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
@@ -2034,10 +2019,9 @@ describe('createPerchConductor', () => {
         expect(readSinceSpy).toHaveBeenCalledTimes(2);
         readSinceSpy.mockClear();
 
-        h.clock.advance(5000);
         const compactContext = await bootContextOf(h.instances[0], 'compact');
         expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
-        expect(readSinceSpy.mock.calls).toEqual([[105_000 - 24 * 60 * 60 * 1000]]);
+        expect(readSinceSpy).not.toHaveBeenCalled();
     });
 
     it('degrades to an empty recovery section (and logs a warning) when the journal readSince read fails', async () => {
@@ -2078,7 +2062,7 @@ describe('createPerchConductor', () => {
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
             await flush();
-            // Isolates the SessionStart hooks' own recovery reads from construction's and open()'s.
+            // Leaves out the reads that construction and open() make.
             const readSinceSpy = jest.spyOn(h.journal, 'readSince');
             return { ...result, readSinceSpy };
         }
@@ -2144,22 +2128,7 @@ describe('createPerchConductor', () => {
             expect(readSinceSpy).not.toHaveBeenCalled();
         });
 
-        it('a compaction whose recovery read fails still builds, with an empty recovery section and the perch warning', async () => {
-            const h = buildPerch();
-            const { readSinceSpy } = await openPerchWithOrphan(h, false);
-            h.logger.warn.mockClear();
-            readSinceSpy.mockRejectedValue(new Error('database unavailable'));
-
-            const compactContext = await bootContextOf(h.instances[0], 'compact');
-
-            expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
-            expect(compactContext).not.toContain('Summarize last week');
-            expect(h.logger.warn.mock.calls).toEqual([
-                [expect.objectContaining({ err: expect.any(Error) }), 'Perch boot-bundle recovery read failed; continuing with an empty recovery section'],
-            ]);
-        });
-
-        it('a compaction inside a reopened perch session still re-derives recovery from the journal', async () => {
+        it('a compaction inside a reopened perch session renders no recovery and reads no journal', async () => {
             const h = buildPerch();
             const { readSinceSpy } = await openPerchWithOrphan(h, false);
             await reopenForIdentity(h);
@@ -2169,8 +2138,8 @@ describe('createPerchConductor', () => {
             const compactContext = await bootContextOf(h.instances[1], 'compact');
 
             expect(compactContext).toContain('[BOOT BUNDLE · perch · compact]');
-            expect(compactContext).toContain('## Background tasks lost at restart\nSummarize last week');
-            expect(readSinceSpy).toHaveBeenCalledTimes(1);
+            expect(compactContext).not.toContain('Summarize last week');
+            expect(readSinceSpy).not.toHaveBeenCalled();
         });
     });
 

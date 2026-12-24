@@ -311,13 +311,17 @@ describe('formatBootBundle — perch fresh/compact', () => {
         ].join('\n\n'));
     });
 
-    test('compact is unchanged from fresh (same sections, different kind label)', () => {
-        const text = formatBootBundle({ ...baseParts, kind: 'compact', taskListSummary: 'Working on: perch task' });
+    test('compact adds the running background tasks to the fresh sections (#289)', () => {
+        const text = formatBootBundle({
+            ...baseParts, kind: 'compact', taskListSummary: 'Working on: perch task', perchContext: '## Current Time\n- 2026-09-04...', activeTasks: ['active-a', 'active-b'],
+        });
 
         expect(text).toBe([
             '[BOOT BUNDLE · perch · compact]',
             'Working memory was reset (compaction or restart); this bundle re-seeds it.',
             '## Task list\nWorking on: perch task',
+            '## Current Time\n- 2026-09-04...',
+            '## Background tasks\nactive-a\nactive-b',
         ].join('\n\n'));
     });
 });

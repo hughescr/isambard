@@ -33,9 +33,8 @@ import type { Logger } from '@hughescr/logger';
 import { createMcpServerInstances, type McpSharedDeps } from './mcp-servers';
 import { createQuotaPoller, type CreateQuotaPollerParams, type QuotaPoller } from './quota-poller';
 // The same window drives this module's own recovery reads ({@link loadBootRecovery}: the
-// pre-open `bootLostTasks` snapshot, perch's task-launch seed and its compaction bundle) and the
-// session supervisor's boot-time recovery; perch's boot bundles take theirs from the conductor's
-// own read instead (#98).
+// pre-open `bootLostTasks` snapshot and both roles' task-launch seeds) and the session supervisor's
+// boot-time recovery; perch's boot bundles take theirs from the conductor's own read instead (#98).
 import { RECOVERY_WINDOW_MS } from './runtime';
 import {
     attachTurnSynopsis,
@@ -146,31 +145,31 @@ function coveredByReopenHandshake(kind: BootKind, cause: SessionOpenCause): bool
 }
 
 /**
- * Re-derives crash recovery from `journal` over {@link RECOVERY_WINDOW_MS} and formats it for a
- * boot-bundle build (lost-task/undelivered description lists), alongside the raw `task_launched`
+ * Reads `journal` over {@link RECOVERY_WINDOW_MS}, once per process and before the session opens:
+ * the descriptions of the tasks lost at the restart, and the raw `task_launched`
  * rows in the same window (R2) — the boot-time seed for each role's own
  * `TaskLaunchRegistry`, so a launch recorded just before a crash still resolves its
- * channel/author if the wake arrives after restart. Never rejects: a `readSince` failure degrades
- * to an empty recovery section (and no seed rows) rather than blocking construction or the compaction bundle,
+ * channel/author if the wake arrives after restart. Never call it later: a task that is still
+ * running looks lost in the journal (#289). Never rejects: a `readSince` failure degrades
+ * to no lost tasks (and no seed rows) rather than blocking construction,
  * logged as `'${roleLabel} boot-bundle recovery read failed; continuing with an empty recovery
  * section'`. Shared by both session roles so the recovery-read/format/degrade behaviour cannot
  * drift between them.
  */
 async function loadBootRecovery(
     journal: SessionJournal, clock: Clock, logger: Pick<Logger, 'warn'>, roleLabel: 'Conversation' | 'Perch'
-): Promise<{ lostTasks: string[], undelivered: string[], taskLaunches: ReturnType<typeof taskLaunchEntries> }> {
+): Promise<{ lostTasks: string[], taskLaunches: ReturnType<typeof taskLaunchEntries> }> {
     try {
         const entries = await journal.readSince(clock.now() - RECOVERY_WINDOW_MS);
         const recovery = computeRecovery(entries);
         return {
             // eslint-disable-next-line typescript/prefer-nullish-coalescing -- an empty description is as useless as a missing one, so it also falls back to the task id
             lostTasks:    recovery.lostTasks.map(task => task.description || task.taskId),
-            undelivered:  recovery.undelivered.map(envelope => envelope.responseText),
             taskLaunches: taskLaunchEntries(entries),
         };
     } catch (err) {
         logger.warn({ err }, `${roleLabel} boot-bundle recovery read failed; continuing with an empty recovery section`);
-        return { lostTasks: [], undelivered: [], taskLaunches: [] };
+        return { lostTasks: [], taskLaunches: [] };
     }
 }
 
@@ -823,8 +822,8 @@ export interface PerchConductorResult {
  * this package closes. Its boot bundles (#98) render the recovery `Conductor.open()` itself just
  * read, so a boot open adds no journal read of its own, and a failed or slow full build still
  * renders that recovery ({@link formatRecoveryOnlyBootBundle}) because the conductor has already
- * journaled those tasks as lost; its compaction bundle re-reads the journal (see
- * {@link RECOVERY_WINDOW_MS}'s doc); an in-process reopen renders none (see
+ * journaled those tasks as lost; a compaction loses nothing, so its bundle lists the running tasks
+ * instead (#289); an in-process reopen renders none (see
  * `buildBootBundleText`). Also unlike conversation,
  * there is no `ContextPolicy`: perch's boot bundle carries no per-user memory block to gate (see
  * `boot-bundle.ts`'s perch variant), so there is nothing for a compaction to reset.
@@ -895,8 +894,8 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
      * Builds the perch boot bundle of `kind` from crash recovery plus the ledger's own live task
      * descriptions: `fresh`/`restart_resume` for the conductor's `[BOOT]` handshake (#98), fed the
      * recovery the conductor itself just read (empty for a reopen's fresh fallback, whose reopen
-     * handshake already names what it cut off), and `compact` for the SessionStart callback, fed a
-     * fresh {@link loadBootRecovery} read. A boot open therefore adds no journal read of its own.
+     * handshake already names what it cut off), and `compact` for the SessionStart callback, fed
+     * empty recovery because a compaction loses nothing (#289). No bundle reads the journal itself.
      */
     async function buildBootBundleText(kind: Exclude<BootKind, 'reopen'>, recovery: Pick<BootBundleRequest, 'lostTasks' | 'undelivered'>): Promise<string> {
         const { lostTasks, undelivered } = recovery;
@@ -907,7 +906,7 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
             undelivered,
             // Stryker disable next-line ArrayDeclaration: the shared input requires this field, but every perch formatter branch ignores recentUsers by design
             recentUsers: [],
-            activeTasks: ledgerStore.get().tasks.map(task => task.description),
+            activeTasks: ledgerStore.get().tasks.map(task => task.description || task.id),
         });
     }
 
@@ -959,9 +958,9 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
 
     // Every hook, built once and shared by every query. The compaction boot-bundle hook comes first
     // (SessionStart[0]); unlike conversation's it needs no open cause, since perch's compaction
-    // bundle always re-reads recovery. Fresh and restart-resume bundles go in the handshake (#98).
+    // bundle is the same after every open. Fresh and restart-resume bundles go in the handshake (#98).
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = mergeHookMaps(
-        createBootBundleHooks(async () => buildBootBundleText('compact', await loadBootRecovery(journal, clock, logger, 'Perch'))),
+        createBootBundleHooks(async () => buildBootBundleText('compact', { lostTasks: [], undelivered: [] })),
         createCompactionHooks(compactionSink),
         createSessionLifecycleHooks({}),
         createTaskTrackingHooks(),
