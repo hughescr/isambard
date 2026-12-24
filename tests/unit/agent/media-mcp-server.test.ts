@@ -37,8 +37,8 @@ test('should create server with correct properties', () => {
 });
 
 test.each([
-    ['analyzeVideoFromUrl', 'Download and analyze a video from a URL. Extracts scene-based frames, metadata, and subtitles/transcription.'],
-    ['analyzeLocalVideo', 'Analyze a video file already saved to disk. Extracts scene-based frames, metadata, and subtitles/transcription.'],
+    ['analyzeVideoFromUrl', 'Download and analyze a video from a URL. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.'],
+    ['analyzeLocalVideo', 'Analyze a video file already saved to disk. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.'],
     ['getVideoFrames', 'Extract additional frames from a previously downloaded video. Use to focus on specific time ranges.'],
     ['generateSpectrogramFromAudio', 'Generate an audio spectrogram image from a video or audio file. Useful for identifying speech patterns and audio content.'],
 ])('tool %s should have correct description', (toolName, expectedDescription) => {

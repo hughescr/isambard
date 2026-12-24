@@ -1,7 +1,7 @@
 import type { Client, Message, TextChannel, EmbedBuilder, ActionRowBuilder } from 'discord.js';
 import type { ChannelId } from '@/config';
 import { ChannelNotAccessibleError } from '@/errors';
-import { deliveryTokenFor, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, sendWithOutcomeVerification, textPartPayload } from '@/integrations/discord/outbox-replay';
+import { deliveryTokenFor, isIndeterminateDiscordError, isUnknownChannelError, maxPartTextLengthFor, messageChunksFor, sendWithOutcomeVerification, textPartPayload } from '@/integrations/discord/outbox-replay';
 import { withDiscordRetry } from '@/integrations/discord/retry';
 import { OutboxVerificationPendingError, serializedDiscordPayloadSchema, type ServiceHealthRegistry, type OutboxBackend, type OutboxCompletion, type OutboxItem, type OutboxPriority, type OutboxItemType } from '@/services';
 import { appendDeliveryCode } from '@/utils';
@@ -101,7 +101,8 @@ export interface DiscordCapability {
     sendText(channelId: ChannelId, text: string, options?: TextSendOptions): Promise<TextSendResult>
     /**
      * Fetch a text channel by ID. Returns null when Discord is not ready or the
-     * channel cannot be resolved.
+     * channel cannot be resolved now. Rejects with Discord's own error when the
+     * channel no longer exists, so a caller can stop trying.
      */
     fetchChannel(channelId: ChannelId): Promise<TextChannel | null>
 }
@@ -349,6 +350,9 @@ export class DiscordCapabilityImpl implements DiscordCapability {
             }
             return channel;
         } catch (err) {
+            if(isUnknownChannelError(err)) {
+                throw err;
+            }
             this.deps.logger.warn(
                 { error: err instanceof Error ? err.message : String(err), channelId },
                 'Discord fetchChannel failed, returning null'

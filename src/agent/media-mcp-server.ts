@@ -25,10 +25,10 @@ export function createMediaMCPServer(envSource?: EnvSource) {
         tools:   [
             tool(
                 'analyzeVideoFromUrl',
-                'Download and analyze a video from a URL. Extracts scene-based frames, metadata, and subtitles/transcription.',
+                'Download and analyze a video from a URL. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.',
                 {
                     url:       z.string().describe('Video URL or HLS playlist URL'),
-                    outputDir: z.string().describe('Directory to save video files and frames'),
+                    outputDir: z.string().describe('Directory to save the video and its metadata file (created if missing)'),
                     alt:       z.string().optional().describe('Alt text for the video'),
                 },
                 withToolErrorHandling('analyzeVideoFromUrl', async (args): Promise<CallToolResult> => {
@@ -58,10 +58,10 @@ export function createMediaMCPServer(envSource?: EnvSource) {
 
             tool(
                 'analyzeLocalVideo',
-                'Analyze a video file already saved to disk. Extracts scene-based frames, metadata, and subtitles/transcription.',
+                'Analyze a video file already saved to disk. Returns scene-based frames as images, with metadata and subtitles/transcription. The frames are not saved.',
                 {
                     videoPath: z.string().describe('Path to the local video file'),
-                    outputDir: z.string().describe('Directory to save analysis output (frames, metadata)'),
+                    outputDir: z.string().describe('Directory to save the metadata file (created if missing)'),
                     alt:       z.string().optional().describe('Alt text description of the video'),
                 },
                 withToolErrorHandling('analyzeLocalVideo', async (args): Promise<CallToolResult> => {

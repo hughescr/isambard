@@ -98,8 +98,17 @@ export function describeDroppedReply(item: OutboxItem, replyToMessageId: string 
     };
 }
 
+function hasDiscordCode(error: unknown, code: RESTJSONErrorCodes): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
+}
+
 function isUnknownMessageError(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === RESTJSONErrorCodes.UnknownMessage;
+    return hasDiscordCode(error, RESTJSONErrorCodes.UnknownMessage);
+}
+
+/** Whether Discord says that the channel does not exist: it was deleted, and no later try can reach it. */
+export function isUnknownChannelError(error: unknown): boolean {
+    return hasDiscordCode(error, RESTJSONErrorCodes.UnknownChannel);
 }
 
 /** Where delivery resumes, and the card message when history already holds an email approval card. */
@@ -154,8 +163,9 @@ async function firstUndeliveredPart(channel: TextChannel, item: OutboxItem, part
     let own: Message[];
     try {
         own = await fetchOwnMessages(channel);
-    } catch{
-        throw new OutboxVerificationPendingError();
+    } catch (error: unknown) {
+        // A deleted channel can never be verified; the outcome stays unknown for the discard notice.
+        throw isUnknownChannelError(error) ? error : new OutboxVerificationPendingError();
     }
     const codes = new Set(own.map(message => decodeDeliveryCode(message.content)));
     let resume = start;
@@ -316,9 +326,13 @@ async function resolveStart(channel: TextChannel, item: OutboxItem, parts: numbe
     return point;
 }
 
-/** Creates the Discord delivery function used by the persistent outbox drainer. */
+/**
+ * Creates the Discord delivery function used by the persistent outbox drainer. An item whose channel
+ * was deleted is discarded at once, because every later try would fail too. discord.js answers a
+ * channel lookup from its cache, so the deletion may show only at the history read or the send.
+ */
 export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliverFn {
-    return async (item, beforeSend) => {
+    const deliver: OutboxDeliverFn = async (item, beforeSend) => {
         const channel = await deps.fetchChannel(item.destination);
         if(channel === null) {
             throw new ChannelNotFoundByIdError(item.destination);
@@ -365,6 +379,20 @@ export function createOutboxReplayDeliverFn(deps: OutboxReplayDeps): OutboxDeliv
             if(posted !== undefined) {
                 await reconcileCard(settlement, posted);
             }
+        }
+    };
+    return async (item, beforeSend) => {
+        try {
+            await deliver(item, beforeSend);
+        } catch (error: unknown) {
+            // Always the item's own channel: the presenter keeps its Discord failures to itself.
+            if(isUnknownChannelError(error)) {
+                // The discard notice quotes this.
+                // eslint-disable-next-line eslint-core/require-atomic-updates -- the drainer hands this item to one delivery at a time and reads its progress only after it settles
+                item.progress.lastError = 'its channel no longer exists';
+                throw new OutboxDiscardRequestedError('classified_abandon');
+            }
+            throw error;
         }
     };
 }

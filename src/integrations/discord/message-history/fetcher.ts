@@ -295,7 +295,8 @@ export function createMessageFetcher(client: Client): MessageFetcher {
     }
 
     /**
-     * Fetches a single message by ID.
+     * Fetches a single message by ID. Null only when Discord says that it does not exist; any
+     * other failure is thrown as {@link toFetchFailure} says.
      */
     async function fetchById(channelId: string, messageId: string): Promise<DiscordSearchResult | null> {
         const channel = await getChannel(channelId);
@@ -305,9 +306,11 @@ export function createMessageFetcher(client: Client): MessageFetcher {
                 () => channel.messages.fetch(messageId)
             );
             return transformMessage(message);
-        } catch{
-            // Message not found or inaccessible
-            return null;
+        } catch (error) {
+            if((error as { code?: unknown } | null | undefined)?.code === RESTJSONErrorCodes.UnknownMessage) {
+                return null;
+            }
+            throw toFetchFailure(channelId, error);
         }
     }
 

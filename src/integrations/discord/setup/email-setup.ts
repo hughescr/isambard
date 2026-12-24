@@ -466,7 +466,7 @@ export interface EmailApprovalCardTransportDeps {
  * How the approval card presenter reaches Discord: post a card to the admin channel (through
  * the capability, whose outbox queues it while Discord is offline; otherwise straight to the
  * channel, retried up to 3 times, rejecting with ChannelNotAccessibleError when it cannot take
- * messages), read a card's channel (null when unreachable or not a text channel), and reply
+ * messages), read a card's channel (null when unreachable or not a text channel, rejecting when deleted), and reply
  * under a card. Exported so the transport is unit-tested directly.
  */
 export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransportDeps): Pick<EmailApprovalCardPresenterDeps, 'postCard' | 'fetchChannel' | 'reply'> {

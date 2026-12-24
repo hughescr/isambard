@@ -297,6 +297,25 @@ describe('processVideo', () => {
         expect(ffmpegCopyCmd).toBeDefined();
     });
 
+    it('creates the folder before ffmpeg writes a playlist into it', async () => {
+        const run: SpawnRunner = async (cmd) => {
+            expect(cmd).toContain('copy');
+            expect(mockFsPromises.mkdir.mock.calls).toEqual([['/videos/new', { recursive: true }]]);
+            throw new Error('download reached');
+        };
+        mockFsPromises.mkdir.mockClear();
+
+        await expect(processVideo('https://example.com/stream.m3u8', '/videos/new', { run, binaryRun: makeBinaryRunner() })).rejects.toThrow('download reached');
+    });
+
+    it('does not download when the folder cannot be created', async () => {
+        const run = mock<SpawnRunner>(async () => ({ stdout: '', stderr: '', exitCode: 0 }));
+        mockFsPromises.mkdir.mockRejectedValueOnce(new Error('read-only file system'));
+
+        await expect(processVideo('https://example.com/stream.m3u8', '/videos/new', { run, binaryRun: makeBinaryRunner() })).rejects.toThrow('read-only file system');
+        expect(run).not.toHaveBeenCalled();
+    });
+
     it('returns subtitles when video has embedded subtitle tracks', async () => {
         globalThis.fetch = mock(async (): Promise<Response> => new Response(Buffer.from('fake video'), { status: 200 })) as unknown as typeof fetch;
 
