@@ -1,4 +1,5 @@
 import env from 'env-var';
+import type { PerchSlotName } from './perch-slots';
 import { configSchema, storageConfigSchema, type Config } from './schemas';
 import { ConfigValidationError } from '@/errors';
 import { resolveTimezone } from '@/utils';
@@ -221,7 +222,7 @@ export function loadConfig(source: EnvSource = process.env): Config {
                 testMode:              reader.plain('PERCH_TEST_MODE_TRIGGER_ON_STARTUP').default('false').asBool()
                     ? {
                         triggerOnStartup: true,
-                        forceSlot:        reader.plain('PERCH_TEST_MODE_FORCE_SLOT').asString() as 'pre-dawn' | 'mid-morning' | 'afternoon' | 'evening' | 'late-night' | undefined,
+                        forceSlot:        reader.plain('PERCH_TEST_MODE_FORCE_SLOT').asString() as PerchSlotName | undefined,
                     }
                     : undefined,
             }

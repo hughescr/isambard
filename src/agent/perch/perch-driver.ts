@@ -1,52 +1,33 @@
 /**
- * The perch driver owns a perch slot's turn lifecycle end to end: submitting the slot envelope,
- * arming the wrap-up and interrupt timers relative to the slot's `endsAt`, and — on overlap —
- * deferring to a single pending flag rather than queuing multiple slot envelopes.
+ * The perch driver alone decides when a perch slot may run, and owns the slot's turn from start to
+ * end: it refuses a slot while perch is paused, folds an overlapping trigger into a single pending
+ * flag, submits the slot envelope, and limits how long the slot may take.
+ *
+ * `Conductor.submit` with `priority: 'normal'` only ENQUEUES behind whatever is already running (a
+ * perch-channel Discord turn submitted by `handlers.ts`, say), so a slot can wait a long time
+ * before its turn starts. Two things in the submission cover that wait:
+ *
+ * - `canStart` — the conductor asks it at the moment it would start the turn, so a slot does not
+ *   start while perch is paused, once its window (`endsAt`) has closed, or after `stop()`, which
+ *   disarms the time limit.
+ * - `signal` — each slot has its own, aborted `interruptGraceMinutes` after `endsAt`. The conductor
+ *   then withdraws a slot that still waits, or interrupts the slot's own running turn. It never
+ *   touches another turn.
  *
  * Every timing decision goes through the injected {@link Clock} (P3) — this module never reads
- * a real timer. `runSlot` is synchronous (it decides to submit-or-defer and returns immediately);
- * the actual submission, including building the perch context, happens in an independently tracked
- * async continuation armed off the same `now`/`endsAt` captured synchronously at the top of
- * `runSlot`, so the wrap-up/interrupt timers are never skewed by how long that continuation
- * takes to build the envelope.
- *
- * Deviation from the brief's assumed P7 `Conductor` shape (`submit(envelope, opts): { id, done }`
- * plus a separate `interrupt()`): the landed `Conductor.submit` (`@/agent/session`) instead
- * returns a single `Promise<TurnResult>` scoped 1:1 to that call's envelope, and interruption is
- * `interruptCurrent()`.
- *
- * `slotRunning` (this call's own `submit()` promise has not yet settled) is necessary but NOT
- * sufficient to know the slot turn is the conductor's *currently active* one: `submit()` with
- * `priority: 'normal'` only ever ENQUEUES behind whatever else is already running (a perch-channel
- * Discord turn submitted by `handlers.ts`, say), so there is a real window — from the moment
- * `runSlot` flips `slotRunning` true to the moment the conductor actually promotes this envelope
- * off its queue — where `slotRunning` is true but the running turn is someone else's. Interrupting
- * unconditionally in that window would abort the wrong turn (exactly what the brief's "tracked by
- * its submit handle id" language is there to prevent). This module closes that gap by also
- * checking `conductor.status().turn` against the specific envelope id this call built
- * (`slotEnvelopeId`, captured the moment the envelope exists, before `conductor.submit()` is even
- * called) before ever calling `interruptCurrent()` — so an interrupt only ever fires while the
- * conductor's active turn really is this slot's own envelope.
- *
- * The wrap-up nudge has no such interject-into-a-live-turn mechanism available at all: the landed
- * `Conductor` runs one turn at a time end to end and offers no way to inject additional input into
- * an ALREADY-RUNNING turn short of `interruptCurrent()` (which aborts it, discarding the very
- * point of a gentle "wrap up" nudge). So `armWrapUpTimer` cannot make its envelope reach the slot
- * turn while that turn is still working — the SDK gives no such path — but submitting it at
- * `priority: 'urgent'` (rather than `'normal'`) at least guarantees it is the very next turn the
- * conductor runs once the slot turn ends (ahead of any 'normal'-priority perch-channel message or
- * the next-hour slot envelope this driver itself queues from `onSlotSettled`), so the model still
- * sees the nudge as its immediate next turn rather than however far back in a FIFO queue.
+ * a real timer. `runSlot` is synchronous; the submission, including building the perch context,
+ * happens in a tracked async continuation. The limit is armed before that continuation starts, so
+ * a slow context build does not extend the slot.
  *
  * @module agent/perch/perch-driver
  */
 import type { Logger } from '@hughescr/logger';
 import type { ActivityLogger } from '../activity-types';
-import { buildPerchSlotEnvelope, buildPerchWrapUpEnvelope, computeSlotEndsAt } from './envelope';
+import { buildPerchSlotEnvelope, computeSlotEndsAt } from './envelope';
 import { getSlotForHour } from './schedule';
 import type { PerchConfig, PerchSlot } from './types';
 import type { ContextBuilder } from '@/agent/context-builder';
-import type { Clock, Conductor, TimeHeaderProvider, TimerHandle } from '@/agent/session';
+import type { Clock, Conductor, TimeHeaderProvider } from '@/agent/session';
 import { formatTimeHeader } from '@/agent/time-header';
 
 /** Grace period fallback (minutes) used when {@link PerchConfig.interruptGraceMinutes} is
@@ -56,10 +37,10 @@ const DEFAULT_INTERRUPT_GRACE_MINUTES = 2;
 /**
  * Slot-boundary callbacks the host can hang policy off.
  *
- * `onSlotStart` fires when a slot turn is actually STARTED — not when an overlapping trigger is
- * merely folded into the driver's single pending flag — and `onSlotEnd` when that same turn
- * settles, including when it settled because the overrun interrupt aborted it or because the
- * submission rejected outright. Every start is therefore matched by exactly one end.
+ * `onSlotStart` fires when a slot is actually submitted — not when a trigger is refused by a pause
+ * or folded into the driver's single pending flag — and `onSlotEnd` when that same submission
+ * settles, including when the slot was withdrawn before its turn started, interrupted at its limit,
+ * or rejected outright. Every start is therefore matched by exactly one end.
  *
  * The one consumer today is the perch system-prompt refresh (`src/app/sessions.ts`): a controlled
  * reopen for an identity change waits for `onSlotEnd` rather than tearing down the session
@@ -71,26 +52,27 @@ const DEFAULT_INTERRUPT_GRACE_MINUTES = 2;
  * can delay the next slot by that much.
  */
 export interface PerchSlotHooks {
-    /** Called synchronously as a slot turn starts. */
+    /** Called synchronously as a slot is submitted. */
     onSlotStart: () => void
-    /** Called synchronously once that slot turn has settled, before any pending trigger is run. */
+    /** Called synchronously once that slot has settled, before any pending trigger is run. */
     onSlotEnd:   () => void
 }
 
 /** Dependencies for {@link createPerchDriver}. */
 export interface PerchDriverDeps {
-    /**
-     * Only the surface the driver needs: submit the slot/wrap-up turns, interrupt an overrun, and
-     * `status()` to confirm — right before actually calling `interruptCurrent()` — that the
-     * conductor's currently active turn really is this slot's own envelope (see the module doc).
-     */
-    conductor:           Pick<Conductor, 'submit' | 'interruptCurrent' | 'status'>
+    /** Only the surface the driver needs: submitting the slot turn. */
+    conductor:           Pick<Conductor, 'submit'>
     /** Builds the perch context block injected into the slot envelope. Omitted context renders as an empty block. */
     contextBuilder?:     Pick<ContextBuilder, 'buildPerchContext'>
     clock:               Clock
     config:              PerchConfig
-    /** Current local hour (0-23) — used only to resolve the slot for a pending trigger once the running slot ends. */
+    /** Current local hour (0-23), which decides the slot of every trigger that names none. */
     getCurrentLocalHour: () => number
+    /**
+     * Reports whether the daily cost ceiling or the quota window has paused perch. While it returns
+     * true no slot starts; a running slot is left alone. Omitted, perch is never paused.
+     */
+    isPerchPaused?:      () => boolean
     activityLogger?:     Pick<ActivityLogger, 'log'>
     /**
      * Session-peers block 4: renders the slot envelope's time header. The composition root
@@ -103,54 +85,38 @@ export interface PerchDriverDeps {
     logger:              Pick<Logger, 'info' | 'warn' | 'error' | 'debug'>
 }
 
-/** What {@link PerchDriver.runSlot} resolves to: `'started'` when a fresh slot turn was
- * submitted, `'deferred'` when a slot turn was already running and this trigger was folded into
- * the single pending flag instead. */
-export type RunSlotOutcome = 'started' | 'deferred';
+/** What {@link PerchDriver.runSlot} returns: `'started'` when a fresh slot was submitted,
+ * `'deferred'` when a slot was already submitted and this trigger was folded into the single
+ * pending flag instead, `'refused'` when perch is paused or the driver has stopped. */
+export type RunSlotOutcome = 'started' | 'deferred' | 'refused';
 
 /** The perch driver returned by {@link createPerchDriver}. */
 export interface PerchDriver {
-    /** Submits a slot turn, or defers to the pending flag if one is already running. */
-    runSlot: (slot: PerchSlot) => RunSlotOutcome
+    /** Submits `slot` (by default the slot of the current local hour), if a slot may run now. */
+    runSlot: (slot?: PerchSlot) => RunSlotOutcome
     /** Cancels triggers synchronously. Join the slot and its writes alongside conductor shutdown. */
     stop:    () => Promise<void>
 }
 
+/** There is no time limit to disarm before the first slot. */
+const noLimit = (): void => undefined;
+
 /**
- * Creates a perch driver. See the module doc for the overlap/timer/interrupt contract.
+ * Creates a perch driver. See the module doc for the overlap, pause and time-limit contract.
  * @param deps See {@link PerchDriverDeps}.
  * @returns A {@link PerchDriver}.
  */
 export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
-    const { conductor, contextBuilder, clock, config, getCurrentLocalHour, activityLogger, logger, slotHooks, timeHeader = formatTimeHeader } = deps;
-    const interruptGraceMinutes = config.interruptGraceMinutes ?? DEFAULT_INTERRUPT_GRACE_MINUTES;
+    const { conductor, contextBuilder, clock, config, getCurrentLocalHour, isPerchPaused, activityLogger, logger, slotHooks, timeHeader = formatTimeHeader } = deps;
+    const limitMs = (config.slotWindowMinutes + (config.interruptGraceMinutes ?? DEFAULT_INTERRUPT_GRACE_MINUTES)) * 60_000;
 
     let stopped = false;
     let slotDone = Promise.resolve();
     let activityDone = Promise.resolve();
     let slotRunning = false;
     let pending = false;
-    let wrapUpTimer: TimerHandle | undefined;
-    let interruptTimer: TimerHandle | undefined;
-    /**
-     * The envelope id of the slot turn `submitSlot` is currently driving, or `undefined` before
-     * that envelope has been built. Set synchronously the moment the envelope exists (ahead of the
-     * `conductor.submit()` call itself), so `armInterruptTimer`'s scoping check below never sees a
-     * stale id from a previous slot even during the narrow window between `runSlot` flipping
-     * `slotRunning` true and the envelope actually being built.
-     */
-    let slotEnvelopeId: string | undefined;
-
-    function clearTimers(): void {
-        if(wrapUpTimer !== undefined) {
-            clock.clearTimer(wrapUpTimer);
-            wrapUpTimer = undefined;
-        }
-        if(interruptTimer !== undefined) {
-            clock.clearTimer(interruptTimer);
-            interruptTimer = undefined;
-        }
-    }
+    /** Disarms the time limit of the latest slot. */
+    let clearLimit = noLimit;
 
     function logActivity(type: 'perch-start' | 'perch-end', summary: string): void {
         if(activityLogger) {
@@ -161,55 +127,22 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
         }
     }
 
-    /**
-     * Submitted once — `wrapUpTimer` only ever fires a single time (a `setTimer` callback is not
-     * recurring) and `onSlotSettled`'s `clearTimers()` always cancels it before the slot turn's own
-     * flag flips, so this callback body never runs more than once nor after the slot has ended;
-     * see the module doc for why `priority: 'urgent'` (not `'normal'`) is what makes this the very
-     * next turn the conductor runs once the slot turn ends.
-     */
-    function armWrapUpTimer(now: Date, endsAt: Date): void {
-        const fireAt = endsAt.getTime() - config.wrapUpLeadMinutes * 60_000;
-        const delayMs = Math.max(0, fireAt - now.getTime());
-        wrapUpTimer = clock.setTimer(() => {
-            wrapUpTimer = undefined;
-            const envelope = buildPerchWrapUpEnvelope({ now: new Date(clock.now()), leadMinutes: config.wrapUpLeadMinutes });
-            conductor.submit(envelope, { priority: 'urgent' }).catch((err: unknown) => {
-                logger.error({ err }, 'Failed to submit perch wrap-up envelope');
-            });
-        }, delayMs);
+    /** Arms the slot's time limit and returns the signal that it aborts. */
+    function armLimit(): AbortSignal {
+        const limit = new AbortController();
+        const timer = clock.setTimer(() => {
+            limit.abort();
+        }, limitMs);
+        clearLimit = () => {
+            clock.clearTimer(timer);
+        };
+        return limit.signal;
     }
 
-    /**
-     * Interrupts the conductor's active turn ONLY when it is confirmed (via `status()`) to still
-     * be this specific slot's own envelope — never a wrap-up turn, a perch-channel Discord turn, or
-     * (the race the module doc describes) this same slot envelope still merely queued behind one of
-     * those. `onSlotSettled`'s `clearTimers()` cancels this timer before the slot turn's own flag
-     * flips, so by the time this callback runs the slot submission is guaranteed not yet settled —
-     * the only open question is whether it is the conductor's ACTIVE turn yet, which the status
-     * check below answers.
-     */
-    function armInterruptTimer(now: Date, endsAt: Date): void {
-        const fireAt = endsAt.getTime() + interruptGraceMinutes * 60_000;
-        // Stryker disable next-line NumberLiteralValue: slotWindowMinutes and interruptGraceMinutes are schema-validated positive integers, so the floor is unreachable
-        const delayMs = Math.max(0, fireAt - now.getTime());
-        interruptTimer = clock.setTimer(() => {
-            interruptTimer = undefined;
-            const { turn } = conductor.status();
-            if(turn?.kind !== 'perch' || turn.envelopeId !== slotEnvelopeId) {
-                return;
-            }
-            conductor.interruptCurrent().catch((err: unknown) => {
-                logger.error({ err }, 'Failed to interrupt an overrunning perch slot turn');
-            });
-        }, delayMs);
-    }
-
-    function onSlotSettled(): void {
-        clearTimers();
+    function onSlotSettled(summary: string): void {
+        clearLimit();
         slotRunning = false;
-        slotEnvelopeId = undefined;
-        logActivity('perch-end', 'Perch slot completed');
+        logActivity('perch-end', summary);
         // Before the pending-trigger branch below: a host deferring work to the slot boundary
         // (the identity-driven system-prompt reopen) must be told the slot is over BEFORE the
         // next one is started, or its "no slot is open" test would read the new slot instead.
@@ -217,19 +150,18 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
 
         if(pending) {
             pending = false;
-            const currentSlot = getSlotForHour(getCurrentLocalHour());
-            runSlot(currentSlot);
+            runSlot();
         }
     }
 
     /**
      * Builds and submits the slot envelope, then runs {@link onSlotSettled} once the turn
      * resolves. When `contextBuilder` is omitted this never awaits before the `conductor.submit`
-     * call below — so `runSlot`'s caller observes that submission synchronously, matching the
-     * brief's "submit happens synchronously" intent for the common (no context builder) case;
-     * only an actual `buildPerchContext` call introduces a real await point.
+     * call below — so `runSlot`'s caller observes that submission synchronously; only an actual
+     * `buildPerchContext` call introduces a real await point.
      */
-    async function submitSlot(slot: PerchSlot, now: Date, endsAt: Date): Promise<void> {
+    async function submitSlot(slot: PerchSlot, now: Date, signal: AbortSignal): Promise<void> {
+        const endsAt = computeSlotEndsAt(now, config.slotWindowMinutes);
         let perchContext = '';
         if(contextBuilder) {
             try {
@@ -242,26 +174,34 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
         const envelope = buildPerchSlotEnvelope({
             slot, now, timezone: config.timezone, endsAt, timeHeader: timeHeader(config.timezone), perchContext,
         });
-        // Captured before conductor.submit() is even called, closing the race the module doc
-        // describes: armInterruptTimer's status() check must never see a stale id from a previous
-        // slot during the window (when contextBuilder awaits) between slotRunning flipping true and
-        // this envelope actually existing.
-        slotEnvelopeId = envelope.id;
         logActivity('perch-start', `Perch slot started (slot: ${slot})`);
 
+        let summary = 'Perch slot completed';
         try {
             if(!stopped) {
-                await conductor.submit(envelope, { priority: 'normal' });
+                const { status } = await conductor.submit(envelope, {
+                    priority: 'normal',
+                    signal,
+                    canStart: () => !stopped && !isPerchPaused?.() && clock.now() < endsAt.getTime(),
+                });
+                if(status === 'withdrawn') {
+                    summary = 'Perch slot withdrawn before its turn started';
+                    logger.info({ slot }, summary);
+                }
             }
         } catch (err) {
             logger.error({ err, slot }, 'Perch slot turn failed');
         }
-        onSlotSettled();
+        onSlotSettled(summary);
     }
 
-    function runSlot(slot: PerchSlot): RunSlotOutcome {
+    function runSlot(slot: PerchSlot = getSlotForHour(getCurrentLocalHour())): RunSlotOutcome {
         if(stopped) {
-            return 'deferred';
+            return 'refused';
+        }
+        if(isPerchPaused?.()) {
+            logger.debug({ slot }, 'Perch slot refused - perch paused');
+            return 'refused';
         }
         if(slotRunning) {
             pending = true;
@@ -270,13 +210,8 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
 
         slotRunning = true;
         slotHooks?.onSlotStart();
-
-        const now = new Date(clock.now());
-        const endsAt = computeSlotEndsAt(now, config.slotWindowMinutes);
-
-        armWrapUpTimer(now, endsAt);
-        armInterruptTimer(now, endsAt);
-        slotDone = submitSlot(slot, now, endsAt);
+        logger.info({ slot }, 'Starting perch slot');
+        slotDone = submitSlot(slot, new Date(clock.now()), armLimit());
 
         return 'started';
     }
@@ -285,7 +220,7 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
         runSlot,
         async stop(): Promise<void> {
             stopped = true;
-            clearTimers();
+            clearLimit();
             pending = false;
             await slotDone;
             // The final perch-end write only exists once the slot has settled.

@@ -719,22 +719,15 @@ describe('configSchema', () => {
 
 describe('perchConfigSchema', () => {
     test('keeps provided duration fields', () => {
-        const result = perchConfigSchema.parse({ slotWindowMinutes: 30, wrapUpLeadMinutes: 7 })!;
-
-        expect(result.slotWindowMinutes).toBe(30);
-        expect(result.wrapUpLeadMinutes).toBe(7);
+        expect(perchConfigSchema.parse({ slotWindowMinutes: 30 })!.slotWindowMinutes).toBe(30);
     });
 
     test('rejects non-positive duration fields', () => {
         expect(perchConfigSchema.safeParse({ slotWindowMinutes: 0 }).success).toBe(false);
-        expect(perchConfigSchema.safeParse({ wrapUpLeadMinutes: 0 }).success).toBe(false);
     });
 
     test('supplies canonical duration defaults when no duration fields are provided', () => {
-        const result = perchConfigSchema.parse({})!;
-
-        expect(result.slotWindowMinutes).toBe(45);
-        expect(result.wrapUpLeadMinutes).toBe(5);
+        expect(perchConfigSchema.parse({})!.slotWindowMinutes).toBe(45);
     });
 
     test('applies the operational schedule defaults when only the feature is enabled', () => {
@@ -745,7 +738,6 @@ describe('perchConfigSchema', () => {
             expect(result.data).toMatchObject({
                 intervalMinutes:   60,
                 slotWindowMinutes: 45,
-                wrapUpLeadMinutes: 5,
             });
         }
     });
@@ -843,8 +835,12 @@ describe('perchConfigSchema', () => {
         expect(result.success).toBe(false);
     });
 
+    test('refuses to force the hours outside every slot', () => {
+        expect(perchConfigSchema.safeParse({ testMode: { triggerOnStartup: true, forceSlot: 'unscheduled' } }).success).toBe(false);
+    });
+
     test('should accept all valid forceSlot enum values', () => {
-        const validSlots = ['pre-dawn', 'mid-morning', 'afternoon', 'evening', 'late-night'] as const;
+        const validSlots = ['pre-dawn', 'mid-morning', 'wikipedia', 'afternoon', 'evening', 'late-night'] as const;
 
         for(const slot of validSlots) {
             const config = {

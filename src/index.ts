@@ -1028,10 +1028,10 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         healthRegistry,
         discordCapability,
         // Q3 / B4: composed perch-pause predicate — reaches only the conductor-mode perch
-        // scheduler and presence composer (bot.ts); Discord's own turns are never gated by this.
+        // driver and presence composer (bot.ts); Discord's own turns are never gated by this.
         // Session-peers block 5 ORs the quota ceiling into the same predicate, so a nearly-spent
-        // five-hour window pauses perch through the machinery that already exists (scheduler.ts's
-        // skip and presence's `⏸ perch` marker), and self-clears when that window resets.
+        // five-hour window pauses perch through the machinery that already exists (perch-driver.ts's
+        // refusal and presence's `⏸ perch` marker), and self-clears when that window resets.
         isPerchPaused:            () => costCeiling.isPaused() || quotaNotes.isPaused(),
         getLastThinkingContent:   () => lastThinkingContent,
         // Q5 / B1: the shared notification bridge's notify function — a safe no-op until

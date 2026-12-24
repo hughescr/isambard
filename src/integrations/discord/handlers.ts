@@ -471,7 +471,7 @@ export function dispatchToCoordinator(
  * Submits `message` (already known to be in the well-known `perch-time` channel) to the perch
  * conductor as a `discord`-kind envelope: priority `'normal'` so it never interrupts a running
  * perch slot turn (see `perch-driver.ts`'s own overlap contract — this is a completely separate
- * queue from the slot/wrap-up envelopes it submits). On a settled turn with a response, delivers
+ * queue from the slot envelopes it submits). On a settled turn with a response, delivers
  * it back to the originating channel through `perch.conductor.deliver` (the same idempotent,
  * journal-backed path `coordinator-setup.ts` uses for conversation turns) rather than a raw send,
  * so a crash between the turn settling and the send landing is recovered on the next boot instead

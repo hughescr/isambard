@@ -1,9 +1,9 @@
 /**
- * Thin perch-flavoured wrappers around the session core's generic envelope builders
- * (`buildPerchEnvelope`/`buildWrapUpEnvelope`, `@/agent/session` — P6). This module owns no
+ * Thin perch-flavoured wrapper around the session core's generic envelope builder
+ * (`buildPerchEnvelope`, `@/agent/session` — P6). This module owns no
  * header format of its own: it only maps perch-domain inputs (a {@link PerchSlot}, its
- * {@link PerchSlotConfig}) onto the parameters those builders already expect, so the on-wire
- * `[PERCH ...]`/`[WRAP-UP ...]` text stays byte-for-byte whatever P6 defines.
+ * slot-table row) onto the parameters that builder already expects, so the on-wire
+ * `[PERCH ...]` text stays byte-for-byte whatever P6 defines.
  *
  * Q12 perch decision (pinned, deliberate): perch turns carry the FULL context every time — the
  * complete `buildPerchContext` block (full day agenda, full service health, top-3 state), passed
@@ -20,15 +20,15 @@
  *
  * @module agent/perch/envelope
  */
-import { formatSlotName } from './prompts';
-import { getSlotConfig } from './schedule';
-import type { PerchSlot, SuggestionLevel } from './types';
-import { buildPerchEnvelope, buildWrapUpEnvelope, type QueryEnvelope } from '@/agent/session';
+import { formatSlotName, getSlotConfig } from './schedule';
+import type { PerchSlot } from './types';
+import { buildPerchEnvelope, type QueryEnvelope } from '@/agent/session';
+import type { SuggestionLevel } from '@/config';
 
 /**
  * Maps a slot's {@link SuggestionLevel} onto the 0-3 scale `buildPerchEnvelope`'s
  * `suggestionLevel` renders as `Suggestion level: N of 3.`. `undefined` (the unscheduled slot,
- * which has no {@link PerchSlotConfig}) maps to 0 — off the bottom of the scale, since there is
+ * which is not in the slot table) maps to 0 — off the bottom of the scale, since there is
  * no suggestion at all outside a defined window.
  */
 function suggestionLevelToNumber(level: SuggestionLevel | undefined): number {
@@ -88,20 +88,4 @@ export function buildPerchSlotEnvelope(params: BuildPerchSlotEnvelopeParams): Qu
         perchContext,
         timeHeader,
     });
-}
-
-/** Inputs to {@link buildPerchWrapUpEnvelope}. */
-export interface BuildPerchWrapUpEnvelopeParams {
-    now:         Date
-    leadMinutes: number
-}
-
-/**
- * Builds a perch wrap-up envelope: `[WRAP-UP · perch slot ends in N min]`, delegating to
- * `buildWrapUpEnvelope` (`@/agent/session`, P6).
- * @param params Wrap-up envelope inputs
- * @returns A `wrapup`-kind {@link QueryEnvelope}
- */
-export function buildPerchWrapUpEnvelope(params: BuildPerchWrapUpEnvelopeParams): QueryEnvelope {
-    return buildWrapUpEnvelope({ minutesLeft: params.leadMinutes, now: params.now });
 }

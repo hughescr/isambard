@@ -1322,7 +1322,7 @@ describe('createDiscordBot', () => {
             const ledgerStore = makeFakeLedgerStore('session', failure('tracking unsubscribe'));
             const perchLedgerStore = makeFakeLedgerStore('perch', failure('perch tracking unsubscribe'));
             const presence = { start: mock(() => undefined), stop: failure('presence manager') } as unknown as PresenceManager;
-            const scheduler = { start: mock(() => undefined), stop: failure('perch scheduler'), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+            const scheduler = { start: mock(() => undefined), stop: failure('perch scheduler') };
             const driver = { runSlot: mock(() => 'started' as const), stop: failure('perch driver') };
             spies.push(
                 warn,
@@ -1339,7 +1339,7 @@ describe('createDiscordBot', () => {
             const bot = createDiscordBot({
                 config:           { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                 client, channelRegistry, identityContext:  'Test identity',
-                perchConfig:      { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5 },
+                perchConfig:      { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45 },
                 questionRegistry: { stop: failure('question registry') } as unknown as DiscordBotOptions['questionRegistry'],
                 ...deps,
             });
@@ -1934,7 +1934,7 @@ describe('createDiscordBot', () => {
                 spyOn(taskBoardSetupModule, 'setupTaskBoard').mockReturnValue({ stop: mock(() => undefined) }),
                 spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
                     driver:    { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) },
-                    scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
+                    scheduler: { start: mock(() => undefined), stop: mock(() => undefined) },
                 })
             );
             const callOrder: string[] = [];
@@ -2340,7 +2340,7 @@ describe('createDiscordBot', () => {
 
         describe('P11: ledger-driven ring buffers', () => {
             const minimalPerchConfig = {
-                enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5,
+                enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45,
             };
 
             /** Spies on `agentModule.LiveSignals`'s constructor and captures the `getRecentTools`/`getRecentChannels` closures it was built with. */
@@ -2634,7 +2634,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
-                    perchConfig:     { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2 },
+                    perchConfig:     { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     isPerchPaused,
                     ...deps,
                 });
@@ -2664,7 +2664,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
-                    perchConfig:     { enabled: false, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2 },
+                    perchConfig:     { enabled: false, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     isPerchPaused,
                     ...deps,
                 });
@@ -2817,7 +2817,7 @@ describe('createDiscordBot', () => {
                 createDiscordBot({
                     config:          { ...mockConfig, taskBoard: { enabled: true, editIntervalMs: 250, refreshIntervalMs: 750 } },
                     channelRegistry: mockChannelRegistry,
-                    perchConfig:     { enabled: true, timezone: 'Pacific/Auckland', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2 },
+                    perchConfig:     { enabled: true, timezone: 'Pacific/Auckland', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     ...deps,
                 });
 
@@ -2989,7 +2989,7 @@ describe('createDiscordBot', () => {
 
         describe('Perch conductor (P12)', () => {
             const minimalPerchConfig = {
-                enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2,
+                enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2,
             };
 
             function fakePerchDriver() {
@@ -2997,7 +2997,7 @@ describe('createDiscordBot', () => {
             }
 
             function stubPerchSetup(driver: ReturnType<typeof fakePerchDriver> = fakePerchDriver()) {
-                const scheduler = { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() };
+                const scheduler = { start: mock(() => undefined), stop: mock(() => undefined) };
                 const setupPerchDriverAndSchedulerSpy = spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({ driver, scheduler });
                 spies.push(setupPerchDriverAndSchedulerSpy);
                 return { setupPerchDriverAndSchedulerSpy, driver, scheduler };
@@ -3382,7 +3382,7 @@ describe('createDiscordBot', () => {
                 stubCoordinator();
                 // Manually fire the real driver; no calendar scheduling or timezone lookup is needed.
                 spies.push(spyOn(agentModule, 'createPerchScheduler').mockReturnValue({
-                    start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock(),
+                    start: mock(), stop: mock(),
                 }));
                 const { queryFn, instances } = fakeQueryFn();
                 const clock = new FakeClock();
@@ -3535,7 +3535,6 @@ describe('createDiscordBot', () => {
                     stop:  mock(() => {
                         callOrder.push('perchScheduler.stop');
                     }),
-                    getState: mock(), triggerNow: mock(), triggerTestPerch: mock(),
                 };
                 spies.push(spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({ driver, scheduler }));
 
@@ -3572,11 +3571,8 @@ describe('createDiscordBot', () => {
                         stop:    mock(async () => (phase === 'driver' ? completion.promise : undefined)),
                     };
                     const scheduler = {
-                        start:            mock(() => undefined),
-                        stop:             mock(() => (phase === 'scheduler' ? completion.promise : undefined)),
-                        getState:         mock(),
-                        triggerNow:       mock(),
-                        triggerTestPerch: mock(),
+                        start: mock(() => undefined),
+                        stop:  mock(() => (phase === 'scheduler' ? completion.promise : undefined)),
                     };
                     spies.push(
                         spyOn(clientModule, 'createDiscordClient').mockReturnValue(client),
@@ -3642,7 +3638,7 @@ describe('createDiscordBot', () => {
                 spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
                 stubCoordinator();
                 spies.push(spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
-                    driver: { runSlot: mock(), stop: mock() }, scheduler: { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
+                    driver: { runSlot: mock(), stop: mock() }, scheduler: { start: mock(), stop: mock() },
                 }));
 
                 const perchConductor = makeFakeConductor();
@@ -3658,7 +3654,7 @@ describe('createDiscordBot', () => {
                 });
 
                 createDiscordBot({
-                    config: mockConfig, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2 }, setPerchWakeTurnDelivery, ...deps,
+                    config: mockConfig, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 }, setPerchWakeTurnDelivery, ...deps,
                 });
                 await triggerReady(client);
 
@@ -3709,7 +3705,7 @@ describe('createDiscordBot', () => {
                 spies.push(spyOn(clientModule, 'createDiscordClient').mockReturnValue(client));
                 stubCoordinator();
                 spies.push(spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
-                    driver: { runSlot: mock(), stop: mock() }, scheduler: { start: mock(), stop: mock(), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
+                    driver: { runSlot: mock(), stop: mock() }, scheduler: { start: mock(), stop: mock() },
                 }));
 
                 const deps = conductorDeps({
@@ -3717,7 +3713,7 @@ describe('createDiscordBot', () => {
                 });
 
                 createDiscordBot({
-                    config: mockConfig, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2 }, ...deps,
+                    config: mockConfig, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 }, ...deps,
                 });
 
                 await expect(triggerReady(client)).resolves.toBeUndefined();
@@ -3815,7 +3811,7 @@ describe('createDiscordBot', () => {
                 }),
                 spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockImplementation(() => {
                     order.push('perch');
-                    return { driver: { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) }, scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() } };
+                    return { driver: { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) }, scheduler: { start: mock(() => undefined), stop: mock(() => undefined) } };
                 }),
                 spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockImplementation(() => {
                     order.push('coordinator');
@@ -3833,7 +3829,7 @@ describe('createDiscordBot', () => {
                 channelRegistry,
                 identityContext:      'Test identity',
                 adminReviewChannelId: createChannelId('333444555666777888'),
-                perchConfig:          { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2 },
+                perchConfig:          { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                 ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),
             });
             await fireReady(client, bot);
@@ -3866,7 +3862,7 @@ describe('createDiscordBot', () => {
                 config:          mockConfig,
                 client,
                 channelRegistry: mockChannelRegistry,
-                perchConfig:     { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2 },
+                perchConfig:     { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                 ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),
             });
             await fireReady(client, bot);
@@ -5720,14 +5716,14 @@ describe('createDiscordBot', () => {
             } as unknown as ChannelRegistryManager;
             spies.push(spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({
                 driver:    { runSlot: mock(() => 'started' as const), stop: mock(async () => undefined) },
-                scheduler: { start: mock(() => undefined), stop: mock(() => undefined), getState: mock(), triggerNow: mock(), triggerTestPerch: mock() },
+                scheduler: { start: mock(() => undefined), stop: mock(() => undefined) },
             }));
             createDiscordBot({
                 config:       mockConfig,
                 client,
                 channelRegistry,
                 inboxManager: { loadUnread: mock(async () => undefined), getUnreadOverview: mock(() => ({ totalUnread: 0, channels: [] })) } as unknown as InboxManager,
-                perchConfig:  { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5 },
+                perchConfig:  { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45 },
                 ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch'), perchJournal: { append: mock(() => undefined), flush: mock(async () => undefined), readSince: mock(async () => []) } }),
             });
 

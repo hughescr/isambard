@@ -35,7 +35,6 @@
     "@discordjs/builders": "^1.15.0",
     "@hughescr/logger": "^2.10.1",
     "@sapphire/snowflake": "^4.0.1",
-    "cron-parser": "^5.11.0",
     "discord-api-types": "^0.38.64",
     "discord.js": "^14.28.1",
     "env-var": "^8.0.0",

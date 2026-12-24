@@ -1,6 +1,21 @@
 import { describe, test, expect } from 'bun:test';
-import { getSlotForHour, getSlotConfig, getNextSlot, SLOT_CONFIGS } from '@/agent/perch/schedule';
-import { PerchSlotConfigSchema, PerchSlotSchema, type PerchSlot } from '@/agent/perch/types';
+import { formatSlotName, getSlotForHour, getSlotConfig, getNextSlot } from '@/agent/perch/schedule';
+import type { PerchSlot } from '@/agent/perch/types';
+import { SLOT_CONFIGS } from '@/config/perch-slots';
+
+describe('formatSlotName', () => {
+    test.each<[PerchSlot, string]>([
+        ['pre-dawn', 'Pre-Dawn (5am-7am Pacific)'],
+        ['mid-morning', 'Mid-Morning (9am-11am Pacific)'],
+        ['wikipedia', 'Wikipedia Exploration (12pm-2pm Pacific)'],
+        ['afternoon', 'Afternoon (2pm-4pm Pacific)'],
+        ['evening', 'Evening (6pm-8pm Pacific)'],
+        ['late-night', 'Late Night (11pm-2am Pacific)'],
+        ['unscheduled', 'Unscheduled'],
+    ])('labels %s as %s', (slot, label) => {
+        expect(formatSlotName(slot)).toBe(label);
+    });
+});
 
 describe('getSlotForHour', () => {
     describe('pre-dawn slot (5-7am)', () => {
@@ -138,14 +153,6 @@ describe('getSlotForHour', () => {
             expect(getSlotForHour(2)).toBe('unscheduled');
         });
     });
-
-    describe('complete hour coverage', () => {
-        test('all hours 0-23 should return a valid slot', () => {
-            for(let hour = 0; hour < 24; hour++) {
-                expect(PerchSlotSchema.safeParse(getSlotForHour(hour)).success).toBe(true);
-            }
-        });
-    });
 });
 
 describe('getSlotConfig', () => {
@@ -205,7 +212,7 @@ describe('getSlotConfig', () => {
             expect(config).toBeDefined();
             expect(config?.slot).toBe('late-night');
             expect(config?.startHour).toBe(23);
-            expect(config?.endHour).toBe(1);
+            expect(config?.endHour).toBe(2);
             expect(config?.level).toBe('moderate');
             expect(config?.hint).toContain('Late night');
         });
@@ -219,18 +226,10 @@ describe('getSlotConfig', () => {
     });
 
     describe('config properties', () => {
-        test('all configs should have required properties', () => {
+        test('the table is ordered by start hour, which getNextSlot relies on', () => {
             expect(SLOT_CONFIGS.map(config => config.slot)).toEqual(['pre-dawn', 'mid-morning', 'wikipedia', 'afternoon', 'evening', 'late-night']);
-            for(const config of SLOT_CONFIGS) {
-                expect(PerchSlotConfigSchema.safeParse(config).success).toBe(true);
-            }
-        });
-
-        test('all suggestion levels should be valid', () => {
-            const validLevels = ['strongly_suggestive', 'moderate', 'open', 'light_touch'];
-            for(const config of SLOT_CONFIGS) {
-                expect(validLevels).toContain(config.level);
-            }
+            const startHours = SLOT_CONFIGS.map(config => config.startHour);
+            expect(startHours).toEqual(startHours.toSorted((a, b) => a - b));
         });
     });
 
@@ -355,7 +354,7 @@ describe('getNextSlot', () => {
             (hour: number) => {
                 const slot = getNextSlot(hour);
                 expect(slot).not.toBe('unscheduled');
-                expect(SLOT_CONFIGS.map(config => config.slot)).toContain(slot);
+                expect(SLOT_CONFIGS.map((config): PerchSlot => config.slot)).toContain(slot);
             }
         );
     });
