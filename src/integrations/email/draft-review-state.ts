@@ -7,7 +7,7 @@ export const DRAFT_STATE_FLAG = {
 } as const satisfies Record<DraftReviewState, string>;
 
 interface DraftReviewStateReader {
-    searchByKeyword: (mailboxPath: string, keyword: string) => Promise<number[]>
+    searchByKeyword: (mailboxPath: string, keyword: string) => Promise<{ uids: number[], hasMore: boolean }>
 }
 
 interface DraftReviewStateWriter {
@@ -17,7 +17,7 @@ interface DraftReviewStateWriter {
 export async function searchDraftsByReviewState(
     client: DraftReviewStateReader,
     state: DraftReviewState
-): Promise<number[]> {
+): ReturnType<DraftReviewStateReader['searchByKeyword']> {
     return client.searchByKeyword(EmailFolder.Drafts, DRAFT_STATE_FLAG[state]);
 }
 

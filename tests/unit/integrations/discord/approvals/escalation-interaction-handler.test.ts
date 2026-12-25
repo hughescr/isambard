@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../../setup';
 import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { ApprovedActionEscalationHandler } from '@/integrations/discord/approvals/escalation-interaction-handler';
@@ -267,14 +268,14 @@ describe('ApprovedActionEscalationHandler', () => {
             throw new Error('throughput exceeded');
         });
         await expectWaitsForPrivateReply(h, click(RESEND));
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('waits for the stale-action private reply before finishing the click', async () => {
         const h = makeHarness();
         h.get.mockImplementation(async () => undefined);
         await expectWaitsForPrivateReply(h, click(RESEND));
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('a failed card update after the decision is recorded is only logged, and the decision still takes effect', async () => {
@@ -300,16 +301,16 @@ describe('ApprovedActionEscalationHandler', () => {
 
         const handled = h.handler.handleButton(fake.interaction);
         await Promise.resolve();
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeDefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeDefined();
 
         read.resolve(ESCALATED);
         await handled;
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('waits for an outcome edit already holding the card before reading the row, so its decision is drawn last', async () => {
         const h = makeHarness();
-        const releaseOutcomeEdit = h.cardEdits.hold('card-msg');
+        const releaseOutcomeEdit = inspectCardEditGate(h.cardEdits).hold('card-msg');
         const fake = click(RESEND);
 
         const handled = h.handler.handleButton(fake.interaction);
@@ -337,11 +338,11 @@ describe('ApprovedActionEscalationHandler', () => {
 
         const handled = handler.handleButton(click(RESEND).interaction);
         await Promise.resolve();
-        expect(approvalCardEditGate.pendingEdit('card-msg')).toBeDefined();
+        expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-msg')).toBeDefined();
 
         read.resolve(undefined);
         await handled;
-        expect(approvalCardEditGate.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-msg')).toBeUndefined();
     });
 
     test('releases the card when the click turns out stale', async () => {
@@ -350,6 +351,6 @@ describe('ApprovedActionEscalationHandler', () => {
 
         await h.handler.handleButton(click(RESEND).interaction);
 
-        expect(h.cardEdits.pendingEdit('card-msg')).toBeUndefined();
+        expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeUndefined();
     });
 });

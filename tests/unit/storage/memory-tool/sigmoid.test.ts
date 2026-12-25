@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { sigmoidScore, DEFAULT_SIGMOID_PARAMS, type SigmoidParams  } from '@/storage/memory-tool/sigmoid';
+import { sigmoidScore } from '@/storage/memory-tool/sigmoid';
 
 describe('sigmoidScore', () => {
     describe('frequency scoring at t=0', () => {
         test('returns ~0.5 frequency at midpoint (accessCount=5, time=0)', () => {
             const score = sigmoidScore(5, 0);
             expect(score).toBeCloseTo(0.5, 2);
+        });
+
+        test('uses the fixed steepness above the midpoint', () => {
+            expect(sigmoidScore(7, 0)).toBeCloseTo(0.7310585786, 8);
         });
 
         test('returns near-0 at count=0, time=0', () => {
@@ -62,54 +66,12 @@ describe('sigmoidScore', () => {
         });
     });
 
-    describe('custom parameters', () => {
-        test('custom steepness affects frequency curve', () => {
-            const customParams: Partial<SigmoidParams> = { steepness: 1 };
-            const scoreDefault = sigmoidScore(7, 0);
-            const scoreCustom = sigmoidScore(7, 0, customParams);
-
-            expect(scoreDefault).toBeCloseTo(1 / (1 + Math.exp(-1)), 5);
-            expect(scoreCustom).toBeCloseTo(1 / (1 + Math.exp(-2)), 5);
-        });
-
-        test('custom midpoint shifts frequency curve', () => {
-            const customParams: Partial<SigmoidParams> = { midpoint: 10 };
-            const scoreAtOldMidpoint = sigmoidScore(5, 0, customParams);
-            const scoreAtNewMidpoint = sigmoidScore(10, 0, customParams);
-
-            expect(scoreAtOldMidpoint).toBeLessThan(0.5);
-            expect(scoreAtNewMidpoint).toBeCloseTo(0.5, 2);
-        });
-
-        test('custom lambda affects recency decay rate', () => {
-            const oneDayMs = 24 * 60 * 60 * 1000;
-            const customParams: Partial<SigmoidParams> = { lambda: Math.LN2 / oneDayMs };
-
-            const scoreDefault = sigmoidScore(5, oneDayMs);
-            const scoreCustom = sigmoidScore(5, oneDayMs, customParams);
-
-            expect(scoreCustom).toBeLessThan(scoreDefault);
-            expect(scoreCustom).toBeCloseTo(0.25, 2);
-        });
-    });
-
     describe('edge cases', () => {
         test('count=0, time=0 returns valid number > 0', () => {
             const score = sigmoidScore(0, 0);
             expect(score).toBeGreaterThan(0);
             expect(score).toBeLessThan(1);
             expect(Number.isFinite(score)).toBe(true);
-        });
-
-        test('uses default params when not provided', () => {
-            const scoreWithoutParams = sigmoidScore(5, 0);
-            const scoreWithDefaultParams = sigmoidScore(5, 0, DEFAULT_SIGMOID_PARAMS);
-            expect(scoreWithoutParams).toBe(scoreWithDefaultParams);
-        });
-
-        test('partial params merge with defaults', () => {
-            const score = sigmoidScore(5, 0, { steepness: DEFAULT_SIGMOID_PARAMS.steepness });
-            expect(score).toBeCloseTo(0.5, 2);
         });
 
         test('clamps negative accessCount to 0', () => {
@@ -124,27 +86,5 @@ describe('sigmoidScore', () => {
             expect(scoreNegative).toBe(scoreZero);
             expect(scoreZero).toBeCloseTo(0.5, 10);
         });
-    });
-});
-
-/**
- * Change detector for the exported defaults table. If a maintainer deliberately changes a
- * documented default, this literal copy and the source table must be updated together.
- */
-describe('DEFAULT_SIGMOID_PARAMS', () => {
-    test('pins the documented default parameters', () => {
-        const sevenDaysMs = 604_800_000; // 7 days in milliseconds
-
-        expect(DEFAULT_SIGMOID_PARAMS).toEqual({
-            steepness: 0.5,
-            midpoint:  5,
-            lambda:    Math.LN2 / sevenDaysMs,
-        });
-    });
-
-    test('lambda gives the documented 7-day half-life', () => {
-        const sevenDaysMs = 604_800_000;
-
-        expect(Math.exp(-DEFAULT_SIGMOID_PARAMS.lambda * sevenDaysMs)).toBeCloseTo(0.5, 12);
     });
 });

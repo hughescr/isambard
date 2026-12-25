@@ -457,7 +457,7 @@ describe('createApp', () => {
         const { emailSetupSpy, createBotSpy } = wireHappyPath(spies);
         emailSetupSpy.mockRejectedValueOnce(new Error('email wiring failed'));
         const closeBrowser = mock(async () => undefined);
-        spies.push(spyOn(staticAppModule, 'createBrowserIntegration').mockReturnValue({ browserAdapter: { close: closeBrowser } as never, browserPolicy: undefined }));
+        spies.push(spyOn(staticAppModule, 'createBrowserIntegration').mockReturnValue({ browserAdapter: { close: closeBrowser } as never, browserPolicy: {} }));
         const init = mock(async () => undefined);
         const shutdown = mock(async () => undefined);
         // @ts-expect-error - Test replaces the constructor with a client that records shutdown

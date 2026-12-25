@@ -61,20 +61,6 @@ const MAILBOX_RESPONSE = {
 };
 
 // Mailbox response where server paths differ from logical folder names (e.g. Gmail-style)
-const NONSTANDARD_MAILBOX_RESPONSE = {
-    success: true,
-    results: [
-        { id: 'mbx-inbox',      path: 'INBOX',                  specialUse: String.raw`\Inbox` },
-        { id: 'mbx-clean',      path: 'CleanInbox' },
-        { id: 'mbx-archive',    path: '[Gmail]/All Mail',        specialUse: String.raw`\Archive` },
-        { id: 'mbx-sent',       path: '[Gmail]/Sent Mail',       specialUse: String.raw`\Sent` },
-        { id: 'mbx-junk',       path: '[Gmail]/Spam',            specialUse: String.raw`\Junk` },
-        { id: 'mbx-trash',      path: '[Gmail]/Trash',           specialUse: String.raw`\Trash` },
-        { id: 'mbx-drafts',     path: '[Gmail]/Drafts',          specialUse: String.raw`\Drafts` },
-        { id: 'mbx-quarantine', path: 'Quarantine' },
-        { id: 'mbx-review',     path: 'Review' },
-    ],
-};
 
 // ---------------------------------------------------------------------------
 // Helper to mock a successful JSON response
@@ -239,7 +225,7 @@ describe('WildDuckClient', () => {
                     date:    '2025-01-01T10:00:00.000Z',
                 }],
             }));
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
             expect(results[0]?.message).toBe('mbx-legacy:1');
         });
 
@@ -310,7 +296,7 @@ describe('WildDuckClient', () => {
             // Retry search
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             // The re-auth call (call index 1 after clear) should NOT include old X-Access-Token
             const [_reAuthUrl, reAuthOptions] = mockFetch.mock.calls[1] as [string, RequestInit];
@@ -320,9 +306,9 @@ describe('WildDuckClient', () => {
     });
 
     // -----------------------------------------------------------------------
-    // search()
+    // Search filters, row formatting and authentication
     // -----------------------------------------------------------------------
-    describe('search()', () => {
+    describe('searchPage() filters, row formatting and authentication', () => {
         async function makeSearchInitializedClient(): Promise<WildDuckClient> {
             mockFetch.mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE));
             mockFetch.mockResolvedValueOnce(makeJsonResponse(MAILBOX_RESPONSE));
@@ -337,10 +323,10 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ query: { correspondent: 'alice@example.com' } });
+            await client.searchPage({ query: { correspondent: 'alice@example.com' }, limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect(searchUrl).toBe('https://wildduck-api.example.com/users/me/search?or.from=alice%40example.com&or.to=alice%40example.com');
+            expect(searchUrl).toBe('https://wildduck-api.example.com/users/me/search?or.from=alice%40example.com&or.to=alice%40example.com&limit=20');
         });
 
         test('never sends a correspondent as WildDuck\'s q query language, which ignores every other filter', async () => {
@@ -348,7 +334,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ query: { correspondent: 'in:Quarantine' }, mailbox: 'CleanInbox' });
+            await client.searchPage({ query: { correspondent: 'in:Quarantine' }, mailbox: 'CleanInbox', limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(new URL(searchUrl).searchParams.has('q')).toBe(false);
@@ -360,7 +346,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ query: { content: 'meeting' } });
+            await client.searchPage({ query: { content: 'meeting' }, limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(searchUrl).toContain('query=meeting');
@@ -371,7 +357,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ query: { before: '2025-01-15T00:00:00.000Z' } });
+            await client.searchPage({ query: { before: '2025-01-15T00:00:00.000Z' }, limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(searchUrl).toContain('dateend=2025-01-15');
@@ -382,7 +368,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ query: { since: '2025-01-01T00:00:00.000Z' } });
+            await client.searchPage({ query: { since: '2025-01-01T00:00:00.000Z' }, limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(searchUrl).toContain('datestart=2025-01-01');
@@ -393,7 +379,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ mailbox: 'CleanInbox' });
+            await client.searchPage({ mailbox: 'CleanInbox', limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(searchUrl).toContain('mailbox=mbx-clean');
@@ -403,33 +389,11 @@ describe('WildDuckClient', () => {
             const client = await makeSearchInitializedClient();
 
             // 'AllMail' is not in our mailbox map
-            const failure = client.search({ mailbox: 'AllMail' });
+            const failure = client.searchPage({ mailbox: 'AllMail', limit: 20 });
 
             await expect(failure).rejects.toThrow(WildDuckError);
             await expect(failure).rejects.toMatchObject({ context: { kind: 'invalid_request' } });
             expect(mockFetch).not.toHaveBeenCalled();
-        });
-
-        test('includes searchable=true when searchable option is set', async () => {
-            const client = await makeSearchInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
-
-            await client.search({ searchable: true });
-
-            const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect(searchUrl).toContain('searchable=true');
-        });
-
-        test('does not include searchable param when searchable is undefined', async () => {
-            const client = await makeSearchInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
-
-            await client.search({});
-
-            const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect(searchUrl).not.toContain('searchable=');
         });
 
         test('maps search result mailbox ID to folder name in "FolderName:UID" format', async () => {
@@ -449,7 +413,7 @@ describe('WildDuckClient', () => {
                 ],
             }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             expect(results).toHaveLength(1);
             expect(results[0]?.message).toBe('CleanInbox:42');
@@ -472,7 +436,7 @@ describe('WildDuckClient', () => {
                 ],
             }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             expect(results[0]?.from).toEqual({ name: 'Alice Smith', address: 'alice@example.com' });
         });
@@ -494,7 +458,7 @@ describe('WildDuckClient', () => {
                 ],
             }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             expect(results[0]?.from).toEqual({ address: 'noname@example.com' });
         });
@@ -513,7 +477,7 @@ describe('WildDuckClient', () => {
                 }],
             }));
 
-            const [result] = await client.search({});
+            const { results: [result] } = await client.searchPage({ limit: 20 });
             expect(result.from).toBeNull();
             expect(result.to).toEqual([null, { name: 'Recipient', address: null }]);
         });
@@ -532,7 +496,7 @@ describe('WildDuckClient', () => {
                 }],
             }));
 
-            const [result] = await client.search({});
+            const { results: [result] } = await client.searchPage({ limit: 20 });
             expect(result.from).toEqual({ name: 'Sender', address: null });
         });
 
@@ -556,7 +520,7 @@ describe('WildDuckClient', () => {
                 ],
             }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             expect(results[0]?.to).toEqual([{ name: 'Bob', address: 'bob@example.com' }, { address: 'carol@example.com' }]);
         });
@@ -578,7 +542,7 @@ describe('WildDuckClient', () => {
                 ],
             }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             expect(results[0]?.message).toBe('mbx-unknown:5');
         });
@@ -588,7 +552,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             expect(results).toHaveLength(0);
         });
@@ -598,7 +562,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(searchUrl).not.toContain('mailbox=');
@@ -609,7 +573,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
             // GET requests should have method set
@@ -621,7 +585,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ mailbox: 'CleanInbox' });
+            await client.searchPage({ mailbox: 'CleanInbox', limit: 20 });
 
             const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(options.method).toBe('GET');
@@ -632,7 +596,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
             const headers = options.headers as Record<string, string>;
@@ -661,7 +625,7 @@ describe('WildDuckClient', () => {
                 ],
             }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             // Should have made 3 calls: search (401), re-auth, retry search
             expect(mockFetch).toHaveBeenCalledTimes(3);
@@ -676,7 +640,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             // Third call (retry search) should use the new token
             const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
@@ -689,7 +653,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
 
-            await expect(client.search({})).rejects.toThrow(WildDuckError);
+            await expect(client.searchPage({ limit: 20 })).rejects.toThrow(WildDuckError);
         });
 
         test('throws if re-auth after 401 also fails', async () => {
@@ -699,7 +663,7 @@ describe('WildDuckClient', () => {
             // Re-auth also fails (no token returned)
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
 
-            await expect(client.search({})).rejects.toThrow(WildDuckAuthError);
+            await expect(client.searchPage({ limit: 20 })).rejects.toThrow(WildDuckAuthError);
         });
 
         test('sends no header.* search param, which WildDuck\'s search would ignore', async () => {
@@ -707,7 +671,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ query: { header: { name: 'X-Custom', value: 'test-value' } } as unknown as WildDuckSearchParams['query'] });
+            await client.searchPage({ query: { header: { name: 'X-Custom', value: 'test-value' } } as unknown as WildDuckSearchParams['query'], limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(searchUrl).not.toContain('header.');
@@ -738,7 +702,7 @@ describe('WildDuckClient', () => {
                 ],
             }));
 
-            const results = await client.search({});
+            const { results } = await client.searchPage({ limit: 20 });
 
             expect(results).toHaveLength(2);
             expect(results[0]?.message).toBe('CleanInbox:1');
@@ -931,7 +895,7 @@ describe('WildDuckClient', () => {
             // After shutdown, searching should not include the old token
             // (it will fail because token is null and no X-Access-Token sent)
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
             const headers = options.headers as Record<string, string>;
@@ -994,7 +958,7 @@ describe('WildDuckClient', () => {
     describe('makeRequest() fetch options', () => {
         test('allows an asynchronous response to arrive before request timeout', async () => {
             // Deferred (not synchronously-resolved) response, simulated via a manually-settled
-            // promise rather than a real/fake timer — client.search() attaches the abort listener
+            // promise rather than a real/fake timer — searchPage() attaches the abort listener
             // synchronously during its initial (pre-await) execution, so resolving the gate right
             // after the call still exercises the same "response beats the abort" race.
             const client = await makeInitializedClient();
@@ -1005,9 +969,9 @@ describe('WildDuckClient', () => {
                 signal?.addEventListener('abort', onAbort, { once: true });
                 return gate.promise.finally(() => signal?.removeEventListener('abort', onAbort));
             });
-            const completion = client.search({});
+            const completion = client.searchPage({ limit: 20 });
             gate.resolve(makeJsonResponse({ success: true, results: [] }));
-            await expect(completion).resolves.toEqual([]);
+            await expect(completion).resolves.toEqual({ results: [] });
         });
 
         test('passes an AbortSignal to fetch for timeout enforcement', async () => {
@@ -1015,7 +979,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(options.signal).toBeInstanceOf(AbortSignal);
@@ -1034,7 +998,7 @@ describe('WildDuckClient', () => {
                 return gate.promise;
             });
 
-            const completion = client.search({});
+            const completion = client.searchPage({ limit: 20 });
 
             jest.advanceTimersByTime(29_999);
             expect(state.aborted).toBe(false);
@@ -1047,7 +1011,7 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             expect(jest.getTimerCount()).toBe(0);
         });
@@ -1056,7 +1020,7 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: false }, 500));
 
-            await expect(client.search({})).rejects.toThrow();
+            await expect(client.searchPage({ limit: 20 })).rejects.toThrow();
 
             expect(jest.getTimerCount()).toBe(0);
         });
@@ -1068,7 +1032,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({});
+            await client.searchPage({ limit: 20 });
 
             expect(stalled.cancelled()).toBe(true);
             expect(jest.getTimerCount()).toBe(0);
@@ -1078,7 +1042,7 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
             mockFetch.mockRejectedValueOnce(new Error('network down'));
 
-            await expect(client.search({})).rejects.toThrow('network down');
+            await expect(client.searchPage({ limit: 20 })).rejects.toThrow('network down');
 
             expect(jest.getTimerCount()).toBe(0);
         });
@@ -1088,7 +1052,7 @@ describe('WildDuckClient', () => {
             const body = Promise.withResolvers<unknown>();
             mockFetch.mockResolvedValueOnce({ ...makeJsonResponse({}), json: async () => body.promise });
 
-            const completion = client.search({});
+            const completion = client.searchPage({ limit: 20 });
             for(let tick = 0; tick < 5; tick++) {
                 // eslint-disable-next-line no-await-in-loop -- deliberate sequential microtask draining so the request reaches the body read
                 await Promise.resolve();
@@ -1990,7 +1954,7 @@ describe('WildDuckClient', () => {
         });
 
         test.each([
-            ['search', async (client: WildDuckClient) => client.search({})],
+            ['search', async (client: WildDuckClient) => client.searchPage({ limit: 20 })],
             ['getMessage', async (client: WildDuckClient) => client.getMessage('Drafts', 42)],
             ['getAttachment', async (client: WildDuckClient) => client.getAttachment('Drafts', 42, 'ATT1')],
             ['openAttachmentStream', async (client: WildDuckClient) => client.openAttachmentStream('Drafts', 42, 'ATT1')],
@@ -2376,121 +2340,22 @@ describe('WildDuckClient', () => {
     // -----------------------------------------------------------------------
     // specialUse-based mailbox resolution
     // -----------------------------------------------------------------------
-    describe('specialUse-based mailbox resolution', () => {
-        async function makeClientWithNonstandardPaths(): Promise<WildDuckClient> {
-            mockFetch
-                .mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE))
-                .mockResolvedValueOnce(makeJsonResponse(NONSTANDARD_MAILBOX_RESPONSE));
-            const client = new WildDuckClient(CLIENT_OPTIONS);
-            await client.init();
-            mockFetch.mockClear();
-            return client;
-        }
-
-        test('resolves logical folder name via specialUse when server path differs', async () => {
-            // 'Sent Mail' logical name resolves via \\Sent flag, even though actual path is '[Gmail]/Sent Mail'
-            const client = await makeClientWithNonstandardPaths();
-            expect(client.getMailboxId('Sent Mail')).toBe('mbx-sent');
-        });
-
-        test(String.raw`resolves Drafts via \Drafts specialUse flag`, async () => {
-            const client = await makeClientWithNonstandardPaths();
-            expect(client.getMailboxId('Drafts')).toBe('mbx-drafts');
-        });
-
-        test(String.raw`resolves Junk via \Junk specialUse flag`, async () => {
-            const client = await makeClientWithNonstandardPaths();
-            expect(client.getMailboxId('Junk')).toBe('mbx-junk');
-        });
-
-        test(String.raw`resolves Trash via \Trash specialUse flag`, async () => {
-            const client = await makeClientWithNonstandardPaths();
-            expect(client.getMailboxId('Trash')).toBe('mbx-trash');
-        });
-
-        test(String.raw`resolves Archive via \Archive specialUse flag`, async () => {
-            const client = await makeClientWithNonstandardPaths();
-            expect(client.getMailboxId('Archive')).toBe('mbx-archive');
-        });
-
-        test(String.raw`resolves INBOX via \Inbox specialUse flag`, async () => {
-            const client = await makeClientWithNonstandardPaths();
-            expect(client.getMailboxId('INBOX')).toBe('mbx-inbox');
-        });
-
-        test(String.raw`maps the logical INBOX name from a nonstandard \Inbox path`, async () => {
-            mockFetch
-                .mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE))
-                .mockResolvedValueOnce(makeJsonResponse({
-                    ...NONSTANDARD_MAILBOX_RESPONSE,
-                    results: NONSTANDARD_MAILBOX_RESPONSE.results.map(mailbox => (mailbox.id === 'mbx-inbox'
-                        ? { ...mailbox, path: '[Provider]/Primary' }
-                        : mailbox)),
-                }));
-            const client = new WildDuckClient(CLIENT_OPTIONS);
-            await client.init();
-            expect(client.getMailboxId('INBOX')).toBe('mbx-inbox');
-        });
-
-        test('can call getMessage with logical folder name when path differs', async () => {
-            const client = await makeClientWithNonstandardPaths();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({
-                success:  true,
-                id:       99,
-                subject:  'Test',
-                from:     { address: 'sender@example.com', name: 'Sender' },
-                metaData: {},
-            }));
-
-            const msg = await client.getMessage('Sent Mail', 99);
-
-            const [url] = mockFetch.mock.calls[0] as [string, RequestInit];
-            // Should use the WildDuck mailbox ID (mbx-sent), not the server path
-            expect(url).toContain('mbx-sent');
-            expect(msg?.id).toBe(99);
-        });
-
-        test('path mapping still works for non-special folders (no specialUse)', async () => {
-            const client = await makeClientWithNonstandardPaths();
-            // CleanInbox has no specialUse, still resolves by path
-            expect(client.getMailboxId('CleanInbox')).toBe('mbx-clean');
-        });
-
-        test('specialUse mapping does not conflict with path mapping when both are valid', async () => {
-            // Standard paths — both path and specialUse resolve to the same mailbox
-            const client = await makeInitializedClient();
-            expect(client.getMailboxId('Sent Mail')).toBe('mbx-sent');
-            expect(client.getMailboxId('Drafts')).toBe('mbx-drafts');
-        });
-
-        test('mailboxes without specialUse are still accessible by path', async () => {
-            const client = await makeClientWithNonstandardPaths();
-            // Quarantine has no specialUse, so path '[Gmail]/...'-style would break it,
-            // but Quarantine path IS 'Quarantine' so it maps directly
-            expect(client.getMailboxId('Quarantine')).toBe('mbx-quarantine');
-        });
-
-        test('unknown specialUse value does not create spurious map entries', async () => {
-            // Mailbox with a specialUse value not in SPECIAL_USE_FLAGS should not pollute the map
-            // Include all required folders plus a custom one with unknown specialUse
+    describe('exact mailbox path resolution', () => {
+        test('resolves the exact mailbox path even when another mailbox has the Drafts flag', async () => {
             mockFetch
                 .mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE))
                 .mockResolvedValueOnce(makeJsonResponse({
                     success: true,
                     results: [
                         ...MAILBOX_RESPONSE.results,
-                        { id: 'mbx-custom', path: 'CustomFolder', specialUse: String.raw`\Custom` },
+                        { id: 'mbx-custom', path: 'CustomFolder', specialUse: String.raw`\Drafts` },
                     ],
                 }));
             const client = new WildDuckClient(CLIENT_OPTIONS);
             await client.init();
-            mockFetch.mockClear();
-
-            // The path-based lookup works
             expect(client.getMailboxId('CustomFolder')).toBe('mbx-custom');
-            // But no spurious 'undefined' key is added (\\Custom is not in SPECIAL_USE_FLAGS)
-            expect(client.getMailboxId('undefined')).toBeUndefined();
+            expect(client.getMailboxId('Drafts')).toBe('mbx-drafts');
+            expect(client.getMailboxId('Quarantine')).toBe('mbx-quarantine');
         });
     });
 
@@ -2829,7 +2694,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            await client.search({ query: { keyword: 'TestFlag' } });
+            await client.searchPage({ query: { keyword: 'TestFlag' }, limit: 20 });
 
             const [searchUrl] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(searchUrl).toContain('keyword=TestFlag');
@@ -2840,7 +2705,26 @@ describe('WildDuckClient', () => {
     // searchByKeyword()
     // -----------------------------------------------------------------------
     describe('searchByKeyword()', () => {
-        test('calls search() with keyword query restricted to the specified mailbox', async () => {
+        test('returns one page of rejected draft UIDs and signals that more exist', async () => {
+            const client = await makeInitializedClient();
+            const row = { id: 99, mailbox: 'mbx-drafts', from: {}, to: [], subject: 'Draft', date: '2025-01-01T10:00:00.000Z' };
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, nextCursor: 'page+2', results: [row] }));
+
+            await expect(client.searchByKeyword('Drafts', 'SendRejectedByAdmin')).resolves.toEqual({ uids: [99], hasMore: true });
+            expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+                'https://wildduck-api.example.com/users/me/search?keyword=SendRejectedByAdmin&mailbox=mbx-drafts&limit=250',
+            ]);
+        });
+
+        test('propagates a search page error', async () => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
+
+            await expect(client.searchByKeyword('Drafts', 'SendRejectedByAdmin')).rejects.toThrow(WildDuckError);
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+        });
+
+        test('uses the keyword query restricted to the specified mailbox', async () => {
             const client = await makeInitializedClient();
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({
@@ -2872,8 +2756,7 @@ describe('WildDuckClient', () => {
             expect(searchUrl).toContain('keyword=TestFlag');
             expect(searchUrl).toContain('mailbox=mbx-clean');
             expect(searchUrl).not.toContain('searchable=');
-            // Verify UIDs are correctly parsed (separator between mailbox and UID)
-            expect(uids).toEqual([42, 99]);
+            expect(uids).toEqual({ uids: [42, 99], hasMore: false });
         });
 
         test('returns empty array when no results', async () => {
@@ -2881,92 +2764,29 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
 
-            const uids = await client.searchByKeyword('CleanInbox', 'SomeFlag');
+            const page = await client.searchByKeyword('CleanInbox', 'SomeFlag');
 
-            expect(uids).toEqual([]);
+            expect(page).toEqual({ uids: [], hasMore: false });
         });
 
-        test('filters out results with no colon in message field (returns 0, filtered)', async () => {
-            const client = await makeInitializedClient();
-
-            // Construct a response where mapSearchResult produces a message without a colon
-            // This happens when the mailbox name itself contains no colon and the format is wrong
-            // We simulate by mocking search() — but easier to test via an injected malformed result
-            // The message field format is 'FolderName:UID' — if mailboxMap returns undefined
-            // for the mailboxId, folderName = mailboxId itself (which may lack a colon)
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({
-                success: true,
-                results: [
-                    {
-                        id:      'abc',  // non-numeric string ID produces NaN → 0 after parseInt
-                        mailbox: 'mbx-clean',
-                        from:    { address: 'sender@example.com' },
-                        to:      [],
-                        subject: 'Test',
-                        date:    '2025-01-01T10:00:00.000Z',
-                    },
-                ],
-            }));
-
-            const uids = await client.searchByKeyword('CleanInbox', 'TestFlag');
-
-            // parseInt('abc', 10) = NaN, which is not > 0, so filtered out
-            expect(uids).toEqual([]);
-        });
-
-        test('parses UID correctly when mailbox name contains colon-like chars via lastIndexOf', async () => {
-            const client = await makeInitializedClient();
-
-            // The message format is 'FolderName:UID' — lastIndexOf(':') handles colons in folder names
-            // Simulate a result where the folder name resolves to something with a colon
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({
-                success: true,
-                results: [
-                    {
-                        id:      7,
-                        mailbox: 'mbx-unknown',  // Not in mailboxMap, so folderName = 'mbx-unknown'
-                        from:    { address: 'test@example.com' },
-                        to:      [],
-                        subject: 'Test',
-                        date:    '2025-01-01T10:00:00.000Z',
-                    },
-                ],
-            }));
-
-            const uids = await client.searchByKeyword('CleanInbox', 'TestFlag');
-
-            // 'mbx-unknown:7' → lastIndexOf(':') finds the colon → UID = 7
-            expect(uids).toEqual([7]);
-        });
-
-        test('rejects a malformed result without its folder-to-UID separator', async () => {
-            const client = new WildDuckClient(CLIENT_OPTIONS);
-            client.search = mock(async () => [{
-                message: '42',
-                from:    { address: 'sender@example.com' },
-                to:      [],
-                subject: 'Malformed upstream result',
-                date:    '2025-01-01T10:00:00.000Z',
-            }]);
-
-            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual([]);
-        });
-
-        test('excludes the non-positive UID zero from keyword results', async () => {
+        test('rejects a keyword search page containing an out-of-scope mailbox row', async () => {
             const client = await makeInitializedClient();
             mockFetch.mockResolvedValueOnce(makeJsonResponse({
                 success: true,
-                results: [{
-                    id:      0,
-                    mailbox: 'mbx-clean',
-                    from:    { address: 'sender@example.com' },
-                    to:      [],
-                    subject: 'Zero UID',
-                    date:    '2025-01-01T10:00:00.000Z',
-                }],
+                results: [{ id: 7, mailbox: 'mbx-archive', from: {}, to: [], subject: 'Other mailbox', date: '2025-01-01T10:00:00.000Z' }],
             }));
 
-            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual([]);
+            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).rejects.toThrow('WildDuck search returned a message from outside the mailbox searched');
+        });
+
+        test.each(['abc', '0x10', 0, -1, 7.5, Number.MAX_SAFE_INTEGER + 1])('excludes invalid UID %p from keyword results', async (id) => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({
+                success: true,
+                results: [{ id, mailbox: 'mbx-clean', from: {}, to: [], subject: 'Invalid UID', date: '2025-01-01T10:00:00.000Z' }],
+            }));
+
+            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual({ uids: [], hasMore: false });
         });
 
         test('includes UID one as the first valid positive message identifier', async () => {
@@ -2976,7 +2796,7 @@ describe('WildDuckClient', () => {
                 results: [{ id: 1, mailbox: 'mbx-clean', from: {}, to: [], subject: 'First', date: '2025-01-01T10:00:00.000Z' }],
             }));
 
-            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual([1]);
+            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual({ uids: [1], hasMore: false });
         });
 
         test('includes a decimal string server ID as its numeric UID', async () => {
@@ -2986,45 +2806,7 @@ describe('WildDuckClient', () => {
                 results: [{ id: '42', mailbox: 'mbx-clean', from: {}, to: [], subject: 'String ID', date: '2025-01-01T10:00:00.000Z' }],
             }));
 
-            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual([42]);
-        });
-
-        test('splits on the last colon so a folder path containing a colon still yields its UID', async () => {
-            const client = new WildDuckClient(CLIENT_OPTIONS);
-            client.search = mock(async () => [{
-                message: 'Work:Projects:42',
-                from:    { address: 'sender@example.com' },
-                to:      [],
-                subject: 'Colon in folder name',
-                date:    '2025-01-01T10:00:00.000Z',
-            }]);
-
-            await expect(client.searchByKeyword('Work:Projects', 'TestFlag')).resolves.toEqual([42]);
-        });
-
-        test('rejects a fractional UID suffix', async () => {
-            const client = new WildDuckClient(CLIENT_OPTIONS);
-            client.search = mock(async () => [{
-                message: 'CleanInbox:7.5',
-                from:    { address: 'sender@example.com' },
-                to:      [],
-                subject: 'Fractional suffix',
-                date:    '2025-01-01T10:00:00.000Z',
-            }]);
-
-            const uids = await client.searchByKeyword('CleanInbox', 'TestFlag');
-
-            expect(uids).toEqual([]);
-        });
-
-        test('does not reinterpret a hexadecimal-looking server ID as a decimal UID', async () => {
-            const client = await makeInitializedClient();
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({
-                success: true,
-                results: [{ id: '0x10', mailbox: 'mbx-clean', from: {}, to: [], subject: 'Malformed', date: '2025-01-01T10:00:00.000Z' }],
-            }));
-
-            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual([]);
+            await expect(client.searchByKeyword('CleanInbox', 'TestFlag')).resolves.toEqual({ uids: [42], hasMore: false });
         });
     });
 
@@ -3146,7 +2928,7 @@ describe('WildDuckClient', () => {
 
             mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('{"error":"validation failed"}', 400));
 
-            await expect(client.search({})).rejects.toThrow('WildDuck API error: 400 Bad Request: {"error":"validation failed"}');
+            await expect(client.searchPage({ limit: 20 })).rejects.toThrow('WildDuck API error: 400 Bad Request: {"error":"validation failed"}');
         });
 
         test('makeRequest does not append colon when body is empty string', async () => {
@@ -3156,7 +2938,7 @@ describe('WildDuckClient', () => {
 
             let caughtError: unknown;
             try {
-                await client.search({});
+                await client.searchPage({ limit: 20 });
             } catch (err) {
                 caughtError = err;
             }
@@ -3224,7 +3006,7 @@ describe('WildDuckClient', () => {
                 .mockResolvedValueOnce(makeJsonResponse({ error: 'expired' }, 401))
                 .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'retry-search' }))
                 .mockResolvedValueOnce(makeJsonResponse({ error: 'expired again' }, 401));
-            await expect(client.search({})).rejects.toThrow('WildDuck authentication failed (401)');
+            await expect(client.searchPage({ limit: 20 })).rejects.toThrow('WildDuck authentication failed (401)');
 
             mockFetch
                 .mockResolvedValueOnce(makeJsonResponse({ error: 'expired' }, 401))
@@ -3330,108 +3112,20 @@ describe('WildDuckClient', () => {
             expect(postCalls).toHaveLength(2);
         });
 
-        for(const status of [403, 429]) {
-            test(`stops queued folder creation and waits for the admitted sibling after ${status}`, async () => {
-                jest.useRealTimers();
-                const secondStarted = Promise.withResolvers<void>();
-                const secondGate = Promise.withResolvers<Response>();
-                const firstFailed = Promise.withResolvers<void>();
-                const missingMany = {
-                    success: true,
-                    results: MAILBOX_RESPONSE.results.filter(m => !['Review', 'Quarantine', 'Drafts'].includes(m.path)),
-                };
-                let postCount = 0;
-                let mailboxReads = 0;
-                mockFetch.mockImplementation(async (url, options) => {
-                    if(url.endsWith('/authenticate')) {
-                        return makeJsonResponse(AUTH_RESPONSE);
-                    }
-                    if(options?.method === 'GET') {
-                        mailboxReads++;
-                        return makeJsonResponse(missingMany);
-                    }
-                    postCount++;
-                    if(postCount === 1) {
-                        await secondStarted.promise;
-                        firstFailed.resolve();
-                        return makeErrorResponseWithBody('folder creation denied', status);
-                    }
-                    if(postCount === 2) {
-                        secondStarted.resolve();
-                        return secondGate.promise;
-                    }
-                    throw new Error('queued folder must not start');
-                });
-                const client = new WildDuckClient(CLIENT_OPTIONS);
-                const pending = client.init();
-                let settled = false;
-                void pending.finally(() => {
-                    settled = true;
-                }).catch(() => undefined);
+        test('does not start another mailbox creation or reload after the first failure', async () => {
+            const missingMany = {
+                success: true,
+                results: MAILBOX_RESPONSE.results.filter(m => !['Review', 'Quarantine'].includes(m.path)),
+            };
+            mockFetch
+                .mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE))
+                .mockResolvedValueOnce(makeJsonResponse(missingMany))
+                .mockResolvedValueOnce(makeErrorResponseWithBody('folder creation denied', 403));
 
-                await firstFailed.promise;
-                await drainMicrotasks();
-                expect(settled).toBe(false);
-                expect(postCount).toBe(2);
-                secondGate.resolve(makeJsonResponse({ success: true }));
-                await expect(pending).rejects.toThrow(String(status));
-                expect(postCount).toBe(2);
-                expect(mailboxReads).toBe(1);
-            });
-        }
-
-        for(const firstReason of [null, undefined]) {
-            test(`preserves a ${String(firstReason)} fetch rejection after the admitted sibling settles`, async () => {
-                jest.useRealTimers();
-                const firstGate = Promise.withResolvers<Response>();
-                const secondGate = Promise.withResolvers<Response>();
-                const secondStarted = Promise.withResolvers<void>();
-                const missingMany = {
-                    success: true,
-                    results: MAILBOX_RESPONSE.results.filter(m => !['Review', 'Quarantine', 'Drafts'].includes(m.path)),
-                };
-                let postCount = 0;
-                mockFetch.mockImplementation(async (url, options) => {
-                    if(url.endsWith('/authenticate')) {
-                        return makeJsonResponse(AUTH_RESPONSE);
-                    }
-                    if(options?.method === 'GET') {
-                        return makeJsonResponse(missingMany);
-                    }
-                    postCount++;
-                    if(postCount === 1) {
-                        return firstGate.promise;
-                    }
-                    if(postCount === 2) {
-                        secondStarted.resolve();
-                        return secondGate.promise;
-                    }
-                    throw new Error('queued folder must not start');
-                });
-                const client = new WildDuckClient(CLIENT_OPTIONS);
-                const pending = client.init();
-                let settled = false;
-                void pending.finally(() => {
-                    settled = true;
-                }).catch(() => undefined);
-
-                await secondStarted.promise;
-                firstGate.reject(firstReason);
-                await drainMicrotasks();
-                expect(settled).toBe(false);
-                expect(postCount).toBe(2);
-                secondGate.reject(new Error('later sibling failure'));
-                let caught = false;
-                try {
-                    await pending;
-                } catch (error) {
-                    caught = true;
-                    expect(error).toBe(firstReason);
-                }
-                expect(caught).toBe(true);
-                expect(postCount).toBe(2);
-            });
-        }
+            const client = new WildDuckClient(CLIENT_OPTIONS);
+            await expect(client.init()).rejects.toThrow('403');
+            expect(mockFetch).toHaveBeenCalledTimes(3);
+        });
 
         test('does not call POST when all required folders are present', async () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE));
@@ -3900,15 +3594,15 @@ describe('WildDuckClient', () => {
 
             expect(result).not.toBeNull();
             expect(result?.uid).toBe(42);
-            expect(result?.messageId).toBe('<abc123@example.com>');
+            expect(result).not.toHaveProperty('messageId');
             expect(result?.from).toEqual({ address: 'alice@example.com', name: 'Alice' });
             expect(result?.to).toEqual([{ address: 'me@example.com', name: 'Me' }]);
             expect(result?.cc).toEqual([{ address: 'cc@example.com' }]);
             expect(result?.subject).toBe('Test Subject');
             expect(result?.date).toEqual(new Date('2025-01-15T10:00:00.000Z'));
             expect(result?.bodyText).toBe('Plain text body here.');
-            expect(result?.hasAttachments).toBe(false);
-            expect(result?.attachments).toEqual([]);
+            expect(result).not.toHaveProperty('hasAttachments');
+            expect(result).not.toHaveProperty('attachments');
             expect(result?.verificationResults).toEqual({ spf: 'example.com', dkim: 'example.com' });
         });
 
@@ -3944,25 +3638,12 @@ describe('WildDuckClient', () => {
 
             const result = await client.getFullMessage('CleanInbox', 42);
 
-            expect(result?.headers.messageId).toBe('<abc123@example.com>');
-            expect(result?.headers.inReplyTo).toBe('<prev@example.com>');
-            expect(result?.headers.replyTo).toBe('reply@example.com');
-            expect(result?.headers.authenticationResults).toBe('dkim=pass');
-            expect(result?.headers.xRspamdReport).toBe('report-data');
-            expect(result?.headers.xRspamdScore).toBe('1.5');
-        });
-
-        test('omits a blank reply-to address rather than emitting a blank Reply-To header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({
-                ...FULL_MESSAGE_RESPONSE,
-                replyTo: { address: '' },
-            }));
-
-            const result = await client.getFullMessage('CleanInbox', 42);
-
-            expect(result?.headers.replyTo).toBeUndefined();
+            expect(result?.headers).toEqual({
+                messageId:             '<abc123@example.com>',
+                authenticationResults: 'dkim=pass',
+                xRspamdReport:         'report-data',
+                xRspamdScore:          '1.5',
+            });
         });
 
         test('omits a blank x-rspamd-score header rather than emitting a blank score', async () => {
@@ -3991,7 +3672,7 @@ describe('WildDuckClient', () => {
             expect(result?.headers.xRspamdReport).toBe(report);
         });
 
-        test('sets hasAttachments=true when attachments present', async () => {
+        test('retains metadata for lazy attachment reads', async () => {
             const client = await makeInitializedClient();
 
             const withAttachments = {
@@ -4002,7 +3683,7 @@ describe('WildDuckClient', () => {
 
             const result = await client.getFullMessage('CleanInbox', 42);
 
-            expect(result?.hasAttachments).toBe(true);
+            expect(result?.attachmentMeta).toEqual([{ id: 'ATT1', filename: 'file.pdf', contentType: 'application/pdf', sizeKb: 100 }]);
         });
 
         test('converts HTML to text when no text body', async () => {
@@ -4126,32 +3807,6 @@ describe('WildDuckClient', () => {
 
             expect(result?.to).toStrictEqual([{ address: 'me@example.com' }]);
             expect(result?.cc).toStrictEqual([{ address: 'cc@example.com' }]);
-        });
-
-        test('uses messageId from headers when messageId field missing', async () => {
-            const client = await makeInitializedClient();
-
-            const noTopLevelMsgId = {
-                ...FULL_MESSAGE_RESPONSE,
-                messageId: undefined,
-                headers:   { 'message-id': '<from-header@example.com>' },
-            };
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(noTopLevelMsgId));
-
-            const result = await client.getFullMessage('CleanInbox', 42);
-
-            expect(result?.messageId).toBe('<from-header@example.com>');
-        });
-
-        test('returns empty string messageId when both fields missing', async () => {
-            const client = await makeInitializedClient();
-
-            const noMsgId = { ...FULL_MESSAGE_RESPONSE, messageId: undefined, headers: {} };
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(noMsgId));
-
-            const result = await client.getFullMessage('CleanInbox', 42);
-
-            expect(result?.messageId).toBe('');
         });
 
         test('returns empty string subject when subject missing', async () => {
@@ -4284,7 +3939,6 @@ describe('WildDuckClient', () => {
             const result = await client.getFullMessage('CleanInbox', 42);
 
             expect(result?.attachmentMeta).toEqual([]);
-            expect(result?.hasAttachments).toBe(false);
         });
 
         test('converts HTML to plain text stripping tags when html body present', async () => {

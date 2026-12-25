@@ -25,17 +25,14 @@ async function drainMicrotasks(ticks = 10): Promise<void> {
 
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
     return {
-        uid:            42,
-        messageId:      '<test@example.com>',
-        from:           { name: 'Alice Sender', address: 'alice@example.com' },
-        to:             [{ address: 'me@rungie.com' }],
-        cc:             [],
-        subject:        'Hello there',
-        date:           new Date('2025-01-15T10:00:00Z'),
-        bodyText:       'Test body.',
-        hasAttachments: false,
-        headers:        {},
-        attachments:    [],
+        uid:      42,
+        from:     { name: 'Alice Sender', address: 'alice@example.com' },
+        to:       [{ address: 'me@rungie.com' }],
+        cc:       [],
+        subject:  'Hello there',
+        date:     new Date('2025-01-15T10:00:00Z'),
+        bodyText: 'Test body.',
+        headers:  {},
         ...overrides,
     };
 }

@@ -13,7 +13,6 @@ export {
 } from './types';
 export type {
     ClassifierVerdict,
-    AttachmentData,
     EmailMetadata,
     EmailAddress,
     NameOnlyEmailAddress,

@@ -7,11 +7,11 @@ describe('draft review state', () => {
         expect(DRAFT_STATE_FLAG).toEqual({ rejected_by_admin: 'SendRejectedByAdmin' });
     });
 
-    test('searches Drafts once with the mapped review-state keyword and returns UIDs', async () => {
-        const searchByKeyword = mock(async () => [41, 42]);
+    test('searches Drafts once with the mapped review-state keyword and returns the page', async () => {
+        const searchByKeyword = mock(async () => ({ uids: [41, 42], hasMore: true }));
         const result = await searchDraftsByReviewState({ searchByKeyword }, 'rejected_by_admin');
 
-        expect(result).toEqual([41, 42]);
+        expect(result).toEqual({ uids: [41, 42], hasMore: true });
         expect(searchByKeyword).toHaveBeenCalledTimes(1);
         expect(searchByKeyword).toHaveBeenCalledWith(EmailFolder.Drafts, DRAFT_STATE_FLAG.rejected_by_admin);
     });

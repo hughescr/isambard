@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { RESTJSONErrorCodes } from 'discord-api-types/v10';
 import type { APIButtonComponentWithCustomId, Message, TextChannel } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import { createChannelId } from '@/agent/types';
 import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
@@ -89,7 +90,7 @@ function makeHarness(stored: WildDuckMessage | null, card: ApprovalCardMessage =
     });
     const markSuperseded = mock(async (_oldUid: number, _newUid: number): Promise<boolean> => true);
     const postCard = mock(async (_card: EmailApprovalCard): Promise<SendResult> => {
-        events.push(gate.pendingEdit(LINK.messageId) === undefined ? 'post:card-free' : 'post:card-held');
+        events.push(inspectCardEditGate(gate).pendingEdit(LINK.messageId) === undefined ? 'post:card-free' : 'post:card-held');
         return { status: 'sent', message: { channelId: 'admin-ch', id: 'card-new' } as unknown as Message };
     });
     const fetchMessage = mock(async (_options: { message: string, force: boolean }): Promise<ApprovalCardMessage> => {
@@ -352,7 +353,7 @@ describe('EmailApprovalCardPresenter', () => {
             const stored = draft(NEW_UID);
             const h = makeHarness(stored);
             h.updateMetadata.mockImplementation(async (_folder, _uid, metadata) => {
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeDefined();
                 stored.metaData = metadata;
             });
 
@@ -367,19 +368,19 @@ describe('EmailApprovalCardPresenter', () => {
             const delivered = cardMessage(NEW_UID);
             const h = makeHarness(null, delivered);
             h.fetchMessage.mockImplementation(async () => {
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeUndefined();
-                expect(h.gate.pendingEdit(DELIVERED.messageId)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DELIVERED.messageId)).toBeDefined();
                 return delivered;
             });
             delivered.edit.mockImplementation(async () => {
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeUndefined();
-                expect(h.gate.pendingEdit(DELIVERED.messageId)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DELIVERED.messageId)).toBeDefined();
             });
             const amendRelease = await h.gate.acquire(DRAFT_KEY);
             const reconcile = h.presenter.reconcileQueuedCard(COMPLETION, DELIVERED);
             await Promise.resolve();
             expect(h.getMessage).not.toHaveBeenCalled();
-            expect(h.gate.pendingEdit(DELIVERED.messageId)).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit(DELIVERED.messageId)).toBeUndefined();
             amendRelease();
             await reconcile;
 
@@ -387,7 +388,7 @@ describe('EmailApprovalCardPresenter', () => {
             expect(delivered.edit).toHaveBeenCalledTimes(1);
             expect(delivered.edit.mock.calls[0][0]).toMatchObject({ content: '', components: [] });
             expect(titleOf(delivered.edit.mock.calls[0][0])).toBe('Approval no longer active');
-            expect(h.gate.pendingEdit(DELIVERED.messageId)).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit(DELIVERED.messageId)).toBeUndefined();
         });
 
         test.each([
@@ -406,30 +407,30 @@ describe('EmailApprovalCardPresenter', () => {
             const delivered = cardMessage(NEW_UID);
             const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }));
             h.fetchMessage.mockImplementation(async ({ message }) => {
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeUndefined();
-                expect(h.gate.pendingEdit(message)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(message)).toBeDefined();
                 return message === LINK.messageId ? cardMessage(NEW_UID) : delivered;
             });
 
             await h.presenter.reconcileQueuedCard(COMPLETION, DELIVERED);
             expect(h.updateMetadata).not.toHaveBeenCalled();
             expect(delivered.edit).toHaveBeenCalledTimes(1);
-            expect(h.gate.pendingEdit(LINK.messageId)).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeUndefined();
         });
 
         test.each(['predecessor', 'deleted'] as const)('replaces an inherited link to a %s card', async (kind) => {
             const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }));
             h.fetchMessage.mockImplementation(async () => {
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeUndefined();
-                expect(h.gate.pendingEdit(LINK.messageId)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeDefined();
                 if(kind === 'deleted') {
                     throw Object.assign(new Error('Unknown Message'), { code: RESTJSONErrorCodes.UnknownMessage });
                 }
                 return cardMessage(OLD_UID);
             });
             h.updateMetadata.mockImplementation(async () => {
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeDefined();
-                expect(h.gate.pendingEdit(LINK.messageId)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeDefined();
             });
 
             await h.presenter.reconcileQueuedCard({ ...COMPLETION, edits: 3 }, DELIVERED);
@@ -467,7 +468,7 @@ describe('EmailApprovalCardPresenter', () => {
             await h.presenter.reconcileQueuedCard(COMPLETION, DELIVERED);
             expect(h.updateMetadata).not.toHaveBeenCalled();
             expect(h.fetchMessage).toHaveBeenCalledTimes(1);
-            expect(h.gate.pendingEdit(LINK.messageId)).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeUndefined();
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, ...LINK, msg: 'Could not read the approval card' });
         });
 
@@ -493,7 +494,7 @@ describe('EmailApprovalCardPresenter', () => {
 
             await h.presenter.reconcileQueuedCard(COMPLETION, DELIVERED);
             expect(delivered.edit).not.toHaveBeenCalled();
-            expect(h.gate.pendingEdit(DELIVERED.messageId)).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit(DELIVERED.messageId)).toBeUndefined();
         });
 
         test('releases the card key after a retirement edit fails', async () => {
@@ -502,7 +503,7 @@ describe('EmailApprovalCardPresenter', () => {
             delivered.edit.mockRejectedValue(new Error('edit refused'));
 
             await expect(h.presenter.reconcileQueuedCard(COMPLETION, DELIVERED)).rejects.toThrow('edit refused');
-            expect(h.gate.pendingEdit(DELIVERED.messageId)).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit(DELIVERED.messageId)).toBeUndefined();
         });
 
         test('retires when the draft became obsolete during a conflicting card read', async () => {
@@ -577,7 +578,7 @@ describe('EmailApprovalCardPresenter', () => {
                 expect(payload.components).toEqual([]);
                 expect(payload.content).toBe('');
                 expect(stored.metaData).toEqual({ approvalCard: { ...DELIVERED, edits: 0 } });
-                expect(h.gate.pendingEdit(LINK.messageId)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeUndefined();
             });
 
             /** The amend removed the previous draft, so only the new one is still stored. */
@@ -687,7 +688,7 @@ describe('EmailApprovalCardPresenter', () => {
 
                 expect(old.edit).toHaveBeenCalledTimes(1);
                 expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, uid: NEW_UID, previousUid: OLD_UID, channelId: LINK.channelId, messageId: LINK.messageId, msg: 'Could not mark the superseded approval card' }]]);
-                expect(h.gate.pendingEdit(LINK.messageId)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeUndefined();
             });
 
             test('a row queued before the field existed touches no other card', async () => {
@@ -756,7 +757,7 @@ describe('EmailApprovalCardPresenter', () => {
 
                 expect(h.getMessage.mock.calls.map(([, uid]) => uid)).toEqual([OLD_UID]);
                 expect(old.edit.mock.calls.map(([payload]) => [titleOf(payload), payload.components, payload.content])).toEqual([['Approval no longer active', [], '']]);
-                expect(h.gate.pendingEdit(LINK.messageId)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeUndefined();
             });
 
             test('is retired when its own draft could only be marked superseded', async () => {
@@ -837,7 +838,7 @@ describe('EmailApprovalCardPresenter', () => {
                 expect(mockLogger.warn.mock.calls).toEqual([[{ uid: NEW_UID, msg: 'Could not reconcile the draft\'s approval card link: its key stayed held for 30s' }]]);
                 amendRelease();
                 await drainMicrotasks();
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeUndefined();
             });
 
             test('the compare-and-replace under the existing card\'s key gives up after 30s, keeps both cards and releases both keys', async () => {
@@ -854,7 +855,7 @@ describe('EmailApprovalCardPresenter', () => {
 
                 const reconciling = h.presenter.reconcileQueuedCard(COMPLETION, DELIVERED);
                 await drainMicrotasks();
-                expect(h.gate.pendingEdit(LINK.messageId)).toBeDefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeDefined();
                 expect(Bun.peek.status(reconciling)).toBe('pending');
                 jest.advanceTimersByTime(CARD_LINK_LOCK_WAIT_MS);
                 await reconciling;
@@ -862,11 +863,11 @@ describe('EmailApprovalCardPresenter', () => {
                 expect(h.updateMetadata).not.toHaveBeenCalled();
                 expect(delivered.edit).not.toHaveBeenCalled();
                 expect(h.fetchMessage).toHaveBeenCalledTimes(1);
-                expect(h.gate.pendingEdit(LINK.messageId)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(LINK.messageId)).toBeUndefined();
                 expect(mockLogger.warn).toHaveBeenCalledWith({ uid: NEW_UID, msg: 'Could not reconcile the draft\'s approval card link: its key stayed held for 30s' });
                 amendRelease?.();
                 await drainMicrotasks();
-                expect(h.gate.pendingEdit(DRAFT_KEY)).toBeUndefined();
+                expect(inspectCardEditGate(h.gate).pendingEdit(DRAFT_KEY)).toBeUndefined();
             });
         });
     });
@@ -939,7 +940,7 @@ describe('EmailApprovalCardPresenter', () => {
             expect(h.reply.mock.calls).toEqual([[LINK, 'Draft edited (2): now Drafts:55. The card above shows the new version; its buttons act on it.']]);
             expect(h.postCard).not.toHaveBeenCalled();
             expect(h.linkCard).not.toHaveBeenCalled();
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('does not report updated until the reply under the card has been sent', async () => {
@@ -1085,7 +1086,7 @@ describe('EmailApprovalCardPresenter', () => {
 
         test('waits for a click holding the card before reading it', async () => {
             const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }));
-            const releaseClick = h.gate.hold('card-1');
+            const releaseClick = inspectCardEditGate(h.gate).hold('card-1');
 
             const presenting = h.presenter.present(NEW_UID, OLD_UID);
             for(let i = 0; i < 10; i++) {
@@ -1131,7 +1132,7 @@ describe('EmailApprovalCardPresenter', () => {
             expect(superseded.content).toBe(''); // clears the "Select recipients" prompt an Approve + Allowlist click may have left
             expect(h.linkCard.mock.calls).toEqual([[NEW_UID, { channelId: 'admin-ch', messageId: 'card-new', edits: 0 }]]);
             expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, uid: NEW_UID, previousUid: OLD_UID, ...LINK, msg: FAILED_EDIT }]]);
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('also marks the old card when the edit may have landed (lost response, re-read failed) and it now acts on the new uid', async () => {
@@ -1178,7 +1179,7 @@ describe('EmailApprovalCardPresenter', () => {
 
             expect(card.edit).toHaveBeenCalledTimes(1);
             expect(later.edit).not.toHaveBeenCalled();
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('does not mark a card whose re-read after the failed edit found it deleted', async () => {
@@ -1202,7 +1203,7 @@ describe('EmailApprovalCardPresenter', () => {
 
             expect(card.edit).toHaveBeenCalledTimes(1);
             expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, uid: NEW_UID, previousUid: OLD_UID, ...LINK, msg: FAILED_EDIT }]]);
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('a failed read of the old card is logged and leaves the new card posted and linked', async () => {
@@ -1216,7 +1217,7 @@ describe('EmailApprovalCardPresenter', () => {
             expect(card.edit).toHaveBeenCalledTimes(1);
             expect(h.linkCard).toHaveBeenCalledTimes(1);
             expect(mockLogger.warn).toHaveBeenLastCalledWith({ err: failure, ...LINK, msg: 'Could not read the approval card' });
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('retries a transient failure of the in-place edit instead of falling back to a replacement card', async () => {
@@ -1245,7 +1246,7 @@ describe('EmailApprovalCardPresenter', () => {
             expect(card.edit).toHaveBeenCalledTimes(2);
             expect(h.linkCard.mock.calls).toEqual([[NEW_UID, { channelId: 'admin-ch', messageId: 'card-new', edits: 0 }]]);
             expect(mockLogger.warn).toHaveBeenLastCalledWith({ err: markFailure, uid: NEW_UID, previousUid: OLD_UID, ...LINK, msg: 'Could not mark the superseded approval card' });
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('leaves the old card alone when the replacement was posted but its link could not be stored', async () => {
@@ -1330,7 +1331,7 @@ describe('EmailApprovalCardPresenter', () => {
             const h = makeHarness(draft(NEW_UID, { approvalCard: LINK }), card);
             let releaseClick = (): void => undefined;
             h.postCard.mockImplementation(async () => {
-                releaseClick = h.gate.hold('card-1');
+                releaseClick = inspectCardEditGate(h.gate).hold('card-1');
                 return { status: 'sent', message: { channelId: 'admin-ch', id: 'card-new' } as unknown as Message };
             });
 
@@ -1342,7 +1343,7 @@ describe('EmailApprovalCardPresenter', () => {
             releaseClick();
             expect(await presenting).toBe('posted');
             expect(card.edit).toHaveBeenCalledTimes(2);
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('does not touch the old card after a successful in-place edit', async () => {
@@ -1381,7 +1382,7 @@ describe('EmailApprovalCardPresenter', () => {
             expect(titleOf(edited)).toBe('Draft deleted — nothing will be sent');
             expect(edited.embeds[0].toJSON().fields?.at(-1)).toEqual({ name: 'Draft', value: 'Drafts:42' });
             expect(edited.components).toEqual([]);
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('keeps the draft\'s HTML-version line on the deleted card, read from the draft\'s own metaData', async () => {
@@ -1445,7 +1446,7 @@ describe('EmailApprovalCardPresenter', () => {
 
             expect(h.fetchMessage).toHaveBeenCalledTimes(1);
             expect(mockLogger.warn).not.toHaveBeenCalled();
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
 
         test('a failed edit is logged, swallowed, and releases the card', async () => {
@@ -1459,7 +1460,7 @@ describe('EmailApprovalCardPresenter', () => {
             await h.presenter.markDeleted(draft(OLD_UID, { approvalCard: LINK }), OLD_UID);
 
             expect(mockLogger.warn).toHaveBeenCalledWith({ err: failure, uid: OLD_UID, ...LINK, msg: 'Could not mark the deleted draft’s approval card' });
-            expect(h.gate.pendingEdit('card-1')).toBeUndefined();
+            expect(inspectCardEditGate(h.gate).pendingEdit('card-1')).toBeUndefined();
         });
     });
 
@@ -1480,7 +1481,7 @@ describe('EmailApprovalCardPresenter', () => {
             fetchChannel,
             reply:          mock(async () => undefined),
         });
-        const releaseClick = approvalCardEditGate.hold('card-1');
+        const releaseClick = inspectCardEditGate(approvalCardEditGate).hold('card-1');
 
         const presenting = presenter.present(NEW_UID, OLD_UID);
         for(let i = 0; i < 10; i++) {

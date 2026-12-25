@@ -736,7 +736,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const contextLayer = createContextLayer(storage.memoryBackend, emailService, bskyDMService, calendarService, bskySetup?.rejectionBackend, healthRegistry);
 
     // Browser adapter: macOS only (Bun.WebView requires darwin). The host policy is built on every platform.
-    const { browserAdapter, browserPolicy } = createBrowserIntegration(config.browser, process.platform, createWebViewAdapter);
+    const { browserAdapter, browserPolicy } = createBrowserIntegration(process.platform, createWebViewAdapter);
+    const browserMaxScreenshotBytes = 2_000_000;
+    const browserMaxTextBytes = 100_000;
     registerCleanup({ name: 'browser adapter', run: () => browserAdapter?.close() });
 
     const zoteroDeps = buildZoteroDeps(config);
@@ -775,8 +777,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             emailReconnectionLoop,
             browserAdapter,
             browserPolicy,
-            browserMaxScreenshotBytes: config.browser?.maxScreenshotBytes,
-            browserMaxTextBytes:       config.browser?.maxTextBytes,
+            browserMaxScreenshotBytes,
+            browserMaxTextBytes,
             vectors:                   storage.vectors,
             embedder,
             personAllowlist,

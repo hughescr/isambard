@@ -22,7 +22,7 @@ interface WildDuckService {
     getMessage:       (mailboxPath: string, uid: number) => Promise<{ id: number, subject?: string, to?: { address: string, name?: string }[], metaData?: Record<string, unknown> } | null>
     getMailboxCounts: (mailboxPath: string) => Promise<{ total: number, unseen: number }>
     listMessages:     (mailboxPath: string, options?: { unseen?: boolean }) => Promise<{ id: number, from: { address: string, name?: string }, subject: string, date: string }[]>
-    searchByKeyword:  (mailboxPath: string, keyword: string) => Promise<number[]>
+    searchByKeyword:  (mailboxPath: string, keyword: string) => ReturnType<typeof searchDraftsByReviewState>
 }
 
 /** {@link ContextBuilder.loadCalendarAgenda}'s result: the events read, and what the read could not cover. */
@@ -247,7 +247,10 @@ function formatRejectedDraftLine(
 /**
  * Build the admin-rejected subsection: messages sent by Izzy that were rejected by admin.
  */
-export async function buildAdminRejectedSubsection(uids: number[], wdc: WildDuckService): Promise<string | undefined> {
+export async function buildAdminRejectedSubsection(
+    { uids, hasMore }: Awaited<ReturnType<typeof searchDraftsByReviewState>>,
+    wdc: Pick<WildDuckService, 'getMessage'>
+): Promise<string | undefined> {
     const limit = pLimit(8);
     const messages = await Promise.all(uids.map(uid => limit(() => wdc.getMessage('Drafts', uid))));
     const rejectionLines: string[] = [];
@@ -256,6 +259,9 @@ export async function buildAdminRejectedSubsection(uids: number[], wdc: WildDuck
         if(line) {
             rejectionLines.push(line);
         }
+    }
+    if(hasMore) {
+        rejectionLines.push('More rejected drafts are available beyond the first 250 search results.');
     }
     if(rejectionLines.length === 0) {
         return undefined;
@@ -546,8 +552,8 @@ class ContextBuilderImpl implements ContextBuilder {
         }
         const { wildDuckClient } = this.#emailService;
         try {
-            const rejectedUids = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
-            return await buildAdminRejectedSubsection(rejectedUids, wildDuckClient);
+            const rejectedPage = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
+            return await buildAdminRejectedSubsection(rejectedPage, wildDuckClient);
         } catch (err) {
             logger.warn({ err, msg: 'Failed to load rejected draft context' });
         }

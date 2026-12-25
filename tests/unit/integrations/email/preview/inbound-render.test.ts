@@ -23,16 +23,13 @@ mark.k-analysis-incomplete{background:#d3d6db}
 function email(overrides: Partial<WildDuckEmailMetadata> = {}): WildDuckEmailMetadata {
     return {
         uid:            7,
-        messageId:      '<m@example.com>',
         from:           { name: 'Sam Smith', address: 'sam@example.com' },
         to:             [{ address: 'izzy@example.com' }, { name: 'Bee', address: 'bee@example.com' }],
         cc:             [],
         subject:        'Invoice',
         date:           new Date('2026-03-04T05:06:07.000Z'),
         bodyText:       'Hello',
-        hasAttachments: false,
         headers:        {},
-        attachments:    [],
         attachmentMeta: [],
         ...overrides,
     };

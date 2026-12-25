@@ -3,7 +3,6 @@ import {
     agentConfigSchema,
     agentGatewayConfigSchema,
     bskyConfigSchema,
-    browserConfigSchema,
     configSchema,
     discordConfigSchema,
     emailConfigSchema,
@@ -49,13 +48,6 @@ describe('configuration schema boundaries', () => {
     test('storage dbPath rejects a non-string value', () => {
         expect(storageConfigSchema.safeParse({ dbPath: 42 }).success).toBe(false);
         expect(storageConfigSchema.safeParse({ dbPath: null }).success).toBe(false);
-    });
-
-    test.each(['viewportWidth', 'viewportHeight'])('%s includes exactly the documented viewport range', (field) => {
-        expect(browserConfigSchema.safeParse({ [field]: 319 }).success).toBe(false);
-        expect(browserConfigSchema.safeParse({ [field]: 320 }).success).toBe(true);
-        expect(browserConfigSchema.safeParse({ [field]: 4096 }).success).toBe(true);
-        expect(browserConfigSchema.safeParse({ [field]: 4097 }).success).toBe(false);
     });
 
     test.each([

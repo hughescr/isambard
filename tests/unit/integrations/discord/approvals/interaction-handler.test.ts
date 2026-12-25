@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { EmbedBuilder, MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../../setup';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import {
@@ -179,14 +180,14 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
             const seen: string[] = [];
 
             const recorded = await makeHandler(cardEdits).exposedRecordApprovalThenShowPending(interaction, async (card) => {
-                seen.push(`${card.channelId}/${card.messageId}:${cardEdits.pendingEdit('msg-1') === undefined ? 'free' : 'held'}`);
+                seen.push(`${card.channelId}/${card.messageId}:${inspectCardEditGate(cardEdits).pendingEdit('msg-1') === undefined ? 'free' : 'held'}`);
                 return true;
             });
 
             expect(recorded).toBe(true);
             expect(seen).toEqual(['ch-1/msg-1:held']);
             expect(editReply.mock.calls).toEqual([[{ content: null, embeds: [expect.any(EmbedBuilder)], components: [] }]]);
-            expect(cardEdits.pendingEdit('msg-1')).toBeUndefined();
+            expect(inspectCardEditGate(cardEdits).pendingEdit('msg-1')).toBeUndefined();
         });
 
         test('a refused record shows no pending card, resolves false and releases the card', async () => {
@@ -195,13 +196,13 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
 
             expect(await makeHandler(cardEdits).exposedRecordApprovalThenShowPending(interaction, async () => false)).toBe(false);
             expect(editReply).not.toHaveBeenCalled();
-            expect(cardEdits.pendingEdit('msg-1')).toBeUndefined();
+            expect(inspectCardEditGate(cardEdits).pendingEdit('msg-1')).toBeUndefined();
         });
 
         test('waits for another exclusive holder of the card before recording', async () => {
             const cardEdits = new ApprovalCardEditGate();
             const { interaction } = cardInteraction();
-            const releaseOther = cardEdits.hold('msg-1');
+            const releaseOther = inspectCardEditGate(cardEdits).hold('msg-1');
             const record = mock(async () => true);
 
             const recording = makeHandler(cardEdits).exposedRecordApprovalThenShowPending(interaction, record);

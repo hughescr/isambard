@@ -56,16 +56,13 @@ function harness(received = new Date(NOW).toISOString()): Harness {
     });
     const email: WildDuckEmailMetadata = {
         uid:            42,
-        messageId:      '<m@example.com>',
         from:           { address: 'sam@example.com' },
         to:             [{ address: 'izzy@example.com' }],
         cc:             [],
         subject:        'Hello',
         date:           new Date(NOW),
         bodyText:       'Hello',
-        hasAttachments: false,
         headers:        {},
-        attachments:    [],
         attachmentMeta: [],
     };
     const deps: StartDraftPreviewDeps = {

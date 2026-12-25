@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
 import { MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
 import type { NotifyFn } from '@/agent';
@@ -971,28 +972,28 @@ describe('BskyApprovalInteractionAdapter', () => {
                 const cardEdits = new ApprovalCardEditGate();
                 const heldDuring: string[] = [];
                 const create = mock(async () => {
-                    heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                    heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
                     return true;
                 });
                 const deps = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
                 const handler = makeAdapter(deps, cardEdits);
                 const { interaction, editReply } = makeButtonInteraction(`bsky-send-approve:${TEST_UUID}`);
                 editReply.mockImplementation(async () => {
-                    heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'editReply:free' : 'editReply:held');
+                    heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'editReply:free' : 'editReply:held');
                     return {};
                 });
 
                 await handler.handleButton(interaction);
 
                 expect(heldDuring).toEqual(['create:held', 'editReply:held']);
-                expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+                expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
 
             test('a DM approve holds the card on the edit gate while recording, then releases it', async () => {
                 const cardEdits = new ApprovalCardEditGate();
                 const heldDuring: string[] = [];
                 const create = mock(async () => {
-                    heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                    heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
                     return true;
                 });
                 const deps = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
@@ -1002,7 +1003,7 @@ describe('BskyApprovalInteractionAdapter', () => {
                 await handler.handleButton(interaction);
 
                 expect(heldDuring).toEqual(['create:held']);
-                expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+                expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
 
             test('should NOT reply when reject path (showModal) throws', async () => {

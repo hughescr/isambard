@@ -2,23 +2,10 @@ import { logger } from '@hughescr/logger';
 import { messageBody } from './body-text';
 import { EmailFolder } from '@/config';
 import { WildDuckError, WildDuckAuthError } from '@/errors';
-import { formatMailboxMessageRef, parseMailboxMessageRef, type EmailMetadata, type EmailAddress, type EmailHeaders, type SearchEmailAddress, type VerificationResults } from '@/integrations/email/types';
+import { formatMailboxMessageRef, type EmailMetadata, type EmailAddress, type EmailHeaders, type SearchEmailAddress, type VerificationResults } from '@/integrations/email/types';
 import { createDeadline, discardBody } from '@/utils';
 
 export { WildDuckError, WildDuckAuthError } from '@/errors';
-
-/**
- * Maps IMAP/WildDuck specialUse flag to the logical EmailFolder value.
- * Standard IMAP flags per RFC 6154.
- */
-const SPECIAL_USE_FLAGS: Record<string, string> = {
-    '\\Inbox':   'INBOX',
-    '\\Sent':    'Sent Mail',
-    '\\Drafts':  'Drafts',
-    '\\Junk':    'Junk',
-    '\\Trash':   'Trash',
-    '\\Archive': 'Archive',
-};
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -42,6 +29,9 @@ function assertAttachmentId(id: string): void {
 
 /** Messages per page when looking a message up by Message-ID. */
 const FIND_BY_MESSAGE_ID_PAGE_SIZE = 250;
+
+/** Use WildDuck's largest page for the bounded keyword lookup. */
+const KEYWORD_SEARCH_PAGE_SIZE = 250;
 
 /** How many pages, newest first, a Message-ID lookup reads before giving up. */
 export const FIND_BY_MESSAGE_ID_MAX_PAGES = 4;
@@ -91,10 +81,10 @@ interface SearchCriteria {
     keyword?:       string
 }
 
+/** Filter a WildDuck search by query and optional mailbox. */
 export interface WildDuckSearchParams {
-    query?:      SearchCriteria
-    mailbox?:    string
-    searchable?: boolean
+    query?:   SearchCriteria
+    mailbox?: string
 }
 
 export interface WildDuckSearchResult {
@@ -308,9 +298,8 @@ interface AuthResponse {
 }
 
 interface MailboxEntry {
-    id:          string
-    path:        string
-    specialUse?: string
+    id:   string
+    path: string
 }
 
 interface MailboxListResponse {
@@ -389,11 +378,9 @@ interface ThreadingHeadersResponse {
 interface FullMessageResponse {
     success:              boolean
     id:                   number
-    messageId?:           string
     from?:                { address: string, name?: string }
     to?:                  { address: string, name?: string }[]
     cc?:                  { address: string, name?: string }[]
-    replyTo?:             { address: string, name?: string }
     subject?:             string
     date:                 string
     text?:                string
@@ -434,40 +421,12 @@ export class WildDuckClient {
     async init(): Promise<void> {
         await this.authenticate();
         await this.loadMailboxes();
-        // Create any missing required folders
-
         const missingFolders = Object.values(EmailFolder).filter(folder => !this.reverseMailboxMap.has(folder));
+        for(const folder of missingFolders) {
+            // eslint-disable-next-line no-await-in-loop -- do not admit another mailbox creation if this one fails
+            await this.createMailbox(folder);
+        }
         if(missingFolders.length > 0) {
-            let nextIndex = 0;
-            const state: { stopped: boolean, firstFailure: unknown } = { stopped: false, firstFailure: undefined };
-            const stopAfterFirstFailure = (error: unknown): void => {
-                if(state.stopped) {
-                    return;
-                }
-                state.firstFailure = error;
-                state.stopped = true;
-            };
-            const createWorker = async (): Promise<void> => {
-                // Stryker disable next-line llm: nextIndex advances by one per admitted folder and cannot overshoot the array length.
-                while(nextIndex < missingFolders.length && !state.stopped) {
-                    // Stryker disable next-line llm: removing the non-null assertion is type-only and has no runtime effect.
-                    const folder = missingFolders[nextIndex++]!;
-                    try {
-                        // eslint-disable-next-line no-await-in-loop -- each worker admits one folder at a time, with at most two in flight
-                        await this.createMailbox(folder);
-                    } catch (error) {
-                        stopAfterFirstFailure(error);
-                        throw error;
-                    }
-                }
-            };
-            // Wait for every admitted worker before reporting the first failure. This
-            // prevents shutdown from racing a sibling mailbox creation.
-            // Stryker disable next-line llm: createWorker ignores mapper arguments, and a surplus worker exits without side effects.
-            await Promise.allSettled(Array.from({ length: Math.min(2, missingFolders.length) }, () => createWorker()));
-            if(state.stopped) {
-                throw state.firstFailure;
-            }
             await this.loadMailboxes();
         }
     }
@@ -490,13 +449,6 @@ export class WildDuckClient {
     }
 
     /**
-     * Search emails using WildDuck API.
-     */
-    async search(params: WildDuckSearchParams): Promise<WildDuckSearchResult[]> {
-        return this.withAuthRetry(() => this.doSearch(params));
-    }
-
-    /**
      * One page of a search: at most `limit` rows after the `next` cursor, and WildDuck's cursor for
      * the page after it (absent on the last page). A cursor is only valid with the filters it came
      * from. An unknown mailbox, or a thread id WildDuck could not have issued, throws a
@@ -508,19 +460,12 @@ export class WildDuckClient {
     }
 
     /**
-     * Search a mailbox for messages with a given keyword flag and return their UIDs.
-     * Delegates to search() with keyword query restricted to the specified mailbox.
+     * Return valid UIDs from the first keyword search page and signal whether more pages exist.
      */
-    async searchByKeyword(mailboxPath: string, keyword: string): Promise<number[]> {
-        const results = await this.search({
-            query:   { keyword },
-            mailbox: mailboxPath,
-        });
-        return results.flatMap((result) => {
-            const reference = parseMailboxMessageRef(result.message);
-            // Stryker disable next-line LlmNullish: parseMailboxMessageRef only returns a uid that is a positive safe integer, so a reference's uid is never falsy and reference and reference?.uid select the same arm.
-            return reference ? [reference.uid] : [];
-        });
+    async searchByKeyword(mailboxPath: string, keyword: string): Promise<{ uids: number[], hasMore: boolean }> {
+        const { results, nextCursor } = await this.searchPage({ query: { keyword }, mailbox: mailboxPath, limit: KEYWORD_SEARCH_PAGE_SIZE });
+        const uids = results.flatMap(({ uid }) => (Number.isSafeInteger(uid) && uid > 0 ? [uid] : []));
+        return { uids, hasMore: nextCursor !== undefined };
     }
 
     /**
@@ -791,14 +736,6 @@ export class WildDuckClient {
         for(const mailbox of response.results) {
             this.mailboxMap.set(mailbox.id, mailbox.path);
             this.reverseMailboxMap.set(mailbox.path, mailbox.id);
-            // Also map the logical folder name (e.g. 'Sent Mail') via specialUse flag
-            // so that resolveMailboxId() works regardless of server-specific path names
-            // (e.g. '[Gmail]/Sent Mail' vs 'Sent Mail')
-            // Stryker disable next-line llm: unique non-empty keys make entry order irrelevant, and an absent flag cannot match.
-            const mapping = Object.entries(SPECIAL_USE_FLAGS).find(([flag]) => flag === mailbox.specialUse);
-            if(mapping) {
-                this.reverseMailboxMap.set(mapping[1], mailbox.id);
-            }
         }
     }
 
@@ -848,15 +785,7 @@ export class WildDuckClient {
         if(params.mailbox) {
             searchParams.set('mailbox', this.resolveMailboxId(params.mailbox));
         }
-        if(params.searchable) {
-            searchParams.set('searchable', 'true');
-        }
         return searchParams;
-    }
-
-    private async doSearch(params: WildDuckSearchParams): Promise<WildDuckSearchResult[]> {
-        const response = await this.makeRequest<SearchResponse>(`/users/me/search?${this.searchQuery(params).toString()}`, { method: 'GET' });
-        return response.results.map(result => this.mapSearchResult(result));
     }
 
     private async doSearchPage(request: WildDuckSearchPageRequest): Promise<WildDuckSearchPage> {
@@ -1076,13 +1005,11 @@ export class WildDuckClient {
     }
 
     /**
-     * Map raw header record and replyTo into a typed EmailHeaders object.
+     * Map the headers used by the classifier.
      */
-    private mapHeaders(hdrs: Record<string, string>, replyTo: { address: string, name?: string } | undefined): EmailHeaders {
+    private mapHeaders(hdrs: Record<string, string>): EmailHeaders {
         return {
             ...(hdrs['message-id']             ? { messageId: hdrs['message-id'] }                         : {}),
-            ...(hdrs['in-reply-to']            ? { inReplyTo: hdrs['in-reply-to'] }                        : {}),
-            ...(replyTo?.address               ? { replyTo: replyTo.address }                               : {}),
             ...(hdrs['authentication-results'] ? { authenticationResults: hdrs['authentication-results'] } : {}),
             ...(hdrs['x-rspamd-report']        ? { xRspamdReport: hdrs['x-rspamd-report'] }                : {}),
             ...(hdrs['x-rspamd-score']         ? { xRspamdScore: hdrs['x-rspamd-score'] }                  : {}),
@@ -1099,7 +1026,7 @@ export class WildDuckClient {
         const cc   = (response.cc ?? []).map(addr => mapAddress(addr));
 
         // Map headers
-        const headers = this.mapHeaders(response.headers ?? {}, response.replyTo);
+        const headers = this.mapHeaders(response.headers ?? {});
 
         // Map attachment metadata for lazy fetching (data not fetched here)
         // Stryker disable next-line llm: attachment id, filename, and sizeKb are required; fallbacks differ only for malformed responses.
@@ -1115,20 +1042,16 @@ export class WildDuckClient {
             : undefined;
 
         return {
-            uid:            response.id,
-            messageId:      response.messageId ?? response.headers?.['message-id'] ?? '',
+            uid:     response.id,
             from,
             to,
             cc,
-            subject:        response.subject ?? '',
+            subject: response.subject ?? '',
             // Stryker disable next-line llm: date is contractually non-null, and undefined and an empty string both produce Invalid Date.
-            date:           new Date(response.date),
+            date:    new Date(response.date),
             ...body,
-            // Stryker disable next-line NumberLiteralValue: the fallback is compared only with > 0, so any non-positive value is equivalent.
-            hasAttachments: (response.attachments?.length ?? 0) > 0,
             headers,
             verificationResults,
-            attachments:    [],
             attachmentMeta,
         };
     }

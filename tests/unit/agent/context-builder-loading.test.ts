@@ -2405,7 +2405,7 @@ describe('createContextBuilder loading methods', () => {
                 wildDuckClient: {
                     getMailboxCounts: mock(async () => ({ total: 1, unseen: 1 })),
                     listMessages:     mock(async () => [{ id: 1, from: { address: 'order@example.com' }, subject: 'Inbox order marker', date: '2026-03-18T09:00:00.000Z' }]),
-                    searchByKeyword:  mock(async (_folder: string, keyword: string) => (keyword === 'SendRejectedByAdmin' ? [2] : [])),
+                    searchByKeyword:  mock(async (_folder: string, keyword: string) => ({ uids: keyword === 'SendRejectedByAdmin' ? [2] : [], hasMore: false })),
                     getMessage:       mock(async () => ({ id: 2, subject: 'Rejected order marker', to: [{ address: 'recipient@example.com' }], metaData: { rejectedAt: '2026-03-18T09:30:00.000Z', reason: 'Order test' } })),
                 },
             };
@@ -2791,7 +2791,7 @@ describe('createContextBuilder loading methods', () => {
                         { id: 1, from: { name: 'Alice', address: 'alice@example.com' }, subject: 'Hello', date: '2025-01-15T10:00:00.000Z' },
                         { id: 2, from: { address: 'bob@example.com' },                  subject: 'World', date: '2025-01-15T11:00:00.000Z' },
                     ]),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2822,7 +2822,7 @@ describe('createContextBuilder loading methods', () => {
                     getMailboxCounts: mock(async () => ({ total: 5, unseen: 3 })),
                     getMessage:       mock(() => Promise.resolve(null)),
                     listMessages:     mock(async () => [{ id: 1, from: { address: 'alice@example.com' }, subject: 'Hello', date: '2025-01-15T10:00:00.000Z' }]),
-                    searchByKeyword:  mock(async () => []),
+                    searchByKeyword:  mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2841,7 +2841,7 @@ describe('createContextBuilder loading methods', () => {
                     getMailboxCounts: mock(async () => ({ total: 5, unseen: 0 })),
                     getMessage:       mock(() => Promise.resolve(null)),
                     listMessages:     mock(async () => []),
-                    searchByKeyword:  mock(async () => []),
+                    searchByKeyword:  mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2865,7 +2865,7 @@ describe('createContextBuilder loading methods', () => {
                     }),
                     getMessage:      mock(() => Promise.resolve(null)),
                     listMessages:    mock(async () => []),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2894,7 +2894,7 @@ describe('createContextBuilder loading methods', () => {
                     listMessages:     mock(async () => [
                         { id: 10, from: { address: 'x@x.com' }, subject: 'Only', date: '2025-01-15T09:00:00.000Z' },
                     ]),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2918,7 +2918,7 @@ describe('createContextBuilder loading methods', () => {
                     listMessages:     mock(async () => [
                         { id: 42, from: { address: 'sender@example.com' }, subject: 'Test', date: '2025-01-15T09:00:00.000Z' },
                     ]),
-                    searchByKeyword: mock(async () => []),
+                    searchByKeyword: mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2950,12 +2950,7 @@ describe('createContextBuilder loading methods', () => {
                         },
                     })),
                     listMessages:    mock(async () => []),
-                    searchByKeyword: mock(async (_folder: string, keyword: string) => {
-                        if(keyword === 'SendRejectedByAdmin') {
-                            return [99];
-                        }
-                        return []; // No gave-up drafts — isolate subject to rejection line only
-                    }),
+                    searchByKeyword: mock(async () => ({ uids: [99], hasMore: true })),
                 },
             };
 
@@ -2981,7 +2976,7 @@ describe('createContextBuilder loading methods', () => {
                     getMailboxCounts: mock(async () => ({ total: 0, unseen: 0 })),
                     getMessage:       mock(() => Promise.resolve(null)),
                     listMessages:     mock(async () => []),
-                    searchByKeyword:  mock(async () => []),
+                    searchByKeyword:  mock(async () => ({ uids: [], hasMore: false })),
                 },
             };
 
@@ -2992,7 +2987,7 @@ describe('createContextBuilder loading methods', () => {
             expect(result.trim().split('\n\n')).toHaveLength(1);
         });
 
-        test('should skip drafts without rejectedAt in metaData', async () => {
+        test.each([false, true])('reports whether more drafts exist when none on the first page can be shown (%s)', async (hasMore) => {
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => []);
             backend.listByLayer = mock(async () => ({ items: [] }));
@@ -3010,7 +3005,7 @@ describe('createContextBuilder loading methods', () => {
                     })),
                     listMessages:    mock(async () => []),
                     searchByKeyword: mock(async (_folder: string, keyword: string) => {
-                        return keyword === 'SendRejectedByAdmin' ? [55] : [];
+                        return { uids: keyword === 'SendRejectedByAdmin' ? [55] : [], hasMore };
                     }),
                 },
             };
@@ -3018,7 +3013,11 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, emailService });
             const result = await contextBuilder.buildPerchContext();
 
-            expect(result).not.toContain('Messages You Attempted to Send');
+            if(hasMore) {
+                expect(result).toContain('## Messages You Attempted to Send (Rejected by Admin)\nMore rejected drafts are available beyond the first 250 search results.');
+            } else {
+                expect(result).not.toContain('Messages You Attempted to Send');
+            }
         });
 
         test('should log warning and not crash when searchByKeyword throws', async () => {
@@ -3058,7 +3057,7 @@ describe('createContextBuilder loading methods', () => {
                     getMessage:       mock(() => Promise.reject(new Error('WildDuck getMessage failed'))),
                     listMessages:     mock(async () => []),
                     searchByKeyword:  mock(async (_folder: string, keyword: string) => {
-                        return keyword === 'SendRejectedByAdmin' ? [99] : [];
+                        return { uids: keyword === 'SendRejectedByAdmin' ? [99] : [], hasMore: false };
                     }),
                 },
             };

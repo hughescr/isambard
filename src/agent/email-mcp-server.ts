@@ -937,8 +937,8 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                 {},
                 withHealthGuard(options.healthRegistry, 'email', options.reconnectionLoop,
                     withEmailToolErrorHandling('getRejectedDrafts', async (): Promise<CallToolResult> => {
-                        const rejectedUids = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
-                        const adminRejectedSection = await buildAdminRejectedSubsection(rejectedUids, wildDuckClient);
+                        const rejectedPage = await searchDraftsByReviewState(wildDuckClient, 'rejected_by_admin');
+                        const adminRejectedSection = await buildAdminRejectedSubsection(rejectedPage, wildDuckClient);
 
                         return mcpTextResult(adminRejectedSection ?? 'No drafts rejected by admin review.');
                     })),

@@ -776,7 +776,10 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
         const deliver = createApprovedActionOutcomeDelivery({
             fetchChannel:   async () => channel,
             isDiscordReady: () => true,
-            queueOutcome:   (action, notice) => notify() && pending.queueOutcome(action, notice),
+            queueOutcome:   (action, notice) => {
+                notify();
+                return pending.queueOutcome(action, notice);
+            },
             backend,
             cardEdits,
             adminChannelId: 'admin-review' as ChannelId,
@@ -995,19 +998,19 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
         expect(await backend.get(ACTION_ID)).toEqual(decided);
     });
 
-    test('an interim report Izzy never took does not hold back the escalation', async () => {
+    test('a queued but unconsumed interim notice does not hold back escalation', async () => {
         await createUnknown({ outcomeReportPending: true });
         const discord = makeDiscord();
-        discord.notify.mockImplementation(() => false);
 
         const pass = await createApprovedActionOutcomeReporter({ backend, deliver: discord.deliver, logger: makeLogger(), now: () => Date.parse(FROZEN_AT) + (2 * DAY_MS) }).reportOnce();
 
-        expect(pass).toEqual({ delivered: 0, pending: 1 });
+        expect(pass).toEqual({ delivered: 1, pending: 0 });
         expect(controlsShown(discord.edit)).toEqual([true]);
         expect(discord.send).toHaveBeenCalledTimes(1);
-        expect(await backend.get(ACTION_ID)).toMatchObject({ state: 'unverified', escalated: true, outcomeReportPending: true });
-        expect(await backend.get(ACTION_ID)).not.toHaveProperty('outcomeNotified');
+        expect(await backend.get(ACTION_ID)).toMatchObject({ state: 'unverified', escalated: true });
+        expect(await backend.get(ACTION_ID)).not.toHaveProperty('outcomeReportPending');
         expect(await backend.getAdminPing(ACTION_ID)).toStrictEqual({});
+        expect(db.query('SELECT COUNT(*) AS count FROM pending_notices').get()).toEqual({ count: 1 });
     });
 
     test('an escalation still waiting on the card when the admin resends never paints stale controls over the resend', async () => {

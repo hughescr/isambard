@@ -3,14 +3,14 @@
  *
  * Key responsibilities:
  *  - Lazy init: constructs Bun.WebView only on first method call.
- *  - Platform precheck: rejects on non-darwin when backend resolves to webkit.
+ *  - Platform precheck: rejects on non-macOS hosts.
  *  - Evaluate mutex: serializes evaluate() calls (Bun.WebView only allows one at a time).
  *  - Console ring buffer: captures up to 200 page console entries (cleared on reinit).
  *  - Idempotent close(): safe to call multiple times; re-initialises on next call.
  *  - Scroll pre-validation: rejects NaN/Infinity before touching the view.
  *  - Navigate timeout recovery: races navigate() against navigationTimeoutMs; on timeout
  *    calls reload() up to 2 more times; on third timeout closes the view so lazy-reinit
- *    fires on next tool call (persistent dataStore survives so cookies/sessions come back).
+ *    fires on the next tool call.
  */
 import { logger } from '@hughescr/logger';
 import type { BrowserAdapter, ClickOptions, ConsoleLogEntry } from './types';
@@ -26,13 +26,8 @@ import { BrowserError, BrowserNavigateTimeoutError } from '@/errors';
  * at the MCP server layer, not inside the adapter.
  */
 export interface WebViewAdapterConfig {
-    backend:             'auto' | 'webkit' | 'chrome'
-    viewportWidth:       number
-    viewportHeight:      number
     navigationTimeoutMs: number
     actionTimeoutMs:     number
-    dataStorePath?:      string
-    chromePath?:         string
 }
 
 // ============================================================================
@@ -40,12 +35,9 @@ export interface WebViewAdapterConfig {
 // ============================================================================
 
 interface WebViewOptions {
-    width:      number
-    height:     number
-    backend?:   string | { type: string, path?: string }
-    headless?:  boolean
-    console?:   (type: string, ...args: unknown[]) => void
-    dataStore?: { directory: string }
+    width:    number
+    height:   number
+    console?: (type: string, ...args: unknown[]) => void
 }
 
 interface RawWebView {
@@ -64,7 +56,7 @@ interface RawWebView {
     scroll(dx: number, dy: number): Promise<void>
     scrollTo(selector: string, opts?: { block?: 'start' | 'center' | 'end', timeout?: number }): Promise<void>
     screenshot(opts?: { format?: 'png' | 'jpeg', quality?: number, encoding?: string }): Promise<Buffer | string>
-    resize(w: number, h: number): void
+    resize(w: number, h: number): Promise<void>
     close(): void
 }
 
@@ -75,6 +67,8 @@ type WebViewFactory = (opts: WebViewOptions) => RawWebView;
 // Constants
 // ============================================================================
 
+const INITIAL_VIEWPORT_WIDTH = 1280;
+const INITIAL_VIEWPORT_HEIGHT = 800;
 const CONSOLE_RING_BUFFER_SIZE = 200;
 const WAIT_FOR_SELECTOR_POLL_MS = 50;
 
@@ -123,7 +117,7 @@ export function createWebViewAdapter(
     // so TS cannot verify the structural overlap via a direct single cast.
     // boundary cast: Bun.WebView extends EventTarget which RawWebView does not; structural overlap cannot be verified by TS without going through unknown first
     const bunWebView = (opts: WebViewOptions): RawWebView =>
-        new Bun.WebView(opts as Bun.WebView.ConstructorOptions) as unknown as RawWebView;
+        new Bun.WebView(opts) as unknown as RawWebView;
     const factory: WebViewFactory = webViewFactory ?? bunWebView;
     const delay: DelayFn = delayFn ?? timerDelay;
 
@@ -154,32 +148,11 @@ export function createWebViewAdapter(
         // FIX 8: without this, logs from before close() bleed through after reinit.
         consoleLogs.length = 0;
 
-        // Platform precheck
-        if(config.backend === 'webkit' && process.platform !== 'darwin') {
-            throw new BrowserError(
-                'Bun.WebView requires macOS when using the WebKit backend. '
-                + "On other platforms, set backend: 'chrome'."
-            );
+        if(process.platform !== 'darwin') {
+            throw new BrowserError('Browser tools require macOS.');
         }
 
-        // Build constructor options
-        const opts: WebViewOptions = {
-            width:   config.viewportWidth,
-            height:  config.viewportHeight,
-            console: onConsole,
-        };
-
-        if(config.backend !== 'auto') {
-            opts.backend = (config.backend === 'chrome' && config.chromePath !== undefined)
-                ? { type: 'chrome', path: config.chromePath }
-                : config.backend;
-        }
-
-        if(config.dataStorePath) {
-            opts.dataStore = { directory: config.dataStorePath };
-        }
-
-        view = factory(opts);
+        view = factory({ width: INITIAL_VIEWPORT_WIDTH, height: INITIAL_VIEWPORT_HEIGHT, console: onConsole });
         return view;
     }
 
@@ -383,9 +356,8 @@ export function createWebViewAdapter(
             return v.screenshot(opts) as Promise<Buffer>;
         },
 
-        resize(width: number, height: number): void {
-            const v = ensureView();
-            v.resize(width, height);
+        async resize(width: number, height: number): Promise<void> {
+            await ensureView().resize(width, height);
         },
 
         async waitForSelector(selector: string, timeoutMs?: number): Promise<void> {

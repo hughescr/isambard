@@ -10,8 +10,7 @@ export type { AssistantContentBlock, AssistantFrame, TextBlock, ThinkingBlock, T
 export { createStreamEventLogger, createRoleLogger, type StreamEventLogger, type FieldLogger } from './stream-event-logger';
 export { createCompactionHooks, type CompactionSink } from './hooks/compaction';
 export { createBootBundleHooks } from './hooks/boot-bundle';
-export { createSessionLifecycleHooks, type SessionLifecycleHooksDeps } from './hooks/lifecycle';
-export { createTaskTrackingHooks } from './hooks/task-tracking';
+export { createSessionLifecycleHooks } from './hooks/lifecycle';
 export { createTaskLaunchHooks, type CreateTaskLaunchHooksParams } from './hooks/task-launch';
 export { createAgentNamingHooks, type CreateAgentNamingHooksParams } from './hooks/agent-naming';
 export { createPeerMessageHooks, parsePeerMessage, type CreatePeerMessageHooksParams } from './hooks/peer-message';

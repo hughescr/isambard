@@ -268,9 +268,6 @@ export function loadConfig(source: EnvSource = process.env): Config {
                 crossrefMailto:     nonEmptyEnv(reader, 'ZOTERO_CROSSREF_MAILTO'),
             }
             : undefined,
-        // Browser config: unconditionally provide an empty object so Zod fills in all defaults.
-        // Feature gating is done at runtime (process.platform === 'darwin') in src/index.ts.
-        browser:     {},
         // Vector index config: provide env-var overrides or let Zod fill in all defaults.
         vectorIndex: {
             enabled:    reader.plain('VECTOR_INDEX_ENABLED').default('true').asBool(),

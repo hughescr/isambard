@@ -9,12 +9,9 @@ import { mockLogger } from '../../../setup';
 // ---------------------------------------------------------------------------
 
 interface FakeWebViewOptions {
-    width:      number
-    height:     number
-    backend?:   string | { type: string, path?: string }
-    headless?:  boolean
-    console?:   (type: string, ...args: unknown[]) => void
-    dataStore?: { directory: string }
+    width:    number
+    height:   number
+    console?: (type: string, ...args: unknown[]) => void
 }
 
 class FakeWebView {
@@ -56,7 +53,7 @@ class FakeWebView {
     // Returns a Buffer to match the real Bun.WebView { encoding: 'buffer' } call
     screenshot = mock(async (_opts?: unknown): Promise<Buffer> => Buffer.from('fake-image-data'));
 
-    resize = mock((_w: number, _h: number): void => {});
+    resize = mock(async (_w: number, _h: number): Promise<void> => {});
 
     close = mock((): void => { this._closed = true; });
 
@@ -92,11 +89,7 @@ function makeControllableDelay() {
     return { delayCalls, fakeDelay };
 }
 
-// WebViewAdapterConfig no longer includes maxScreenshotBytes/maxTextBytes
 const defaultConfig: WebViewAdapterConfig = {
-    backend:             'webkit',
-    viewportWidth:       1280,
-    viewportHeight:      800,
     navigationTimeoutMs: 30_000,
     actionTimeoutMs:     10_000,
 };
@@ -112,13 +105,7 @@ function makeFactory() {
 
 // Every test in this file drives createWebViewAdapter() against a FakeWebView injected via
 // the factory parameter — none ever touches the real Bun.WebView/WebKit engine, on any OS.
-// The adapter's platform precheck (webview-adapter.ts, ensureView) rejects backend:'webkit'
-// on non-darwin BEFORE the factory is called, so without this stub every test using the
-// (webkit) defaultConfig runs only on real macOS despite asserting nothing platform-
-// specific. Stub process.platform to 'darwin' file-wide so these fake-based unit tests are
-// platform-independent. The 'platform precheck' describe below overrides this per-test to
-// exercise both branches of the real check; hook nesting (outer beforeEach first, outer
-// afterEach last) means its own capture/restore composes correctly inside this stub.
+// Stub macOS so the platform precheck allows the fake factory on any test host.
 let realPlatform: string;
 
 beforeEach(() => {
@@ -169,105 +156,20 @@ describe('createWebViewAdapter — lazy init', () => {
 // Constructor options mapping
 // ---------------------------------------------------------------------------
 
-describe('createWebViewAdapter — constructor mapping', () => {
-    test('reports the actionable platform error before constructing WebKit on non-macOS', async () => {
-        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-        Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
-        try {
-            const factory = makeFactory();
-            const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
-            await expect(adapter.navigate('https://example.com')).rejects.toThrow(
-                'Bun.WebView requires macOS when using the WebKit backend. On other platforms, set backend: \'chrome\'.'
-            );
-            expect(factory).not.toHaveBeenCalled();
-        } finally {
-            Object.defineProperty(process, 'platform', platform);
-        }
-    });
-
-    test('passes width and height from config', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, viewportWidth: 1920, viewportHeight: 1080 },
-            factory,
-            immediateDelay
-        );
-        await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.width).toBe(1920);
-        expect(fakeView.constructorOptions.height).toBe(1080);
-    });
-
-    test('passes webkit backend when config.backend is webkit', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'webkit' },
-            factory,
-            immediateDelay
-        );
-        await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.backend).toBe('webkit');
-    });
-
-    test('does not switch a WebKit backend when a Chrome path is also configured', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'webkit', chromePath: '/usr/bin/chromium' },
-            factory,
-            immediateDelay
-        );
-        await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.backend).toBe('webkit');
-    });
-
-    test('passes dataStore when dataStorePath is provided', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, dataStorePath: '/tmp/test-profile' },
-            factory,
-            immediateDelay
-        );
-        await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.dataStore).toEqual({ directory: '/tmp/test-profile' });
-    });
-
-    test('omits dataStore when dataStorePath is not provided', async () => {
+describe('createWebViewAdapter — constructor options', () => {
+    test('uses the fixed initial viewport without a backend or profile override', async () => {
         const factory = makeFactory();
         const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
         await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.dataStore).toBeUndefined();
+        expect(factory.mock.calls).toEqual([[{ width: 1280, height: 800, console: expect.any(Function) }]]);
     });
 
-    test('omits backend when config.backend is auto', async () => {
+    test('rejects off macOS before constructing the view', async () => {
+        Object.defineProperty(process, 'platform', { value: 'linux', writable: true });
         const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'auto' },
-            factory,
-            immediateDelay
-        );
-        await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.backend).toBeUndefined();
-    });
-
-    test('passes chrome string backend when config.backend is chrome and no chromePath', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'chrome' },
-            factory,
-            immediateDelay
-        );
-        await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.backend).toBe('chrome');
-    });
-
-    test('passes chrome object backend when config.backend is chrome and chromePath is set', async () => {
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'chrome', chromePath: '/usr/bin/chromium' },
-            factory,
-            immediateDelay
-        );
-        await adapter.navigate('https://example.com');
-        expect(fakeView.constructorOptions.backend).toEqual({ type: 'chrome', path: '/usr/bin/chromium' });
+        const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
+        await expect(adapter.navigate('https://example.com')).rejects.toThrow('Browser tools require macOS.');
+        expect(factory).not.toHaveBeenCalled();
     });
 });
 
@@ -431,51 +333,6 @@ describe('createWebViewAdapter — close', () => {
 // ---------------------------------------------------------------------------
 // Platform precheck
 // ---------------------------------------------------------------------------
-
-describe('createWebViewAdapter — platform precheck', () => {
-    let originalPlatform: string;
-
-    beforeEach(() => {
-        originalPlatform = process.platform;
-    });
-
-    afterEach(() => {
-        Object.defineProperty(process, 'platform', { value: originalPlatform, writable: true });
-    });
-
-    test('throws on non-darwin when backend is webkit', async () => {
-        Object.defineProperty(process, 'platform', { value: 'linux', writable: true });
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'webkit' },
-            factory,
-            immediateDelay
-        );
-        await expect(adapter.navigate('https://example.com')).rejects.toThrow(/macOS/i);
-    });
-
-    test('does not throw on darwin when backend is webkit', async () => {
-        Object.defineProperty(process, 'platform', { value: 'darwin', writable: true });
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'webkit' },
-            factory,
-            immediateDelay
-        );
-        await expect(adapter.navigate('https://example.com')).resolves.toBeUndefined();
-    });
-
-    test('does not throw on non-darwin when backend is chrome', async () => {
-        Object.defineProperty(process, 'platform', { value: 'linux', writable: true });
-        const factory = makeFactory();
-        const adapter = createWebViewAdapter(
-            { ...defaultConfig, backend: 'chrome' },
-            factory,
-            immediateDelay
-        );
-        await expect(adapter.navigate('https://example.com')).resolves.toBeUndefined();
-    });
-});
 
 // ---------------------------------------------------------------------------
 // Evaluate mutex — serializes concurrent calls
@@ -1138,8 +995,15 @@ describe('createWebViewAdapter — resize delegation', () => {
         const factory = makeFactory();
         const adapter = createWebViewAdapter(defaultConfig, factory, immediateDelay);
         await adapter.navigate('https://example.com');
-        adapter.resize(1920, 1080);
+        await adapter.resize(1920, 1080);
         expect(fakeView.resize).toHaveBeenCalledWith(1920, 1080);
+    });
+
+    test('resize propagates a rejection from the view', async () => {
+        const adapter = createWebViewAdapter(defaultConfig, makeFactory(), immediateDelay);
+        await adapter.navigate('https://example.com');
+        fakeView.resize.mockRejectedValueOnce(new Error('view resize failed'));
+        await expect(adapter.resize(1920, 1080)).rejects.toThrow('view resize failed');
     });
 });
 

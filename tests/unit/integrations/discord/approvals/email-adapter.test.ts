@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, mock, spyOn } from 'bun:test';
 import { MessageFlags, type ButtonInteraction, type ModalSubmitInteraction, type StringSelectMenuInteraction } from 'discord.js';
+import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../../setup';
 import type { NotifyFn, NotifyParams } from '@/agent';
 import type { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
@@ -587,21 +588,21 @@ describe('EmailApprovalInteractionAdapter', () => {
                 const cardEdits = new ApprovalCardEditGate();
                 const heldDuring: string[] = [];
                 const create = mock(async () => {
-                    heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                    heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
                     return true;
                 });
                 const deps    = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
                 const handler = makeAdapter(deps, cardEdits);
                 const { interaction, editReply } = makeButtonInteraction('email-send-approve:42');
                 editReply.mockImplementation(async () => {
-                    heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'editReply:free' : 'editReply:held');
+                    heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'editReply:free' : 'editReply:held');
                     return {};
                 });
 
                 await handler.handleButton(interaction);
 
                 expect(heldDuring).toEqual(['create:held', 'editReply:held']);
-                expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+                expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
 
             test('approve releases the card on the edit gate when recording the approval fails', async () => {
@@ -613,7 +614,7 @@ describe('EmailApprovalInteractionAdapter', () => {
 
                 await handler.handleButton(interaction);
 
-                expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+                expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
 
             test('approve passes the card ref from interaction.message', async () => {
@@ -903,14 +904,14 @@ describe('EmailApprovalInteractionAdapter', () => {
                 const handler = makeAdapter(deps, cardEdits);
                 const { interaction, editReply } = makeButtonInteraction('email-send-approveallowlist:42');
                 editReply.mockImplementation(async () => {
-                    heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'free' : 'held');
+                    heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'free' : 'held');
                     return {};
                 });
 
                 await handler.handleButton(interaction);
 
                 expect(heldDuring).toEqual(['held']);
-                expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+                expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
         });
 
@@ -976,7 +977,7 @@ describe('EmailApprovalInteractionAdapter', () => {
                     flags:   MessageFlags.Ephemeral,
                 }]]);
                 expect(deps.notify).not.toHaveBeenCalled();
-                expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+                expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
             });
 
             test('keeps the card and tells the admin privately on an unexpected error', async () => {
@@ -1137,7 +1138,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             const heldDuring: string[] = [];
             const { interaction, cardFetch } = makeModalInteraction('email-send-reject-reason:42', 'Bad content');
             cardFetch.mockImplementation(async () => {
-                heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'fetch:free' : 'fetch:held');
+                heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'fetch:free' : 'fetch:held');
                 return liveCard(42);
             });
 
@@ -1145,7 +1146,7 @@ describe('EmailApprovalInteractionAdapter', () => {
 
             expect(heldDuring).toEqual(['fetch:held']);
             expect(cardFetch.mock.calls).toEqual([[true]]);
-            expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+            expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
         });
 
         test.each([
@@ -1601,21 +1602,21 @@ describe('EmailApprovalInteractionAdapter', () => {
             const cardEdits = new ApprovalCardEditGate();
             const heldDuring: string[] = [];
             const create = mock(async () => {
-                heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
+                heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'create:free' : 'create:held');
                 return true;
             });
             const deps    = makeDeps({ sagaBackend: { create } as unknown as ApprovedOutboundActionBackend });
             const handler = makeAdapter(deps, cardEdits);
             const { interaction, editReply } = makeSelectMenuInteraction('email-allowlist-select:42', []);
             editReply.mockImplementation(async () => {
-                heldDuring.push(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined ? 'editReply:free' : 'editReply:held');
+                heldDuring.push(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined ? 'editReply:free' : 'editReply:held');
                 return {};
             });
 
             await handler.handleSelectMenu(interaction);
 
             expect(heldDuring).toEqual(['create:held', 'editReply:held']);
-            expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+            expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
         });
 
         test('select menu approve passes the card ref from interaction.message', async () => {
@@ -1872,7 +1873,7 @@ describe('EmailApprovalInteractionAdapter over mocked operations', () => {
         const deps = makeDeps();
         const handler = makeAdapter(deps, gate);
         const { interaction, cardFetch, followUp } = makeButtonInteraction('email-send-approve:42');
-        const releaseRepaint = gate.hold(CARD_MESSAGE_ID);
+        const releaseRepaint = inspectCardEditGate(gate).hold(CARD_MESSAGE_ID);
 
         const clicking = handler.handleButton(interaction);
         await drainMicrotasks();
@@ -1999,7 +2000,7 @@ describe('EmailApprovalInteractionAdapter over mocked operations', () => {
         await adapter.handleButton(interaction);
 
         expect(events).toEqual(['deferUpdate', 'cardFetch', 'allowlistCandidates:42', 'cardFetch', 'approveSend:42:direct', 'editReply', 'announceApproved:42']);
-        expect(gate.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+        expect(inspectCardEditGate(gate).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
     });
 
     test('approve+allowlist with recipients shows the select menu and approves nothing yet', async () => {
@@ -2094,13 +2095,13 @@ describe('EmailApprovalInteractionAdapter over mocked operations', () => {
             await Promise.race([started.promise, operation]);
             await drainMicrotasks();
             expect(Bun.peek.status(operation)).toBe('pending');
-            expect(cardEdits.pendingEdit(CARD_MESSAGE_ID) === undefined).toBe(c.noMessage === true);
+            expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID) === undefined).toBe(c.noMessage === true);
         } finally {
             gate.resolve();
             await operation;
         }
 
         expect(parts.followUp.mock.calls).toEqual([[{ content: c.expected, flags: MessageFlags.Ephemeral }]]);
-        expect(cardEdits.pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
+        expect(inspectCardEditGate(cardEdits).pendingEdit(CARD_MESSAGE_ID)).toBeUndefined();
     });
 });
