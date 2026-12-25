@@ -59,7 +59,7 @@ A second fence covers one library. Only `src/integrations/discord` and `src/app`
 - `no-cross-module-internal`: production code must not import another module's `@internal` symbol.
 - `no-star-export-from-non-barrel`: an `index.ts` must not `export *` from a file that is not itself an `index.ts`.
 
-`@internal` marks a symbol that is exported for its own module only. An `index.ts` exports what other modules use and nothing more; `bun dead-code` finds the rest. Tests may import any file directly, so that the public surface does not grow for them.
+`@internal` marks a symbol that is exported for its own module only. An `index.ts` exports what other modules use and nothing more. `bunx knip --tags=-nosuchtag` lists unused exports, but it can miss an unused `index.ts` entry that another `index.ts` passes on with `export *`. `bun run dead-code` alone does not list them, because the `tags` line in `knip.config.ts` limits it to symbols tagged `@internal`. Tests may import any file directly, so that the public surface does not grow for them.
 
 ## Data Layer
 
