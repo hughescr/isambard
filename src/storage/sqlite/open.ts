@@ -5,8 +5,9 @@
  * is refused, with the `chmod` that fixes it; the mode of anything that already existed is never
  * changed. SQLite gives the `-wal` and `-shm` files the database file's mode.
  *
- * The open also fails when WAL cannot be set, when a check reports a problem or cannot run, or when
- * the file's schema is newer than the code knows. `fullfsync` is on because only that gives a real
+ * The open also fails when WAL cannot be set, when a check reports a problem or cannot run, when
+ * the file's schema is newer than the code knows, or when an existing file holds no Izzy (it would
+ * become a new, empty one without a word). `fullfsync` is on because only that gives a real
  * disk flush per commit on macOS. `:memory:` (tests) is the one exception: it has no file to check, and
  * its journal mode cannot be WAL.
  *
@@ -16,11 +17,14 @@
 import { Database } from 'bun:sqlite';
 import { closeSync, mkdirSync, openSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { MEMORY_DATABASE_PATH, migrate, type SchemaStep } from './schema';
+import { MEMORY_DATABASE_PATH, migrate, readUserVersion, type SchemaStep } from './schema';
 import { DatabaseOpenRefusedError, type DatabaseOpenRefusalReason } from '@/errors';
 
 /** How long a connection waits for another connection's lock before SQLITE_BUSY. */
 export const BUSY_TIMEOUT_MS = 5000;
+
+/** What the start and the storage check say about a file at version 0 without a memories table. */
+export const EMPTY_DATABASE_DETAIL = "user_version: 0, and no memories table: the file is empty or is not Izzy's database";
 
 export interface OpenDatabaseOptions {
     /** The schema steps to apply; the shipped schema when absent. Tests inject their own. */
@@ -160,20 +164,28 @@ export function openDatabase(file: string, options: OpenDatabaseOptions = {}): D
     return finishOpen(new Database(file, { strict: true }), file, options.steps);
 }
 
-/** Opens a database read-write without creating its parent or reserving a file. */
+/** Only `openDatabase` starts a new instance, so an existing file must already hold one. */
+function refuseEmpty(db: Database, file: string): void {
+    if(readUserVersion(db) === 0 && db.query("SELECT 1 FROM sqlite_schema WHERE name = 'memories'").get() === null) {
+        throw new DatabaseOpenRefusedError(file, 'empty-database', EMPTY_DATABASE_DETAIL);
+    }
+}
+
+/** Opens a database read-write without creating its parent, reserving a file or starting a new instance in an empty one. */
 export function openExistingDatabase(file: string): Database {
     // eslint-disable-next-line n/no-sync -- bun:sqlite opens synchronously; diagnose an absent file before opening it
     if(statSync(file, { throwIfNoEntry: false }) === undefined) {
         throw new DatabaseOpenRefusedError(file, 'missing-file', 'the file does not exist; for a new or reset instance run: bun tools/storage-init.ts');
     }
     checkFilePermissions(file);
-    return finishOpen(new Database(file, { readwrite: true, create: false, strict: true }), file);
+    return finishOpen(new Database(file, { readwrite: true, create: false, strict: true }), file, undefined, refuseEmpty);
 }
 
-function finishOpen(db: Database, file: string, steps?: readonly SchemaStep[]): Database {
+function finishOpen(db: Database, file: string, steps?: readonly SchemaStep[], refuse?: typeof refuseEmpty): Database {
     return closeOnFailure(db, () => {
         configureConnection(db, file);
         verifyDatabase(db, file);
+        refuse?.(db, file);
         migrate(db, file, steps);
     });
 }

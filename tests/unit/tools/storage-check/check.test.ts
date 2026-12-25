@@ -660,6 +660,13 @@ describe('problems', () => {
         expect(problems({ ...CLEAN_RESULT, userVersion: SCHEMA_VERSION + 1 })).toEqual([`user_version: ${SCHEMA_VERSION + 1}, but this code expects ${SCHEMA_VERSION}`]);
     });
 
+    it('says that a version 0 file without a memories table is not from an older build', () => {
+        const notIzzys = ["user_version: 0, and no memories table: the file is empty or is not Izzy's database"];
+        expect(problems({ ...CLEAN_RESULT, userVersion: 0, tables: [] })).toEqual(notIzzys);
+        expect(problems({ ...CLEAN_RESULT, userVersion: 0, tables: [{ table: 'notes', rows: 1 }] })).toEqual(notIzzys);
+        expect(problems({ ...CLEAN_RESULT, userVersion: 1, tables: [] })).toEqual([`user_version: 1, but this code expects ${SCHEMA_VERSION}`]);
+    });
+
     it('lists problems of every kind in the order integrity_check, keyword indexes, revision table, capture, foreign keys, version', () => {
         expect(problems({
             integrityCheck:         ['bad'],

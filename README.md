@@ -131,7 +131,7 @@ See [docs/email-preview.md](docs/email-preview.md) for setup, settings, manual m
 
 4. **Create the database**
 
-   Izzy never creates its database: a missing file stops the start with a message. Create the empty database once, naming the file Izzy will use (the default below, or the absolute path you set in `ISAMBARD_DB_PATH` for Izzy):
+   Izzy never creates its database: a missing or empty file stops the start with a message. Create the empty database once, naming the file Izzy will use (the default below, or the absolute path you set in `ISAMBARD_DB_PATH` for Izzy):
    ```bash
    bun --no-env-file tools/storage-init.ts "$HOME/Library/Application Support/Isambard/isambard.sqlite"
    ```

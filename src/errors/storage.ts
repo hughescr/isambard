@@ -41,10 +41,11 @@ export class ValidationError extends StorageError {
 }
 
 /** Why the SQLite database was refused at open (#155). */
-export type DatabaseOpenRefusalReason = 'missing-file' | 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new' | 'unsafe-permissions';
+export type DatabaseOpenRefusalReason = 'missing-file' | 'empty-database' | 'wal-unavailable' | 'quick-check-failed' | 'foreign-key-check-failed' | 'schema-too-new' | 'unsafe-permissions';
 
 const DATABASE_OPEN_GUIDANCE = {
     'missing-file':             '',
+    'empty-database':           ' See "When Izzy refuses to start" in docs/storage-operations.md.',
     'wal-unavailable':          ' See "When Izzy refuses to start" in docs/storage-operations.md.',
     'quick-check-failed':       ' See "When Izzy refuses to start" in docs/storage-operations.md.',
     'foreign-key-check-failed': ' Follow the restore procedure in docs/storage-operations.md.',

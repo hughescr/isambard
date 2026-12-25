@@ -3,7 +3,7 @@ export { createEpochSeconds, expiresAt, type EpochSeconds } from './expiry';
 
 // Shared SQLite module (#155). Each store owns the SQL for its own tables and receives the open `Database`.
 export { selectSqliteLibrary } from './sqlite/library';
-export { openDatabase, openDatabaseReadOnly, openExistingDatabase } from './sqlite/open';
+export { EMPTY_DATABASE_DETAIL, openDatabase, openDatabaseReadOnly, openExistingDatabase } from './sqlite/open';
 export { MEMORY_DATABASE_PATH, SCHEMA_VERSION, readUserVersion } from './sqlite/schema';
 export { immediateTransaction } from './sqlite/transaction';
 export { ColumnCipher, isEncryptedColumnValue, type ColumnCell } from './sqlite/column-cipher';
