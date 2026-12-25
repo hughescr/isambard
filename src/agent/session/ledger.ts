@@ -206,7 +206,7 @@ export type LedgerEvent
       | { type: 'cost_update', cumulativeUsd: number, at: Date }
       /**
        * A bare spontaneous turn the conductor just opened (`conductor.ts`'s
-       * `beginSpontaneousTurn`), dispatched BEFORE it notifies turn subscribers so the turn
+       * `openTurn`), dispatched BEFORE it notifies turn subscribers so the turn
        * synopsis producer already has a handler — carrying the conductor's own turn id — by the
        * time the first frame arrives. The conductor is the sole minter of that id; `turnId` is
        * what every later `turn_synopsis` for this turn must match. Ignored (ledger returned by

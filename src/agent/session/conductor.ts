@@ -46,10 +46,11 @@ import { InputQueue } from './input-queue';
 import { finishedTaskStatus, type Ledger, type LedgerEvent, type LedgerStore, type LedgerTask } from './ledger';
 import type { SessionJournal, ResumeStore } from './ports';
 import { computeRecovery } from './recovery';
-import { echoedUserMessageUuids } from './result-echo';
+import { echoedUserMessageUuids, sdkStartedOrigin, type SdkStartedOrigin } from './result-echo';
 import { resultFrameToError } from './result-frame-error';
 import { openSession, type SessionHandle } from './session';
-import type { TaskLaunchRegistry } from './task-launch-registry';
+import type { TaskLaunch, TaskLaunchRegistry } from './task-launch-registry';
+import { createSilenceWatch, TURN_SILENCE_LIMIT_MS } from './turn-silence';
 import type {
     AccumulationEnvelope,
     AdoptedPeerEnvelope,
@@ -114,17 +115,12 @@ function shutDownDuringOpenError(): Error {
 const TURN_RESPONSE_TEXT_CAP = 200_000;
 
 /**
- * How long a {@link Conductor.adoptWakeTurn}-signalled `pendingWake` (R2) stays eligible for
- * adoption before it is treated as stale and dropped. The real-SDK handshake this covers
- * (`<task-notification>` UserPromptSubmit -> fresh `system/init` -> the woken turn's own first
- * assistant frame) is normally sub-second, but that first frame can legitimately miss the
- * `onFrame` adoption window entirely — e.g. arriving while a host turn runs, which then takes the
- * frame as its own. Without a TTL, that miss leaves `pendingWake` set
- * indefinitely, so the NEXT genuinely spontaneous notification turn — however much later —
- * misattributes its own reply to the original launch's channel/author. Generous enough (minutes,
- * not seconds) to tolerate real network/model-startup jitter in the legitimate handshake, while
- * still ruling out an unrelated turn hours or days afterward. Governs a pending PEER message
- * (session-peers block 2) on exactly the same terms and for exactly the same reason.
+ * How long an announced turn ({@link PendingAdoption}) may wait for its first assistant frame
+ * before it is dropped. That frame normally follows the announcement within a second, but the
+ * announcement alone does not promise a turn: the SDK can put the notice into a turn that already
+ * runs. An announcement that were kept for good would give its channel and author to a later turn
+ * that has nothing to do with it. Minutes, not seconds, so that a slow model start does not lose
+ * one. Only the wait counts: a result that names exactly the announced run is matched at any age.
  */
 const PENDING_WAKE_TTL_MS = 5 * 60 * 1000;
 
@@ -167,26 +163,48 @@ function isRootAssistantFrame(frame: SDKMessage): boolean {
 }
 
 /**
- * One adoption waiting to be attached to the next spontaneous assistant frame: a background-work
- * wake (R2) or a peer message (session-peers block 2).
+ * An announcement of a turn that the SDK starts itself: the end of background work (a wake, R2) or
+ * a peer message (session-peers block 2).
  *
  * They share ONE queue, consumed strictly oldest-first, because the SDK serves the turns it starts
- * in arrival order and the host has no way to tell which turn a given assistant frame belongs to
- * beyond that ordering. Preferring one kind over the other — as an earlier version preferred a
- * peer over a wake — mislabels BOTH turns whenever the other kind arrived first: the wake's turn
+ * in arrival order and an assistant frame does not say which turn it belongs to. Preferring one
+ * kind over the other mislabels BOTH turns whenever the other kind arrived first: the wake's turn
  * is journalled as a peer and, worse, never runs `buildWakeSettledDeferred`, so the background
- * work's result is silently never delivered to the channel that asked for it.
+ * work's result is silently never delivered to the channel that asked for it. The `result` frame
+ * does name its task's run, so {@link announcedBy} matches by that.
+ *
+ * An announcement may never get a turn: the SDK puts a notice that comes while a turn runs into
+ * that turn (#263).
  */
-interface PendingWakeAdoption {
-    kind:  'wake'
-    wake:  { taskId: string, toolUseId: string, summary: string }
-    setAt: number
+interface PendingAnnouncement {
+    setAt:       number
+    /**
+     * Set once the announced turn runs AHEAD of the host's current turn: the host pushed a message
+     * after the SDK had started the announced turn, so `currentTurn` is the message's while the
+     * frames are still the announced turn's. Holds the progress of the announced turn.
+     */
+    tracker?:    StreamTracker
+    /**
+     * Set once no turn is opened for the announcement any more, but its turn can still end: the
+     * hook that announces a turn can overtake frames that the host has not read yet. Only a result
+     * that names exactly its run is then its result. Says when that happened, because
+     * {@link forgetPassedOver} keeps it until the end of the turn after that.
+     */
+    passedOver?: 'in-this-turn' | 'in-the-last-turn'
 }
 
-interface PendingPeerAdoption {
+interface PendingWakeAdoption extends PendingAnnouncement {
+    kind:    'wake'
+    wake:    { taskId: string, toolUseId: string, summary: string }
+    /** Where the work was launched, when {@link CreateConductorParams.taskLaunches} knows it. */
+    launch?: Pick<TaskLaunch, 'channelId' | 'authorId'>
+    /** The run that ended, when the ledger knows it. */
+    runId?:  string
+}
+
+interface PendingPeerAdoption extends PendingAnnouncement {
     kind:     'peer'
     envelope: AdoptedPeerEnvelope
-    setAt:    number
 }
 
 type PendingAdoption = PendingWakeAdoption | PendingPeerAdoption;
@@ -481,7 +499,12 @@ export interface Conductor {
      * `{ input.taskId, input.toolUseId }`, that record's `channelId`/`authorId` seed the
      * synthesized envelope, so the reply reaches the channel and author that launched the work,
      * exactly like an ordinary turn. A second call before the first pending wake is consumed
-     * overwrites it and logs a warning — only the most recent call's wake is ever adopted.
+     * takes its place and logs a warning — only the most recent call's wake opens a turn.
+     *
+     * The announced turn can also run ahead of a turn that the host has already pushed. It is then
+     * settled by its own result, which names the task's run, while the host's turn stays the
+     * current one (#263). And it may never come: the SDK puts a notice into a turn that runs.
+     * Whichever wake a turn was opened for, only a result that does not name another run settles it.
      *
      * A crash while the adopted turn runs does not re-send it (the model already read the
      * notification): it settles as failed — so the wake delivery sends nothing — and the reopen
@@ -566,10 +589,10 @@ interface Deferred {
 interface QueuedItem {
     /**
      * A submitted, compaction or continuation envelope, or the synthesized/adopted envelope of a turn
-     * the SDK started itself (a `task` wake, an adopted peer). An adopted item is seeded at
-     * `retryPolicy.maxAttempts`, so it never retries through {@link beginTurn}, and a crash
-     * reopen never re-queues it either (#99): it settles as failed and the reopen handshake
-     * names it. So an adopted item is never pushed to the SDK.
+     * the SDK started itself (a `task` wake, an adopted peer). An adopted item is never pushed to
+     * the SDK: its turn has no {@link ActiveTurn.wireUuid}, so an error is not retried, and a crash
+     * reopen does not re-queue it either (#99) but settles it as failed and names it in the reopen
+     * handshake.
      */
     envelope:               QueryEnvelope | AdoptedPeerEnvelope
     priority:               SubmitPriority
@@ -621,14 +644,36 @@ interface ActiveTurn {
     escalationTimer?: TimerHandle
     /**
      * The wire uuid {@link InputQueue.push} stamped on this turn's user message — set only for a
-     * turn the host pushed (`beginTurn`); `undefined` for an adopted wake/peer turn or a
-     * spontaneous one, which the CLI started itself. A `result` frame whose echo is non-empty
-     * but does not name it answers some other message and must not settle this turn.
+     * turn the host pushed (`beginTurn`). `undefined` marks a turn that the CLI started itself:
+     * an adopted wake/peer turn or a spontaneous one.
      */
     wireUuid?:        string
+    /** Of a turn the host pushed: true once a frame has named its message, so the SDK has begun it. Until then the frames can be those of a turn that the SDK started before it read the message. */
+    started?:         boolean
+    /** True while this turn must be interrupted again as soon as it has `started`: the SDK said that the interrupt did not reach its message. */
+    stopOnStart?:     boolean
     /** Durable quiet appends ahead of this query in the same transcript. */
     quietBefore?:     string[]
+    /** Of a turn that the SDK started: the announcement that it was opened for. An assumption, until the result names the cause of the turn. */
+    announcement?:    PendingAdoption
 }
+
+/** What only a turn with an envelope has. */
+type EnvelopeTurn = ActiveTurn & { item: QueuedItem };
+
+/** The turn that runs `item`, not opened yet. */
+function turnOf(item: QueuedItem, tracker = new StreamTracker()): EnvelopeTurn {
+    const { id, kind, channelId, authorId, origin } = item.envelope;
+    return { id, item, kind, channelId, authorId, origin, tracker, escalationArmed: false };
+}
+
+/** True for the result of a notice that the SDK put into the turn after it, because two tasks ended together: an empty success without a model call. */
+function isHandedOn(frame: ResultFrame): boolean {
+    return frame.subtype === 'success' && !frame.is_error && frame.num_turns === 0;
+}
+
+/** What a turn that the host pushed fails with when its session has sent nothing for {@link TURN_SILENCE_LIMIT_MS} (#273). */
+const SILENT_TURN_ERROR = `The session sent nothing for this turn for ${TURN_SILENCE_LIMIT_MS / 60_000} minutes`;
 
 /**
  * The error an SDK-started (adopted) turn settles with when a crash cuts it off (#99). Such a
@@ -831,12 +876,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
     let previousFinishedTasks = ledgerStore.get().finishedTasks;
     let previousCompaction = ledgerStore.get().compaction;
     /**
-     * Adoptions waiting for a spontaneous assistant frame to attach themselves to, OLDEST FIRST —
-     * see {@link PendingAdoption} for why one ordered queue rather than a slot per kind, and
+     * The announced turns whose end has not been seen, OLDEST FIRST — see
+     * {@link PendingAnnouncement} for why one ordered queue rather than a slot per kind, and
      * {@link adoptPeerTurn} for the cap. `setAt` (clock time) backs the
-     * {@link PENDING_WAKE_TTL_MS} staleness sweep {@link onFrame} applies before adopting.
+     * {@link PENDING_WAKE_TTL_MS} limit that {@link nextAnnouncement} applies.
      */
     let pendingAdoptions: PendingAdoption[] = [];
+    const silence = createSilenceWatch({ clock, onSilent: handleSilentTurn });
 
     function now(): Date {
         return new Date(clock.now());
@@ -1094,21 +1140,47 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    function beginTurn(item: QueuedItem): void {
-        const at = now();
-        currentTurn = {
-            id: item.envelope.id, item, kind: item.envelope.kind, channelId: item.envelope.channelId, authorId: item.envelope.authorId, origin: item.envelope.origin, tracker: new StreamTracker(), escalationArmed: false,
-        };
+    function journalSubmitted({ id, kind, channelId }: ActiveTurn, at = now()): void {
+        journal.append({ type: 'envelope_submitted', at, envelopeId: id, kind, ...(channelId === undefined ? {} : { channelId }) });
+    }
+
+    /** Makes `turn` the current one, whoever started it. The only place where a turn begins. */
+    function openTurn(turn: ActiveTurn, at = now()): void {
+        currentTurn = turn;
+        silence.start();
+        if(turn.item === undefined) {
+            // One id for `currentTurn` and the ledger's turn: the ledger drops a `turn_synopsis`
+            // whose id is not its own turn's. onFrame opens the turn before it tells the turn's
+            // subscribers of the frame, so the synopsis producer is live for the very first one.
+            ledgerStore.dispatch({ type: 'spontaneous_turn_opened', turnId: turn.id, at });
+            return;
+        }
         const meta: EnvelopeMeta = {
-            id: item.envelope.id, kind: item.envelope.kind, channelId: item.envelope.channelId, seed: item.envelope.synopsisSeed,
+            id: turn.id, kind: turn.kind, channelId: turn.channelId, seed: turn.item.envelope.synopsisSeed,
         };
         ledgerStore.dispatch({ type: 'turn_submitted', envelope: meta, at });
-        journal.append({
-            type: 'envelope_submitted', at, envelopeId: item.envelope.id, kind: item.envelope.kind, ...(item.envelope.channelId === undefined ? {} : { channelId: item.envelope.channelId }),
-        });
-        currentTurn.quietBefore = [...quietReceipts.keys()];
+        journalSubmitted(turn, at);
+    }
+
+    /** Takes the current turn out of use, before anything settles it. The only place where a turn ends. */
+    function endTurn(): ActiveTurn | null {
+        const turn = currentTurn;
+        currentTurn = null;
+        silence.stop();
+        if(turn?.escalationTimer !== undefined) {
+            clock.clearTimer(turn.escalationTimer);
+        }
+        resolveTurnEndedWaiters();
+        return turn;
+    }
+
+    /** Opens `item`'s turn and pushes its message to the SDK. */
+    function beginTurn(item: QueuedItem): void {
+        const turn = turnOf(item);
+        openTurn(turn);
+        turn.quietBefore = [...quietReceipts.keys()];
         // Set: processQueue waits while a session is being replaced, nothing is queued without one, and submitCompact refuses.
-        currentTurn.wireUuid = currentQueue!.push(toSdkUserMessage(item.envelope));
+        turn.wireUuid = currentQueue!.push(toSdkUserMessage(item.envelope));
     }
 
     function processQueue(): void {
@@ -1156,16 +1228,33 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Interrupts the running turn, recording `source` on it unless another source already asked (the first source wins). */
     async function interruptCurrentTurnInternal(source: CancellationSource, reason: string | undefined): Promise<void> {
         const handle = currentHandleRef;
-        if(handle === undefined || currentTurn === null || currentTurn.interruptSource !== undefined) {
+        const turn = currentTurn;
+        if(handle === undefined || turn === null || turn.interruptSource !== undefined) {
             return;
         }
-        currentTurn.interruptSource = source;
+        turn.interruptSource = source;
         logger.debug({ reason, source }, 'Conductor requesting interrupt');
         try {
-            await handle.interrupt();
+            const receipt = await handle.interrupt();
+            // The SDK stopped a turn of its own that ran ahead of this one's message, which it
+            // runs next (#263).
+            if(receipt?.still_queued.some(uuid => uuid === turn.wireUuid)) {
+                stopOnceStarted(turn, handle);
+            }
         } catch (error) {
             logger.error({ error }, 'Conductor interrupt failed');
         }
+    }
+
+    /** Interrupts `turn` once more, as soon as the SDK has begun it; {@link noteTurnStart} calls again then. */
+    function stopOnceStarted(turn: ActiveTurn, handle: SessionHandle): void {
+        turn.stopOnStart = !turn.started;
+        if(turn.stopOnStart || turn !== currentTurn) {
+            return;
+        }
+        handle.interrupt().catch((error: unknown) => {
+            logger.error({ error }, 'Conductor interrupt failed');
+        });
     }
 
     function armHumanWaitEscalation(): void {
@@ -1256,13 +1345,18 @@ export function createConductor(params: CreateConductorParams): Conductor {
         });
     }
 
-    /** An `is_error` result: retries per `retryPolicy` when the classified error is transient/rate-limited, attempts remain and shutdown has not begun (no retry could ever run after that), else fails the turn. */
+    /**
+     * An `is_error` result: retries per `retryPolicy` when the host pushed the turn's message, the
+     * classified error is transient/rate-limited, attempts remain and shutdown has not begun (no
+     * retry could ever run after that), else fails the turn. A turn that the SDK started is never
+     * retried: that would push its input as a second, unframed user message.
+     */
     function settleErroredTurn(turn: ActiveTurn, item: QueuedItem, frame: ResultFrame, contextUsagePercent: number): void {
         const error = resultFrameToError(frame);
         const classification = classifyError(error);
         // Stryker disable next-line llm: attempts and maxAttempts are both integers (attempts starts at 1 and is only incremented; maxAttempts is z.int()), so `< maxAttempts` and `<= maxAttempts - 1` are the same comparison
         const canRetry = (classification.category === 'transient' || classification.category === 'rate_limited') && item.attempts < retryPolicy.maxAttempts;
-        if(!canRetry || shuttingDown) {
+        if(!canRetry || turn.wireUuid === undefined || shuttingDown) {
             failTurn(turn, item, error, contextUsagePercent);
             return;
         }
@@ -1321,18 +1415,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     function afterResult(frame: ResultFrame): void {
-        const turn = currentTurn;
-        currentTurn = null;
-        if(turn?.escalationTimer !== undefined) {
-            clock.clearTimer(turn.escalationTimer);
-        }
+        const turn = endTurn();
         if(wakeSettleFrom !== undefined) {
             // The SDK delivers a wake it deferred behind a running turn right after that turn
             // ends, so a background finish seen earlier in this session makes every turn end a
             // fresh reason for a held reopen (#97) to wait out REOPEN_WAKE_SETTLE_MS.
             wakeSettleFrom = clock.now();
         }
-        resolveTurnEndedWaiters();
         // Stryker disable llm: turn is ActiveTurn | null, an object type, so `turn !== null` and the truthy check select the same branch for every possible value
         if(turn !== null) {
             settleTurn(turn, frame);
@@ -1362,20 +1451,15 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * an adopted wake's {@link CreateConductorParams.onWakeTurnSettled}) would stay pending forever.
      *
      * Journals the same reply-less `turn_completed` row an interrupted turn gets when its result
-     * arrives in time. Also clears the turn's human-wait escalation timer and releases shutdown's
-     * own turn-end waiter, so no timer outlives the conductor. Deliberately injects no
+     * arrives in time. {@link endTurn} also clears the turn's timers, so none outlives the
+     * conductor, and releases shutdown's own turn-end waiter. Deliberately injects no
      * continuation note: `pendingQueue` never drains again once shutdown has begun.
      */
     function settleTurnCutOffByShutdown(): void {
-        const turn = currentTurn;
+        const turn = endTurn();
         if(turn === null) {
             return;
         }
-        currentTurn = null;
-        if(turn.escalationTimer !== undefined) {
-            clock.clearTimer(turn.escalationTimer);
-        }
-        resolveTurnEndedWaiters();
         const cancellationSource = turn.interruptSource ?? 'shutdown';
         logger.info({ turnId: turn.id, kind: turn.kind, cancellationSource }, 'Conductor shutdown settled the turn still running as interrupted');
         if(turn.item === undefined) {
@@ -1428,21 +1512,21 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Consumes `wake` (R2): synthesizes a `task`-kind envelope — `channelId`/`authorId` from
-     * {@link taskLaunches}'s lookup, when a launch record is found — and opens it as the current
-     * turn exactly like {@link beginTurn} (ledger `turn_submitted`, journal
-     * `envelope_submitted`), EXCEPT it pushes nothing to the SDK queue: the SDK already started
-     * this turn on its own (the `<task-notification>` wake), so pushing again would submit a
-     * second, unwanted user message. For the same reason, the synthesized item is seeded at
-     * `retryPolicy.maxAttempts` (non-retryable): a transient `is_error` result on this turn must
-     * fail immediately (`failTurn`) rather than retry through `settleErroredTurn` -> `scheduleRetry`
-     * -> `beginTurn`, which WOULD push `wake.summary` into the SDK queue as a fresh, unframed user
-     * message — exactly the second submission this function exists to avoid. Forgets the launch
-     * record once adopted.
+     * Consumes `entry`: the turn that it announces, not opened yet. Nothing of it is pushed to the
+     * SDK, which has already started the turn on its own.
+     *
+     * A wake (R2) gets a synthesized `task`-kind envelope, with the `channelId`/`authorId` of the
+     * launch when it is known; the launch record is then forgotten. For a
+     * peer message (session-peers block 2) nobody waits and nothing is delivered: Claude answers a
+     * peer with its own `SendMessage` call.
      */
-    function beginAdoptedWakeTurn(wake: { taskId: string, toolUseId: string, summary: string }): void {
-        const launch = taskLaunches?.lookup(wake);
-        const at = now();
+    function announcedTurn(entry: PendingAdoption): EnvelopeTurn {
+        pendingAdoptions = pendingAdoptions.filter(other => other !== entry);
+        if(entry.kind === 'peer') {
+            return { ...turnOf({ envelope: entry.envelope, priority: 'normal', attempts: 1, deferred: internalDeferred() }, entry.tracker), announcement: entry };
+        }
+        const { wake, launch } = entry;
+        taskLaunches?.forget(wake.taskId);
         const envelope: TaskQueryEnvelope = {
             id:           crypto.randomUUID(),
             mode:         'query',
@@ -1450,62 +1534,50 @@ export function createConductor(params: CreateConductorParams): Conductor {
             text:         wake.summary,
             channelId:    launch?.channelId,
             authorId:     launch?.authorId,
-            createdAt:    at,
+            createdAt:    now(),
             synopsisSeed: toSynopsisSeed(wake.summary),
         };
-        const item: QueuedItem = {
-            envelope, priority: 'normal', attempts: retryPolicy.maxAttempts, deferred: buildWakeSettledDeferred(envelope),
-        };
-        currentTurn = {
-            id: envelope.id, item, kind: 'task', channelId: envelope.channelId, authorId: envelope.authorId, tracker: new StreamTracker(), escalationArmed: false,
-        };
-        const meta: EnvelopeMeta = {
-            id: envelope.id, kind: envelope.kind, channelId: envelope.channelId, seed: envelope.synopsisSeed,
-        };
-        ledgerStore.dispatch({ type: 'turn_submitted', envelope: meta, at });
-        journal.append({
-            type: 'envelope_submitted', at, envelopeId: envelope.id, kind: envelope.kind, ...(envelope.channelId === undefined ? {} : { channelId: envelope.channelId }),
-        });
-        taskLaunches?.forget(wake.taskId);
+        return { ...turnOf({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope) }, entry.tracker), announcement: entry };
+    }
+
+    /** True while the next turn that the SDK starts can be that of `entry`. */
+    function isWaiting(entry: PendingAdoption): boolean {
+        return entry.tracker === undefined && entry.passedOver === undefined;
+    }
+
+    /** Opens no turn for `entries` any more. A wake can still get its reply (see {@link PendingAnnouncement.passedOver}); a peer message has no run to match a later result by, so it is forgotten. */
+    function passOver(entries: readonly PendingAdoption[]): void {
+        pendingAdoptions = pendingAdoptions.filter(entry => entry.kind === 'wake' || !entries.includes(entry));
+        for(const entry of entries) {
+            entry.passedOver = 'in-this-turn';
+        }
+    }
+
+    /** At the end of a turn: forgets the announcements that an earlier one passed over. The SDK runs its turns in order, so theirs cannot come any more. */
+    function forgetPassedOver(): void {
+        pendingAdoptions = pendingAdoptions.filter(entry => entry.passedOver !== 'in-the-last-turn');
+        for(const entry of pendingAdoptions) {
+            if(entry.passedOver !== undefined) {
+                entry.passedOver = 'in-the-last-turn';
+            }
+        }
     }
 
     /**
-     * A wake stays SINGLE-SLOT: a second one before the first is consumed replaces it, exactly as
-     * before, since two wakes racing for one spontaneous turn means the first already missed its
-     * own. The replacement takes a fresh place at the BACK of the queue, so its position still
+     * Only ONE wake waits at a time: a second one before the first has its turn takes its place, since
+     * two wakes racing for one spontaneous turn means the first already missed its own. The
+     * replacement goes to the BACK of the queue, so its position still
      * reflects when it actually arrived relative to any pending peer message.
      */
     function adoptWakeTurn(input: { taskId: string, toolUseId: string, summary: string }): void {
-        const previous = pendingAdoptions.find(entry => entry.kind === 'wake');
+        const previous = pendingAdoptions.find((entry): entry is PendingWakeAdoption => entry.kind === 'wake' && isWaiting(entry));
         if(previous !== undefined) {
             logger.warn({ previous: { ...previous.wake, setAt: previous.setAt }, next: input }, 'adoptWakeTurn called again before the previous pending wake turn was consumed; overwriting');
-            pendingAdoptions = pendingAdoptions.filter(entry => entry !== previous);
+            passOver([previous]);
         }
-        pendingAdoptions.push({ kind: 'wake', wake: input, setAt: clock.now() });
-    }
-
-    /**
-     * Consumes a pending peer message (session-peers block 2): opens `envelope` as the current
-     * turn exactly like {@link beginAdoptedWakeTurn} — ledger `turn_submitted`, journal
-     * `envelope_submitted`, nothing pushed to the SDK queue, and the item seeded at
-     * `retryPolicy.maxAttempts` so a transient `is_error` fails immediately instead of retrying
-     * through `beginTurn` (which WOULD push the envelope's rendered text as a second, unframed
-     * user message). Its `deferred` is {@link internalDeferred}: no external caller is waiting on
-     * this turn and there is no host-side delivery for it — Claude answers a peer with its own
-     * `SendMessage` call.
-     */
-    function beginAdoptedPeerTurn(envelope: AdoptedPeerEnvelope): void {
-        const at = now();
-        const item: QueuedItem = {
-            envelope, priority: 'normal', attempts: retryPolicy.maxAttempts, deferred: internalDeferred(),
-        };
-        currentTurn = {
-            id: envelope.id, item, kind: 'peer', tracker: new StreamTracker(), escalationArmed: false,
-        };
-        ledgerStore.dispatch({
-            type: 'turn_submitted', envelope: { id: envelope.id, kind: 'peer', seed: envelope.synopsisSeed }, at,
-        });
-        journal.append({ type: 'envelope_submitted', at, envelopeId: envelope.id, kind: 'peer' });
+        const { tasks, finishedTasks } = ledgerStore.get();
+        const task = tasks.find(({ id }) => id === input.taskId) ?? finishedTasks.findLast(({ id }) => id === input.taskId);
+        pendingAdoptions.push({ kind: 'wake', wake: input, launch: taskLaunches?.lookup(input), runId: task?.runId, setAt: clock.now() });
     }
 
     /**
@@ -1524,9 +1596,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
         pendingAdoptions.push({ kind: 'peer', envelope, setAt: clock.now() });
     }
 
-    /** True once a pending adoption set at `setAt` has outlived {@link PENDING_WAKE_TTL_MS} — elapsed time, never a raw sum. */
-    function isPendingAdoptionStale(setAt: number): boolean {
-        return clock.now() - setAt > PENDING_WAKE_TTL_MS;
+    /** True once an announced turn has waited for longer than {@link PENDING_WAKE_TTL_MS} — elapsed time, never a raw sum. */
+    function isExpired(entry: PendingAdoption): boolean {
+        return isWaiting(entry) && clock.now() - entry.setAt > PENDING_WAKE_TTL_MS;
     }
 
     /** The expiry warning for one swept adoption, naming whichever thing was lost. */
@@ -1539,69 +1611,188 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Opens the turn a spontaneous assistant frame belongs to, consuming the OLDEST pending
-     * adoption of either kind — see {@link PendingAdoption} for why arrival order is the only
-     * defensible rule — or a bare notification turn when nothing is pending.
+     * The announcement that the first frame of a turn of the SDK's own belongs to: the OLDEST that
+     * waits, of either kind — see {@link PendingAnnouncement} for why arrival order is the only
+     * defensible rule. Passes over those that have waited too long.
      */
-    function beginSpontaneousTurn(): void {
-        const next = pendingAdoptions.shift();
-        if(next === undefined) {
-            const at = now();
-            // One id for `currentTurn` and the ledger's turn: the ledger drops a `turn_synopsis`
-            // whose id is not its own turn's.
-            const turnId = `notification-${at.getTime()}`;
-            currentTurn = {
-                id: turnId, kind: 'notification', tracker: new StreamTracker(), escalationArmed: false,
-            };
-            // Dispatched here — still inside onFrame, BEFORE notifyTurnSubscribers — so the
-            // turn synopsis producer (which opens a handler from the ledger's turn) is live
-            // for this turn's very first frame, and every `turn_synopsis` it dispatches carries
-            // the id `reduceTurnSynopsis` compares against. Do not move it after the notify.
-            ledgerStore.dispatch({ type: 'spontaneous_turn_opened', turnId, at });
-            return;
+    function nextAnnouncement(): PendingAdoption | undefined {
+        const expired = pendingAdoptions.filter(entry => isExpired(entry));
+        for(const entry of expired) {
+            warnPendingAdoptionExpired(entry);
         }
-        if(next.kind === 'wake') {
-            beginAdoptedWakeTurn(next.wake);
-            return;
-        }
-        beginAdoptedPeerTurn(next.envelope);
+        passOver(expired);
+        return pendingAdoptions.find(entry => isWaiting(entry));
     }
 
     /**
-     * True when `frame` names, in its client-uuid echo, only messages other than the one the
-     * current host-pushed turn sent — a stale result from a discarded handle, or an
-     * acknowledgement the queue did not claim. Such a frame must not settle the turn: by the SDK
-     * contract a turn's own result always lists its uuid. A result that echoes nothing (a turn
-     * the CLI started, an older producer, a delivery failure) is never "elsewhere", so a missing
-     * echo cannot wedge a turn.
+     * Finds whose turn a root assistant `frame` belongs to, and notes what it says about the
+     * announced turns:
+     * - no turn runs: the SDK has started one, which is opened here — the next announced one, or a
+     *   bare notification turn when none is announced;
+     * - the host's message still waits, and no announced turn runs yet: the next announced turn
+     *   has begun ahead of it;
+     * - otherwise the running turn goes on, so the SDK has put every notice that came meanwhile
+     *   into it.
      */
-    function resultBelongsElsewhere(turn: ActiveTurn, frame: ResultFrame): boolean {
-        if(turn.wireUuid === undefined) {
-            return false;
+    function noteRootAssistantFrame(): void {
+        const next = nextAnnouncement();
+        if(currentTurn === null) {
+            const at = now();
+            openTurn(next === undefined
+                ? { id: `notification-${at.getTime()}`, kind: 'notification', tracker: new StreamTracker(), escalationArmed: false }
+                : announcedTurn(next), at);
+        } else if(currentTurn.wireUuid !== undefined && !currentTurn.started && turnAhead() === undefined) {
+            if(next !== undefined) {
+                next.tracker = new StreamTracker();
+            }
+        } else {
+            passOver(pendingAdoptions.filter(entry => isWaiting(entry)));
+        }
+    }
+
+    /** The announced turn that runs ahead of the current one — see {@link PendingAnnouncement.tracker}. */
+    function turnAhead(): PendingAdoption | undefined {
+        return pendingAdoptions.find(entry => entry.tracker !== undefined);
+    }
+
+    /** The announcement of the turn that ends with `origin`: the one of exactly that run, or, when one side does not know the run, the oldest of that kind that was not passed over. Its age does not matter. */
+    function announcedBy(origin: SdkStartedOrigin): PendingAdoption | undefined {
+        if(origin.kind === 'peer') {
+            return pendingAdoptions.find(entry => entry.kind === 'peer');
+        }
+        const wakes = pendingAdoptions.filter(entry => entry.kind === 'wake');
+        return wakes.find(entry => entry.runId !== undefined && entry.runId === origin.runId)
+          ?? wakes.find(entry => (entry.runId === undefined || origin.runId === undefined) && entry.passedOver === undefined);
+    }
+
+    /**
+     * Decides, once and before anything else sees it, which turn the result `frame` ends (#263).
+     * The first rule that fits applies:
+     * 1. It names the current turn's message: it ends that turn, and also the task's turn that the
+     *    message was put into, whose announcement is then forgotten.
+     * 2. It ends the turn of a background task or another agent: only that turn is settled, and
+     *    only the cost is counted. The current turn waits for its own result.
+     * 3. It names only other messages: it is ignored.
+     * 4. It ends the current turn. That includes every result without a name or an origin, so a
+     *    missing echo cannot leave a turn open.
+     *
+     * Rules 1 to 3 need a current turn that the host pushed. Without one, the result ends the turn
+     * that the SDK runs, which {@link nameSdkTurn} opens or names first.
+     * @returns whether `frame` ends the current turn (rules 1 and 4)
+     */
+    function endsCurrentTurn(frame: ResultFrame): boolean {
+        const origin = sdkStartedOrigin(frame);
+        const turn = currentTurn;
+        if(turn?.wireUuid === undefined) {
+            if(origin !== undefined) {
+                nameSdkTurn(frame, origin);
+            }
+            return true;
         }
         const echoed = echoedUserMessageUuids(frame);
-        return echoed.length > 0 && !echoed.includes(turn.wireUuid);
+        const namesTurn = echoed.includes(turn.wireUuid);
+        if(origin !== undefined && !namesTurn) {
+            settleTurnAhead(turn, frame, announcedBy(origin));
+            ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
+            return false;
+        }
+        if(echoed.length > 0 && !namesTurn) {
+            logger.warn({ echoed, turnId: turn.id }, 'Ignoring a result frame that answers a different message than the current turn');
+            return false;
+        }
+        const answered = origin === undefined ? undefined : announcedBy(origin);
+        pendingAdoptions = pendingAdoptions.filter(entry => entry !== answered && entry.tracker === undefined);
+        return true;
+    }
+
+    /**
+     * Gives the turn that the SDK runs, or has run without an assistant message, the announcement
+     * that its result names. The turn may have been opened for another one, because an assistant
+     * message does not name its cause. That one is then not settled: it gets back its place, and
+     * its own result settles it. The turn ends in any case. If it stayed open for the other one,
+     * the queue could wait in vain, because the SDK may have put that notice into this very turn.
+     */
+    function nameSdkTurn(frame: ResultFrame, origin: SdkStartedOrigin): void {
+        const assumed = currentTurn?.announcement;
+        if(assumed !== undefined) {
+            pendingAdoptions.unshift(assumed);
+        }
+        const entry = announcedBy(origin);
+        if(entry === assumed) {
+            pendingAdoptions = pendingAdoptions.filter(other => other !== assumed);
+            return;
+        }
+        const announced = entry === undefined ? undefined : announcedTurn(entry);
+        if(currentTurn === null) {
+            if(!isHandedOn(frame)) {
+                // Set: no turn runs, so none was assumed, and an equal `undefined` returned above.
+                openTurn(announced!);
+            }
+            return;
+        }
+        if(assumed !== undefined) {
+            logger.warn({ origin, announced: entry !== undefined }, 'The result of a turn that the SDK started names another cause than the notice that the turn was opened for');
+            if(assumed.kind === 'wake') {
+                passOver([assumed]);
+            }
+        }
+        // The turn keeps its id, which the ledger and the subscribers know.
+        const { item, kind, channelId, authorId }: Pick<ActiveTurn, 'item' | 'kind' | 'channelId' | 'authorId'> = announced ?? { kind: 'notification' };
+        Object.assign(currentTurn, { item, kind, channelId, authorId });
+        if(announced !== undefined) {
+            journalSubmitted(announced);
+        }
+    }
+
+    /** Settles the turn that ran ahead of `turn`, without a trace on the ledger: `turn` stays the current one there. */
+    function settleTurnAhead(turn: ActiveTurn, frame: ResultFrame, entry: PendingAdoption | undefined): void {
+        if(entry === undefined) {
+            return;
+        }
+        const ahead = announcedTurn(entry);
+        if(isHandedOn(frame)) {
+            return;
+        }
+        if(frame.subtype !== 'success') {
+            // An interrupt of the current turn stops the turn that runs.
+            ahead.interruptSource = turn.interruptSource;
+        }
+        journalSubmitted(ahead);
+        settleTurn(ahead, frame);
+    }
+
+    /** Notes the frame that names the current turn's message: the SDK has begun that turn. */
+    function noteTurnStart(frame: SDKMessage): void {
+        if(currentTurn?.wireUuid !== undefined && echoedUserMessageUuids(frame).includes(currentTurn.wireUuid)) {
+            currentTurn.started = true;
+            if(currentTurn.stopOnStart) {
+                // Set: a turn runs only while its session is the current one.
+                stopOnceStarted(currentTurn, currentHandleRef!);
+            }
+        }
     }
 
     function onFrame(frame: SDKMessage): void {
-        if(frame.type === 'result' && currentTurn !== null && resultBelongsElsewhere(currentTurn, frame)) {
-            logger.warn({ echoed: echoedUserMessageUuids(frame), turnId: currentTurn.id }, 'Ignoring a result frame that answers a different message than the current turn');
-            return;
+        if(frame.type === 'result') {
+            const endsCurrent = endsCurrentTurn(frame);
+            // A notice that was handed on had no turn of its own.
+            if(!isHandedOn(frame)) {
+                forgetPassedOver();
+            }
+            if(!endsCurrent) {
+                return;
+            }
+        } else {
+            noteTurnStart(frame);
         }
         guard.onFrame(frame);
-        pendingAdoptions = pendingAdoptions.filter((entry) => {
-            // Stryker disable llm: PendingAdoption.setAt is always clock.now() at push time and never null/undefined, so `?? now()` is dead code
-            if(!isPendingAdoptionStale(entry.setAt)) {
-                return true;
-            }
-            // Stryker restore llm
-            warnPendingAdoptionExpired(entry);
-            return false;
-        });
-        if(currentTurn === null && isRootAssistantFrame(frame)) {
-            beginSpontaneousTurn();
+        if(isRootAssistantFrame(frame)) {
+            noteRootAssistantFrame();
         }
-        currentTurn?.tracker.update(frame);
+        // After that, because the frame that opens a turn can already make a tool call.
+        silence.onFrame(frame);
+        const ahead = currentTurn?.started ? undefined : turnAhead();
+        (ahead ?? currentTurn)?.tracker?.update(frame);
         notifyTurnSubscribers(frame);
         if(frame.type === 'system' && frame.subtype === 'task_notification') {
             // Every task_notification (re)starts the REOPEN_WAKE_SETTLE_MS window (#97), including
@@ -2105,7 +2296,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
      */
     async function replaceSession(handshake: ReopenHandshake, inFlightItem: QueuedItem | undefined, cause: 'crash_reopen' | 'requested_reopen'): Promise<void> {
         const carryOver = retireCurrentSession();
+        // First, because a listener to the end of the compaction can start a shutdown.
         interruptedItem = inFlightItem;
+        // A compaction ended with its process, whoever reported its start, and would otherwise hold
+        // the queue for good. The second call is a no-op when the guard had one of its own.
+        guard.onSessionReplaced();
+        compactionFailed('session-replaced');
         try {
             await openResumeElseFresh({
                 cause,
@@ -2144,12 +2340,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * The item a crash reopen re-queues from the turn it interrupted: only a turn the host pushed
      * itself (`beginTurn` set its {@link ActiveTurn.wireUuid}), whose input the replacement
      * session must be sent again. `undefined` when nothing was running, for a bare spontaneous
-     * turn, for a turn {@link settleCrashedAbortedTurn} settles instead, and for an adopted
+     * turn, for a turn {@link settleCrashedAbortedTurn} settles instead, for a `/compact`, which
+     * the guard asks for again when it is still needed, and for an adopted
      * wake/peer turn (#99) — `mode`/`kind` cannot tell these apart, since an adopted wake's
      * envelope is a `mode: 'query'`, `kind: 'task'` one like a submitted task's.
      */
     function itemToResend(turn: ActiveTurn | null): QueuedItem | undefined {
-        return turn?.wireUuid === undefined || turn.callerAborted ? undefined : turn.item;
+        return turn?.wireUuid === undefined || turn.callerAborted || turn.kind === 'compact' ? undefined : turn.item;
     }
 
     /**
@@ -2191,24 +2388,45 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         logger.error({ error }, 'Session ended unexpectedly; reopening');
-        reopening = true;
-        const interrupted = currentTurn;
-        if(interrupted?.escalationTimer !== undefined) {
-            clock.clearTimer(interrupted.escalationTimer);
+        replaceLostSession('the previous session process ended unexpectedly (it crashed or was killed)', item => item);
+    }
+
+    /**
+     * The current turn's session has sent nothing for it for {@link TURN_SILENCE_LIMIT_MS} (#273):
+     * ends the turn as failed and replaces the session as a crash would. The prompt is not sent
+     * again, because nobody knows how much of its work was done. Shutdown has limits of its own.
+     */
+    function handleSilentTurn(): void {
+        if(shuttingDown) {
+            return;
         }
-        currentTurn = null;
-        // Stryker disable next-line CallExpression: turnEndedWaiters is only ever populated by shutdown()'s waitForTurnEnd(), which only runs once shuttingDown is true — and the check above already returns before this line whenever shuttingDown is true, so the array this splices is always empty here
-        resolveTurnEndedWaiters();
+        logger.error({ turnId: turnIdFor(currentTurn) }, 'The session sent nothing for the running turn for too long; ending the turn and reopening');
+        replaceLostSession('the previous session process stopped answering and the host closed it', (item, turn) => {
+            failTurn(turn, item, new Error(SILENT_TURN_ERROR), ledgerStore.get().context.percentage);
+            return undefined;
+        });
+    }
+
+    /**
+     * Settles what the lost session was running and opens its replacement.
+     * @param why See {@link ReopenHandshake}
+     * @param settleHostTurn Gets the turn that the host pushed, when one was running that
+     *   {@link itemToResend} would send again; returns its item to do so, or settles it
+     */
+    function replaceLostSession(why: string, settleHostTurn: (item: QueuedItem, turn: ActiveTurn) => QueuedItem | undefined): void {
+        reopening = true;
+        const interrupted = endTurn();
         // Before any open: commitOpen clears the ledger's task list. An
         // adopted turn is settled here, before any reopen attempt, so neither an abandoned reopen
         // nor a shutdown can leave it pending (#99).
         const handshake: ReopenHandshake = {
-            why:             'the previous session process ended unexpectedly (it crashed or was killed)',
+            why,
             backgroundTasks: runningBackgroundTaskDescriptions(),
             cutOffTurn:      settleCutOffAdoptedTurn(interrupted),
         };
         settleCrashedAbortedTurn(interrupted);
-        reopenInFlight = replaceSession(handshake, itemToResend(interrupted), 'crash_reopen');
+        const item = itemToResend(interrupted);
+        reopenInFlight = replaceSession(handshake, item === undefined ? undefined : settleHostTurn(item, interrupted!), 'crash_reopen');
     }
 
     /** Runs a requested reopen. `reopening` is set first so nothing is pushed into the dying session's queue. */
@@ -2235,9 +2453,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    /** Pending adoptions not yet past {@link PENDING_WAKE_TTL_MS}, oldest first: each is a turn the SDK has already started. */
+    /** Announced turns not yet past {@link PENDING_WAKE_TTL_MS}, oldest first: the SDK has most likely started each. */
     function freshPendingAdoptions(): PendingAdoption[] {
-        return pendingAdoptions.filter(entry => !isPendingAdoptionStale(entry.setAt));
+        return pendingAdoptions.filter(entry => isWaiting(entry) && !isExpired(entry));
     }
 
     /** When the {@link REOPEN_WAKE_SETTLE_MS} window opened by {@link wakeSettleFrom} ends; `-Infinity` (so never running) before any sign in this session. The window is running while `now < ` this. */
@@ -2251,7 +2469,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * - a background task is still running (released by the task leaving, which re-arms the recheck at once);
      * - a pending wake or peer adoption is still fresh: the SDK has started that turn but its first
      *   assistant frame has not arrived, and closing now would kill it (released when it goes stale,
-     *   at `setAt + PENDING_WAKE_TTL_MS + 1`, the first instant {@link isPendingAdoptionStale} is true);
+     *   at `setAt + PENDING_WAKE_TTL_MS + 1`, the first instant {@link isExpired} is true);
      * - the {@link REOPEN_WAKE_SETTLE_MS} window is running (released when it ends).
      *
      * Returns the EARLIEST of the active holds' boundaries, clamped to the deadline, so the one

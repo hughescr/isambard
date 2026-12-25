@@ -28,7 +28,7 @@ import type { Clock, ContextUsageSummary, SessionQuery, TimerHandle } from './ty
 const MAX_BACKOFF_SKIPS = 8;
 
 /** A reason a compaction attempt ended without completing, carried on the `compaction_failed` ledger event. */
-export type CompactionFailureReason = 'no-boundary' | 'notification' | 'timeout' | 'submit-rejected';
+export type CompactionFailureReason = 'no-boundary' | 'notification' | 'timeout' | 'submit-rejected' | 'session-replaced';
 
 /** Dependencies {@link createCompactionGuard} needs. */
 export interface CreateCompactionGuardParams {
@@ -67,6 +67,8 @@ export interface CompactionGuard {
     onFrame:              (frame: SDKMessage) => void
     /** Call when the PostCompact hook reports a finished compaction (not itself a stream frame). Releases as success. */
     onCompactionFinished: () => void
+    /** Call when the session is replaced: a compaction in flight ended with it (failure, `'session-replaced'`). */
+    onSessionReplaced:    () => void
     /** The percentage {@link onTurnEnd} currently compares context usage against. */
     getThresholdPercent:  () => number
     /**
@@ -115,10 +117,11 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
 
     async function submit(): Promise<void> {
         inFlight = true;
-        compactionStarted('auto');
+        // Before the announcement: a listener to it can replace the session, which ends this attempt.
         ceilingTimer = clock.setTimer(() => {
             release('timeout');
         }, ceilingMs);
+        compactionStarted('auto');
         try {
             await submitCompact();
         } catch (error) {
@@ -175,6 +178,10 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
 
         onCompactionFinished(): void {
             release('success');
+        },
+
+        onSessionReplaced(): void {
+            release('session-replaced');
         },
 
         getThresholdPercent(): number {

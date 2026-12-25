@@ -53,6 +53,15 @@ describe('perch slot limits on a real conductor', () => {
         await flush();
     }
 
+    /** Lets `ms` pass while the running turn keeps working: a turn that is silent for 30 minutes is ended. */
+    async function work(ms: number): Promise<void> {
+        clock.advance(ms / 2);
+        session.emit(frames.assistantText('still working'));
+        await flush();
+        clock.advance(ms / 2);
+        await flush();
+    }
+
     beforeEach(async () => {
         const { queryFn, instances } = fakeQueryFn();
         const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
@@ -100,8 +109,7 @@ describe('perch slot limits on a real conductor', () => {
         await flush();
         expect(conductor.status().queueLength).toBe(1);
 
-        clock.advance(LIMIT_MINUTES * MINUTE_MS);
-        await flush();
+        await work(LIMIT_MINUTES * MINUTE_MS);
 
         expect(conductor.status().queueLength).toBe(0);
         expect(slotEnds).toBe(1);
@@ -123,7 +131,8 @@ describe('perch slot limits on a real conductor', () => {
         await endTurn();
         expect(slotPrompts()).toBe(1);
 
-        clock.advance((LIMIT_MINUTES - 10) * MINUTE_MS - 1);
+        await work((LIMIT_MINUTES - 10) * MINUTE_MS - 2);
+        clock.advance(1);
         await flush();
         expect(session.interruptCalls).toBe(0);
         expect(conductor.status().queueLength).toBe(0);
@@ -141,7 +150,7 @@ describe('perch slot limits on a real conductor', () => {
         void submitOther('a turn of 45 minutes');
         await flush();
         driver.runSlot('mid-morning');
-        clock.advance(SLOT_MINUTES * MINUTE_MS);
+        await work(SLOT_MINUTES * MINUTE_MS);
         await endTurn();
 
         expect(slotPrompts()).toBe(0);
@@ -152,7 +161,8 @@ describe('perch slot limits on a real conductor', () => {
         void submitOther('a turn just short of 45 minutes');
         await flush();
         driver.runSlot('mid-morning');
-        clock.advance(SLOT_MINUTES * MINUTE_MS - 1);
+        await work(SLOT_MINUTES * MINUTE_MS - 2);
+        clock.advance(1);
         await endTurn();
 
         expect(slotPrompts()).toBe(1);
@@ -208,8 +218,7 @@ describe('perch slot limits on a real conductor', () => {
         driver.runSlot('mid-morning');
         await flush();
         paused = true;
-        clock.advance(SLOT_MINUTES * MINUTE_MS);
-        await flush();
+        await work(SLOT_MINUTES * MINUTE_MS);
 
         expect(session.interruptCalls).toBe(0);
         expect(slotEnds).toBe(0);

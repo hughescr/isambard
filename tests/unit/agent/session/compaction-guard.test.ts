@@ -251,6 +251,18 @@ describe('createCompactionGuard', () => {
         expect(logger.error).toHaveBeenCalledWith({ reason: 'no-boundary' }, 'Compaction guard: compaction failed');
     });
 
+    it('a session that is replaced during a compaction releases the hold and reports compactionFailed(session-replaced)', async () => {
+        getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+        await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+
+        guard.onSessionReplaced();
+
+        expect(compactionFailed.mock.calls).toEqual([['session-replaced']]);
+        expect(clock.pending()).toBe(0);
+        guard.onSessionReplaced();
+        expect(compactionFailed).toHaveBeenCalledTimes(1);
+    });
+
     it('a stray success signal after a failed attempt does not erase the armed backoff', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
         submitCompact.mockRejectedValueOnce(new Error('CLI refused /compact'));

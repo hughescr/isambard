@@ -17,7 +17,7 @@ import { createRoleLogger, createStreamEventLogger, type FieldLogger } from '../
 import type { AgentStreamEvent, AssistantEvent } from '../types';
 import type { InputQueue } from './input-queue';
 import { echoedUserMessageUuids } from './result-echo';
-import type { ContextUsageSummary, SessionQueryFn, SessionRole } from './types';
+import type { ContextUsageSummary, SessionQuery, SessionQueryFn, SessionRole } from './types';
 
 /** Lifecycle state of a {@link SessionHandle}. */
 export type SessionState = 'opening' | 'open' | 'closed' | 'failed';
@@ -117,8 +117,8 @@ export interface SessionHandle {
     sessionId:       () => string | undefined
     /** Current lifecycle state. */
     state:           () => SessionState
-    /** Asks the underlying query to interrupt; resolves once the SDK acknowledges. */
-    interrupt:       () => Promise<void>
+    /** Asks the underlying query to interrupt; resolves with the SDK's receipt, which names the messages that the interrupt did not reach. */
+    interrupt:       SessionQuery['interrupt']
     /** Proxies the underlying query's context-usage query. */
     getContextUsage: (opts?: { detail?: 'summary' | 'full' }) => Promise<ContextUsageSummary>
     /** Closes the input queue, then the underlying query. */
@@ -195,7 +195,7 @@ export function openSession(params: OpenSessionParams): SessionHandle {
         interrupt: async () => {
             log.debug({ msg: 'Session interrupt requested' });
             try {
-                await query.interrupt();
+                return await query.interrupt();
             } catch (error) {
                 log.error({ error, msg: 'Session interrupt failed' });
                 throw error;

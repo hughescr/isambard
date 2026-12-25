@@ -29,6 +29,8 @@ import type {
     SDKTaskNotificationMessage,
     SDKTaskProgressMessage,
     SDKTaskStartedMessage,
+    SDKThinkingTokensMessage,
+    SDKToolProgressMessage,
     SDKUserMessage,
     SessionStartHookInput
 } from '@anthropic-ai/claude-agent-sdk';
@@ -121,6 +123,40 @@ export function echoOf(message: SDKUserMessage): Pick<SDKResultSuccess, 'user_me
         throw new Error('echoOf: the message carries no wire uuid (was it pushed through an InputQueue?)');
     }
     return { user_message_uuid: message.uuid, user_message_uuids: [message.uuid] };
+}
+
+/**
+ * What the SDK puts on the `result` frame of a turn that it started itself, because run `runId` of
+ * a background task ended (seen with SDK 0.3.354). `producer` is on the wire but not declared.
+ */
+export function taskOrigin(runId: string): Pick<SDKResultSuccess, 'origin'> {
+    return { origin: { kind: 'task-notification', producer: 'session-task', runId } as SDKResultSuccess['origin'] };
+}
+
+/** The `tool_progress` frame that SDK 0.3.354 sends every 30 seconds while the tool call `toolUseId` runs. Its parent is the call itself, also on the main thread. */
+export function toolHeartbeat(toolUseId: string): SDKToolProgressMessage {
+    return {
+        type:                 'tool_progress',
+        tool_use_id:          `${toolUseId}-heartbeat-0`,
+        tool_name:            'Bash',
+        parent_tool_use_id:   toolUseId,
+        elapsed_time_seconds: 30,
+        heartbeat:            true,
+        uuid:                 '00000000-0000-0000-0000-000000000000',
+        session_id:           'session-1',
+    };
+}
+
+/** The `system`/`thinking_tokens` frame of SDK 0.3.354, sent many times a second while the main thread thinks. */
+export function thinkingTokens(): SDKThinkingTokensMessage {
+    return {
+        type:                   'system',
+        subtype:                'thinking_tokens',
+        estimated_tokens:       50,
+        estimated_tokens_delta: 50,
+        uuid:                   '00000000-0000-0000-0000-000000000000',
+        session_id:             'session-1',
+    };
 }
 
 /** The recorded `system`/`task_started` frame. */
