@@ -32,6 +32,7 @@ export {
     ResponseUnavailableError,
     ChannelRegistryError,
     ChannelNotFoundByNameError,
+    HomeServerNotReadyError,
     MessageFetchError,
     InvalidSnowflakeError,
     WellKnownChannelNotFoundError,

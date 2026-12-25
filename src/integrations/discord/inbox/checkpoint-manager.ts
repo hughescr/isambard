@@ -19,8 +19,8 @@ interface LiveReceipt {
     justBefore:    Handled
     /** Whether messages can be missing between the last-seen message and this one, of which Izzy does not know. */
     unreadPending: boolean
-    /** Since when messages can be missing in a channel without a checkpoint; undefined when none can. */
-    missingSince?: string
+    /** Since when messages can be missing in a channel without a checkpoint. */
+    missingSince:  string
     /** No search looks for messages from before this time. */
     oldestAt:      string
 }
@@ -54,7 +54,7 @@ export function unansweredStretch(checkpoint: DiscordChannelCheckpoint): Unrecov
 function missedStretch(existing: DiscordChannelCheckpoint | undefined, receivedAt: string, { justBefore, unreadPending, missingSince }: LiveReceipt): UnrecoveredStretch | undefined {
     const at = existing?.lastSeenAt ?? missingSince;
     // A checkpoint that this process made for a new channel can be younger than the message.
-    return unreadPending && at !== undefined && at <= receivedAt
+    return unreadPending && at <= receivedAt
         ? { kind: 'unread', after: { messageId: existing?.lastSeenMessageId, at }, through: { messageId: justBefore.messageId, at: receivedAt } }
         : undefined;
 }
@@ -102,7 +102,7 @@ function handledAfterRead(existing: DiscordChannelCheckpoint | undefined, read: 
  * const manager = new CheckpointManager({ store });
  *
  * // Initialize checkpoint for a new channel
- * const checkpoint = await manager.initializeIfMissing(channelId, guildId);
+ * const checkpoint = await manager.initializeIfMissing(channelId, guildId, startedAt.toISOString());
  *
  * // Update after processing messages
  * await manager.updateLastSeen(channelId, guildId, new Date().toISOString(), lastMessageId);
@@ -188,37 +188,36 @@ export class CheckpointManager {
 
     /**
      * Initializes a checkpoint if one doesn't exist.
-     * Sets lastSeenAt to current time (no catchup needed for new channels), or to `missingSince`.
+     * Sets lastSeenAt to `missingSince`, so that the next search begins there.
      *
      * @param channelId - Discord channel ID
      * @param guildId - channel scope where the channel exists
-     * @param missingSince - ISO 8601 time since when messages can be missing, if any can
+     * @param missingSince - ISO 8601 time since when messages can be missing
      * @returns The existing or newly created checkpoint
      *
      * @example
      * ```ts
      * // On bot startup, initialize checkpoints for all channels
-     * const checkpoint = await manager.initializeIfMissing(channelId, guildId);
+     * const checkpoint = await manager.initializeIfMissing(channelId, guildId, startedAt.toISOString());
      * console.log(`Checkpoint initialized: ${checkpoint.lastSeenAt}`);
      * ```
      */
     async initializeIfMissing(
         channelId: ChannelId,
         guildId: ChannelScope,
-        missingSince?: string
+        missingSince: string
     ): Promise<DiscordChannelCheckpoint> {
         const existing = this.stored(channelId);
         if(existing) {
             return existing;
         }
 
-        const now = new Date().toISOString();
         const checkpoint: DiscordChannelCheckpoint = {
             service:    'discord',
             channelId,
             guildId,
-            lastSeenAt: missingSince ?? now,
-            updatedAt:  now,
+            lastSeenAt: missingSince,
+            updatedAt:  new Date().toISOString(),
         };
 
         this.save(checkpoint);

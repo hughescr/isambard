@@ -7,6 +7,7 @@ import type { InboxConfig } from '@/integrations/discord/inbox/config';
 import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
 import type { DiscordChannelCheckpoint } from '@/integrations/discord/inbox/types';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
+import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import type { DiscordSearchResult, SearchResponse } from '@/integrations/discord/message-history/types';
 import { createChannelId, createGuildId, createUserId, DM_SCOPE, type ChannelId } from '@/integrations/discord/types';
 
@@ -237,7 +238,19 @@ describe('InboxManager', () => {
             gate.resolve();
             await loading;
             expect(searchMessages.mock.calls.map(([params]) => params.channelId)).toEqual(registered);
-            expect(checkpoints.initializeIfMissing.mock.calls).toEqual(registered.map(id => [id, guildId, undefined]));
+            expect(checkpoints.initializeIfMissing.mock.calls).toEqual(registered.map(id => [id, guildId, nowIso]));
+        });
+
+        test('begins to read a new channel at its creation, but at the start of the process if that is more than 7 days ago', async () => {
+            const [old, limit, young] = ['2025-01-18T12:00:59.999Z', '2025-01-18T12:01:00.000Z', '2025-01-25T12:00:30.000Z'].map(at => ({ at, id: createChannelId(timestampToSnowflake(new Date(at))) }));
+            const { inbox, checkpoints } = buildInbox({ registered: [old.id, limit.id, young.id] });
+            jest.setSystemTime(new Date('2025-01-25T12:01:00.000Z'));
+
+            await inbox.loadUnread();
+            await inbox.recordActivity(young.id, guildId, '111', nowIso);
+
+            expect(checkpoints.initializeIfMissing.mock.calls.map(([id, _guildId, missingSince]) => [id, missingSince])).toEqual([[old.id, nowIso], [limit.id, limit.at], [young.id, young.at]]);
+            expect(checkpoints.updateLastSeen.mock.calls[0][4]).toMatchObject({ missingSince: young.at });
         });
 
         test('logs its start, each channel, and a summary in which a channel without a checkpoint is neither a success nor a failure', async () => {
@@ -409,7 +422,7 @@ describe('InboxManager', () => {
         const receipt = {
             justBefore:    { messageId: '110', at: '2025-01-25T11:59:59.999Z' },
             unreadPending: true,
-            missingSince:  undefined as string | undefined,
+            missingSince:  nowIso,
             oldestAt:      '2025-01-18T12:00:00.000Z',
         };
 
@@ -445,44 +458,76 @@ describe('InboxManager', () => {
             expect(checkpoints.updateLastSeen).toHaveBeenCalledWith(channelId, guildId, nowIso, '111', { ...receipt, unreadPending: false });
         });
 
-        test('says whether and since when messages can be missing: since the first loss after which a new connection came', async () => {
-            const { inbox, checkpoints } = buildInbox();
-            const receipts = async (messageId: string): Promise<unknown> => {
-                await inbox.recordActivity(channelId, guildId, messageId, nowIso);
-                const stored = checkpoints.updateLastSeen.mock.calls.at(-1)?.[4];
-                return [stored?.unreadPending, stored?.missingSince];
-            };
-            const loseAt = (time: string): void => {
-                jest.setSystemTime(new Date(time));
-                inbox.noteConnectionLost();
-            };
-            const [resumed, first, second, third] = ['2025-01-25T12:00:30.000Z', '2025-01-25T12:01:00.000Z', '2025-01-25T12:02:00.000Z', '2025-01-25T12:03:00.000Z'];
-            await receipts('110');
-            expect(await receipts('111')).toEqual([false, undefined]);
-            loseAt(resumed);
-            await inbox.noteConnectionResumed();
-            expect(await receipts('112')).toEqual([true, undefined]);
+        /** Records a live message; returns whether messages can be missing before it. */
+        async function isUnreadPending({ inbox, checkpoints }: ReturnType<typeof buildInbox>, messageId: string, id = channelId): Promise<boolean | undefined> {
+            await inbox.recordActivity(id, guildId, messageId, nowIso);
+            return checkpoints.updateLastSeen.mock.calls.at(-1)?.[4]?.unreadPending;
+        }
 
-            loseAt(first);
-            expect(await receipts('113')).toEqual([true, first]);
-            expect(await receipts('114')).toEqual([false, first]);
-            loseAt(second);
-            expect(await receipts('115')).toEqual([true, first]);
+        test('says whether messages can be missing before each message', async () => {
+            const built = buildInbox();
+            const { inbox } = built;
+            const receipts = (messageId: string) => isUnreadPending(built, messageId);
+            await receipts('110');
+            expect(await receipts('111')).toBe(false);
+            inbox.noteConnectionLost();
+            await inbox.noteConnectionResumed();
+            expect(await receipts('112')).toBe(true);
+
+            inbox.noteConnectionLost();
+            expect(await receipts('113')).toBe(true);
+            expect(await receipts('114')).toBe(false);
+            inbox.noteConnectionLost();
+            expect(await receipts('115')).toBe(true);
             inbox.noteConnectionReplaced();
-            expect(await receipts('116')).toEqual([false, first]);
-            loseAt(second);
+            expect(await receipts('116')).toBe(false);
+            inbox.noteConnectionLost();
             inbox.noteConnectionReplaced();
-            expect(await receipts('117')).toEqual([true, first]);
+            expect(await receipts('117')).toBe(true);
 
             inbox.noteConnectionReplaced();
             await inbox.loadUnread();
             await inbox.recordUnreadReported([]);
-            expect(await receipts('118')).toEqual([false, first]);
-            loseAt(third);
-            expect(await receipts('119')).toEqual([true, first]);
-            loseAt(third);
+            expect(await receipts('118')).toBe(false);
+            inbox.noteConnectionLost();
+            expect(await receipts('119')).toBe(true);
+            inbox.noteConnectionLost();
             await inbox.noteConnectionResumed();
-            expect(await receipts('120')).toEqual([false, first]);
+            expect(await receipts('120')).toBe(false);
+        });
+
+        test('says that messages can be missing in a server that becomes available, until a later search is reported, and nothing new of the other channels', async () => {
+            const built = buildInbox({ registered: [channelId, secondId] });
+            const { inbox } = built;
+            await inbox.loadUnread();
+            await inbox.recordUnreadReported([]);
+            await isUnreadPending(built, '110');
+            // One that arrived before, but is recorded after it.
+            inbox.noteSeen(channelId, '111');
+            inbox.noteServerAvailable([channelId]);
+            expect(await isUnreadPending(built, '111')).toBe(false);
+            // The report of the earlier search.
+            await inbox.recordUnreadReported([]);
+            expect(await isUnreadPending(built, '112')).toBe(true);
+            expect(await isUnreadPending(built, '211', secondId)).toBe(false);
+
+            inbox.noteServerAvailable([channelId]);
+            await inbox.loadUnread();
+            await inbox.recordUnreadReported([]);
+            expect(await isUnreadPending(built, '113')).toBe(false);
+        });
+
+        test('says that messages can be missing in a server that became available during the search', async () => {
+            const built = buildInbox();
+            const { inbox, searchMessages } = built;
+            searchMessages.mockImplementationOnce(async () => {
+                inbox.noteServerAvailable([channelId]);
+                return searchResponse([]);
+            });
+            await inbox.loadUnread();
+            await inbox.recordUnreadReported([]);
+
+            expect(await isUnreadPending(built, '111')).toBe(true);
         });
     });
 

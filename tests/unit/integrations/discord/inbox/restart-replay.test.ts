@@ -710,6 +710,14 @@ describe('messages found again after a restart', () => {
             jest.setSystemTime(new Date(T0 + HOUR_MS));
         }
 
+        /** A process starts `secondsAgo` seconds before now. */
+        function startAgo(secondsAgo: number): InboxManager {
+            jest.setSystemTime(ago(secondsAgo).createdAt);
+            const inbox = start();
+            jest.setSystemTime(new Date(T0 + HOUR_MS));
+            return inbox;
+        }
+
         /** There is a new connection, and its catch-up searches. Returns how many messages it added. */
         async function catchUp(inbox: InboxManager): Promise<number> {
             inbox.noteConnectionReplaced();
@@ -745,11 +753,11 @@ describe('messages found again after a restart', () => {
             expect(unreadIds(inbox)).toEqual([missed.id]);
         });
 
-        test.each([['no message came', false], ['a live message came', true]])('are found from the loss on in a channel that had no position then, when %s since; also at the next start', async (_name, isLive) => {
-            const inbox = start();
-            lose(inbox, 5);
-            const missed = ago(4);
-            discord.push(ago(6), missed);
+        test.each([['no message came', false], ['a live message came', true]])('are found from the start of the process on in a channel that had no position then, when %s since; also at the next start', async (_name, isLive) => {
+            const inbox = startAgo(6);
+            const missed = ago(5);
+            discord.push(ago(7), missed);
+            lose(inbox, 4);
             if(isLive) {
                 await receiveLive(inbox, ago(3));
             }
@@ -759,9 +767,9 @@ describe('messages found again after a restart', () => {
             expect(await nextStart()).toEqual([missed.id]);
         });
 
-        test('are found from the first loss on in a channel without a position; a report does not change that for a channel that was not searched', async () => {
-            const inbox = start();
-            const missed = ago(45);
+        test('are found from the start of the process on after two losses; a report does not change that for a channel that was not searched', async () => {
+            const inbox = startAgo(60);
+            const missed = ago(55);
             lose(inbox, 50);
             discord.push(missed);
             inbox.noteConnectionReplaced();
@@ -774,7 +782,7 @@ describe('messages found again after a restart', () => {
             const live = ago(4, other);
             await receiveLive(inbox, live);
             expect((await new CheckpointManager({ store }).load(other))!.unrecovered).toEqual([
-                { kind: 'unread', after: { at: ago(50).createdAt.toISOString() }, through: { messageId: (BigInt(live.id) - 1n).toString(), at: live.createdAt.toISOString() } },
+                { kind: 'unread', after: { at: ago(60).createdAt.toISOString() }, through: { messageId: (BigInt(live.id) - 1n).toString(), at: live.createdAt.toISOString() } },
             ]);
         });
 
@@ -986,7 +994,7 @@ describe('messages found again after a restart', () => {
             expect(unreadIds(inbox)).toEqual([missed.id]);
         });
 
-        test('are not searched at a start in a channel without a position: its reading starts now', async () => {
+        test('are not searched from before the start in an old channel without a position: its reading starts with the process', async () => {
             const inbox = start();
             discord.push(ago(4));
 

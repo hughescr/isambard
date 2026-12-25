@@ -4,15 +4,18 @@
  * a fake would have to guess.
  */
 import type { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
-import { ChannelType, Client, Status } from 'discord.js';
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import { ChannelType, Client, Status, type Message } from 'discord.js';
 import { writeChannel } from '../../../../helpers/channel-rows';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
 import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
 import { discoverAllChannels, setupChannelEventHandlers } from '@/integrations/discord/channel-registry/discovery';
 import { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
-import { createChannelId, createGuildId, DM_SCOPE } from '@/integrations/discord/types';
+import { createMessageHandler, dispatchAdmittedMessage } from '@/integrations/discord/handlers';
+import { createIngressGate } from '@/integrations/discord/ingress-gate';
+import type { MessageCoordinator } from '@/integrations/discord/message-coordinator';
+import { createChannelId, createGuildId, createUserId, DM_SCOPE } from '@/integrations/discord/types';
 
 const AT = '2026-01-01T00:00:00.000Z';
 const HOME = createGuildId('500');
@@ -99,6 +102,50 @@ describe('channel discovery', () => {
         });
     });
 
+    describe('names while the start is under way', () => {
+        test('a name does not lead to a server that only an earlier session listed', () => {
+            startSession(HOME, OTHER);
+            sendServer(OTHER, [channel('4', 'garden')]);
+            startSession(HOME);
+            sendServer(HOME, [channel('1', 'kitchen')]);
+            discoverAllChannels(client, manager);
+
+            expect(named()).toEqual([['1', 'kitchen']]);
+            expect(() => manager.resolveChannelId('#garden')).toThrow('Channel not found: garden');
+        });
+
+        test.each([['is stored', false], ['cannot be stored', true]])('a name that only another server has is refused until the home server is there, whose channel it then means, also when that one %s', (_how, isStoreBroken) => {
+            startSession(HOME, OTHER);
+            sendServer(OTHER, [channel('4', 'garden')]);
+            client.ws.status = Status.Ready;
+            discoverAllChannels(client, manager);
+            setupChannelEventHandlers(client, manager);
+            expect(() => manager.resolveChannelId('#garden')).toThrow('Discord has not sent the home server yet, so the name #garden can mean a wrong channel: give the channel ID instead');
+            expect(manager.resolveChannelId('4')).toBe(createChannelId('4'));
+
+            if(isStoreBroken) {
+                spyOn(manager, 'storeChannels').mockImplementation(() => {
+                    throw new Error('database is locked');
+                });
+            }
+            sendServer(HOME, [channel('2', 'garden', ChannelType.GuildCategory), channel('1', 'garden')], [{ ...channel('5', 'roses', ChannelType.PublicThread), parent_id: '1' }]);
+            expect(manager.resolveChannelId('#garden')).toBe(createChannelId('1'));
+            expect(() => manager.resolveChannelId('#roses')).toThrow('Channel not found: roses');
+        });
+
+        test('while the home server is not available, a name still means its channel, and one that only another server has is refused', () => {
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden')]);
+            sendServer(OTHER, [channel('3', 'garden'), channel('4', 'attic')]);
+            discoverAllChannels(client, manager);
+            expect(manager.resolveChannelId('#attic')).toBe(createChannelId('4'));
+
+            receive('GUILD_DELETE', { id: HOME, unavailable: true });
+            expect(manager.resolveChannelId('#garden')).toBe(createChannelId('1'));
+            expect(() => manager.resolveChannelId('#attic')).toThrow('Discord has not sent the home server yet');
+        });
+    });
+
     describe('setupChannelEventHandlers', () => {
         beforeEach(() => {
             startSession(HOME, OTHER);
@@ -116,7 +163,7 @@ describe('channel discovery', () => {
 
             startSession(HOME);
             expect(named()).toEqual([['1', 'garden'], ['3', 'kitchen']]);
-            expect([...client.guilds.cache.keys()]).toEqual([HOME]);
+            expect(manager.getChannelsToSearch().map(({ channelId }) => channelId)).toEqual([createChannelId('3')]);
             sendServer(HOME, [channel('3', 'kitchen')]);
 
             expect(named()).toEqual([['3', 'kitchen']]);
@@ -148,17 +195,52 @@ describe('channel discovery', () => {
             expect(named()).toEqual([['1', 'garden'], ['2', 'attic'], ['4', 'garden']]);
         });
 
-        test('logs a server whose stored channels cannot be read when it is sent again, but stores its new ones', async () => {
-            const error = new Error('disk I/O error');
-            spyOn(manager, 'channelIdsInScope').mockImplementation(() => {
-                throw error;
-            });
-            startSession(HOME, OTHER);
-            sendServer(HOME, [channel('1', 'garden'), channel('2', 'attic')]);
-            await Promise.resolve();
+        test('a server that Izzy left and joined again has the channels that it has then', () => {
+            startSession(HOME);
+            sendServer(HOME, [channel('1', 'garden')]);
+            sendServer(OTHER, [channel('6', 'attic')]);
+            expect(named()).toEqual([['1', 'garden'], ['6', 'attic']]);
+        });
 
-            expect(mockLogger.error.mock.calls).toEqual([['guildAvailable handler', { error }]]);
-            expect(rows()).toContainEqual({ id: '2', scope: HOME, muted: 0, role: null });
+        /** Craig writes in a server channel, as Discord sends it. */
+        const say = (id: string, channelId: string, guildId: string) => receive('MESSAGE_CREATE', {
+            id, channel_id: channelId, guild_id: guildId, channel_type: ChannelType.GuildText, content: 'The roses are out', author: { id: '8', username: 'craig' }, timestamp: AT, type: 0, mentions: [], attachments: [], embeds: [],
+        });
+
+        test.each([
+            ['server', OTHER, '4', () => startSession(HOME)],
+            ['channel', HOME, '1', () => {
+                startSession(HOME, OTHER);
+                sendServer(HOME, [channel('3', 'kitchen')]);
+            }],
+        ] as const)('a message that waits at the start is dispatched with its text and channel, although its %s is gone in the next session', async (_what, guildId, channelId, replaceSession) => {
+            const handleMessage = mock();
+            const coordinator = { handleMessage } as unknown as MessageCoordinator;
+            const botUserId = createUserId('9');
+            const ingressGate = createIngressGate<Message>({ onDrain: message => void dispatchAdmittedMessage(message, botUserId, coordinator, { channelRegistry: manager }) });
+            const handled: Promise<void>[] = [];
+            const handle = createMessageHandler({ botUserId, channelRegistry: manager, coordinator, ingressGate });
+            client.on('messageCreate', message => handled.push(handle(message)));
+            say('70', channelId, guildId);
+            await Promise.all(handled);
+            expect(handleMessage).not.toHaveBeenCalled();
+
+            replaceSession();
+            ingressGate.open(new Set());
+
+            expect(handleMessage.mock.calls.map(([context]) => context)).toEqual([expect.objectContaining({ messageId: '70', channelId, guildId, content: 'The roses are out' })]);
+            expect(manager.channelName(createChannelId(channelId))).toBe('garden');
+        });
+
+        test('messages in a new channel still arrive after its server was sent without it', () => {
+            receive('CHANNEL_CREATE', { ...channel('6'), guild_id: HOME });
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden'), channel('3', 'kitchen')]);
+            const arrived: string[] = [];
+            client.on('messageCreate', message => arrived.push(message.channel.id));
+
+            say('70', '6', HOME);
+            expect(arrived).toEqual(['6']);
         });
 
         test('stores the channels of a server that Izzy joins', () => {

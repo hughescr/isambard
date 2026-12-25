@@ -1,5 +1,5 @@
 import { logger } from '@hughescr/logger';
-import { GatewayDispatchEvents, type Client, type GatewayReadyDispatchData, type Guild, type GuildBasedChannel } from 'discord.js';
+import type { Client, Guild, GuildBasedChannel } from 'discord.js';
 import { createChannelId, createGuildId } from '../types';
 import type { ChannelRegistryManager } from './manager';
 import { safeAsyncHandler } from '@/utils';
@@ -37,46 +37,15 @@ export function discoverAllChannels(client: Client, manager: ChannelRegistryMana
     }
 }
 
-/** Makes the client forget the servers that a new session does not list: Izzy left them while the connection was lost. */
-function forgetLeftServers(client: Client, listed: ReadonlySet<string>): void {
-    for(const guild of client.guilds.cache.values()) {
-        if(!listed.has(guild.id)) {
-            for(const channelId of guild.channels.cache.keys()) {
-                client.channels.cache.delete(channelId);
-            }
-            client.guilds.cache.delete(guild.id);
-        }
-    }
-}
-
-/** Makes the client forget the stored channels that their server no longer has: they were deleted while the connection was lost. */
-function forgetDeletedChannels(client: Client, guild: Guild, manager: ChannelRegistryManager): void {
-    for(const channelId of manager.channelIdsInScope(createGuildId(guild.id))) {
-        if(!guild.channels.cache.has(channelId)) {
-            client.channels.cache.delete(channelId);
-        }
-    }
-}
-
 /**
  * Follows the channels that exist: stores each new one, and forgets each one that is deleted. Call it
- * once per client.
- *
- * A new session of the gateway sends no event for what was removed while the connection was lost, and
- * `discord.js` keeps those servers and channels. So they are taken out of the client here, which is
- * where the registry gets its names. Their settings stay stored. A server that is only not available
- * for a while is still listed, and keeps its channels until Discord sends them again.
+ * once per client. The settings of a channel that was deleted while the connection was lost stay stored.
  */
 export function setupChannelEventHandlers(client: Client, manager: ChannelRegistryManager): void {
-    client.ws.on(GatewayDispatchEvents.Ready, ({ guilds }: GatewayReadyDispatchData) => {
-        forgetLeftServers(client, new Set(guilds.map(({ id }) => id)));
-    });
-
     // For each server of a new session, before `shardReady`, and so before the search for missed messages.
-    client.on('guildAvailable', safeAsyncHandler(async (guild) => {
+    client.on('guildAvailable', (guild) => {
         discoverGuildChannels(guild, manager);
-        forgetDeletedChannels(client, guild, manager);
-    }, logger, 'guildAvailable handler'));
+    });
 
     client.on('guildCreate', (guild) => {
         discoverGuildChannels(guild, manager);

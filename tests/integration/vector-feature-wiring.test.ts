@@ -57,6 +57,7 @@ describe('Vector feature wiring', () => {
         mockAppDatabase();
         spyOn(discordClient, 'createDiscordClient').mockReturnValue({
             destroy: mock(async () => undefined),
+            ws:      { on: mock(() => undefined) },
         } as unknown as ReturnType<typeof discordClient.createDiscordClient>);
         spyOn(discordCommands, 'registerAllCommands').mockResolvedValue(undefined);
         spyOn(discordBot, 'createDiscordBot').mockReturnValue({

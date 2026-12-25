@@ -118,6 +118,18 @@ export class ChannelNotFoundByNameError extends ChannelRegistryError {
 }
 
 /**
+ * Error thrown when a channel name cannot be resolved because Discord has not sent the home server,
+ * which can have a channel of that name.
+ */
+export class HomeServerNotReadyError extends ChannelRegistryError {
+    declare public readonly context: { channelName: string };
+
+    constructor(channelName: string) {
+        super(`Discord has not sent the home server yet, so the name #${channelName} can mean a wrong channel: give the channel ID instead`, { channelName });
+    }
+}
+
+/**
  * Error thrown when a well-known channel is required but doesn't exist.
  */
 export class WellKnownChannelNotFoundError extends ChannelRegistryError {

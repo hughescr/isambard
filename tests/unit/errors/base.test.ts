@@ -40,6 +40,7 @@ const CLASSES: [name: string, parent: AnyErrorClass, make: () => IsambardError, 
     ['InvalidDeliveryTokenError', errors.DiscordError, () => new errors.InvalidDeliveryTokenError('!'), 'Delivery token contains unsupported character: !', { character: '!' }],
     ['ChannelRegistryError', errors.DiscordError, () => new errors.ChannelRegistryError('m', CONTEXT), 'm', CONTEXT],
     ['ChannelNotFoundByNameError', errors.ChannelRegistryError, () => new errors.ChannelNotFoundByNameError('general'), 'Channel not found: general', { channelName: 'general' }],
+    ['HomeServerNotReadyError', errors.ChannelRegistryError, () => new errors.HomeServerNotReadyError('general'), 'Discord has not sent the home server yet, so the name #general can mean a wrong channel: give the channel ID instead', { channelName: 'general' }],
     ['WellKnownChannelNotFoundError', errors.ChannelRegistryError, () => new errors.WellKnownChannelNotFoundError('general'), 'Required well-known channel not found: general', { channelType: 'general' }],
 
     ['BrowserError', errors.IsambardError, () => new errors.BrowserError('m', CONTEXT), 'm', CONTEXT],

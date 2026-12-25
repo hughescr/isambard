@@ -2,11 +2,12 @@ import { logger } from '@hughescr/logger';
 import { GatewayDispatchEvents, type Client } from 'discord.js';
 import type { ChannelRegistryManager } from '../channel-registry';
 import type { InboxManager } from '../inbox';
+import { createChannelId } from '../types';
 
 /** Parameters for {@link setupReconnectCatchUp}. */
 interface SetupReconnectCatchUpParams {
     client:          Pick<Client, 'on' | 'ws'>
-    inboxManager:    Pick<InboxManager, 'noteConnectionLost' | 'noteConnectionResumed' | 'noteConnectionReplaced' | 'loadUnread' | 'hasUnreported' | 'recordUnreadReported'>
+    inboxManager:    Pick<InboxManager, 'noteConnectionLost' | 'noteConnectionResumed' | 'noteConnectionReplaced' | 'noteServerAvailable' | 'loadUnread' | 'hasUnreported' | 'recordUnreadReported'>
     channelRegistry: Pick<ChannelRegistryManager, 'lookUpDirectChannels'>
     /** Resolves when the boot recovery has ended; a catch-up waits for it, so that the two do not handle one message twice. */
     recovered:       Promise<void>
@@ -65,8 +66,9 @@ export function setupReconnectCatchUp({ client, inboxManager, channelRegistry, r
         }
     }
     client.on('shardReady', startDueSearch);
-    // A server that comes after `shardReady` was not available until now: the search could not know its new channels.
-    client.on('guildAvailable', () => {
+    // A server that comes after `shardReady` was not available until now: the search could not know its new channels or messages.
+    client.on('guildAvailable', ({ channels }) => {
+        inboxManager.noteServerAvailable([...channels.cache.keys()].map(id => createChannelId(id)));
         if(!isSearchDue) {
             catchUps = catchUps.then(catchUp);
         }

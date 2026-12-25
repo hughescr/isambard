@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
-import { ChannelType, type Channel, type Client } from 'discord.js';
+import { EventEmitter } from 'node:events';
+import { ChannelType, Collection, type Channel, type Client } from 'discord.js';
 import { writeChannel } from '../../../../helpers/channel-rows';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
@@ -34,21 +35,43 @@ const discordChannel = (name: string | null, parts: Record<string, unknown> = {}
 const directChannel = (username: string | undefined): Channel =>
     discordChannel(null, { type: ChannelType.DM, guildId: undefined, isDMBased: () => true, recipientId: 'user-1', recipient: username === undefined ? null : { username } });
 
+type Servers = Map<string, { available: boolean, channels: { cache: Collection<string, Channel> } }>;
+
+/** The channels that the client knows. As in `discord.js`, those of a server are in the cache of that server too. */
+class ClientChannels extends Map<string, Channel> {
+    constructor(private readonly servers: Servers) {
+        super();
+    }
+
+    override set(id: string, channel: Channel): this {
+        if('guildId' in channel) {
+            this.servers.get(channel.guildId)?.channels.cache.set(id, channel);
+        }
+        return super.set(id, channel);
+    }
+}
+
 describe('ChannelRegistryManager', () => {
     let db: Database;
     let backend: ChannelRegistryBackend;
     let manager: ChannelRegistryManager;
-    let cache: Map<string, Channel>;
-    let servers: Map<string, { available: boolean }>;
+    let cache: ClientChannels;
+    let servers: Servers;
     let fetch: jest.Mock<(id: string) => Promise<Channel | null>>;
 
     beforeEach(() => {
         db = createTestDatabase();
         backend = new ChannelRegistryBackend(db, () => new Date(NOW));
-        cache = new Map();
-        servers = new Map();
+        servers = new Map([HOME, OTHER].map(id => [id, { available: false, channels: { cache: new Collection() } }]));
+        cache = new ClientChannels(servers);
         fetch = jest.fn(async () => null);
-        manager = new ChannelRegistryManager({ backend, homeGuildId: HOME, client: { channels: { cache, fetch }, guilds: { cache: servers } } as unknown as Client });
+        // eslint-disable-next-line unicorn/prefer-event-target -- discord.js emits through Node's EventEmitter
+        const ws = new EventEmitter();
+        manager = new ChannelRegistryManager({ backend, homeGuildId: HOME, client: { ws, channels: { cache, fetch }, guilds: { cache: servers } } as unknown as Client }); // boundary cast: only the parts of a client that the registry reads exist
+        ws.emit('READY', { guilds: [{ id: HOME }, { id: OTHER }] });
+        for(const server of servers.values()) {
+            server.available = true;
+        }
         mockLogger.error.mockClear();
         mockLogger.warn.mockClear();
     });
@@ -98,14 +121,15 @@ describe('ChannelRegistryManager', () => {
             expect(seen()).toEqual([['roses', true, undefined], ['kitchen', false, 'general']]);
         });
 
-        test('leaves out a channel that the Discord client does not know, also after its server was removed', () => {
+        test('leaves out a channel that its server no longer has, although the client keeps it', () => {
             store(garden);
             store(elsewhere, { guildId: OTHER });
             cache.set(garden, discordChannel('garden'));
             cache.set(elsewhere, discordChannel('general', { guildId: OTHER }));
             expect(manager.getAllChannels().map(({ channelId }) => channelId)).toEqual([garden, elsewhere]);
 
-            cache.delete(elsewhere);
+            servers.get(OTHER)!.channels.cache.delete(elsewhere);
+            expect(cache.has(elsewhere)).toBe(true);
             expect(manager.getAllChannels().map(({ channelId }) => channelId)).toEqual([garden]);
         });
     });
@@ -143,7 +167,7 @@ describe('ChannelRegistryManager', () => {
         ['leaves out a channel that its available server no longer has', true, []],
     ])('getChannelsToSearch %s', (_what, available, expected) => {
         store(elsewhere, { guildId: OTHER });
-        servers.set(OTHER, { available });
+        servers.get(OTHER)!.available = available;
         expect(manager.getChannelsToSearch().map(({ channelId }) => channelId)).toEqual(expected);
     });
 

@@ -37,7 +37,10 @@ describe('setupReconnectCatchUp', () => {
         noteConnectionLost:     notes('lost'),
         noteConnectionResumed:  does('resumed'),
         noteConnectionReplaced: notes('replaced'),
-        loadUnread:             mock(async () => {
+        noteServerAvailable:    mock((channelIds: readonly string[]) => {
+            steps.push(`available ${channelIds.join(' ')}`);
+        }),
+        loadUnread: mock(async () => {
             steps.push('search');
             return 0;
         }),
@@ -114,18 +117,22 @@ describe('setupReconnectCatchUp', () => {
         expect(steps).toEqual(['replaced', 'channels', 'search', 'submit']);
     });
 
-    test('searches again when a server becomes available after the session is ready, but not for each server before that', async () => {
+    test('tells the inbox at once of the channels of each server that becomes available, and searches again for one after the session is ready, but not for each before that', async () => {
         setup();
+        const sendServer = (...ids: string[]) => discord.emit('guildAvailable', { channels: { cache: new Map(ids.map(id => [id, {}])) } });
         gateway.emit('READY', {}, 0);
-        discord.emit('guildAvailable', {});
-        discord.emit('guildAvailable', {});
+        sendServer('1', '2');
+        sendServer('3');
         discord.emit('shardReady', 0);
+        const start = ['replaced', 'available 1 2', 'available 3'];
+        expect(steps).toEqual(start);
         await settle();
-        expect(steps).toEqual(['replaced', 'channels', 'search', 'submit']);
+        expect(steps).toEqual([...start, 'channels', 'search', 'submit']);
 
-        discord.emit('guildAvailable', {});
+        sendServer('4');
+        expect(steps.at(-1)).toBe('available 4');
         await settle();
-        expect(steps).toEqual(['replaced', 'channels', 'search', 'submit', 'channels', 'search', 'submit']);
+        expect(steps).toEqual([...start, 'channels', 'search', 'submit', 'available 4', 'channels', 'search', 'submit']);
     });
 
     test('searches once when a new session is lost before it is ready and then resumes, also when it is called ready later', async () => {
