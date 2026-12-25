@@ -11,6 +11,12 @@ const GREEN = 0x00_AA_00;
 const RED   = 0xFF_00_00;
 const GREY  = 0x99_AA_B5;
 
+const MOVE_ACTIONS = new Map([
+    ['email-trash', { destination: EmailFolder.Trash, title: 'Trashed', color: RED }],
+    ['email-junk', { destination: EmailFolder.Junk, title: 'Junked', color: RED }],
+    ['email-allow', { destination: EmailFolder.CleanInbox, title: 'Allowed', color: GREEN }],
+]);
+
 /**
  * Whether WildDuck answered that the message is not at that folder and UID; retrying can never
  * succeed. A 404 from logging in again (kind `auth`) says nothing about the message.
@@ -96,58 +102,16 @@ export class EmailReviewHandler {
     }
 
     private async dispatchReviewAction(prefix: string, interaction: ButtonInteraction, uid: number, sourceFolder: EmailFolder): Promise<void> {
-        // Stryker disable next-line llm: prefix is typed string, so `prefix + ''` is the identity and the switch selects the same branch.
-        switch(prefix) {
-            case 'email-trash': {
-                await this.handleTrash(interaction, uid, sourceFolder);
-                break;
-            }
-            case 'email-junk': {
-                await this.handleJunk(interaction, uid, sourceFolder);
-                break;
-            }
-            case 'email-allow': {
-                await this.handleAllow(interaction, uid, sourceFolder);
-                break;
-            }
-            default: {
-                await this.handleAllowlist(interaction, uid, sourceFolder, prefix);
-            }
+        const action = MOVE_ACTIONS.get(prefix);
+        if(!action) {
+            return this.handleAllowlist(interaction, uid, sourceFolder, prefix);
         }
-    }
 
-    private async handleTrash(interaction: ButtonInteraction, uid: number, sourceFolder: string): Promise<void> {
-        await this.wildDuckClient.moveMessage(sourceFolder, uid, EmailFolder.Trash);
+        await this.wildDuckClient.moveMessage(sourceFolder, uid, action.destination);
 
         const updatedEmbed = new EmbedBuilder()
-            .setTitle('Trashed')
-            .setColor(RED);
-
-        await interaction.editReply({
-            embeds:     [updatedEmbed],
-            components: [],
-        });
-    }
-
-    private async handleJunk(interaction: ButtonInteraction, uid: number, sourceFolder: string): Promise<void> {
-        await this.wildDuckClient.moveMessage(sourceFolder, uid, EmailFolder.Junk);
-
-        const updatedEmbed = new EmbedBuilder()
-            .setTitle('Junked')
-            .setColor(RED);
-
-        await interaction.editReply({
-            embeds:     [updatedEmbed],
-            components: [],
-        });
-    }
-
-    private async handleAllow(interaction: ButtonInteraction, uid: number, sourceFolder: string): Promise<void> {
-        await this.wildDuckClient.moveMessage(sourceFolder, uid, EmailFolder.CleanInbox);
-
-        const updatedEmbed = new EmbedBuilder()
-            .setTitle('Allowed')
-            .setColor(GREEN);
+            .setTitle(action.title)
+            .setColor(action.color);
 
         await interaction.editReply({
             embeds:     [updatedEmbed],

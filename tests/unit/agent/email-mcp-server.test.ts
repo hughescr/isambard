@@ -3053,6 +3053,18 @@ describe('createEmailMCPServer', () => {
             expect(fixture.uploadMessage).not.toHaveBeenCalled();
         });
 
+        test('reports a rejected draft upload without checking the allowlist, sending, or posting a card', async () => {
+            const fixture = replyFixture();
+            fixture.uploadMessage.mockRejectedValue(new Error('draft upload failed'));
+            const server = createEmailMCPServer({ ...fixture.deps, approvalCards: cardPort(fixture.present) });
+            const result = await callTool(server, 'replyToEmail', reply);
+
+            expect(result).toEqual({ content: [{ type: 'text', text: failureText('replyToEmail', 'unavailable') }], isError: true });
+            expect(fixture.isAllowed).not.toHaveBeenCalled();
+            expect(fixture.submitMessage).not.toHaveBeenCalled();
+            expect(fixture.present).not.toHaveBeenCalled();
+        });
+
         test('reports and logs a rejected getMessage call', async () => {
             const fixture = replyFixture();
             fixture.getMessage.mockRejectedValue(new Error('getMessage failed'));

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { validateUrl } from '../../../../src/agent/browser/host-guard';
+import { checkResolvedAddress, validateUrl } from '../../../../src/agent/browser/host-guard';
 import type { BrowserHostPolicy } from '../../../../src/agent/browser/types';
 
 // ---------------------------------------------------------------------------
@@ -475,6 +475,55 @@ describe('validateUrl — embedded IPv4 range policy', () => {
             ok:  true,
             url: new URL(`http://[${canonical}]/`),
         });
+    });
+});
+
+describe('blocked IP range boundaries', () => {
+    const ipv4Boundaries = [
+        // Just before, first, last, just after each subnet (zero is tested separately).
+        ['9.255.255.255', '10.0.0.0', '10.255.255.255', '11.0.0.0'],
+        ['126.255.255.255', '127.0.0.0', '127.255.255.255', '128.0.0.0'],
+        ['169.253.255.255', '169.254.0.0', '169.254.255.255', '169.255.0.0'],
+        ['172.15.255.255', '172.16.0.0', '172.31.255.255', '172.32.0.0'],
+        ['192.167.255.255', '192.168.0.0', '192.168.255.255', '192.169.0.0'],
+    ] as const;
+
+    const ipv6Boundaries = [
+        ['64:ff9b:0:ffff:ffff:ffff:ffff:ffff', '64:ff9b:1::', '64:ff9b:1:ffff:ffff:ffff:ffff:ffff', '64:ff9b:2::'],
+        ['fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fc00::', 'fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fe00::'],
+        ['fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fe80::', 'febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fec0::'],
+    ] as const;
+
+    type BoundaryCase = [address: string, blocked: boolean];
+    const cases: BoundaryCase[] = [
+        ...['', '::ffff:', '::ffff:0:', '::', '64:ff9b::'].flatMap(prefix => ipv4Boundaries.flatMap<BoundaryCase>(([before, first, last, after]) => [
+            [prefix + before, false], [prefix + first, true], [prefix + last, true], [prefix + after, false],
+        ])),
+        ...ipv6Boundaries.flatMap<BoundaryCase>(([before, first, last, after]) => [
+            [before, false], [first, true], [last, true], [after, false],
+        ]),
+        // Single-address rules and their neighbours (IPv4 and IPv6 zero have no predecessor).
+        ['0.0.0.0', true], ['0.0.0.1', false],
+        ['::', true], ['::1', true], ['::2', false],
+        ['::fffe:ffff:ffff', false], ['::ffff:0:0', true], ['::ffff:0:1', false],
+        ['::fffe:ffff:ffff:ffff', false], ['::ffff:0:0:0', true], ['::ffff:0:0:1', false],
+        ['64:ff9a:ffff:ffff:ffff:ffff:ffff:ffff', false], ['64:ff9b::', true], ['64:ff9b::1', false],
+        // Short first groups (0x00fc, 0x0fe8) only look like fc00::/7 and fe80::/10.
+        ['fc::1', false], ['fe8::1', false],
+    ];
+
+    test.each(cases)('checks boundary %s (blocked: %s)', (address, blocked) => {
+        const isV6 = address.includes(':');
+        const url = new URL(`http://${isV6 ? `[${address}]` : address}/`);
+        const canonical = isV6 ? url.hostname.slice(1, -1) : url.hostname;
+        const refused = { ok: false, reason: `IP address ${canonical} is in a blocked range (loopback/private/link-local)` } as const;
+        expect(validateUrl(url.href, noPolicy)).toEqual(blocked ? refused : { ok: true, url });
+        expect(checkResolvedAddress(address)).toEqual(blocked ? refused : { ok: true, address: canonical, family: isV6 ? 6 : 4 });
+    });
+
+    test.each(['127.1', '0177.0.0.1', '0x7f000001', '2130706433'])('normalises the URL address %s but rejects that spelling from a resolver', (host) => {
+        expect(validateUrl(`http://${host}/`, noPolicy)).toEqual({ ok: false, reason: 'IP address 127.0.0.1 is in a blocked range (loopback/private/link-local)' });
+        expect(checkResolvedAddress(host)).toEqual({ ok: false, reason: 'resolver returned a malformed address' });
     });
 });
 
