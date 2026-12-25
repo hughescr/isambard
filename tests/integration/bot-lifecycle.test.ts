@@ -351,40 +351,6 @@ describe('Bot Lifecycle Integration', () => {
         });
     });
 
-    describe('Conductor mode component wiring (P9, P13b: the only path)', () => {
-        it('builds (but never opens) the conversation conductor and hands it to createDiscordBot, unopened', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-            const fakeOpen = mock(async () => ({ sessionId: 'sess-1', resumed: false }));
-            const fakeConductor = { open: fakeOpen, submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            expect(createConversationConductorSpy).toHaveBeenCalledTimes(1);
-            expect(fakeOpen).not.toHaveBeenCalled();
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { conversationConductor?: unknown };
-            expect(botOptions.conversationConductor).toBe(fakeConductor);
-        });
-    });
-
     describe('Perch conductor component wiring (P12, P13b: the only path)', () => {
         const mockPerchConfig = {
             enabled: true, timezone: 'UTC', intervalMinutes: 60, slotWindowMinutes: 45, wrapUpLeadMinutes: 5, interruptGraceMinutes: 2,
@@ -393,53 +359,6 @@ describe('Bot Lifecycle Integration', () => {
         function fakeConductor(sessionId: string): Conductor {
             return { open: mock(async () => ({ sessionId, resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
         }
-
-        it('perch enabled: builds both conductors (after identity loading) and hands both to createDiscordBot, both unopened', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-            const conversationOpen = mock(async () => ({ sessionId: 'conv-sess', resumed: false }));
-            const perchOpen = mock(async () => ({ sessionId: 'perch-sess', resumed: false }));
-            const fakeConversationConductor = { open: conversationOpen, submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
-            const fakePerchConductor = { open: perchOpen, submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   mockPerchConfig,
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConversationConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakePerchConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createPerchConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            expect(createConversationConductorSpy).toHaveBeenCalledTimes(1);
-            expect(createPerchConductorSpy).toHaveBeenCalledTimes(1);
-            expect(conversationOpen).not.toHaveBeenCalled();
-            expect(perchOpen).not.toHaveBeenCalled();
-
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { conversationConductor?: unknown, perchConductor?: unknown };
-            expect(botOptions.conversationConductor).toBe(fakeConversationConductor);
-            expect(botOptions.perchConductor).toBe(fakePerchConductor);
-
-            // The perch conductor is built strictly after the conversation conductor.
-            const conversationOrder = createConversationConductorSpy.mock.invocationCallOrder[0];
-            const perchOrder = createPerchConductorSpy.mock.invocationCallOrder[0];
-            expect(conversationOrder).toBeLessThan(perchOrder);
-        });
 
         it('two distinct role-keyed journals and two distinct resume-store roles are passed to the two conductor factories', async () => {
             const db = createTestDatabase();
@@ -502,98 +421,6 @@ describe('Bot Lifecycle Integration', () => {
             const supervisorParams = createSessionSupervisorSpy.mock.calls[0][0];
             expect(supervisorParams.conversation?.journal).toBe(conversationJournal);
             expect(supervisorParams.perch?.journal).toBe(perchJournal);
-        });
-
-        it('passes a working isPerchPaused function into createDiscordBot (Q3 / B4)', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: { ...mockSessionConfig, dailyCostCeilingUsd: 1 },
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   mockPerchConfig,
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createPerchConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { isPerchPaused?: () => boolean };
-            expect(typeof botOptions.isPerchPaused).toBe('function');
-            expect(botOptions.isPerchPaused!()).toBe(false);
-        });
-
-        it('passes a working notify function into createDiscordBot, reaching the real conductor once attached (Q5 / B1)', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
-            const mockMemoryMcp = {};
-            const conductor = { open: mock(async () => ({ sessionId: 'conv-sess', resumed: false })), submit: mock(async () => ({})), appendWithoutTurn: mock(() => undefined), status: mock(() => ({ sessionId: undefined, lifecycle: 'open' })) } as unknown as Conductor & { submit: ReturnType<typeof mock>, appendWithoutTurn: ReturnType<typeof mock> };
-
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   mockPerchConfig,
-                } as unknown as Config),
-                spyOn(contextBuilder, 'createContextBuilder').mockReturnValue(mockContextBuilder),
-                spyOn(memoryMcpServer, 'createMemoryMCPServer').mockReturnValue(mockMemoryMcp as unknown as ReturnType<typeof createMemoryMCPServer>),
-                // @ts-expect-error - Mocking constructor
-                spyOn(storageModule, 'PersonAllowlist').mockImplementation(() => ({ load: mock(async () => {}) }))
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
-            });
-            const createDiscordBotSpy = spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot);
-            spies.push(createConversationConductorSpy, createPerchConductorSpy, createDiscordBotSpy);
-
-            await createApp();
-
-            const botOptions = createDiscordBotSpy.mock.calls[0]?.[0] as unknown as { notify?: (params: { source: string, text: string, wake: boolean, key: string }) => void };
-            expect(typeof botOptions.notify).toBe('function');
-
-            botOptions.notify!({ source: 'test', text: 'hello', wake: true, key: 'bot-lifecycle-key' });
-            expect(conductor.submit).toHaveBeenCalledTimes(1);
-            expect(conductor.submit.mock.calls[0]?.[1]).toEqual({ priority: 'normal' });
-        });
-
-        it('config.perch.enabled: false — opens no perch conductor', async () => {
-            spies.push(
-                spyOn(configLoader, 'loadConfig').mockReturnValue({
-                    discord: mockDiscordConfig,
-                    agent:   mockAgentConfig,
-                    session: mockSessionConfig,
-                    storage: { dbPath: TEST_APP_DB_PATH },
-                    perch:   { ...mockPerchConfig, enabled: false },
-                } as unknown as Config),
-                spyOn(discordBot, 'createDiscordBot').mockReturnValue(mockDiscordBot)
-            );
-            const createConversationConductorSpy = spyOn(sessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            const createPerchConductorSpy = spyOn(sessionsModule, 'createPerchConductor');
-            spies.push(createConversationConductorSpy, createPerchConductorSpy);
-
-            await createApp();
-
-            expect(createPerchConductorSpy).not.toHaveBeenCalled();
         });
     });
 

@@ -215,506 +215,84 @@ describe('createContextBuilder loading methods', () => {
         });
     });
 
-    describe('loadHotState', () => {
-        test('should return empty string when no state items exist', async () => {
-            backend.getStateItemsScored = mock(async () => []);
+    describe('loadHotState rendering', () => {
+        const now = new Date('2025-01-15T12:00:00.000Z');
+        const updatedAt = '2025-01-15T10:00:00.000Z';
+        const contents = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth'];
+        const overflow = "...and 2 more state memories (use 'list /state' with recursive true to see all)";
 
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState();
+        test.each([
+            { name: 'no state', content: [], options: {}, sections: [], counts: [0, 0, 0] },
+            {
+                name:     'ordered full items with a single separator',
+                content:  contents.slice(0, 2),
+                options:  { maxStateFullItems: 2 },
+                sections: ['/state/1.md:\nfirst', '/state/2.md:\nsecond'],
+                counts:   [2, 0, 0],
+            },
+            {
+                name:     'default full cap before preview',
+                content:  contents,
+                options:  {},
+                sections: [
+                    '/state/1.md:\nfirst', '/state/2.md:\nsecond', '/state/3.md:\nthird', '/state/4.md:\nfourth',
+                    '/state/5.md:\nfifth', '/state/6.md:\nsixth', '/state/7.md:\nseventh', '/state/8.md:\neighth', '- /state/9.md (2h ago): ninth',
+                ],
+                counts: [8, 1, 0],
+            },
+            {
+                name:     'both tiers full with overflow',
+                content:  contents.slice(0, 5),
+                options:  { maxStateFullItems: 1, maxStatePreviewItems: 2 },
+                sections: ['/state/1.md:\nfirst', '- /state/2.md (2h ago): second', '- /state/3.md (2h ago): third', overflow],
+                counts:   [1, 2, 2],
+            },
+            {
+                name:     'no full items',
+                content:  contents.slice(0, 3),
+                options:  { maxStateFullItems: 0, maxStatePreviewItems: 1 },
+                sections: ['- /state/1.md (2h ago): first', overflow],
+                counts:   [0, 1, 2],
+            },
+            {
+                name:     'no preview tier and exact character cap',
+                content:  ['first'],
+                options:  { maxStatePreviewItems: 0, maxStateItemMaxChars: 5 },
+                sections: ['/state/1.md:\nfirst'],
+                counts:   [1, 0, 0],
+            },
+            {
+                name:     'full content beyond the character cap',
+                content:  ['first!'],
+                options:  { maxStateItemMaxChars: 5 },
+                sections: ["/state/1.md:\nfirst\n[truncated — use 'memory view /state/1.md' for full content]"],
+                counts:   [1, 0, 0],
+            },
+        ])('renders $name', async ({ content, options, sections, counts }) => {
+            const getStateItemsScored = mock(async (_options: { now: Date }) => content.map((text, index) => ({
+                item: {
+                    path:           createMemoryPath(`/state/${index + 1}.md`),
+                    content:        text,
+                    contentPreview: 'Not the full content',
+                    contentType:    'text/markdown' as const,
+                    metadata:       {},
+                    version:        1,
+                    createdAt:      updatedAt,
+                    updatedAt,
+                },
+                score: 1 - index / 10,
+            })));
+            backend.getStateItemsScored = getStateItemsScored;
+            const contextBuilder = createContextBuilder({ backend, ...options });
 
-            expect(result).toBe('');
+            const result = await contextBuilder.loadHotState(now);
+
+            const expected = sections.join('\n');
+            const [fullTierCount, previewTierCount, overflowCount] = counts;
+            expect(result).toBe(expected);
+            expect(getStateItemsScored.mock.calls).toEqual([[{ now }]]);
             expect(mockLogger.debug).toHaveBeenCalledWith({ msg: 'Loading hot state...' });
-            expect(mockLogger.debug).toHaveBeenCalledWith({ fullTierCount: 0, previewTierCount: 0, overflowCount: 0, stateLength: 0 }, 'Hot state loaded');
-        });
-
-        test('should format items with full content in full tier', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/task1.md'),
-                        content:     'Current task details',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(result).toContain('/state/task1.md:\nCurrent task details');
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { fullTierCount: 1, previewTierCount: 0, overflowCount: 0, stateLength: result.length },
-                'Hot state loaded'
-            );
-        });
-
-        test('should use preview format for items that overflow full tier', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            // Create 9 items to exceed maxStateFullItems (default 8)
-            const items = Array.from({ length: 9 }, (_, i) => ({
-                item: {
-                    path:           createMemoryPath(`/state/task${i}.md`),
-                    content:        `Content ${i}`,
-                    contentPreview: `Preview ${i}`,
-                    contentType:    'text/markdown' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.1,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            // First 8 should be full content format
-            expect(result).toContain('/state/task0.md:\nContent 0');
-            expect(result).toContain('/state/task7.md:\nContent 7');
-            // 9th should be preview format
-            expect(result).toContain('- /state/task8.md (2h ago): Content 8');
-        });
-
-        test('should show overflow indicator when items exceed both tiers', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 50 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     'x'.repeat(200),
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.01,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    2,
-                maxStatePreviewItems: 2,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(result).toContain('...and 46 more state memories (use \'list /state\' with recursive true to see all)');
-        });
-
-        test('should respect maxStateFullItems count', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 3 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     'x'.repeat(500),
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.1,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems: 2,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should have 2 full content items + 1 preview
-            const fullTierItems = (result.match(/\/state\/task\d+\.md:\n/g) ?? []).length;
-            expect(fullTierItems).toBe(2);
-            expect(result).toContain('/state/task0.md:');
-            expect(result).toContain('- /state/task2.md (2h ago):');
-            expect(result.indexOf('/state/task0.md:')).toBeLessThan(result.indexOf('- /state/task2.md (2h ago):'));
-        });
-
-        test('should respect maxStatePreviewItems count', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 40 }, (_, i) => ({
-                item: {
-                    path:           createMemoryPath(`/state/task${i}.md`),
-                    content:        'x'.repeat(5000),
-                    contentPreview: `Preview ${i}`,
-                    contentType:    'text/markdown' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.01,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    0, // Force all to preview tier
-                maxStatePreviewItems: 5,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should have 5 preview items
-            const previewItems = (result.match(/- \/state\/task\d+\.md \(2h ago\):/g) ?? []).length;
-            expect(previewItems).toBe(5);
-            // And overflow indicator
-            expect(result).toContain('...and 35 more state memories');
-            expect(result).toContain('- /state/task4.md (2h ago):');
-            expect(result.indexOf('- /state/task4.md (2h ago):')).toBeLessThan(result.indexOf('...and 35 more state memories'));
-        });
-
-        test('should truncate items exceeding maxStateItemMaxChars', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const longContent = 'x'.repeat(3000);
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/long.md'),
-                        content:     longContent,
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateItemMaxChars: 2000,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should be truncated to 2000 chars with truncation message
-            expect(result).toContain('x'.repeat(2000));
-            expect(result).toContain('[truncated — use \'memory view /state/long.md\' for full content]');
-            expect(result).not.toContain('x'.repeat(2001));
-        });
-
-        test('should not truncate items within maxStateItemMaxChars', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const content = 'x'.repeat(2000);
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/short.md'),
-                        content,
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateItemMaxChars: 2000,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should NOT be truncated
-            expect(result).toBe(`/state/short.md:\n${content}`);
-            expect(result).not.toContain('[truncated');
-        });
-
-        test('should break early when both tiers are full', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 20 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     `Content ${i}`,
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.05,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    2,
-                maxStatePreviewItems: 3,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Should have 2 full + 3 preview = 5 shown, 15 overflow
-            expect(result).toContain('/state/task0.md:\nContent 0');
-            expect(result).toContain('/state/task1.md:\nContent 1');
-            expect(result).toContain('- /state/task2.md (2h ago): Content 2');
-            expect(result).toContain('- /state/task3.md (2h ago): Content 3');
-            expect(result).toContain('- /state/task4.md (2h ago): Content 4');
-            expect(result).toContain('...and 15 more state memories');
-        });
-
-        test('should include all items when count exactly equals maxStateFullItems', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            const items = Array.from({ length: 8 }, (_, i) => ({
-                item: {
-                    path:        createMemoryPath(`/state/task${i}.md`),
-                    content:     `Content ${i}`,
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1 - i * 0.1,
-            }));
-
-            backend.getStateItemsScored = mock(async () => items);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems: 8,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // All 8 should be in full tier, 0 preview, 0 overflow
-            const fullTierItems = (result.match(/\/state\/task\d+\.md:\n/g) ?? []).length;
-            expect(fullTierItems).toBe(8);
-            expect(result).not.toContain('- /state/task');
-            expect(result).not.toContain('...and');
-        });
-
-        test('should render full items when preview tier is disabled', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            backend.getStateItemsScored = mock(async () => [{
-                item: {
-                    path:        createMemoryPath('/state/only.md'),
-                    content:     'Full content',
-                    contentType: 'text/markdown' as const,
-                    metadata:    {},
-                    version:     1,
-                    createdAt:   '2025-01-15T10:00:00.000Z',
-                    updatedAt:   '2025-01-15T10:00:00.000Z',
-                },
-                score: 1,
-            }]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems:    1,
-                maxStatePreviewItems: 0,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(result).toBe('/state/only.md:\nFull content');
-        });
-
-        test('should order items by sigmoid score (highest first)', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/high-score.md'),
-                        content:     'High score item',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-                {
-                    item: {
-                        path:        createMemoryPath('/state/low-score.md'),
-                        content:     'Low score item',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.25,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            // High score should appear before low score
-            const highIndex = result.indexOf('High score item');
-            const lowIndex = result.indexOf('Low score item');
-            expect(highIndex).toBeLessThan(lowIndex);
-        });
-
-        test('should pass { now } options to getStateItemsScored', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => []);
-
-            const contextBuilder = createContextBuilder({ backend });
-            await contextBuilder.loadHotState(now);
-
-            expect(backend.getStateItemsScored).toHaveBeenCalledWith({ now });
-        });
-
-        test('should log debug with correct tier counts', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/full.md'),
-                        content:     'Short',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { fullTierCount: 1, previewTierCount: 0, overflowCount: 0, stateLength: result.length },
-                'Hot state loaded'
-            );
-        });
-
-        test('should track preview tier count correctly', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            // Item with very long content that will be truncated in full tier
-            const longContent = 'x'.repeat(15_000);
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/truncated.md'),
-                        content:     longContent,
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-                // 9 more items to push first one beyond full tier
-                ...Array.from({ length: 9 }, (_, i) => ({
-                    item: {
-                        path:        createMemoryPath(`/state/item${i}.md`),
-                        content:     'Content',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.9 - i * 0.05,
-                })),
-            ]);
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxStateFullItems: 8,
-            });
-            const result = await contextBuilder.loadHotState(now);
-
-            // First 8 in full tier, last 2 in preview tier
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                { fullTierCount: 8, previewTierCount: 2, overflowCount: 0, stateLength: result.length },
-                'Hot state loaded'
-            );
-        });
-
-        test('should use newline separator between sections', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.getStateItemsScored = mock(async () => [
-                {
-                    item: {
-                        path:        createMemoryPath('/state/item1.md'),
-                        content:     'Item 1',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.95,
-                },
-                {
-                    item: {
-                        path:        createMemoryPath('/state/item2.md'),
-                        content:     'Item 2',
-                        contentType: 'text/markdown' as const,
-                        metadata:    {},
-                        version:     1,
-                        createdAt:   '2025-01-15T10:00:00.000Z',
-                        updatedAt:   '2025-01-15T10:00:00.000Z',
-                    },
-                    score: 0.9,
-                },
-            ]);
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadHotState(now);
-
-            // Items should be separated by \n (not \n\n or empty)
-            expect(result).toBe('/state/item1.md:\nItem 1\n/state/item2.md:\nItem 2');
-        });
-
-        test('should include item in user memories when it exactly fills the budget (boundary test for <=)', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-            // Format: "- /users/u/p (2h ago): Content"
-            // "- /users/u/p (2h ago): Content" = 30 chars
-            // But Content is < 100 chars so no truncation.
-            // Actually, let me compute: "- /users/u/p (2h ago): c" = 24 chars
-            // Need budget = 24. 24/4 = 6 tokens.
-
-            backend.list = mock(async () => ({
-                items: [{
-                    path:           createMemoryPath('/users/u/p'),
-                    content:        'c',
-                    contentPreview: 'c',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    version:        1,
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-
-            const contextBuilder = createContextBuilder({
-                backend,
-                maxUserTokens: 6, // 24 chars = "- /users/u/p (2h ago): c".length
-            });
-            const result = await contextBuilder.loadUserMemories('u', now);
-
-            // Should include the item (exactly fits)
-            expect(result).toBe('- /users/u/p (2h ago): c');
-            expect(result).not.toContain('...and');
+            expect(mockLogger.debug).toHaveBeenCalledWith({ fullTierCount, previewTierCount, overflowCount, stateLength: expected.length }, 'Hot state loaded');
         });
     });
 

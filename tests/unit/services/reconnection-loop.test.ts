@@ -105,123 +105,33 @@ describe('createReconnectionLoop', () => {
     // Basic lifecycle
     // -------------------------------------------------------------------------
 
-    describe('basic lifecycle', () => {
-        test('start() sets isRunning() to true', () => {
-            const connectFn = mock(async () => {
-                // pending — never resolves in this test
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
+    test.each([[false], [true]])('starts immediately and settles once (stop in flight: %s)', async (stopInFlight) => {
+        const pending = Promise.withResolvers<void>();
+        const connectFn = mock(() => pending.promise);
+        const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
+        const sendEvent = registry.sendEvent as Mock<typeof registry.sendEvent>;
+        expect(loop.isRunning()).toBe(false);
 
-            loop.start();
+        loop.start();
+        expect(loop.isRunning()).toBe(true);
+        expect(connectFn).toHaveBeenCalledTimes(1);
+        expect(sendEvent.mock.calls).toEqual([[SERVICE, { type: 'RECONNECT_ATTEMPT' }]]);
+        const result = loop.triggerNow();
 
-            expect(loop.isRunning()).toBe(true);
-        });
-
-        test('start() sends RECONNECT_ATTEMPT event to registry', () => {
-            const connectFn = mock(async () => {
-                // pending
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-
-            expect(registry.sendEvent).toHaveBeenCalledWith(SERVICE, { type: 'RECONNECT_ATTEMPT' });
-        });
-
-        test('start() calls connectFn immediately', () => {
-            const connectFn = mock(async () => {
-                // pending
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-
-            expect(connectFn).toHaveBeenCalledTimes(1);
-        });
-
-        test('stop() sets isRunning() to false', () => {
-            const connectFn = mock(async () => {
-                // pending
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
+        if(stopInFlight) {
             loop.stop();
-
             expect(loop.isRunning()).toBe(false);
-        });
+        }
+        pending.resolve();
+        await expect(result).resolves.toBe(true);
 
-        test('isRunning() is false before start()', () => {
-            const connectFn = mock(async () => {
-                // never called
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            expect(loop.isRunning()).toBe(false);
-        });
-
-        test('after successful connect, isRunning() becomes false (auto-stop)', async () => {
-            const connectFn = mock(async () => {
-                // success — resolves immediately
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-            await connectFn.mock.results[0].value;
-            // Flush the IIFE continuation (running = false runs after connectFn resolves)
-            await Promise.resolve();
-
-            expect(loop.isRunning()).toBe(false);
-        });
-    });
-
-    // -------------------------------------------------------------------------
-    // Successful connection
-    // -------------------------------------------------------------------------
-
-    describe('successful connection', () => {
-        test('connectFn succeeds → registry receives CONNECT_SUCCESS event', async () => {
-            const connectFn = mock(async () => {
-                // success
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-            await connectFn.mock.results[0].value;
-            // Flush IIFE continuation so CONNECT_SUCCESS event is sent
-            await Promise.resolve();
-
-            expect(registry.sendEvent).toHaveBeenCalledWith(SERVICE, { type: 'CONNECT_SUCCESS' });
-        });
-
-        test('loop auto-stops after success', async () => {
-            const connectFn = mock(async () => {
-                // success
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-            await connectFn.mock.results[0].value;
-            // Flush IIFE continuation so running = false is set
-            await Promise.resolve();
-
-            expect(loop.isRunning()).toBe(false);
-        });
-
-        test('triggerNow() returns true after successful connect started via start()', async () => {
-            const connectFn = mock(async () => {
-                // success
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-            // start() has already kicked off an in-flight attempt; triggerNow() should
-            // reuse that same in-flight promise rather than starting a second connect.
-            const result = await loop.triggerNow();
-
-            expect(connectFn).toHaveBeenCalledTimes(1);
-            expect(result).toBe(true);
-        });
+        expect(loop.isRunning()).toBe(false);
+        expect(connectFn).toHaveBeenCalledTimes(1);
+        expect(sendEvent.mock.calls).toEqual([
+            [SERVICE, { type: 'RECONNECT_ATTEMPT' }],
+            [SERVICE, { type: 'CONNECT_SUCCESS' }],
+        ]);
+        expect(jest.getTimerCount()).toBe(0);
     });
 
     // -------------------------------------------------------------------------
@@ -229,68 +139,28 @@ describe('createReconnectionLoop', () => {
     // -------------------------------------------------------------------------
 
     describe('failed connection', () => {
-        test('connectFn fails → registry receives CONNECT_FAIL event with error and nextRetryAt', async () => {
-            const error = new Error('connection refused');
-            const connectFn = mock(async () => {
-                throw error;
+        test.each([
+            ['Error', new Error('connection refused'), 'connection refused'],
+            ['string', 'plain string error', 'plain string error'],
+            ['object', { toString: () => 'CustomError: oops' }, 'CustomError: oops'],
+        ])('records the exact failure and retry date for a rejected %s', async (_name, rejection, error) => {
+            const connectFn = mock(async () => {});
+            connectFn.mockRejectedValueOnce(rejection);
+            const loop = createReconnectionLoop({
+                service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY, deps: { now: () => 500_000 },
             });
-            const nowMs = 500_000;
-            const deps = { now: mock(() => nowMs) };
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY, deps });
 
             loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
+            await expect(loop.triggerNow()).resolves.toBe(false);
 
-            const calls = (registry.sendEvent as Mock<typeof registry.sendEvent>).mock.calls;
-            const failCall = calls.find(c => c[1].type === 'CONNECT_FAIL');
-            expect(failCall).toBeDefined();
-            const failPayload = failCall![1] as { error?: string, nextRetryAt?: Date };
-            expect(failPayload.error).toBe('connection refused');
-            expect(failPayload.nextRetryAt).toBeInstanceOf(Date);
-
+            expect(connectFn).toHaveBeenCalledTimes(1);
+            expect((registry.sendEvent as Mock<typeof registry.sendEvent>).mock.calls).toEqual([
+                [SERVICE, { type: 'RECONNECT_ATTEMPT' }],
+                [SERVICE, { type: 'CONNECT_FAIL', error, nextRetryAt: new Date(500_100) }],
+            ]);
+            expect(jest.getTimerCount()).toBe(1);
             loop.stop();
-        });
-
-        test('non-Error thrown → String(err) used as error message', async () => {
-            const connectFn = mock(async () => {
-                throw 'plain string error';
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            const calls = (registry.sendEvent as Mock<typeof registry.sendEvent>).mock.calls;
-            const failCall = calls.find(c => c[1].type === 'CONNECT_FAIL');
-            expect(failCall).toBeDefined();
-            expect((failCall![1] as { error?: string }).error).toBe('plain string error');
-
-            loop.stop();
-        });
-
-        test('non-Error object thrown → String(err) used as error message', async () => {
-            class CustomError {
-                toString() {
-                    return 'CustomError: oops';
-                }
-            }
-            const connectFn = mock(async () => {
-                throw new CustomError();
-            });
-            const loop = createReconnectionLoop({ service: SERVICE, registry, connectFn, policy: DETERMINISTIC_POLICY });
-
-            loop.start();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            const calls = (registry.sendEvent as Mock<typeof registry.sendEvent>).mock.calls;
-            const failCall = calls.find(c => c[1].type === 'CONNECT_FAIL');
-            expect(failCall).toBeDefined();
-            expect((failCall![1] as { error?: string }).error).toBe('CustomError: oops');
-
-            loop.stop();
+            expect(jest.getTimerCount()).toBe(0);
         });
 
         test('after failure, next attempt is scheduled after delay', async () => {

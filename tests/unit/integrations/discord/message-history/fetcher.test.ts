@@ -254,29 +254,6 @@ describe('createMessageFetcher', () => {
                 expect('contentType' in result.messages[0].attachments[0]).toBe(false);
             });
 
-            test('should NOT include title in embed when embed.title is null', async () => {
-                // This test specifically targets the mutant that changes
-                // `if(embed.title)` to `if(true)` at line 99.
-                const message = createMockMessage({
-                    id:     '100000000000000000',
-                    embeds: [
-                        { title: null, description: 'Description only', url: null },
-                    ],
-                });
-
-                const channel = createMockChannel('123456789012345678', [message]);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages[0].embeds).toHaveLength(1);
-                expect(result.messages[0].embeds[0]).toEqual({ description: 'Description only' });
-                expect('title' in result.messages[0].embeds[0]).toBe(false);
-                expect('url' in result.messages[0].embeds[0]).toBe(false);
-            });
-
             test('preserves the attachment filename from Discord', async () => {
                 const message = createMockMessage({
                     id:          '100000000000000000',
@@ -315,104 +292,22 @@ describe('createMessageFetcher', () => {
             });
         });
 
-        describe('embed field transformation', () => {
-            test('should include title in embed when embed.title is set', async () => {
-                // Kills BlockStatement mutant on if(embed.title) body — no test ever executed this code path
-                const message = createMockMessage({
-                    id:     '100000000000000000',
-                    embeds: [
-                        { title: 'My Embed Title', description: 'Description', url: null },
-                    ],
-                });
+        test.each([
+            { name: 'title only', embed: { title: 'My Embed Title', description: 'Description', url: null }, expected: { title: 'My Embed Title', description: 'Description' } },
+            { name: 'URL only', embed: { title: null, description: 'Description', url: 'https://example.com/page' }, expected: { description: 'Description', url: 'https://example.com/page' } },
+            { name: 'title and URL', embed: { title: 'Full Embed', description: 'Desc', url: 'https://example.com' }, expected: { title: 'Full Embed', description: 'Desc', url: 'https://example.com' } },
+            { name: 'untrimmed description', embed: { description: '  spaced description  ' }, expected: { description: '  spaced description  ' } },
+            { name: 'case-sensitive URL', embed: { url: 'https://example.com/Path/To-Page' }, expected: { url: 'https://example.com/Path/To-Page' } },
+            { name: 'all fields absent', embed: {}, expected: {} },
+        ])('transforms an embed with $name', async ({ embed, expected }) => {
+            const channelId = '123456789012345678';
+            const message = createMockMessage({ id: '100000000000000000', embeds: [embed] });
+            const channel = createMockChannel(channelId, [message]);
+            const fetcher = createMessageFetcher(createMockClient(new Map([[channelId, channel]])));
 
-                const channel = createMockChannel('123456789012345678', [message]);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
+            const { messages } = await fetcher.fetchMessages({ channelId });
 
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages[0].embeds).toHaveLength(1);
-                expect(result.messages[0].embeds[0].title).toBe('My Embed Title');
-                expect(result.messages[0].embeds[0].description).toBe('Description');
-            });
-
-            test('should include url in embed when embed.url is set', async () => {
-                // Kills BlockStatement mutant on if(embed.url) body — no test ever executed this code path
-                const message = createMockMessage({
-                    id:     '100000000000000001',
-                    embeds: [
-                        { title: null, description: 'Description', url: 'https://example.com/page' },
-                    ],
-                });
-
-                const channel = createMockChannel('123456789012345678', [message]);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages[0].embeds).toHaveLength(1);
-                expect(result.messages[0].embeds[0].url).toBe('https://example.com/page');
-                expect(result.messages[0].embeds[0].description).toBe('Description');
-            });
-
-            test('should include both title and url when both are set', async () => {
-                const message = createMockMessage({
-                    id:     '100000000000000002',
-                    embeds: [
-                        { title: 'Full Embed', description: 'Desc', url: 'https://example.com' },
-                    ],
-                });
-
-                const channel = createMockChannel('123456789012345678', [message]);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages[0].embeds[0].title).toBe('Full Embed');
-                expect(result.messages[0].embeds[0].url).toBe('https://example.com');
-                expect(result.messages[0].embeds[0].description).toBe('Desc');
-            });
-
-            test('preserves an embed description verbatim, including surrounding whitespace', async () => {
-                const message = createMockMessage({
-                    id:     '100000000000000003',
-                    embeds: [
-                        { title: null, description: '  spaced description  ', url: null },
-                    ],
-                });
-
-                const channel = createMockChannel('123456789012345678', [message]);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages[0].embeds[0].description).toBe('  spaced description  ');
-            });
-
-            test('preserves an embed url verbatim, including its path casing', async () => {
-                const message = createMockMessage({
-                    id:     '100000000000000004',
-                    embeds: [
-                        { title: null, description: null, url: 'https://example.com/Path/To-Page' },
-                    ],
-                });
-
-                const channel = createMockChannel('123456789012345678', [message]);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages[0].embeds[0].url).toBe('https://example.com/Path/To-Page');
-            });
+            expect(messages[0]?.embeds).toEqual([expected]);
         });
 
         describe('reaction transformation', () => {
@@ -493,330 +388,58 @@ describe('createMessageFetcher', () => {
         });
 
         describe('pagination', () => {
-            test('should paginate when fetching more than 100 messages', async () => {
-                const messages: Message[] = [];
-                for(let i = 0; i < 150; i++) {
-                    messages.push(createMockMessage({
-                        id:      (100_000_000_000_000_000n + BigInt(i)).toString(),
-                        content: `Message ${i}`,
-                    }));
-                }
+            const idAt = (index: number) => (100_000_000_000_000_000n + BigInt(index)).toString();
 
-                let fetchCallCount = 0;
-                const channel = createMockChannel('123456789012345678', messages, (options) => {
-                    fetchCallCount++;
-                    const limit = options.limit ?? 100;
-                    let result = [...messages];
-
-                    if(options.before) {
-                        result = messages.filter(m => BigInt(m.id) < BigInt(options.before!));
-                    }
-
-                    return result.slice(-limit).toReversed();
-                });
-
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({
-                    channelId: '123456789012345678',
-                    limit:     150,
-                });
-
-                expect(result.messages).toHaveLength(150);
-                expect(fetchCallCount).toBeGreaterThanOrEqual(2);
-            });
-
-            test('should use before parameter correctly for pagination', async () => {
-                const messages = [
-                    createMockMessage({ id: '100000000000000000', content: 'First' }),
-                    createMockMessage({ id: '100000000000000001', content: 'Second' }),
-                    createMockMessage({ id: '100000000000000002', content: 'Third' }),
-                ];
-
-                const fetchCalls: { before?: string, limit?: number }[] = [];
-                const channel = createMockChannel('123456789012345678', messages, (options) => {
-                    fetchCalls.push({ ...options });
-                    // Return all messages on first call, empty on subsequent
-                    if(!options.before) {
-                        return messages.toReversed();
-                    }
-                    return [];
-                });
-
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(fetchCalls[0].before).toBeUndefined();
-                expect(Object.hasOwn(fetchCalls[0], 'before')).toBe(false);
-                expect(fetchCalls[0]).toEqual({ limit: 100 });
-            });
-
-            test('should update cursor to last message ID for subsequent fetch when paginating', async () => {
-                // This tests the cursor assignment block at line 272-273
-                const messages: Message[] = [];
-                for(let i = 0; i < 150; i++) {
-                    messages.push(createMockMessage({
-                        id:      (100_000_000_000_000_000n + BigInt(i)).toString(),
-                        content: `Message ${i}`,
-                    }));
-                }
-
-                const fetchCalls: { before?: string, limit?: number }[] = [];
-                const channel = createMockChannel('123456789012345678', messages, (options) => {
-                    fetchCalls.push({ before: options.before, limit: options.limit });
-                    const limit = options.limit ?? 100;
-                    let result = [...messages];
-
-                    if(options.before) {
-                        result = messages.filter(m => BigInt(m.id) < BigInt(options.before!));
-                    }
-
-                    return result.slice(-limit).toReversed();
-                });
-
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({
-                    channelId: '123456789012345678',
-                    limit:     150,
-                });
-
-                expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
-                expect(fetchCalls[0].before).toBeUndefined();
-                expect(fetchCalls[1].before).toBe(messages[50]?.id);
-                expect(result.messages[0]?.id).toBe(messages[0]?.id);
-                expect(result.messages.at(-1)?.id).toBe(messages.at(-1)?.id);
-            });
-
-            test('should stop fetching when batch returns empty', async () => {
-                // This tests the empty batch break block at line 252-254
-                const messages: Message[] = [];
-                for(let i = 0; i < 100; i++) {
-                    messages.push(createMockMessage({
-                        id:      (100_000_000_000_000_000n + BigInt(i)).toString(),
-                        content: `Message ${i}`,
-                    }));
-                }
-
-                let fetchCallCount = 0;
-                const channel = createMockChannel('123456789012345678', messages, (_options) => {
-                    fetchCallCount++;
-                    if(fetchCallCount === 1) {
-                        return [...messages].toReversed();
-                    }
-                    return [];
-                });
-
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678', limit: 1000 });
-
-                expect(result.messages).toHaveLength(100);
-                expect(fetchCallCount).toBe(2);
-            });
-
-            test('should respect limit parameter', async () => {
-                const messages: Message[] = [];
-                for(let i = 0; i < 50; i++) {
-                    messages.push(createMockMessage({
-                        id:      (100_000_000_000_000_000n + BigInt(i)).toString(),
-                        content: `Message ${i}`,
-                    }));
-                }
-
-                const channel = createMockChannel('123456789012345678', messages);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({
-                    channelId: '123456789012345678',
-                    limit:     10,
-                });
-
-                expect(result.messages).toHaveLength(10);
-            });
-
-            test('requests a floor of 1 message when limit is 0', async () => {
-                // Targets the Math.max(1, remaining) guard in pageOptions at fetcher.ts:187 —
-                // a literal 1 -> 0 mutation would let a page request with limit: 0 through
-                // instead of flooring it to 1.
-                const messages = [createMockMessage({ id: '100000000000000000' })];
-
+            test.each([
+                { name: 'an empty result with limit zero', available: 0, limit: 0, first: 0, count: 0, capped: false, calls: [{ limit: 1 }] },
+                { name: 'a short page', available: 99, limit: undefined, first: 0, count: 99, capped: false, calls: [{ limit: 100 }] },
+                { name: 'an exact cap', available: 2, limit: 2, first: 0, count: 2, capped: true, calls: [{ limit: 2 }] },
+                { name: 'a cap below messages available', available: 50, limit: 10, first: 40, count: 10, capped: true, calls: [{ limit: 10 }] },
+                { name: 'one slot remaining after a full page', available: 105, limit: 101, first: 4, count: 101, capped: true, calls: [{ limit: 100 }, { limit: 1, before: idAt(5) }] },
+                { name: '25 slots remaining after a full page', available: 150, limit: 125, first: 25, count: 125, capped: true, calls: [{ limit: 100 }, { limit: 25, before: idAt(50) }] },
+                { name: 'a short final page after a full page', available: 150, limit: undefined, first: 0, count: 150, capped: false, calls: [{ limit: 100 }, { limit: 100, before: idAt(50) }] },
+                { name: 'an empty page after a full page', available: 100, limit: undefined, first: 0, count: 100, capped: false, calls: [{ limit: 100 }, { limit: 100, before: idAt(0) }] },
+            ])('requests and collects $name', async ({ available, limit, first, count, capped, calls }) => {
+                const channelId = '123456789012345678';
+                const messages = Array.from({ length: available }, (_, index) => createMockMessage({ id: idAt(index), content: `Message ${index}` }));
                 const fetchCalls: { limit?: number, before?: string }[] = [];
-                const channel = createMockChannel('123456789012345678', messages, (options) => {
-                    fetchCalls.push({ ...options });
-                    return [];
+                const channel = createMockChannel(channelId, messages, (options) => {
+                    fetchCalls.push(options);
+                    const { before, limit: pageSize = 100 } = options;
+                    const candidates = before === undefined ? messages : messages.filter(message => BigInt(message.id) < BigInt(before));
+                    return candidates.slice(-pageSize).toReversed();
                 });
+                const fetcher = createMessageFetcher(createMockClient(new Map([[channelId, channel]])));
 
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
+                const result = await fetcher.fetchMessages({ channelId, limit });
 
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({
-                    channelId: '123456789012345678',
-                    limit:     0,
-                });
-
-                expect(fetchCalls[0].limit).toBe(1);
-                expect(result.messages).toHaveLength(0);
-            });
-
-            test('should set limitReached to true when more messages exist', async () => {
-                const messages: Message[] = [];
-                for(let i = 0; i < 50; i++) {
-                    messages.push(createMockMessage({
-                        id: (100_000_000_000_000_000n + BigInt(i)).toString(),
-                    }));
-                }
-
-                const channel = createMockChannel('123456789012345678', messages, (options) => {
-                    const limit = options.limit ?? 100;
-                    return messages.slice(0, limit).toReversed();
-                });
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({
-                    channelId: '123456789012345678',
-                    limit:     10,
-                });
-
-                expect(result.limitReached).toBe(true);
-            });
-
-            test('should set limitReached to false when all messages fetched', async () => {
-                const messages = [
-                    createMockMessage({ id: '100000000000000000' }),
-                    createMockMessage({ id: '100000000000000001' }),
-                ];
-
-                const channel = createMockChannel('123456789012345678', messages, () => {
-                    return messages.toReversed();
-                });
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({
-                    channelId: '123456789012345678',
-                    limit:     100,
-                });
-
-                expect(result.limitReached).toBe(false);
-            });
-
-            test('should calculate remaining messages correctly when paginating', async () => {
-                // This test kills mutants on lines 255 and 263:
-                // - Line 255: Math.min(100, Math.max(1, maxMessages - allMessages.length))
-                // - Line 263: maxMessages - allMessages.length
-                const messages: Message[] = [];
-                for(let i = 0; i < 150; i++) {
-                    messages.push(createMockMessage({
-                        id:      (100_000_000_000_000_000n + BigInt(i)).toString(),
-                        content: `Message ${i}`,
-                    }));
-                }
-
-                const fetchCalls: { limit: number }[] = [];
-                const channel = createMockChannel('123456789012345678', messages, (options) => {
-                    fetchCalls.push({ limit: options.limit ?? 100 });
-                    const limit = options.limit ?? 100;
-                    let result = [...messages];
-
-                    if(options.before) {
-                        result = messages.filter(m => BigInt(m.id) < BigInt(options.before!));
-                    }
-
-                    return result.slice(-limit).toReversed();
-                });
-
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({
-                    channelId: '123456789012345678',
-                    limit:     125,
-                });
-
-                expect(result.messages).toHaveLength(125);
-                expect(fetchCalls[0].limit).toBe(100);
-                expect(fetchCalls[1].limit).toBe(25);
-            });
-
-            test('requests exactly one message for the final remaining slot', async () => {
-                const messages = Array.from({ length: 101 }, (_, index) => createMockMessage({
-                    id:      (100_000_000_000_000_000n + BigInt(index)).toString(),
-                    content: `Message ${index}`,
-                }));
-                const fetchCalls: { limit?: number, before?: string }[] = [];
-                const channel = createMockChannel('123456789012345678', messages, (options) => {
-                    fetchCalls.push({ ...options });
-                    const candidates = options.before
-                        ? messages.filter(message => BigInt(message.id) < BigInt(options.before!))
-                        : messages;
-                    return candidates.slice(-(options.limit ?? 100)).toReversed();
-                });
-                const fetcher = createMessageFetcher(createMockClient(new Map<string, TextChannel>([['123456789012345678', channel]])));
-
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678', limit: 101 });
-
-                expect(result.messages).toHaveLength(101);
-                expect(fetchCalls.map(call => call.limit)).toEqual([100, 1]);
-            });
-
-            test('does not fetch another page after a short batch', async () => {
-                const messages = Array.from({ length: 99 }, (_, index) => createMockMessage({
-                    id: (100_000_000_000_000_000n + BigInt(index)).toString(),
-                }));
-                let calls = 0;
-                const channel = createMockChannel('123456789012345678', messages, () => {
-                    calls++;
-                    if(calls > 1) {
-                        return [];
-                    }
-                    return messages.toReversed();
-                });
-                const fetcher = createMessageFetcher(createMockClient(new Map<string, TextChannel>([['123456789012345678', channel]])));
-
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages).toHaveLength(99);
-                expect(calls).toBe(1);
-            });
-
-            test('should return messages in chronological order (oldest first)', async () => {
-                const messages = [
-                    createMockMessage({ id: '100000000000000000', content: 'First' }),
-                    createMockMessage({ id: '100000000000000001', content: 'Second' }),
-                    createMockMessage({ id: '100000000000000002', content: 'Third' }),
-                ];
-
-                const channel = createMockChannel('123456789012345678', messages);
-                const channels = new Map<string, TextChannel>([['123456789012345678', channel]]);
-                const client = createMockClient(channels);
-
-                const fetcher = createMessageFetcher(client);
-                const result = await fetcher.fetchMessages({ channelId: '123456789012345678' });
-
-                expect(result.messages[0].content).toBe('First');
-                expect(result.messages[1].content).toBe('Second');
-                expect(result.messages[2].content).toBe('Third');
+                expect(fetchCalls).toStrictEqual([...calls]);
+                expect(result.messages.map(({ id, content }) => ({ id, content }))).toEqual(
+                    Array.from({ length: count }, (_, index) => ({ id: idAt(first + index), content: `Message ${first + index}` }))
+                );
+                expect(result.limitReached).toBe(capped);
             });
         });
 
         describe('time range filtering', () => {
+            test('uses the endTime snowflake as an exclusive upper bound on the first page', async () => {
+                const channelId = '123456789012345678';
+                const endTime = new Date('2025-01-15T00:00:00.000Z');
+                const endSnowflake = timestampToSnowflake(endTime);
+                const olderId = (BigInt(endSnowflake) - 1n).toString();
+                const newerId = (BigInt(endSnowflake) + 1n).toString();
+                const messages = [olderId, endSnowflake, newerId].map(id => createMockMessage({ id }));
+                const channel = createMockChannel(channelId, messages);
+                const fetcher = createMessageFetcher(createMockClient(new Map([[channelId, channel]])));
+
+                const result = await fetcher.fetchMessages({ channelId, endTime });
+
+                expect(channel.messages.fetch).toHaveBeenCalledTimes(1);
+                expect(channel.messages.fetch).toHaveBeenCalledWith({ limit: 100, before: endSnowflake });
+                expect(result.messages.map(message => message.id)).toEqual([olderId]);
+                expect(result.limitReached).toBe(false);
+            });
+
             test('should filter by startTime using snowflake conversion', async () => {
                 const oldDate = new Date('2020-01-01T00:00:00.000Z');
                 const newDate = new Date('2025-01-01T00:00:00.000Z');
