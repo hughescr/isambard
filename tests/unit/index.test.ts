@@ -82,7 +82,6 @@ const realCreateNotificationBridge = importedCreateNotificationBridge;
 const realCreateHealthOutageCoalescer = importedCreateHealthOutageCoalescer;
 const realCreateHealthNotificationListener = importedCreateHealthNotificationListener;
 const realCreateSessionAmbience = importedCreateSessionAmbience;
-const realCreateApprovedActionRetryListener = staticServicesModule.createApprovedActionRetryListener;
 const realCreateApp = staticIndexModule.createApp;
 
 /**
@@ -1994,7 +1993,7 @@ describe('createApp', () => {
     });
 
     describe('Approved outbound action retry wiring', () => {
-        test('subscribes the services retry listener, built from the shared backend and logger', async () => {
+        test('a service that comes online wakes the executor, and no other change does', async () => {
             wireHappyPath(spies);
             const listeners: HealthChangeListener[] = [];
             spies.push(spyOn(staticServicesModule.ServiceHealthRegistryImpl.prototype, 'subscribe').mockImplementation(
@@ -2003,30 +2002,22 @@ describe('createApp', () => {
                     return () => undefined;
                 }
             ));
-            const built: HealthChangeListener[] = [];
-            const createListenerSpy = spyOn(staticServicesModule, 'createApprovedActionRetryListener').mockImplementation(
-                (listenerDeps: Parameters<typeof realCreateApprovedActionRetryListener>[0]) => {
-                    const listener = realCreateApprovedActionRetryListener(listenerDeps);
-                    built.push(listener);
-                    return listener;
-                }
-            );
-            const listSpy = spyOn(staticServicesModule.ApprovedOutboundActionBackend.prototype, 'listByState').mockResolvedValue([]);
-            spies.push(createListenerSpy, listSpy);
+            const wake = mock(() => undefined);
+            spies.push(spyOn(staticServicesModule, 'createApprovedOutboundActionExecutor')
+                .mockReturnValue({ start: mock(), stop: mock(async () => undefined), wake, executeOnce: mock() }));
 
             await staticIndexModule.createApp();
 
-            expect(createListenerSpy).toHaveBeenCalledTimes(1);
-            const listenerDeps = createListenerSpy.mock.calls[0]?.[0];
-            expect(listenerDeps.backend).toBeInstanceOf(staticServicesModule.ApprovedOutboundActionBackend);
-            expect(listenerDeps.logger).toBe(mockLogger as unknown as typeof listenerDeps.logger);
-            expect(listeners.filter(listener => listener === built[0])).toHaveLength(1);
+            const change = { service: 'email', previousState: 'offline', epoch: 1, timestamp: new Date('2026-09-12T00:00:00.000Z') } as const;
+            for(const listener of listeners) {
+                listener({ ...change, newState: 'recovering' });
+            }
+            expect(wake).not.toHaveBeenCalled();
 
-            built[0]({
-                service: 'bsky', previousState: 'offline', newState: 'online', epoch: 1, timestamp: new Date('2026-09-12T00:00:00.000Z'),
-            });
-
-            expect(listSpy).toHaveBeenCalledWith('failed');
+            for(const listener of listeners) {
+                listener({ ...change, newState: 'online' });
+            }
+            expect(wake).toHaveBeenCalledTimes(1);
         });
     });
 

@@ -11,7 +11,7 @@ export interface ApprovedActionOutcomeReport {
     source: 'email-approval' | 'bsky-approval'
     /** Notification dedupe key: the row id, state and `updatedAt` revision, so each attempt is reported once. */
     key:    string
-    /** Whether the notification opens a turn for Izzy. */
+    /** Whether this outcome alone opens a turn for Izzy; `PendingNotices` changes it once a refusal of the action has woken them. */
     wake:   boolean
     /** Notification text for Izzy. */
     text:   string
@@ -39,7 +39,7 @@ interface TypeCopy {
     verb:            string
     /** Past tense for the success text, e.g. `sent` in "was sent". */
     past:            string
-    /** Service name in "when … reconnects". */
+    /** Service name in "no clear answer from …". */
     service:         string
     /** Where a send whose outcome is unknown is looked for, in "checking … before any resend". */
     destination:     string
@@ -101,7 +101,8 @@ function label(action: ApprovedOutboundAction, copy: TypeCopy): string {
  * send's outcome is unknown and its destination is being checked, and the check's result is
  * reported in turn. An escalated `unverified` row (#125) also offers the admin its controls and
  * carries the admin alert; an `executed` row the admin marked sent says so, and that the
- * destination never confirmed it. Throws for an `approved` or `sending` row, which has no
+ * destination never confirmed it. An expired row was not sent, or, if a send of it ever ended
+ * unknown, may have been. Throws for an `approved` or `sending` row, which has no
  * outcome yet.
  */
 export function describeApprovedActionOutcome(action: ApprovedOutboundAction): ApprovedActionOutcomeReport {
@@ -159,8 +160,28 @@ export function describeApprovedActionOutcome(action: ApprovedOutboundAction): A
             source: copy.source,
             key,
             wake:   true,
-            text:   `${subject} failed to ${copy.verb}: ${error}. It will be retried automatically when ${copy.service} reconnects.`,
-            card:   { tone: 'retrying', title: `${copy.failTitlePrefix} — will retry when ${copy.service} reconnects`, detail: error },
+            text:   `${subject} failed to ${copy.verb}: ${error}. It will be tried again automatically, until 3 days after its approval.`,
+            card:   { tone: 'retrying', title: `${copy.failTitlePrefix} — will try again, until 3 days after the approval`, detail: error },
+        };
+    }
+    if(action.failureKind === 'expired') {
+        // A send that once ended unknown may have arrived, whatever became of the later ones.
+        if(action.ambiguousSends !== undefined) {
+            return {
+                source: copy.source,
+                key,
+                wake:   true,
+                text:   `${subject} may or may not have been ${copy.past}: a send was started and never confirmed (${error}). It was approved more than 3 days ago, so it will not be checked or tried again. Look in ${copy.destination} before you ask for it again.`,
+                card:   { tone: 'failed', title: `Outcome unknown — given up 3 days after the approval; look in ${copy.destination}`, detail: error },
+            };
+        }
+        const reason = lastError === '' ? 'it could not be tried in time' : error;
+        return {
+            source: copy.source,
+            key,
+            wake:   true,
+            text:   `${subject} was not ${copy.past}: ${reason}. It was approved more than 3 days ago, so it will not be tried again.`,
+            card:   { tone: 'failed', title: `Not ${copy.past} — given up 3 days after the approval`, detail: reason },
         };
     }
     return {

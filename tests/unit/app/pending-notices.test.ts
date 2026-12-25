@@ -6,7 +6,8 @@ import { createChannelId } from '@/agent/types';
 import { PendingNotices } from '@/app/pending-notices';
 import { createApprovedActionOutcomeDelivery } from '@/integrations/discord/approvals/outcome-delivery';
 import { createOutboxDiscardReporter, describeDiscardedMessage } from '@/integrations/discord/outbox-discard-notice';
-import { ApprovedOutboundActionBackend, createOutboxDrainer, OutboxBackend, type ApprovedOutboundAction, type OutboxItem, type ServiceHealthRegistry } from '@/services';
+import { ApprovedOutboundActionBackend, createOutboxDrainer, describeApprovedActionOutcome, OutboxBackend, type ApprovedOutboundAction, type OutboxItem, type ServiceHealthRegistry } from '@/services';
+import type { ClaimOutcome, UnverifiedApprovedOutboundAction } from '@/services/approved-outbound-action/types';
 import { createEpochSeconds } from '@/storage';
 
 const id = 'aaaaaaaa-1111-4222-8333-444444444444';
@@ -246,6 +247,98 @@ describe('durable pending notices', () => {
         expect(() => pending.queueOutcome(action, outcome)).toThrow('failed update');
         expect(notices()).toEqual([]);
         expect(notify).not.toHaveBeenCalled();
+    });
+
+    describe('of the outcomes of one Bluesky action', () => {
+        const reply = { ...action, type: 'bsky_reply' as const, outcomeReportPending: undefined };
+        const refused = { state: 'failed', lastError: 'slow down', failureKind: 'transient' } as const;
+        const unknown = { state: 'unverified', lastError: 'fetch failed' } as const;
+        const executed = { state: 'executed' } as const;
+
+        async function approve(replyId: string = id): Promise<ApprovedOutboundAction> {
+            const approved: ApprovedOutboundAction = { ...reply, id: replyId, state: 'approved' };
+            await actions.create(approved);
+            return approved;
+        }
+
+        /** Report `row` as the application does, and say whether the notice wakes Izzy. */
+        function wakes(row: ApprovedOutboundAction): boolean {
+            const { source, key, text, wake } = describeApprovedActionOutcome(row);
+            expect(pending.queueOutcome(row, { source, key, text, wake })).toBe(true);
+            const [notice] = notify.mock.calls.at(-1)!;
+            expect(notice).toMatchObject({ key, text });
+            return notice.wake;
+        }
+
+        /** The row after its next send ended in `result`. */
+        async function settled(row: ApprovedOutboundAction, result: ClaimOutcome): Promise<ApprovedOutboundAction> {
+            return (await actions.settleClaim((await actions.claim(row))!, result))!;
+        }
+
+        /** The unverified `row`, found not to have been delivered. */
+        async function requeued(row: ApprovedOutboundAction): Promise<ApprovedOutboundAction> {
+            return (await actions.resolveUnverified(row as UnverifiedApprovedOutboundAction, 'approved'))!;
+        }
+
+        beforeEach(() => {
+            pending.start();
+        });
+
+        test('the first refusal wakes Izzy, the next ones do not, and the success after them does', async () => {
+            const first = await settled(await approve(), refused);
+            expect(wakes(first)).toBe(true);
+            const second = await settled(first, refused);
+            expect(wakes(second)).toBe(false);
+            const third = await settled(second, refused);
+            expect(wakes(third)).toBe(false);
+            expect(wakes(await settled(third, executed))).toBe(true);
+        });
+
+        test('a success without an announced refusal does not wake them', async () => {
+            expect(wakes(await settled(await approve(), executed))).toBe(false);
+        });
+
+        test('an unknown outcome between two refusals does not wake them, and does not make the next refusal the first', async () => {
+            const first = await settled(await approve(), refused);
+            expect(wakes(first)).toBe(true);
+            const lost = await settled(first, unknown);
+            expect(wakes(lost)).toBe(false);
+            expect(wakes(await settled(await requeued(lost), refused))).toBe(false);
+        });
+
+        test('an unknown outcome alone does not count as an announced refusal', async () => {
+            const lost = await settled(await approve(), unknown);
+            expect(wakes(lost)).toBe(false);
+            expect(wakes(await settled(await requeued(lost), refused))).toBe(true);
+        });
+
+        test('the refusal of another action still wakes them', async () => {
+            expect(wakes(await settled(await approve(), refused))).toBe(true);
+            expect(wakes(await settled(await approve('aaaaaaaa-1111-4222-8333-444444444445'), refused))).toBe(true);
+        });
+
+        test('a refusal whose notice could not be stored, or was superseded, does not count as announced', async () => {
+            const first = await settled(await approve(), refused);
+            db.run("CREATE TRIGGER reject_notice BEFORE INSERT ON pending_notices BEGIN SELECT raise(ABORT, 'disk full'); END");
+            expect(() => wakes(first)).toThrow('disk full');
+            db.run('DROP TRIGGER reject_notice');
+            const second = await settled(first, refused);
+            expect(pending.queueOutcome(first, outcome)).toBe('stale');
+            expect(wakes(second)).toBe(true);
+        });
+
+        test.each([
+            ['its expiry', async (row: ApprovedOutboundAction) => (await actions.expire(row))!],
+            ['a refusal for good', async (row: ApprovedOutboundAction) => settled(row, { ...refused, failureKind: 'permanent' })],
+            ['a success', async (row: ApprovedOutboundAction) => settled(row, executed)],
+        ])('%s after an announced refusal wakes them, and then the action is forgotten', async (_label, end) => {
+            const first = await settled(await approve(), refused);
+            expect(wakes(first)).toBe(true);
+            expect(wakes(await end(first))).toBe(true);
+
+            db.run('DELETE FROM approved_actions');
+            expect(wakes(await settled(await approve(), executed))).toBe(false);
+        });
     });
 
     test('only the selected action is marked when two pending revisions share a timestamp and state', async () => {

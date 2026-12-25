@@ -3,7 +3,7 @@ import { messageBody } from './body-text';
 import { EmailFolder } from '@/config';
 import { WildDuckError, WildDuckAuthError } from '@/errors';
 import { formatMailboxMessageRef, parseMailboxMessageRef, type EmailMetadata, type EmailAddress, type EmailHeaders, type SearchEmailAddress, type VerificationResults } from '@/integrations/email/types';
-import { createDeadline, discardBody } from '@/utils';
+import { createDeadline, discardBody, retryAfterDeadline } from '@/utils';
 
 export { WildDuckError, WildDuckAuthError } from '@/errors';
 
@@ -1198,7 +1198,8 @@ export class WildDuckClient {
      * Sends one request under a {@link REQUEST_TIMEOUT_MS} deadline, composed with any
      * `options.signal`, and returns what `read` makes of a 2xx response (or `notFound.value` for a
      * 404, when given). A 401 throws a WildDuckAuthError; any other non-2xx a WildDuckError
-     * carrying its status, of kind `auth` for the login itself (`skipAuth`) and `http` otherwise.
+     * carrying its status and any `Retry-After`, of kind `auth` for the login itself (`skipAuth`)
+     * and `http` otherwise.
      * The deadline covers reading the body too, so it stands down only once the response is
      * consumed, and an unread body is released while it still stands.
      */
@@ -1232,7 +1233,11 @@ export class WildDuckClient {
                 const body = await response.text();
                 // Stryker disable next-line llm: response.text returns a string whose only falsy value is the same empty string.
                 const bodySuffix = body ? `: ${body}` : '';
-                throw new WildDuckError(`WildDuck API error: ${response.status} ${response.statusText}${bodySuffix}`, undefined, { status: response.status, kind: skipAuth ? 'auth' : 'http' });
+                throw new WildDuckError(`WildDuck API error: ${response.status} ${response.statusText}${bodySuffix}`, undefined, {
+                    status:    response.status,
+                    kind:      skipAuth ? 'auth' : 'http',
+                    retryAtMs: retryAfterDeadline(response.headers.get('Retry-After'), Date.now()),
+                });
             }
 
             return await read(response);

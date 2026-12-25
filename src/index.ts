@@ -13,7 +13,7 @@ import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactC
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
 import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
-import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createApprovedActionRetryListener, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
+import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
 import { PersonAllowlist, loadEmbedder, searchMemoryKeywords, listRevisions, getRevision, type ContactChangeRequest, type Embedder } from '@/storage';
 import { resolveTimezone } from '@/utils';
 
@@ -1101,15 +1101,13 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const unsubscribeOutboxDrain = healthRegistry.subscribe(createOutboxDrainListener(outboxDrainer, logger));
     registerCleanup({ name: 'outbox subscription', run: unsubscribeOutboxDrain });
 
-    // Subscribe to health changes: retry transiently failed approved outbound actions when
-    // their service comes back online (the logic lives in services, under the mutation gate).
-    const unsubscribeApprovedActionRetry = healthRegistry.subscribe(createApprovedActionRetryListener({
-        backend: approvedOutboundActionBackend,
-        logger,
-        wake:    () => {
+    // Subscribe to health changes: send approved actions as soon as a service is back. The executor
+    // decides which rows are due; a wake for a service that sends none only costs a listing.
+    const unsubscribeApprovedActionRetry = healthRegistry.subscribe((change) => {
+        if(change.newState === 'online') {
             approvedActionExecutor.wake();
-        },
-    }));
+        }
+    });
     registerCleanup({ name: 'approved action retry subscription', run: unsubscribeApprovedActionRetry });
 
     // Subscribe to health changes: report outcomes left pending while Discord was down as soon

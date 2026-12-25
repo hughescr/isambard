@@ -196,11 +196,12 @@ describe('submitApprovedDraft', () => {
             ['a 502 carrying a gateway page', new WildDuckError(`WildDuck API error: 502 Bad Gateway: ${'<html>'.repeat(5000)}`, undefined, { status: 502, kind: 'http', body: 'x' }), 'HTTP 502', { status: 502, kind: 'http' }, 'ambiguous'],
             ['a 404', new WildDuckError('WildDuck API error: 404 Not Found: gone', undefined, { status: 404, kind: 'http' }), 'HTTP 404', { status: 404, kind: 'http' }, 'ambiguous'],
             ['a 400', new WildDuckError('WildDuck API error: 400 Bad Request: no', undefined, { status: 400, kind: 'http' }), 'HTTP 400', { status: 400, kind: 'http' }, 'transient'],
-            ['an http failure with no status', new WildDuckError('WildDuck API error', undefined, { kind: 'http' }), 'HTTP error', { kind: 'http' }, 'transient'],
+            ['a 429 that says when to ask again', new WildDuckError('WildDuck API error: 429 Error: slow down', undefined, { status: 429, kind: 'http', retryAtMs: 1_003_600_000 }), 'HTTP 429', { status: 429, kind: 'http', retryAtMs: 1_003_600_000 }, 'transient'],
+            ['an http failure with no status', new WildDuckError('WildDuck API error', undefined, { kind: 'http' }), 'HTTP error', { kind: 'http' }, 'ambiguous'],
             ['an invalid request', new WildDuckError('WildDuck: unknown mailbox path: Drafts', undefined, { kind: 'invalid_request' }), 'request refused before it was sent', { kind: 'invalid_request' }, 'transient'],
-            ['an unusable response', new WildDuckError('WildDuck: odd answer', undefined, { kind: 'bad_response' }), 'unusable response', { kind: 'bad_response' }, 'transient'],
-            ['a WildDuck timeout', new WildDuckError('WildDuck request timed out', undefined, { kind: 'timeout' }), 'timed out', { kind: 'timeout' }, 'transient'],
-            ['a WildDuck error of no known kind', new WildDuckError('WildDuck: something'), 'WildDuck error', {}, 'transient'],
+            ['an unusable response', new WildDuckError('WildDuck: odd answer', undefined, { kind: 'bad_response' }), 'unusable response', { kind: 'bad_response' }, 'ambiguous'],
+            ['a WildDuck timeout', new WildDuckError('WildDuck request timed out', undefined, { kind: 'timeout' }), 'timed out', { kind: 'timeout' }, 'ambiguous'],
+            ['a WildDuck error of no known kind', new WildDuckError('WildDuck: something'), 'WildDuck error', {}, 'ambiguous'],
         ] as const)('turns %s into a short WildDuckError of the same class, status and kind, never submitting', async (_label, thrown, detail, context, failureClass) => {
             failRead(thrown);
 

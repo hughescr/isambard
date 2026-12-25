@@ -186,7 +186,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
 
         await h.deliver(row({ state: 'failed', lastError: 'socket hang up', failureKind: 'transient' }));
 
-        expect(editedEmbeds(h)).toEqual([{ title: 'Send failed — will retry when email reconnects', description: 'socket hang up', color: 0xFF_AA_00 }]);
+        expect(editedEmbeds(h)).toEqual([{ title: 'Send failed — will try again, until 3 days after the approval', description: 'socket hang up', color: 0xFF_AA_00 }]);
     });
 
     test('shows a permanent failure on the card in red with the error', async () => {

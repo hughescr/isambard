@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest, mock, spyOn } from 'bun:test';
 import type { ButtonInteraction, Channel } from 'discord.js';
+import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { PendingNotices } from '@/app/pending-notices';
 import type { ChannelId } from '@/config';
@@ -10,14 +11,13 @@ import { createApprovedActionOutcomeDelivery } from '@/integrations/discord/appr
 import { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
 import { createApprovedOutboundActionExecutor, STALE_CLAIM_ERROR, type ApprovedOutboundActionExecutorLogger } from '@/services/approved-outbound-action/executor';
 import { createApprovedActionOutcomeReporter } from '@/services/approved-outbound-action/outcome-reporter';
-import { retryTransientFailures } from '@/services/approved-outbound-action/retry-on-reconnect';
 import type { ApprovedOutboundAction, ApprovedOutboundActionType, UnverifiedApprovedOutboundAction } from '@/services/approved-outbound-action/types';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
 
 /**
  * Drives the real {@link ApprovedOutboundActionBackend} on an in-memory SQLite database through
  * the real executor, outcome reporter, outcome delivery and escalation handler, so every guard of
- * the store (design §5.9: claim, settle, resolve, reset, escalate, outcome markers) is exercised
+ * the store (design §5.9: claim, settle, resolve, escalate, outcome markers) is exercised
  * where production meets it, not assumed. The store's methods are async wrappers over synchronous
  * transactions, so an interleaving of two actors is driven by ordering the awaited calls: a
  * wrapper around one method lets a rival write land between the listing and the guarded write.
@@ -304,6 +304,7 @@ describe('approved outbound action executor and outcome reporter, driven against
             listAll:           backend.listAll.bind(backend),
             settleClaim:       backend.settleClaim.bind(backend),
             resolveUnverified: backend.resolveUnverified.bind(backend),
+            expire:            backend.expire.bind(backend),
             // The rival process's claim lands after this executor listed the row and before its own claim.
             claim:             async (listed: ApprovedOutboundAction) => {
                 const rival = await backend.claim(listed);
@@ -383,10 +384,7 @@ describe('approved outbound action executor and outcome reporter, driven against
         expect(onRecordedB).toHaveBeenCalledTimes(1);
     });
 
-    test('two reconnect passes over one transiently failed row reset it once; the second is refused and logged', async () => {
-        // A transaction reads the row and rewrites it under its guard in one step, so the revision
-        // guard cannot be lost inside the store; the serialised outcome is that the pass that
-        // reads the row second finds it already `approved` and its reset is an illegal transition.
+    test('when two executors find the same refused row due, only the one whose claim lands retries it', async () => {
         await backend.create({
             id:             ACTION_ID,
             state:          'failed',
@@ -399,23 +397,25 @@ describe('approved outbound action executor and outcome reporter, driven against
             createdAt:      FROZEN_AT,
             updatedAt:      FROZEN_AT,
         });
-        const logger = makeLogger();
+        const executors = makeExecutors();
+        const make = () => createApprovedOutboundActionExecutor({
+            backend,
+            registry:          makeHealthRegistry({ available: { bsky: true } }),
+            executors,
+            verifiers:         DELIVERED_VERIFIERS,
+            onOutcomeRecorded: () => undefined,
+            logger:            makeLogger(),
+            now:               () => Date.now(),
+        });
+        setNow(15 * 60_000);
 
-        await Promise.all([
-            retryTransientFailures({ backend, logger }, 'bsky'),
-            retryTransientFailures({ backend, logger }, 'bsky'),
-        ]);
+        const [resultA, resultB] = await Promise.all([make().executeOnce(), make().executeOnce()]);
 
-        expect(logger.info).toHaveBeenCalledTimes(1);
-        expect(logger.info).toHaveBeenCalledWith({ service: 'bsky', reset: 1, skipped: 0 }, 'Reset transient approved outbound action failures on reconnect');
-        expect(logger.warn).toHaveBeenCalledTimes(1);
-        expect(logger.warn).toHaveBeenCalledWith(
-            { service: 'bsky', error: expect.stringContaining('illegal transition approved -> approved') as string },
-            'Failed to reset approved outbound actions on reconnect'
-        );
-        const reset = await backend.get(ACTION_ID);
-        expect(reset).toMatchObject({ state: 'approved', firstClaimedAt: FROZEN_AT, lastError: 'rate limited' });
-        expect(reset).not.toHaveProperty('failureKind');
+        expect(executors.bsky_reply).toHaveBeenCalledTimes(1);
+        expect(resultA.executed + resultB.executed).toBe(1);
+        const sent = await backend.get(ACTION_ID);
+        expect(sent).toMatchObject({ state: 'executed', firstClaimedAt: FROZEN_AT, outcomeReportPending: true });
+        expect(sent).not.toHaveProperty('failureKind');
     });
 
     test('settleClaim\'s claimId guard alone rejects a stale claim once the row is reclaimed under a new claimId while still sending', async () => {

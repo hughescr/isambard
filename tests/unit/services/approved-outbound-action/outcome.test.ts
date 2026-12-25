@@ -39,8 +39,45 @@ describe('describeApprovedActionOutcome', () => {
             source: 'email-approval',
             key:    `${ID}:failed:${REVISION}`,
             wake:   true,
-            text:   'Outbound email (uid 42) failed to send: socket hang up. It will be retried automatically when email reconnects.',
-            card:   { tone: 'retrying', title: 'Send failed — will retry when email reconnects', detail: 'socket hang up' },
+            text:   'Outbound email (uid 42) failed to send: socket hang up. It will be tried again automatically, until 3 days after its approval.',
+            card:   { tone: 'retrying', title: 'Send failed — will try again, until 3 days after the approval', detail: 'socket hang up' },
+        });
+    });
+
+    test('an email_send that expired after refusals was not sent, and says why', () => {
+        expect(describeApprovedActionOutcome(row({ ...EMAIL, state: 'failed', lastError: 'HTTP 403', failureKind: 'expired' }))).toEqual({
+            source: 'email-approval',
+            key:    `${ID}:failed:${REVISION}`,
+            wake:   true,
+            text:   'Outbound email (uid 42) was not sent: HTTP 403. It was approved more than 3 days ago, so it will not be tried again.',
+            card:   { tone: 'failed', title: 'Not sent — given up 3 days after the approval', detail: 'HTTP 403' },
+        });
+    });
+
+    test.each([undefined, ''])('a bsky_reply that expired before its first try (lastError %p) was not posted', (lastError) => {
+        expect(describeApprovedActionOutcome(row({ ...REPLY, state: 'failed', lastError, failureKind: 'expired' }))).toEqual({
+            source: 'bsky-approval',
+            key:    `${ID}:failed:${REVISION}`,
+            wake:   true,
+            text:   'Bluesky reply "Thanks for the link!" was not posted: it could not be tried in time. It was approved more than 3 days ago, so it will not be tried again.',
+            card:   { tone: 'failed', title: 'Not posted — given up 3 days after the approval', detail: 'it could not be tried in time' },
+        });
+    });
+
+    test('a bsky_dm that expired after a send with no clear answer may have been sent, and says where to look', () => {
+        expect(describeApprovedActionOutcome(row({ ...DM, state: 'failed', lastError: 'socket hang up', failureKind: 'expired', ambiguousSends: 1 }))).toEqual({
+            source: 'bsky-approval',
+            key:    `${ID}:failed:${REVISION}`,
+            wake:   true,
+            text:   'Bluesky DM "See you Tuesday" may or may not have been sent: a send was started and never confirmed (socket hang up). It was approved more than 3 days ago, so it will not be checked or tried again. Look in the DM conversation before you ask for it again.',
+            card:   { tone: 'failed', title: 'Outcome unknown — given up 3 days after the approval; look in the DM conversation', detail: 'socket hang up' },
+        });
+    });
+
+    test('a bsky_reply that expired with an unknown outcome names its own verb and destination', () => {
+        expect(describeApprovedActionOutcome(row({ ...REPLY, state: 'failed', failureKind: 'expired', ambiguousSends: 2 }))).toMatchObject({
+            text: 'Bluesky reply "Thanks for the link!" may or may not have been posted: a send was started and never confirmed (unknown error). It was approved more than 3 days ago, so it will not be checked or tried again. Look in the account’s Bluesky posts before you ask for it again.',
+            card: { title: 'Outcome unknown — given up 3 days after the approval; look in the account’s Bluesky posts' },
         });
     });
 
@@ -146,8 +183,8 @@ describe('describeApprovedActionOutcome', () => {
             source: 'bsky-approval',
             key:    `${ID}:failed:${REVISION}`,
             wake:   true,
-            text:   'Bluesky reply "Thanks for the link!" failed to post: HTTP 502. It will be retried automatically when Bluesky reconnects.',
-            card:   { tone: 'retrying', title: 'Post failed — will retry when Bluesky reconnects', detail: 'HTTP 502' },
+            text:   'Bluesky reply "Thanks for the link!" failed to post: HTTP 502. It will be tried again automatically, until 3 days after its approval.',
+            card:   { tone: 'retrying', title: 'Post failed — will try again, until 3 days after the approval', detail: 'HTTP 502' },
         });
     });
 
@@ -176,8 +213,8 @@ describe('describeApprovedActionOutcome', () => {
             source: 'bsky-approval',
             key:    `${ID}:failed:${REVISION}`,
             wake:   true,
-            text:   'Bluesky DM "See you Tuesday" failed to send: rate limited. It will be retried automatically when Bluesky reconnects.',
-            card:   { tone: 'retrying', title: 'DM failed — will retry when Bluesky reconnects', detail: 'rate limited' },
+            text:   'Bluesky DM "See you Tuesday" failed to send: rate limited. It will be tried again automatically, until 3 days after its approval.',
+            card:   { tone: 'retrying', title: 'DM failed — will try again, until 3 days after the approval', detail: 'rate limited' },
         });
     });
 

@@ -3,9 +3,10 @@ import { describe, test, expect, beforeEach, afterEach, jest, spyOn } from 'bun:
 import { ZodError } from 'zod';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
-import { ErrorCode, InvariantViolationError, StorageError } from '@/errors';
+import { InvariantViolationError } from '@/errors';
 import { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
 import type { ApprovedOutboundAction, ClaimedApprovedOutboundAction, UnverifiedApprovedOutboundAction } from '@/services/approved-outbound-action/types';
+import { createEpochSeconds } from '@/storage';
 
 type Column = string | number | null;
 type Row = Record<string, Column>;
@@ -423,6 +424,15 @@ describe('ApprovedOutboundActionBackend', () => {
             expect(rawRow()).toEqual(rowFor({ state: 'sending', claim_id: CLAIM_ID, first_claimed_at: '2026-03-30T11:00:00.000Z', ambiguous_sends: 2, updated_at: NOW }));
         });
 
+        test('a retry claims a transiently failed row, dropping the failure and its report but not its error', async () => {
+            insertRaw({ ...FAILED_TRANSIENT_ROW, outcome_report_pending: 1, outcome_notified: 1 });
+
+            const claimed = await backend.claim({ ...FAILED_TRANSIENT, outcomeReportPending: true, outcomeNotified: true });
+
+            expect(claimed).toStrictEqual({ ...BASE_ACTION, state: 'sending', claimId: CLAIM_ID, lastError: 'socket hang up', firstClaimedAt: '2026-03-30T10:30:00.000Z', updatedAt: NOW });
+            expect(rawRow()).toEqual(rowFor({ state: 'sending', claim_id: CLAIM_ID, last_error: 'socket hang up', first_claimed_at: '2026-03-30T10:30:00.000Z', updated_at: NOW }));
+        });
+
         test('guard lost on state: returns undefined and leaves the row unchanged', async () => {
             insertRaw(rowFor({ state: 'executed', first_claimed_at: CREATED_AT }));
             const before = rawRow();
@@ -676,133 +686,130 @@ describe('ApprovedOutboundActionBackend', () => {
         });
     });
 
-    describe('resetForRetry', () => {
-        /** The error a reset that lost its guard throws. */
-        function lostReset(): StorageError {
-            return new StorageError(
-                `ApprovedOutboundActionBackend.resetForRetry: action ${ACTION_UUID} changed since it was read; not reset`,
-                ErrorCode.STORAGE_ERROR,
-                { id: ACTION_UUID }
-            );
-        }
+    describe('expire', () => {
+        const EXPIRED = { state: 'failed', failureKind: 'expired', outcomeReportPending: true, updatedAt: NOW } as const;
+        const EXPIRED_ROW = { state: 'failed', failure_kind: 'expired', outcome_report_pending: 1, outcome_notified: null, updated_at: NOW };
 
-        async function expectLostReset(reset: Promise<void>): Promise<void> {
-            const thrown = await thrownBy(reset);
-            expect(thrown).toBeInstanceOf(StorageError);
-            expect((thrown as StorageError).message).toBe(lostReset().message);
-            expect((thrown as StorageError).context).toEqual({ id: ACTION_UUID });
-            expect((thrown as StorageError).code).toBe(ErrorCode.STORAGE_ERROR);
-        }
-
-        test('guard held: failed(transient) -> approved, the whole row rewritten without the failure or its report', async () => {
-            insertRaw({ ...FAILED_TRANSIENT_ROW, outcome_report_pending: 1, outcome_notified: 1, expires_at: 1 });
-
-            await backend.resetForRetry(ACTION_UUID);
-
-            expect(rawRow()).toEqual(rowFor({ last_error: 'socket hang up', first_claimed_at: '2026-03-30T10:30:00.000Z', updated_at: NOW }));
-            expect(mockLogger.warn).not.toHaveBeenCalled();
-        });
-
-        test('logs a warning and writes nothing when the action is not found', async () => {
-            await backend.resetForRetry(ACTION_UUID);
-
-            expect(rowCount('approved_actions')).toBe(0);
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-            expect(mockLogger.warn).toHaveBeenCalledWith({ id: ACTION_UUID }, 'ApprovedOutboundActionBackend.resetForRetry: action not found');
-        });
-
-        const illegal: [string, Row, string][] = [
-            ['executed', rowFor({ state: 'executed', first_claimed_at: CREATED_AT }), 'illegal transition executed -> approved'],
-            ['failed(permanent)', { ...FAILED_TRANSIENT_ROW, failure_kind: 'permanent' }, 'illegal transition failed(permanent) -> approved'],
-            ['sending', SENDING_ROW, 'illegal transition sending -> approved'],
+        const closed: [string, ApprovedOutboundAction, Row, ApprovedOutboundAction, Row][] = [
+            ['an approved row that was never claimed', BASE_ACTION, BASE_ROW, { ...BASE_ACTION, ...EXPIRED }, rowFor(EXPIRED_ROW)],
+            ['a refused row, keeping its error', FAILED_TRANSIENT, FAILED_TRANSIENT_ROW, { ...FAILED_TRANSIENT, ...EXPIRED }, { ...FAILED_TRANSIENT_ROW, ...EXPIRED_ROW }],
+            ['a reported unverified row, keeping its count of unknown outcomes', { ...REPORTED, ambiguousSends: 2 }, { ...REPORTED_ROW, ambiguous_sends: 2 }, { ...REPORTED, ambiguousSends: 2, ...EXPIRED }, { ...REPORTED_ROW, ambiguous_sends: 2, ...EXPIRED_ROW }],
+            ['an unverified row without a count, counting its one unknown outcome', { ...REPORTED, ambiguousSends: undefined }, { ...REPORTED_ROW, ambiguous_sends: null }, { ...REPORTED, ...EXPIRED }, { ...REPORTED_ROW, ...EXPIRED_ROW }],
         ];
-        test.each(illegal)('refuses to reset a %s row with an InvariantViolationError, writing nothing', async (_name, row, message) => {
+        test.each(closed)('guard held: closes %s, marked for reporting', async (_name, action, row, expected, expectedRow) => {
             insertRaw(row);
 
-            const thrown = await thrownBy(backend.resetForRetry(ACTION_UUID));
+            expect(await backend.expire(action)).toStrictEqual(expected);
+            expect(rawRow()).toEqual(expectedRow);
+        });
 
-            expect(thrown).toBeInstanceOf(InvariantViolationError);
-            expect((thrown as InvariantViolationError).message).toContain(message);
+        test('drops the notification and the escalation of the previous state', async () => {
+            insertRaw({ ...UNVERIFIED_ROW, escalated: 1 });
+
+            await backend.expire({ ...UNVERIFIED, escalated: true });
+
+            expect(rawRow()).toEqual({ ...UNVERIFIED_ROW, ...EXPIRED_ROW });
+        });
+
+        test.each([
+            ['state', { state: 'sending', claim_id: CLAIM_ID, first_claimed_at: CREATED_AT }],
+            ['revision', { updated_at: '2026-03-30T10:00:00.001Z' }],
+        ])('guard lost on %s: returns undefined and leaves the row unchanged', async (_name, changes) => {
+            insertRaw(rowFor(changes));
+
+            expect(await backend.expire(BASE_ACTION)).toBeUndefined();
+            expect(rawRow()).toEqual(rowFor(changes));
+        });
+
+        test('refuses to close a row that is already decided, and writes nothing', async () => {
+            insertRaw(EXECUTED_ROW);
+
+            await expect(backend.expire(EXECUTED)).rejects.toThrow('illegal transition executed -> failed');
+            expect(rawRow()).toEqual(EXECUTED_ROW);
+        });
+
+        test('refuses to close a row that is being sent, so its claim can still settle', async () => {
+            insertRaw(SENDING_ROW);
+
+            await expect(backend.expire(SENDING)).rejects.toThrow('Invariant violated in ApprovedOutboundActionBackend.expire: a row that is being sent is closed only by its claim');
+            expect(rawRow()).toEqual(SENDING_ROW);
+            expect(await backend.settleClaim(SENDING, { state: 'executed' })).toMatchObject({ state: 'executed' });
+        });
+    });
+
+    describe('a revision', () => {
+        const later = (milliseconds: number): string => new Date(Date.parse(NOW) + milliseconds).toISOString();
+        const refusal = { state: 'failed', lastError: 'slow down', failureKind: 'transient' } as const;
+
+        test('of a refusal is not that of the expiry in the same millisecond: the old report and the old claim both fail', async () => {
+            const refused = (await backend.settleClaim((await backend.claim(await stored()))!, refusal))!;
+            const expired = (await backend.expire(refused))!;
+
+            expect(await backend.markOutcomeReported(refused)).toBe(false);
+            expect(await backend.claim(refused)).toBeUndefined();
+            expect(await backend.get(ACTION_UUID)).toEqual(expired);
+            expect(await backend.listOutcomeReportWork(CREATED_AT)).toEqual([expired]);
+        });
+
+        test('is later than the one before after every transition, though the clock stands still or goes back', async () => {
+            const claimed = (await backend.claim(await stored()))!;
+            expect(claimed).toMatchObject({ updatedAt: later(1), firstClaimedAt: NOW });
+            const unverified = (await backend.settleClaim(claimed, { state: 'unverified', lastError: 'fetch failed' })) as UnverifiedApprovedOutboundAction;
+            expect(unverified.updatedAt).toBe(later(2));
+            jest.setSystemTime(new Date(CREATED_AT));
+            const requeued = (await backend.resolveUnverified(unverified, 'approved'))!;
+            expect(requeued.updatedAt).toBe(later(3));
+            expect(await backend.expire(requeued)).toMatchObject({ updatedAt: later(4) });
+        });
+
+        /** The action, stored with this very instant as its revision. */
+        async function stored(): Promise<ApprovedOutboundAction> {
+            const action = { ...BASE_ACTION, updatedAt: NOW };
+            await backend.create(action);
+            return action;
+        }
+    });
+
+    describe('deleteExpired', () => {
+        const at = createEpochSeconds(EXPECTED_TTL);
+
+        const deleted: [string, Row][] = [
+            ['a sent row whose outcome was reported', { ...EXECUTED_ROW, outcome_report_pending: null }],
+            ['a permanent failure whose outcome was reported', { ...FAILED_TRANSIENT_ROW, failure_kind: 'permanent' }],
+            ['a given-up action whose outcome was reported', { ...FAILED_TRANSIENT_ROW, failure_kind: 'expired' }],
+            ['a sending row without a claim, which nothing can settle', { ...SENDING_ROW, claim_id: null }],
+            ['an unfinished row that cannot be read, which nothing can finish', rowFor({ approval_channel_id: 'x' })],
+        ];
+        test.each(deleted)('deletes %s from the second its 30 days are over', (_name, row) => {
+            insertRaw(row);
+
+            expect(backend.deleteExpired(createEpochSeconds(EXPECTED_TTL - 1))).toBe(0);
+            expect(rawRow()).toEqual(row);
+            expect(backend.deleteExpired(at)).toBe(1);
+            expect(rawRow()).toBeNull();
+        });
+
+        const kept: [string, Row][] = [
+            ['an approved row', BASE_ROW],
+            ['a refused row', FAILED_TRANSIENT_ROW],
+            ['a claimed row', SENDING_ROW],
+            ['a row of unknown outcome', REPORTED_ROW],
+            ['a decided row whose outcome is not yet reported', EXECUTED_ROW],
+        ];
+        test.each(kept)('keeps %s until it is finished', (_name, row) => {
+            insertRaw(row);
+
+            expect(backend.deleteExpired(at)).toBe(0);
             expect(rawRow()).toEqual(row);
         });
 
-        test('throws the ZodError a stored row the schema rejects throws on a read, writing nothing', async () => {
-            insertRaw({ ...FAILED_TRANSIENT_ROW, approval_channel_id: 'admin-review' });
+        test('deletes the finished rows from among the unfinished ones', () => {
+            insertRaw(rowFor({ id: LOW_UUID }));
+            insertRaw({ ...EXECUTED_ROW, outcome_report_pending: null });
+            insertRaw(rowFor({ id: HIGH_UUID }));
 
-            expect(await thrownBy(backend.resetForRetry(ACTION_UUID))).toBeInstanceOf(ZodError);
-            expect(rawRow()).toEqual({ ...FAILED_TRANSIENT_ROW, approval_channel_id: 'admin-review' });
-        });
-
-        test('a stored row whose params text does not parse is an unreadable row: throws a ZodError, writing nothing', async () => {
-            insertUnparseable(FAILED_TRANSIENT_ROW);
-            const before = rawRow();
-
-            expect(await thrownBy(backend.resetForRetry(ACTION_UUID))).toBeInstanceOf(ZodError);
-            expect(rawRow()).toEqual(before);
-        });
-
-        // Contract C2: the write lock is taken before the first read, so no writer can commit
-        // between the reset's read of the row and its rewrite.
-        test('reads the row inside the write transaction', async () => {
-            insertRaw(FAILED_TRANSIENT_ROW);
-            const query = db.query.bind(db) as (sql: string) => unknown;
-            const openAtRead: boolean[] = [];
-            spyOn(db, 'query').mockImplementation(((sql: string) => {
-                if(sql.startsWith('SELECT * FROM approved_actions')) {
-                    openAtRead.push(db.inTransaction);
-                }
-                return query(sql);
-                // double cast: the spy's replacement forwards every call to the real, generically typed `query`.
-            }) as unknown as typeof db.query);
-
-            await backend.resetForRetry(ACTION_UUID);
-
-            expect(openAtRead).toEqual([true]);
-            expect(rawRow()).toEqual(rowFor({ last_error: 'socket hang up', first_claimed_at: '2026-03-30T10:30:00.000Z', updated_at: NOW }));
-        });
-
-        test('a change committed right after the call starts is not overwritten with a stale read of the original', async () => {
-            insertRaw(FAILED_TRANSIENT_ROW);
-
-            const reset = backend.resetForRetry(ACTION_UUID);
-            setColumns({ params: '{"text":"replacement"}' });
-            await reset;
-
-            expect(rawRow()?.params).toBe('{"text":"replacement"}');
-        });
-
-        test('a reset after a change was committed is built from the changed row', async () => {
-            insertRaw(FAILED_TRANSIENT_ROW);
-            setColumns({ params: '{"text":"replacement"}' });
-
-            await backend.resetForRetry(ACTION_UUID);
-
-            expect(rawRow()).toEqual(rowFor({
-                params:           '{"text":"replacement"}',
-                last_error:       'socket hang up',
-                first_claimed_at: '2026-03-30T10:30:00.000Z',
-                updated_at:       NOW,
-                expires_at:       EXPECTED_TTL,
-            }));
-        });
-
-        test('logs the not-found warning after the transaction has ended', async () => {
-            const openWhenLogged: boolean[] = [];
-            mockLogger.warn.mockImplementationOnce(() => {
-                openWhenLogged.push(db.inTransaction);
-                return mockLogger;
-            });
-
-            await backend.resetForRetry(ACTION_UUID);
-
-            expect(openWhenLogged).toEqual([false]);
-        });
-
-        test('guard lost on state: an unverified row (a legal move to approved, but not a retry) is never reset', async () => {
-            insertRaw({ ...UNVERIFIED_ROW, failure_kind: 'transient' });
-
-            await expectLostReset(backend.resetForRetry(ACTION_UUID));
-            expect(rawRow()).toEqual({ ...UNVERIFIED_ROW, failure_kind: 'transient' });
+            expect(backend.deleteExpired(at)).toBe(1);
+            expect([rawRow(LOW_UUID), rawRow(), rawRow(HIGH_UUID)]).toEqual([rowFor({ id: LOW_UUID }), null, rowFor({ id: HIGH_UUID })]);
         });
     });
 
@@ -1058,7 +1065,7 @@ describe('ApprovedOutboundActionBackend', () => {
         }
 
         describe('a row whose params text json_valid accepts but does not parse', () => {
-            /** An approved row: selected by listAll, listByState('approved') and listOpen. */
+            /** An approved row: selected by listAll and listOpen. */
             const OPEN_UNPARSEABLE_ROW = rowFor({ id: LOW_UUID });
             /** An executed row holding a pending outcome report: selected by listOutcomeReportWork. */
             const UNPARSEABLE_ROW = rowFor({ id: LOW_UUID, state: 'executed', first_claimed_at: CREATED_AT, outcome_report_pending: 1 });
@@ -1077,14 +1084,6 @@ describe('ApprovedOutboundActionBackend', () => {
 
                 expect(await backend.listAll()).toEqual({ actions: [{ ...BASE_ACTION, id: HIGH_UUID }], unreadable: 1 });
                 expectUnparseableWarning('listAll', OPEN_UNPARSEABLE_ROW);
-            });
-
-            test('listByState skips it and logs it', async () => {
-                await backend.create({ ...BASE_ACTION, id: HIGH_UUID });
-                insertUnparseable(OPEN_UNPARSEABLE_ROW);
-
-                expect(await backend.listByState('approved')).toEqual([{ ...BASE_ACTION, id: HIGH_UUID }]);
-                expectUnparseableWarning('listByState', OPEN_UNPARSEABLE_ROW);
             });
 
             test('listOpen skips it and logs it', async () => {
@@ -1132,43 +1131,27 @@ describe('ApprovedOutboundActionBackend', () => {
             });
         });
 
-        describe('listByState', () => {
-            test('lists only the rows in the given state, in id order, skipping unreadable ones with a warning', async () => {
-                await backend.create({ ...FAILED_TRANSIENT, id: HIGH_UUID });
-                await backend.create(BASE_ACTION);
-                await backend.create({ ...FAILED_TRANSIENT, id: LOW_UUID });
-                insertCorrupt('bad-1', { state: 'failed' });
-
-                expect(await backend.listByState('failed')).toEqual([{ ...FAILED_TRANSIENT, id: LOW_UUID }, { ...FAILED_TRANSIENT, id: HIGH_UUID }]);
-                expectUnreadableWarnings('listByState', ['bad-1']);
-            });
-
-            test('skips a failed row no claim could have written, so a reconnect never resets it', async () => {
-                insertRaw({ ...FAILED_TRANSIENT_ROW, first_claimed_at: null });
-
-                expect(await backend.listByState('failed')).toEqual([]);
-                expectUnreadableWarnings('listByState', [ACTION_UUID]);
-            });
-
-            test('returns an empty array when nothing matches', async () => {
-                await backend.create(BASE_ACTION);
-
-                expect(await backend.listByState('executed')).toEqual([]);
-            });
-        });
-
         describe('listOpen', () => {
-            test('lists approved, sending and unverified rows in id order across states, not executed or failed ones', async () => {
+            test('lists approved, sending, unverified and refused rows in id order across states, not decided ones', async () => {
                 await backend.create({ ...BASE_ACTION, id: HIGH_UUID });
                 await backend.create({ ...UNVERIFIED, id: LOW_UUID });
                 await backend.create(SENDING);
-                await backend.create({ ...EXECUTED, id: '22222222-1111-4222-8333-444444444444' });
+                await backend.create({ ...EXECUTED, id: '22222222-1111-4222-8333-444444444444', failureKind: 'transient' });
                 await backend.create({ ...FAILED_TRANSIENT, id: '33333333-1111-4222-8333-444444444444' });
+                await backend.create({ ...FAILED_TRANSIENT, id: '44444444-1111-4222-8333-444444444444', failureKind: 'permanent' });
+                await backend.create({ ...FAILED_TRANSIENT, id: '55555555-1111-4222-8333-444444444444', failureKind: 'expired' });
                 insertCorrupt('bad-1', { state: 'sending' });
                 insertCorrupt('bad-2', { state: 'executed' });
 
-                expect(await backend.listOpen()).toEqual([{ ...UNVERIFIED, id: LOW_UUID }, SENDING, { ...BASE_ACTION, id: HIGH_UUID }]);
+                expect(await backend.listOpen()).toEqual([{ ...UNVERIFIED, id: LOW_UUID }, { ...FAILED_TRANSIENT, id: '33333333-1111-4222-8333-444444444444' }, SENDING, { ...BASE_ACTION, id: HIGH_UUID }]);
                 expectUnreadableWarnings('listOpen', ['bad-1']);
+            });
+
+            test('skips a refused row that no claim could have written, so it is never sent', async () => {
+                insertRaw({ ...FAILED_TRANSIENT_ROW, first_claimed_at: null });
+
+                expect(await backend.listOpen()).toEqual([]);
+                expectUnreadableWarnings('listOpen', [ACTION_UUID]);
             });
         });
 
@@ -1210,7 +1193,8 @@ describe('ApprovedOutboundActionBackend', () => {
             ['escalate', async () => backend.escalate(REPORTED)],
             ['markOutcomeReported', async () => backend.markOutcomeReported(EXECUTED)],
             ['markAdminNotified', async () => backend.markAdminNotified(UNVERIFIED)],
-            ['resetForRetry', async () => backend.resetForRetry(ACTION_UUID)],
+            ['expire', async () => backend.expire(BASE_ACTION)],
+            ['deleteExpired', async () => backend.deleteExpired(createEpochSeconds(1))],
         ];
         test.each(writes)('%s writes in its own immediate transaction, so it refuses to run inside another', async (_method, write) => {
             db.run('BEGIN');

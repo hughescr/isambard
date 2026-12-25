@@ -40,9 +40,9 @@ export {
     ApprovedOutboundActionBackend,
     createApprovedActionOutcomeReporter,
     createApprovedOutboundActionExecutor,
-    createApprovedActionRetryListener,
     createWakingActionWriter,
     describeApprovedActionOutcome,
+    isPastSendWindow,
     isUnverified,
     mayHaveBeenEscalated,
     raceDeadline

@@ -143,7 +143,8 @@ describe('createApprovedOutboundActionExecutor', () => {
             return resolved;
         });
         listAll = mock(async () => ({ actions: listed, unreadable: 0 }));
-        backend = { listOpen, claim, settleClaim, resolveUnverified, listAll };
+        // Closing old rows is covered on the real store, in retry-and-deadline.test.ts.
+        backend = { listOpen, claim, settleClaim, resolveUnverified, listAll, expire: mock(async () => undefined) };
         checks = {
             bsky_reply: mock(async (_input: DeliveryCheckInput): Promise<DeliveryCheck> => ({ verdict: 'delivered' })),
             bsky_dm:    mock(async (_input: DeliveryCheckInput): Promise<DeliveryCheck> => ({ verdict: 'delivered' })),
@@ -1741,15 +1742,19 @@ describe('classifyFailure', () => {
         ['a BskyAuthError even if it carries status 401', new BskyAuthError('auth', { status: 401 }), 'transient'],
         ['a BskyRateLimitError even if it carries status 429', new BskyRateLimitError('slow down', { status: 429 }), 'transient'],
         ['an InvariantViolationError (a missing client, before any request)', new InvariantViolationError('executor', 'client not available'), 'transient'],
-        ['a WildDuckAuthError', new WildDuckAuthError('WildDuck authentication failed (401)'), 'transient'],
-        ['a status-less WildDuckError (raised before any request)', new WildDuckError('WildDuck: unknown mailbox path: Drafts'), 'transient'],
+        ['a WildDuckAuthError', new WildDuckAuthError('WildDuck authentication failed (401)', { kind: 'auth' }), 'transient'],
+        ['a WildDuck login that failed with status 503 after a 401 (the send itself was refused)', new WildDuckError('down', undefined, { status: 503, kind: 'auth' }), 'transient'],
+        ['a WildDuck request refused before it was made', new WildDuckError('WildDuck: unknown mailbox path: Drafts', undefined, { kind: 'invalid_request' }), 'transient'],
+        ['a WildDuck timeout with no status', new WildDuckError('timed out', undefined, { kind: 'timeout' }), 'ambiguous'],
+        ['a WildDuck answer that the client cannot use', new WildDuckError('odd answer', undefined, { kind: 'bad_response' }), 'ambiguous'],
+        ['a WildDuckError with no context', new WildDuckError('WildDuck: something'), 'ambiguous'],
         ['a WildDuckError with status 400', new WildDuckError('bad', undefined, { status: 400 }), 'transient'],
         ['a WildDuckError with status 403', new WildDuckError('forbidden', undefined, { status: 403 }), 'transient'],
         ['a WildDuckError with status 499', new WildDuckError('odd', undefined, { status: 499 }), 'transient'],
         ['a WildDuckError with status 404 (the draft may already be in Sent Mail)', new WildDuckError('gone', undefined, { status: 404 }), 'ambiguous'],
         ['a WildDuckError with status 500', new WildDuckError('down', undefined, { status: 500 }), 'ambiguous'],
         ['a WildDuckError with status 503', new WildDuckError('down', undefined, { status: 503 }), 'ambiguous'],
-        ['a WildDuckError with a non-numeric status', new WildDuckError('odd', undefined, UNTYPED_STATUS_CONTEXT), 'transient'],
+        ['a WildDuckError with a non-numeric status', new WildDuckError('odd', undefined, UNTYPED_STATUS_CONTEXT), 'ambiguous'],
         ['a WildDuckError with a NaN status (a number that is no HTTP status, so nothing proves it was refused)', new WildDuckError('odd', undefined, { status: Number.NaN }), 'ambiguous'],
         ['a WildDuck request timeout', new DOMException('The operation timed out.', 'TimeoutError'), 'ambiguous'],
         ['an aborted request', new DOMException('The operation was aborted.', 'AbortError'), 'ambiguous'],

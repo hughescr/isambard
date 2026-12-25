@@ -9,6 +9,11 @@ const noticeSchema = z.object({ source: z.string().min(1), key: z.string().min(1
 /** The source change and its notice commit together. Only the bridge's consumption callback clears it. */
 export class PendingNotices {
     private started = false;
+    /**
+     * The open actions whose refusal Izzy was woken for. In memory only: after a restart, one more
+     * refusal can wake them, and a Bluesky success after an earlier refusal does not.
+     */
+    private readonly refusalAnnounced = new Set<string>();
 
     constructor(private readonly db: Database, private readonly notify: NotifyFn, private readonly logger: Record<'warn' | 'error', (details: object, message: string) => void>) {}
 
@@ -44,13 +49,28 @@ export class PendingNotices {
         }
     };
 
-    /** Only the pending revision may be marked, once, independently of its Discord card. */
+    /**
+     * Only the pending revision may be marked, once, independently of its Discord card. A refused
+     * send is retried for days, so only the first refusal of an action wakes Izzy; after it, the
+     * action's final outcome always does, and nothing in between.
+     */
     readonly queueOutcome = (action: ApprovedOutboundAction, notice: NotifyParams): true | 'stale' => {
-        const changed = this.record(notice, () => this.db.query(`
+        const refused = action.failureKind === 'transient';
+        const final = !refused && action.state !== 'unverified';
+        const wake = this.refusalAnnounced.has(action.id) ? final : notice.wake;
+        const changed = this.record({ ...notice, wake }, () => this.db.query(`
             UPDATE approved_actions SET outcome_notified = 1
             WHERE id = ? AND state = ? AND updated_at = ? AND outcome_report_pending = 1 AND outcome_notified IS NOT 1
         `).run(action.id, action.state, action.updatedAt).changes);
-        return changed ? true : 'stale';
+        if(!changed) {
+            return 'stale';
+        }
+        if(refused) {
+            this.refusalAnnounced.add(action.id);
+        } else if(final) {
+            this.refusalAnnounced.delete(action.id);
+        }
+        return true;
     };
 
     private record(params: NotifyParams, changeSource: () => number): boolean {
