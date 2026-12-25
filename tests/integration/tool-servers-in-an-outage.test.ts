@@ -130,7 +130,7 @@ describe('the tools of a session in an outage', () => {
             platform,
             fetchHistory: async () => {
                 reached.push(`history on ${platform}`);
-                return { platform, entries: [{ platform, timestamp: '2026-12-01T12:00:00Z', summary: `lunch, says ${platform}`, direction: 'inbound' }], coverage: 'complete', truncated: false, failures: [] };
+                return { platform, entries: [{ platform, timestamp: '2026-12-01T12:00:00Z', summary: `lunch, says ${platform}` }], coverage: 'complete', truncated: false, failures: [] };
             },
         };
     }

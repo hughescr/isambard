@@ -2,14 +2,16 @@
  * Message Search Service
  *
  * Orchestrates the fetcher and summarizer to provide comprehensive
- * Discord message search functionality. Handles text filtering,
+ * Discord message search functionality. Handles text and author filtering,
  * pagination with overflow summaries, and time range queries.
  */
+import { logger } from '@hughescr/logger';
 import type { z } from 'zod';
 import type { MessageFetcher } from '@/integrations/discord/message-history/fetcher';
 import type { MessageSummarizer } from '@/integrations/discord/message-history/summarizer';
 import { type DiscordSearchResult, type SearchResponse, type searchParamsSchema  } from '@/integrations/discord/message-history/types';
-import { createChannelId } from '@/integrations/discord/types';
+import { createChannelId, type ChannelId } from '@/integrations/discord/types';
+import { normalizeIdentifierValue } from '@/storage';
 
 /**
  * Input type for search parameters.
@@ -38,12 +40,18 @@ const MAX_OVERFLOW_FOR_SUMMARY = 100;
  * @internal
  */
 interface SearchOptions {
-    /** Whether to summarize overflow messages (default: true) */
-    summarizeOverflow?: boolean
     /** Maximum number of messages to fetch from Discord API */
-    fetchLimit?:        number
-    /** Which chronological page to return (default: oldest) */
-    keep?:              'oldest' | 'newest'
+    fetchLimit?: number
+}
+
+/**
+ * Whether `message` was written by `author`. The user name counts only when no id is known,
+ * because it can change and pass to another account.
+ */
+function isWrittenBy(message: DiscordSearchResult, author: NonNullable<SearchParamsInput['author']>): boolean {
+    return author.id === undefined
+        ? normalizeIdentifierValue(message.author.username) === normalizeIdentifierValue(author.username)
+        : message.author.id === author.id;
 }
 
 /**
@@ -65,11 +73,12 @@ interface MessageSearchServiceOptions {
  */
 export interface MessageSearchService {
     /**
-     * Search messages with optional filtering by time range and text query.
-     * Automatically handles overflow summaries.
+     * Search messages with optional filtering by time range, text query and author.
      *
-     * @param params - Search parameters including channelId, query, time range, and limit
-     * @returns Oldest matching page; newer fetched matches appear as summarized overflow with coverage metadata
+     * @param params - Search parameters including channelId, query, author, time range, limit, and which page to keep
+     * @returns Oldest matching page with coverage metadata; newer fetched matches appear as summarized
+     *   overflow, or as a count when `summarizeOverflow` is false or the summaries failed. With
+     *   `keep: 'newest'`, the newest matching page, and the older matches appear as a count
      */
     searchMessages(params: SearchParamsInput): Promise<SearchResponse>
 
@@ -106,8 +115,8 @@ export interface MessageSearchService {
  *
  * The service fetches messages directly from Discord API and applies filtering:
  * - Messages are fetched from Discord API in the specified time range
- * - Results are filtered by text query if provided
- * - Overflow messages beyond the limit are summarized using Haiku
+ * - Results are filtered by text query and author if provided
+ * - Overflow messages beyond the limit are summarized using Haiku, unless the caller declines
  *
  * @param options - Configuration options
  * @returns MessageSearchService instance
@@ -144,10 +153,39 @@ export function createMessageSearchService(options: MessageSearchServiceOptions)
     } = options;
 
     /**
+     * The overflow of a search: the newer matches that it leaves out, with summaries of the first
+     * 100 of them. A failed summary leaves the count, because the messages found are still good.
+     */
+    async function describeNewer(channelId: ChannelId, newer: DiscordSearchResult[], summarize: boolean): Promise<SearchResponse['overflow']> {
+        if(summarize) {
+            const cappedOverflow = newer.slice(0, MAX_OVERFLOW_FOR_SUMMARY);
+            try {
+                const batchSummaries = await summarizer.summarizeMessageBatch(cappedOverflow);
+                return {
+                    mode:            'summarized',
+                    count:           newer.length,
+                    batchSummaries,
+                    summarizedCount: cappedOverflow.length,
+                    ...(newer.length > MAX_OVERFLOW_FOR_SUMMARY && {
+                        hint: 'Newer fetched matches beyond the summaries are not represented; narrow the time range to inspect them',
+                    }),
+                };
+            } catch (err) {
+                logger.warn({ err, channelId, count: newer.length }, 'Discord search could not summarize the messages it left out');
+            }
+        }
+        return {
+            mode:  'count-only',
+            count: newer.length,
+            hint:  'Newer fetched matches were not returned; narrow the time range to inspect them',
+        };
+    }
+
+    /**
      * Main search implementation.
      */
     async function searchMessages(params: SearchParamsInput, searchOptions?: SearchOptions): Promise<SearchResponse> {
-        const { channelId: channelIdInput, query, startTime, endTime, limit = defaultLimit } = params;
+        const { channelId: channelIdInput, query, author, startTime, endTime, limit = defaultLimit, keep, summarizeOverflow = true } = params;
 
         // Parse channelId to ensure it's a valid ChannelId
         const channelId = createChannelId(channelIdInput);
@@ -168,16 +206,19 @@ export function createMessageSearchService(options: MessageSearchServiceOptions)
         // 3. Start with all fetched messages, then sort chronologically (oldest first).
         let allMessages: DiscordSearchResult[] = fetchResult.messages.toSorted((a, b) => a.id.localeCompare(b.id));
 
-        // 4. Filter by text query if provided.
+        // 4. Filter by text query and author if provided.
         if(query) {
             const lowerQuery = query.toLowerCase();
             allMessages = allMessages.filter(msg =>
                 msg.content.toLowerCase().includes(lowerQuery));
         }
+        if(author) {
+            allMessages = allMessages.filter(msg => isWrittenBy(msg, author));
+        }
 
         // 5. Apply limit and handle overflow from the fetched, filtered set.
         const matchedInFetched = allMessages.length;
-        const keepNewest = searchOptions?.keep === 'newest';
+        const keepNewest = keep === 'newest';
         const newestPageStart = Math.max(allMessages.length - limit, 0);
         const returnMessages = keepNewest
             ? allMessages.slice(newestPageStart)
@@ -185,31 +226,14 @@ export function createMessageSearchService(options: MessageSearchServiceOptions)
 
         let overflow: SearchResponse['overflow'] = undefined;
         if(allMessages.length > limit) {
-            const overflowMessages = keepNewest
-                ? allMessages.slice(0, newestPageStart)
-                : allMessages.slice(limit);
-
-            if(searchOptions?.summarizeOverflow === false) {
-                // Recent history returns the newest page, so its count-only overflow is older.
-                overflow = {
+            // A search that keeps the newest page, so its overflow is older and only counted.
+            overflow = keepNewest
+                ? {
                     mode:  'count-only',
-                    count: overflowMessages.length,
+                    count: newestPageStart,
                     hint:  'Older fetched messages were not returned; use searchMessages with startTime/endTime for summaries',
-                };
-            } else {
-                // Text search returns the oldest page; summarize only the first 100 newer matches.
-                const cappedOverflow = overflowMessages.slice(0, MAX_OVERFLOW_FOR_SUMMARY);
-                const batchSummaries = await summarizer.summarizeMessageBatch(cappedOverflow);
-                overflow = {
-                    mode:            'summarized',
-                    count:           overflowMessages.length,
-                    batchSummaries,
-                    summarizedCount: cappedOverflow.length,
-                    ...(overflowMessages.length > MAX_OVERFLOW_FOR_SUMMARY && {
-                        hint: 'Newer fetched matches beyond the summaries are not represented; narrow the time range to inspect them',
-                    }),
-                };
-            }
+                }
+                : await describeNewer(channelId, allMessages.slice(limit), summarizeOverflow);
         }
 
         return {
@@ -237,11 +261,10 @@ export function createMessageSearchService(options: MessageSearchServiceOptions)
             {
                 channelId: createChannelId(channelId),
                 limit:     effectiveLimit,
+                keep:      'newest',
             },
             {
-                summarizeOverflow: false,
-                fetchLimit:        effectiveLimit + 50,
-                keep:              'newest',
+                fetchLimit: effectiveLimit + 50,
             }
         );
     }

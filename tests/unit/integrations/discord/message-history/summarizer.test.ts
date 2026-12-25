@@ -209,6 +209,15 @@ describe('createMessageSummarizer', () => {
             expect(prompt.match(/\[alice\]/g)).toHaveLength(1);
         });
 
+        test('puts replacement patterns in a message into the prompt unchanged', async () => {
+            const content = 'cost $& or $$ or $` or $\' end';
+
+            await createMessageSummarizer({}).summarizeMessageBatch([createMockSearchResult({ authorUsername: 'alice', content })]);
+
+            const prompt: string = mockGenerateText.mock.calls[0]?.[0];
+            expect(prompt.endsWith(`\nMessages:\n[alice] ${content}`)).toBe(true);
+        });
+
         test('deduplicates authors in first-appearance order, not batch timestamp order', async () => {
             const messages = [
                 createMockSearchResult({ id: '100000000000000011', authorUsername: 'alice', timestamp: '2025-01-15T10:05:00.000Z' }),

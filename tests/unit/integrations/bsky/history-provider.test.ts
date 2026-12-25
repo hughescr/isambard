@@ -132,13 +132,7 @@ describe('BskyHistoryProvider', () => {
             const { entries: results } = await provider.fetchHistory({ identifier: 'alice.bsky.social' });
 
             expect(mockGetAuthorFeed).toHaveBeenCalledWith('alice.bsky.social', 10);
-            expect(results).toHaveLength(1);
-            expect(results[0]).toMatchObject({
-                platform:  'bsky',
-                direction: 'inbound',
-                timestamp: '2026-03-28T09:00:00.000Z',
-            });
-            expect(results[0].summary).toBe('@alice.bsky.social: Post one');
+            expect(results).toEqual([{ platform: 'bsky', timestamp: '2026-03-28T09:00:00.000Z', summary: '@alice.bsky.social: Post one' }]);
         });
 
         test('reads the author feed for an explicit author-feed scope', async () => {
@@ -428,7 +422,7 @@ describe('BskyHistoryProvider', () => {
             expect(mockGetMessages).toHaveBeenCalledWith('convo-alice', 10);
             expect(result).toEqual({
                 platform:  'bsky',
-                entries:   [{ platform: 'bsky', timestamp: '2026-03-28T10:00:00.000Z', summary: 'Hi Alice', direction: 'mutual' }],
+                entries:   [{ platform: 'bsky', timestamp: '2026-03-28T10:00:00.000Z', summary: 'Hi Alice' }],
                 coverage:  'complete',
                 truncated: false,
                 failures:  [],
@@ -448,21 +442,6 @@ describe('BskyHistoryProvider', () => {
 
             expect(result).toEqual({ platform: 'bsky', entries: [], coverage: 'complete', truncated: false, failures: [] });
             expect(mockGetMessages).not.toHaveBeenCalled();
-        });
-
-        test('reports every DM as mutual direction because the bot DID is not known to the port', async () => {
-            const convo = makeConversation({ id: 'convo-alice' });
-            mockListConversations.mockImplementation(async () => ({ conversations: [convo] }));
-            mockGetMessages.mockImplementation(async () => ({
-                messages: [
-                    makeMessage({ senderDid: ALICE_DID,      text: 'Hello!',   sentAt: '2026-03-28T10:00:00.000Z' }),
-                    makeMessage({ senderDid: 'did:plc:self', text: 'Hi back!', sentAt: '2026-03-28T10:01:00.000Z' }),
-                ],
-            }));
-
-            const { entries } = await provider.fetchHistory(conversationParams());
-
-            expect(entries.map(entry => entry.direction)).toEqual(['mutual', 'mutual']);
         });
 
         test('marks the conversation truncated when the API returns a next-page cursor', async () => {

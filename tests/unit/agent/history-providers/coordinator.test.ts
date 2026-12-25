@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach, jest, mock } from 'bun:test';
 import { PersonHistoryCoordinator, type PersonHistoryCoordinatorOptions } from '../../../../src/agent/history-providers/coordinator';
-import type { HistoryEntry, HistoryFetchParams, HistoryFetchResult, KnownPlatform, PersonHistoryResult, PlatformHistoryProvider } from '../../../../src/agent/history-providers/types';
+import type { HistoryEntry, HistoryFetchParams, HistoryFetchResult, KnownPlatform, PersonHistoryOptions, PersonHistoryResult, PlatformHistoryProvider } from '../../../../src/agent/history-providers/types';
 import type { Contact, PersonId, PlatformType } from '../../../../src/storage/contacts';
 import { mockLogger } from '../../../setup';
 
@@ -24,7 +24,6 @@ const makeEntry = (overrides: Partial<HistoryEntry> = {}): HistoryEntry => ({
     platform:  'discord',
     timestamp: '2025-01-01T10:30:00.000Z',
     summary:   'craig: Hello there',
-    direction: 'inbound',
     ...overrides,
 });
 
@@ -43,6 +42,17 @@ function todayUtc(hour: number, minute: number): string {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute)).toISOString();
 }
 
+/** The history under the limits of the getPersonContext tool, apart from `overrides`. */
+async function historyOf(coordinator: PersonHistoryCoordinator, identifier: string, overrides: Partial<PersonHistoryOptions> = {}): Promise<PersonHistoryResult> {
+    return coordinator.getPersonHistory(identifier, {
+        maxMessagesPerPlatform: 20,
+        maxTotalEntries:        50,
+        timeWindowMinutes:      7 * 24 * 60,
+        unavailablePlatforms:   {},
+        ...overrides,
+    });
+}
+
 /** Narrow a coordinator result to the observed branch, failing the test otherwise. */
 function observed(result: PersonHistoryResult): Extract<PersonHistoryResult, { kind: 'observed' }> {
     if(result.kind !== 'observed') {
@@ -57,9 +67,7 @@ const FOOTER = '--- End of recent history ---';
 // ── Mock types ─────────────────────────────────────────────────────────────────
 
 interface MockContactBackend {
-    fuzzyLookup:       ReturnType<typeof mock>
-    resolveIdentifier: ReturnType<typeof mock>
-    getContact:        ReturnType<typeof mock>
+    fuzzyLookup: ReturnType<typeof mock>
 }
 
 function makeOptions(
@@ -76,9 +84,7 @@ function makeOptions(
 
 function makeMockBackend(contact: Contact = makeContact()): MockContactBackend {
     return {
-        fuzzyLookup:       mock(async (): Promise<Contact[]> => [contact]),
-        resolveIdentifier: mock(async (): Promise<Contact[]> => [contact]),
-        getContact:        mock(async (): Promise<Contact | undefined> => contact),
+        fuzzyLookup: mock(async (): Promise<Contact[]> => [contact]),
     };
 }
 
@@ -122,7 +128,7 @@ describe('PersonHistoryCoordinator', () => {
             const backend   = makeMockBackend();
             backend.fuzzyLookup.mockImplementation(async (): Promise<Contact[]> => []);
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend }));
-            const result = await coord.getPersonHistory('unknown person');
+            const result = await historyOf(coord, 'unknown person');
 
             expect(result).toEqual({ kind: 'contact_not_found' });
         });
@@ -132,10 +138,10 @@ describe('PersonHistoryCoordinator', () => {
             backend.fuzzyLookup.mockImplementation(async (): Promise<Contact[]> => [undefined] as unknown as Contact[]);
             const coord = new PersonHistoryCoordinator(makeOptions({ backend }));
 
-            await expect(coord.getPersonHistory('craig')).rejects.toThrow(
+            await expect(historyOf(coord, 'craig')).rejects.toThrow(
                 'contacts[0] undefined after contacts.length === 0 guard'
             );
-            await expect(coord.getPersonHistory('craig')).rejects.toMatchObject({
+            await expect(historyOf(coord, 'craig')).rejects.toMatchObject({
                 context: { location: 'getPersonHistory' },
             });
         });
@@ -147,7 +153,7 @@ describe('PersonHistoryCoordinator', () => {
             backend.fuzzyLookup.mockImplementation(async (): Promise<Contact[]> => [contact1, contact2]);
 
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend }));
-            const { person } = observed(await coord.getPersonHistory('craig'));
+            const { person } = observed(await historyOf(coord, 'craig'));
 
             expect(person.personId as string).toBe('craig-hughes');
             expect(person.displayName).toBe('Craig Hughes');
@@ -155,7 +161,7 @@ describe('PersonHistoryCoordinator', () => {
 
         test('strips _internal from returned person', async () => {
             const coord  = new PersonHistoryCoordinator(makeOptions());
-            const { person } = observed(await coord.getPersonHistory('craig'));
+            const { person } = observed(await historyOf(coord, 'craig'));
 
             expect(person.displayName).toBe('Craig Hughes');
             expect(person).not.toHaveProperty('_internal');
@@ -163,7 +169,7 @@ describe('PersonHistoryCoordinator', () => {
 
         test('reports every known platform as not configured when no providers are registered', async () => {
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.history).toBeUndefined();
             expect(result.coverage).toEqual({
@@ -179,7 +185,7 @@ describe('PersonHistoryCoordinator', () => {
 
         test('lists only the unregistered platforms as not configured', async () => {
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord')] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.coverage.notConfigured).toEqual(['email', 'bsky']);
             expect(result.coverage.queried).toEqual(['discord']);
@@ -187,7 +193,7 @@ describe('PersonHistoryCoordinator', () => {
 
         test('reports a complete empty search as queried with undefined history and nothing unavailable', async () => {
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('email')] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.history).toBeUndefined();
             expect(result.coverage).toEqual({
@@ -205,7 +211,7 @@ describe('PersonHistoryCoordinator', () => {
             const emailProvider = makeProvider('email');
             const contact = makeContact({ identifiers: [{ platform: 'discord', value: 'craig' }] });
             const coord   = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [makeProvider('discord'), emailProvider] }));
-            const result  = observed(await coord.getPersonHistory('craig'));
+            const result  = observed(await historyOf(coord, 'craig'));
 
             expect(emailProvider.fetchHistory).not.toHaveBeenCalled();
             expect(result.coverage.notApplicable).toEqual(['email']);
@@ -219,7 +225,7 @@ describe('PersonHistoryCoordinator', () => {
                 makeEntry({ timestamp: '2025-01-01T10:31:00.000Z', summary: 'Izzy: Hi there' }),
             ];
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             expect(history).toBe(`${HEADER}\n[discord] [2025-01-01] Izzy: Hi there\n[discord] [2025-01-01] craig: Hello\n${FOOTER}`);
         });
@@ -229,7 +235,7 @@ describe('PersonHistoryCoordinator', () => {
             const todayEntry = makeEntry({ timestamp: todayUtc(9, 5), summary: 'today msg' });
             const pastEntry  = makeEntry({ timestamp: '2025-01-01T10:30:00.000Z', summary: 'past msg' });
             const coord      = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [todayEntry, pastEntry])] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             expect(history).toContain('today msg');
             expect(history).toContain('past msg');
@@ -248,7 +254,7 @@ describe('PersonHistoryCoordinator', () => {
             ];
             const entries = dates.map((date, index) => makeEntry({ timestamp: date.toISOString(), summary: `date-case-${index}` }));
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             for(const [index, date] of dates.entries()) {
                 expect(history).toContain(`[${date.toISOString().slice(0, 10)}] date-case-${index}`);
@@ -259,7 +265,7 @@ describe('PersonHistoryCoordinator', () => {
         test('separates every formatted interaction with a newline', async () => {
             const entries = [makeEntry({ summary: 'first' }), makeEntry({ summary: 'second' })];
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
             expect(history).toMatch(/first\n\[discord\].*second/);
         });
 
@@ -269,7 +275,7 @@ describe('PersonHistoryCoordinator', () => {
 
             // Provide entries in ascending order — coordinator should flip them
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [earlierEntry, laterEntry])] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             expect(history!.indexOf('later message')).toBeLessThan(history!.indexOf('earlier message'));
         });
@@ -288,7 +294,7 @@ describe('PersonHistoryCoordinator', () => {
                 backend:   makeMockBackend(contact),
                 providers: [makeProvider('discord', [discordEntry]), makeProvider('email', [emailEntry])],
             }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             expect(history).toBe(`${HEADER}\n[discord] [2025-01-01] discord msg\n[email] [2025-01-01] email msg\n${FOOTER}`);
         });
@@ -304,7 +310,7 @@ describe('PersonHistoryCoordinator', () => {
                 ],
             });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [firstProvider, secondProvider] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             expect(history!.indexOf('first provider')).toBeLessThan(history!.indexOf('second provider'));
         });
@@ -313,7 +319,7 @@ describe('PersonHistoryCoordinator', () => {
             const bskyEntry = makeEntry({ platform: 'bsky', timestamp: '2025-01-01T09:00:00.000Z', summary: 'bsky msg' });
             const contact   = makeContact({ identifiers: [{ platform: 'bsky', value: 'craig.bsky.social' }] });
             const coord     = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [makeProvider('bsky', [bskyEntry])] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             expect(history).toContain('[bsky] [2025-01-01] bsky msg');
         });
@@ -324,7 +330,7 @@ describe('PersonHistoryCoordinator', () => {
                 summary:   `msg-${i}`,
             }));
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const result = observed(await coord.getPersonHistory('craig', { maxTotalEntries: 5 }));
+            const result = observed(await historyOf(coord, 'craig', { maxTotalEntries: 5 }));
 
             // Should only contain 5 entries: the 5 most recent
             expect(result.history?.match(/msg-\d+/g)).toEqual(['msg-19', 'msg-18', 'msg-17', 'msg-16', 'msg-15']);
@@ -335,74 +341,9 @@ describe('PersonHistoryCoordinator', () => {
         test('is not truncated when the entry count exactly equals maxTotalEntries', async () => {
             const entries = [makeEntry({ summary: 'one' }), makeEntry({ summary: 'two' })];
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const result = observed(await coord.getPersonHistory('craig', { maxTotalEntries: 2 }));
+            const result = observed(await historyOf(coord, 'craig', { maxTotalEntries: 2 }));
 
             expect(result.history?.match(/one|two/g)).toEqual(['one', 'two']);
-            expect(result.coverage.truncated).toBe(false);
-        });
-
-        test('drops whole entries at maxCharacters, keeping the footer and marking truncated', async () => {
-            const entries = [
-                makeEntry({ summary: 'x'.repeat(5000) }),
-                makeEntry({ timestamp: '2025-01-01T09:00:00.000Z', summary: 'short msg' }),
-            ];
-            const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const result = observed(await coord.getPersonHistory('craig', { maxCharacters: 200 }));
-
-            // The newest entry does not fit, so nothing older is shown either: entries stay contiguous.
-            expect(result.history).toBe(`${HEADER}\n${FOOTER}`);
-            expect(result.coverage.truncated).toBe(true);
-        });
-
-        test('keeps an entry line that exactly fills maxCharacters', async () => {
-            const line  = '[discord] [2025-01-01] exact fit';
-            const full  = `${HEADER}\n${line}\n${FOOTER}`;
-            const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [makeEntry({ summary: 'exact fit' })])] }));
-
-            const exact = observed(await coord.getPersonHistory('craig', { maxCharacters: full.length }));
-            expect(exact.history).toBe(full);
-            expect(exact.coverage.truncated).toBe(false);
-
-            const short = observed(await coord.getPersonHistory('craig', { maxCharacters: full.length - 1 }));
-            expect(short.history).toBe(`${HEADER}\n${FOOTER}`);
-            expect(short.coverage.truncated).toBe(true);
-        });
-
-        test('keeps the most recent lines that fit and drops the older rest', async () => {
-            const entries = [
-                makeEntry({ timestamp: '2025-01-01T10:00:00.000Z', summary: 'newest' }),
-                makeEntry({ timestamp: '2025-01-01T09:00:00.000Z', summary: 'middle' }),
-                makeEntry({ timestamp: '2025-01-01T08:00:00.000Z', summary: 'oldest' }),
-            ];
-            const twoLines = `${HEADER}\n[discord] [2025-01-01] newest\n[discord] [2025-01-01] middle\n${FOOTER}`;
-            const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const result = observed(await coord.getPersonHistory('craig', { maxCharacters: twoLines.length }));
-
-            expect(result.history).toBe(twoLines);
-            expect(result.coverage.truncated).toBe(true);
-        });
-
-        test('keeps the header and footer even when maxCharacters is smaller than the frame', async () => {
-            const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [makeEntry()])] }));
-            const result = observed(await coord.getPersonHistory('craig', { maxCharacters: 10 }));
-
-            expect(result.history).toBe(`${HEADER}\n${FOOTER}`);
-            expect(result.coverage.truncated).toBe(true);
-        });
-
-        test('does not truncate when output is shorter than maxCharacters', async () => {
-            const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [makeEntry({ summary: 'short' })])] }));
-            const result = observed(await coord.getPersonHistory('craig', { maxCharacters: 10_000 }));
-
-            expect(result.history).toBe(`${HEADER}\n[discord] [2025-01-01] short\n${FOOTER}`);
-            expect(result.coverage.truncated).toBe(false);
-        });
-
-        test('does not truncate provider history when maxCharacters is NaN', async () => {
-            const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [makeEntry({ summary: 'complete' })])] }));
-            const result = observed(await coord.getPersonHistory('craig', { maxCharacters: Number.NaN }));
-
-            expect(result.history).toBe(`${HEADER}\n[discord] [2025-01-01] complete\n${FOOTER}`);
             expect(result.coverage.truncated).toBe(false);
         });
 
@@ -412,7 +353,7 @@ describe('PersonHistoryCoordinator', () => {
                 fetchHistory: mock(async (): Promise<HistoryFetchResult> => makeResult('email', { entries: [makeEntry({ platform: 'email' })], truncated: true })),
             };
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [provider] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.coverage.truncated).toBe(true);
         });
@@ -431,7 +372,7 @@ describe('PersonHistoryCoordinator', () => {
                 ],
             });
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [makeProvider('discord'), emailProvider] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.history).toBeUndefined();
             expect(result.coverage.truncated).toBe(true);
@@ -448,7 +389,7 @@ describe('PersonHistoryCoordinator', () => {
 
             mockLogger.warn.mockClear();
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [failingProvider('discord'), makeProvider('email', [workingEntry])] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             // Even though discord failed, email results still appear
             expect(result.history).toContain('email works');
@@ -483,7 +424,7 @@ describe('PersonHistoryCoordinator', () => {
                 })),
             };
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [failingProvider('discord'), unavailableEmail] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.history).toBeUndefined();
             expect(result.coverage.unavailable).toEqual(['discord', 'email']);
@@ -505,7 +446,7 @@ describe('PersonHistoryCoordinator', () => {
                 })),
             };
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [provider] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.history).toContain('seen');
             expect(result.coverage.partial).toEqual(['discord']);
@@ -529,7 +470,7 @@ describe('PersonHistoryCoordinator', () => {
                 ],
             });
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [provider] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.history).toContain('personal mail');
             expect(result.coverage.partial).toEqual(['email']);
@@ -545,7 +486,7 @@ describe('PersonHistoryCoordinator', () => {
                 ],
             });
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [failingProvider('email')] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.coverage.unavailable).toEqual(['email']);
             expect(result.coverage.partial).toEqual([]);
@@ -556,7 +497,7 @@ describe('PersonHistoryCoordinator', () => {
             const discordProvider = makeProvider('discord');
             const emailProvider   = makeProvider('email');
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [discordProvider, emailProvider] }));
-            const result = observed(await coord.getPersonHistory('craig', { unavailablePlatforms: { discord: 'offline_retryable_later' } }));
+            const result = observed(await historyOf(coord, 'craig', { unavailablePlatforms: { discord: 'offline_retryable_later' } }));
 
             expect(discordProvider.fetchHistory).not.toHaveBeenCalled();
             expect(emailProvider.fetchHistory).toHaveBeenCalledTimes(1);
@@ -574,7 +515,7 @@ describe('PersonHistoryCoordinator', () => {
         test('reports a health-down platform the contact has no identifier on as not applicable', async () => {
             const contact = makeContact({ identifiers: [{ platform: 'email', value: 'craig@example.com' }] });
             const coord   = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [makeProvider('discord')] }));
-            const result  = observed(await coord.getPersonHistory('craig', { unavailablePlatforms: { discord: 'permanent_not_configured' } }));
+            const result  = observed(await historyOf(coord, 'craig', { unavailablePlatforms: { discord: 'permanent_not_configured' } }));
 
             expect(result.coverage.notApplicable).toEqual(['discord']);
             expect(result.coverage.unavailable).toEqual([]);
@@ -584,7 +525,7 @@ describe('PersonHistoryCoordinator', () => {
         test('passes startTime and endTime to providers based on timeWindowMinutes', async () => {
             const captured: HistoryFetchParams[] = [];
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig', { timeWindowMinutes: 60 });
+            await historyOf(coord, 'craig', { timeWindowMinutes: 60 });
 
             const [params] = captured;
             expect(params.startTime).toBeInstanceOf(Date);
@@ -598,7 +539,7 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [capturingProvider('discord', captured)] }));
             // Pass a wildly different timeWindowMinutes to confirm it is ignored when explicit dates are provided
-            await coord.getPersonHistory('craig', {
+            await historyOf(coord, 'craig', {
                 startTime:         new Date('2025-01-01T00:00:00.000Z'),
                 endTime:           new Date('2025-01-02T00:00:00.000Z'),
                 timeWindowMinutes: 9999,
@@ -611,7 +552,7 @@ describe('PersonHistoryCoordinator', () => {
         test('uses explicit endTime with timeWindowMinutes fallback when only endTime provided', async () => {
             const captured: HistoryFetchParams[] = [];
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig', { endTime: new Date('2025-06-01T12:00:00.000Z'), timeWindowMinutes: 60 });
+            await historyOf(coord, 'craig', { endTime: new Date('2025-06-01T12:00:00.000Z'), timeWindowMinutes: 60 });
 
             // endTime is used as-is; startTime is computed from endTime - 60 minutes
             expect(captured[0]?.endTime?.toISOString()).toBe('2025-06-01T12:00:00.000Z');
@@ -621,7 +562,7 @@ describe('PersonHistoryCoordinator', () => {
         test('passes maxMessages to providers', async () => {
             const captured: HistoryFetchParams[] = [];
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig', { maxMessagesPerPlatform: 25 });
+            await historyOf(coord, 'craig', { maxMessagesPerPlatform: 25 });
 
             expect(captured[0]?.maxMessages).toBe(25);
         });
@@ -635,7 +576,7 @@ describe('PersonHistoryCoordinator', () => {
                 ],
             });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('email', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured.map(params => params.identifier)).toEqual(['craig@work.com', 'craig@personal.com']);
         });
@@ -644,7 +585,7 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'discord', value: 'craig' }] });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured[0]?.scope).toEqual({ platform: 'discord', discordUserId: '123456789' });
         });
@@ -653,7 +594,7 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'discord', value: 'craig' }], _internal: { bskyDid: 'did:plc:abc123' } });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured[0]).not.toHaveProperty('scope');
         });
@@ -662,7 +603,7 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'discord', value: 'craig' }], _internal: { discordUserId: '' } });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured[0]).not.toHaveProperty('scope');
         });
@@ -671,7 +612,7 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'bsky', value: 'craig.bsky.social' }], _internal: { bskyDid: '' } });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('bsky', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured[0]?.scope).toEqual({ platform: 'bsky', kind: 'author-feed' });
         });
@@ -680,7 +621,7 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'bsky', value: 'craig.bsky.social' }] });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('bsky', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured[0]?.scope).toEqual({ platform: 'bsky', kind: 'direct-conversation', participantDid: 'did:plc:abc123' });
         });
@@ -689,7 +630,7 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'bsky', value: 'craig.bsky.social' }], _internal: undefined });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('bsky', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured[0]?.scope).toEqual({ platform: 'bsky', kind: 'author-feed' });
         });
@@ -698,11 +639,11 @@ describe('PersonHistoryCoordinator', () => {
             const captured: HistoryFetchParams[] = [];
             const contact = makeContact({ identifiers: [{ platform: 'email', value: 'craig@example.com' }] });
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [capturingProvider('email', captured)] }));
-            await coord.getPersonHistory('craig');
+            await historyOf(coord, 'craig');
 
             expect(captured[0]).toEqual({
                 identifier:  'craig@example.com',
-                maxMessages: 10,
+                maxMessages: 20,
                 startTime:   expect.any(Date),
                 endTime:     expect.any(Date),
             });
@@ -713,44 +654,15 @@ describe('PersonHistoryCoordinator', () => {
             const provider = makeProvider('rss' as unknown as KnownPlatform);
             const coord = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [provider] }));
 
-            await expect(coord.getPersonHistory('craig')).rejects.toThrow('Unexpected history platform: rss');
+            await expect(historyOf(coord, 'craig')).rejects.toThrow('Unexpected history platform: rss');
         });
 
-        test('uses resolveIdentifier when platformHint is provided', async () => {
+        test('looks the contact up by the identifier as given', async () => {
             const backend = makeMockBackend();
             const coord   = new PersonHistoryCoordinator(makeOptions({ backend }));
-            await coord.getPersonHistory('craig', { platformHint: 'discord' });
+            await historyOf(coord, 'Craig@Example.COM');
 
-            expect(backend.resolveIdentifier).toHaveBeenCalledTimes(1);
-            expect(backend.fuzzyLookup).not.toHaveBeenCalled();
-        });
-
-        test('passes platform and identifier to resolveIdentifier', async () => {
-            const backend = makeMockBackend();
-            const coord   = new PersonHistoryCoordinator(makeOptions({ backend }));
-            await coord.getPersonHistory('Craig@Example.COM', { platformHint: 'discord' });
-
-            expect(backend.resolveIdentifier).toHaveBeenCalledWith('discord', 'Craig@Example.COM');
-        });
-
-        test('falls back to fuzzyLookup when resolveIdentifier returns empty with platformHint', async () => {
-            const backend = makeMockBackend();
-            backend.resolveIdentifier.mockImplementation(async (): Promise<Contact[]> => []);
-            const coord = new PersonHistoryCoordinator(makeOptions({ backend }));
-            await coord.getPersonHistory('craig', { platformHint: 'discord' });
-
-            expect(backend.resolveIdentifier).toHaveBeenCalledTimes(1);
-            expect(backend.fuzzyLookup).toHaveBeenCalledTimes(1);
-            expect(backend.fuzzyLookup).toHaveBeenCalledWith('craig');
-        });
-
-        test('uses fuzzyLookup when no platformHint is provided', async () => {
-            const backend = makeMockBackend();
-            const coord   = new PersonHistoryCoordinator(makeOptions({ backend }));
-            await coord.getPersonHistory('craig');
-
-            expect(backend.fuzzyLookup).toHaveBeenCalledTimes(1);
-            expect(backend.resolveIdentifier).not.toHaveBeenCalled();
+            expect(backend.fuzzyLookup.mock.calls).toEqual([['Craig@Example.COM']]);
         });
 
         test('formatHistoryEntries assertNever throws for unknown platform at runtime', async () => {
@@ -761,77 +673,48 @@ describe('PersonHistoryCoordinator', () => {
                 platform:  'rss' as unknown as KnownPlatform,
                 timestamp: '2025-01-01T10:00:00.000Z',
                 summary:   'feed item',
-                direction: 'inbound',
             };
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [unknownPlatformEntry])] }));
 
-            await expect(coord.getPersonHistory('craig')).rejects.toThrow('Unexpected platform: rss');
+            await expect(historyOf(coord, 'craig')).rejects.toThrow('Unexpected platform: rss');
         });
     });
 
-    // ── default option constants ────────────────────────────────────────────────
+    // ── size of the formatted history ───────────────────────────────────────────
 
-    describe('default option constants', () => {
-        // Each default in types.ts drives observable coordinator behaviour when the
-        // caller passes no option (or omits that option). These tests pin the defaults
-        // through the public API rather than importing the constants directly.
-
-        test('uses the default maxMessagesPerPlatform of 10 when omitted', async () => {
-            const captured: HistoryFetchParams[] = [];
-            const coord = new PersonHistoryCoordinator(makeOptions({ providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig');
-
-            expect(captured[0]?.maxMessages).toBe(10);
-        });
-
-        test('caps results at the default maxTotalEntries of 30 when omitted', async () => {
-            const entries: HistoryEntry[] = Array.from({ length: 40 }, (_, i) => makeEntry({
-                timestamp: new Date(Date.UTC(2025, 0, 1, 0, i)).toISOString(),
-                summary:   `default-cap-${i}`,
-            }));
-            const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
-
-            expect(history?.match(/default-cap-\d+/g)).toHaveLength(30);
-        });
-
-        test('uses the default time window of 120 minutes when timeWindowMinutes is omitted', async () => {
-            const captured: HistoryFetchParams[] = [];
-            const coord = new PersonHistoryCoordinator(makeOptions({ providers: [capturingProvider('discord', captured)] }));
-            await coord.getPersonHistory('craig', { endTime: new Date('2025-06-01T12:00:00.000Z') });
-
-            expect(captured[0]?.endTime?.toISOString()).toBe('2025-06-01T12:00:00.000Z');
-            expect(captured[0]?.startTime?.toISOString()).toBe('2025-06-01T10:00:00.000Z');
-        });
-
-        test('keeps whole lines within the default maxCharacters of 12_000 when omitted', async () => {
+    describe('the 12_000-character limit of the formatted history', () => {
+        test('keeps the most recent whole lines that fit', async () => {
             const line = (i: number): string => `[discord] [2025-01-01] ${String(i)}${'y'.repeat(4000)}`;
             const entries: HistoryEntry[] = Array.from({ length: 5 }, (_, i) => makeEntry({
                 timestamp: new Date(Date.UTC(2025, 0, 1, 4 - i)).toISOString(),
                 summary:   `${String(i)}${'y'.repeat(4000)}`,
             }));
             const coord  = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             // Two ~4025-char lines fit in 12_000 alongside the frame; a third would not.
             expect(result.history).toBe(`${HEADER}\n${line(0)}\n${line(1)}\n${FOOTER}`);
             expect(result.coverage.truncated).toBe(true);
         });
 
-        test('keeps a line that exactly fills the omitted 12_000-character default budget', async () => {
+        test('keeps a line that exactly fills the limit', async () => {
             const summary = 'x'.repeat(11_901);
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [makeEntry({ summary })])] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+            const result = observed(await historyOf(coord, 'craig'));
 
             expect(result.history).toBe(`${HEADER}\n[discord] [2025-01-01] ${summary}\n${FOOTER}`);
             expect(result.coverage.truncated).toBe(false);
         });
 
-        test('excludes a line one character beyond the omitted 12_000-character default budget', async () => {
-            const summary = 'x'.repeat(11_902);
-            const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [makeEntry({ summary })])] }));
-            const result = observed(await coord.getPersonHistory('craig'));
+        test('excludes a line one character beyond the limit, and every older one', async () => {
+            const entries = [
+                makeEntry({ summary: 'x'.repeat(11_902) }),
+                makeEntry({ timestamp: '2025-01-01T09:00:00.000Z', summary: 'short msg' }),
+            ];
+            const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', entries)] }));
+            const result = observed(await historyOf(coord, 'craig'));
 
+            // The newest entry does not fit, so nothing older is shown either: entries stay contiguous.
             expect(result.history).toBe(`${HEADER}\n${FOOTER}`);
             expect(result.coverage.truncated).toBe(true);
         });
@@ -843,7 +726,7 @@ describe('PersonHistoryCoordinator', () => {
             jest.setSystemTime(new Date('2025-01-02T00:00:00.000Z'));
             const entry = makeEntry({ timestamp: '2025-01-01T23:59:00.000Z', summary: 'previous day' });
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [entry])] }));
-            const { history } = observed(await coord.getPersonHistory('craig'));
+            const { history } = observed(await historyOf(coord, 'craig'));
 
             expect(history).toContain('[2025-01-01] previous day');
         });
@@ -854,7 +737,7 @@ describe('PersonHistoryCoordinator', () => {
             try {
                 const entry = makeEntry({ timestamp: todayUtc(12, 34), summary: 'UTC timestamp' });
                 const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [entry])] }));
-                const { history } = observed(await coord.getPersonHistory('craig'));
+                const { history } = observed(await historyOf(coord, 'craig'));
 
                 expect(history).toContain('[12:34] UTC timestamp');
             } finally {
@@ -871,7 +754,7 @@ describe('PersonHistoryCoordinator', () => {
             const invalidEntry = makeEntry({ platform: Symbol('invalid platform') as unknown as KnownPlatform });
             const coord = new PersonHistoryCoordinator(makeOptions({ providers: [makeProvider('discord', [invalidEntry])] }));
 
-            await expect(coord.getPersonHistory('craig')).rejects.toThrow('Unexpected platform: Symbol(invalid platform)');
+            await expect(historyOf(coord, 'craig')).rejects.toThrow('Unexpected platform: Symbol(invalid platform)');
         });
     });
 });

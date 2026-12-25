@@ -50,6 +50,8 @@ export const channelMetadataSchema = z.object({
     guildId:      channelScopeSchema,
     /** Human-readable channel name (from Discord API) */
     channelName:  z.string().min(1),
+    /** Discord user ID of the other person in a DM channel (from Discord API) */
+    recipientId:  z.string().optional(),
     /** Whether the channel is muted (from storage) */
     isMuted:      z.boolean().default(false),
     /** Optional well-known channel designation (from storage) */

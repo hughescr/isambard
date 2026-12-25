@@ -65,8 +65,12 @@ describe('messages found again after a restart', () => {
     /** What a channel's message fetch rejects with. */
     let messageErrors: Map<string, Error>;
     let channelRequests: string[];
+    let maxCatchUpMessages: number;
+    const summarizeMessageBatch = mock(async () => []);
 
     beforeEach(() => {
+        maxCatchUpMessages = 100;
+        summarizeMessageBatch.mockClear();
         jest.useFakeTimers();
         jest.setSystemTime(new Date(T0 + HOUR_MS));
         store = createFakeOperationalStateStore();
@@ -118,8 +122,9 @@ describe('messages found again after a restart', () => {
             checkpointManager:    new CheckpointManager({ store }),
             messageSearchService: createMessageSearchService({
                 fetcher:    createMessageFetcher(fakeClient()),
-                summarizer: { summarizeMessageBatch: async () => [] },
+                summarizer: { summarizeMessageBatch },
             }),
+            config:          { maxCatchUpMessages },
             channelRegistry: {
                 getUnmutedChannels: async () => [{ channelId: general, channelName: '#general', guildId, isMuted: false }],
             } as unknown as ChannelRegistryManager,
@@ -154,6 +159,23 @@ describe('messages found again after a restart', () => {
         await receive(inbox, interrupted);
 
         expect(await replayedIds()).toEqual([interrupted.id]);
+    });
+
+    test('no summary is made of the missed messages beyond the limit, by the replay or by the unread load', async () => {
+        const inbox = start();
+        const [answered, first, second] = [post(0), post(5000), post(6000)];
+        await receive(inbox, answered);
+        await answer(inbox, answered);
+        await receive(inbox, first, second);
+        discord.push(post(7000), post(8000));
+        maxCatchUpMessages = 1;
+
+        const restarted = start();
+        await restarted.replayUnhandled();
+        await restarted.loadUnread();
+
+        expect(restarted.getChannelMessages(general).map(message => message.timestamp)).toEqual(['2026-01-10T12:00:07.000Z']);
+        expect(summarizeMessageBatch).not.toHaveBeenCalled();
     });
 
     test('every unanswered message is found, oldest first, and nothing newer than the last receipt', async () => {

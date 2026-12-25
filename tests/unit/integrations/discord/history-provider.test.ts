@@ -2,12 +2,12 @@
  * Tests for DiscordHistoryProvider
  *
  * Verifies that:
- * - Fetches from DM channel when the scope carries a discordUserId
- * - Fetches from unmuted channels with person's name as query
+ * - Finds what the person wrote, not what mentions them (with the real search)
+ * - Fetches from the existing DM channel with the person, and never from another DM channel
+ * - Fetches from unmuted server channels
  * - Caps at 3 channels, marking the result truncated when more are unmuted
  * - Deduplicates messages by ID across channels
  * - Converts messages to HistoryEntry format correctly
- * - Sets direction based on author (bot vs user)
  * - Truncates long message content
  * - Reports per-channel failures: partial when some channels fail, unavailable when all do
  * - Isolates DM lookup and channel listing failures so the other source still contributes
@@ -18,8 +18,11 @@
 
 import { describe, expect, test, mock, beforeEach } from 'bun:test';
 import { mockLogger } from '../../../setup';
-import type { MCPMessageSearchService, DiscordMcpChannelRegistry, MCPDMTracker, DiscordMcpChannelInfo, ChannelId, HistoryFetchParams } from '@/agent';
+import type { MCPMessageSearchService, ChannelId, HistoryFetchParams } from '@/agent';
+import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { DiscordHistoryProvider } from '@/integrations/discord/history-provider';
+import { createMessageSearchService } from '@/integrations/discord/message-history/search';
+import { createChannelId, createGuildId, DM_SCOPE, type ChannelScope } from '@/integrations/discord/types';
 
 async function drainMicrotasks(ticks = 10): Promise<void> {
     for(let i = 0; i < ticks; i++) {
@@ -32,19 +35,28 @@ async function drainMicrotasks(ticks = 10): Promise<void> {
 // Test constants
 // ---------------------------------------------------------------------------
 
-const BOT_USER_ID = 'bot-123';
-const CHANNEL_1_ID = 'channel-1' as ChannelId;
-const CHANNEL_2_ID = 'channel-2' as ChannelId;
-const CHANNEL_3_ID = 'channel-3' as ChannelId;
-const CHANNEL_4_ID = 'channel-4' as ChannelId;
-const DM_CHANNEL_ID = 'dm-channel-1' as ChannelId;
+const CHANNEL_1_ID = createChannelId('1001');
+const CHANNEL_2_ID = createChannelId('1002');
+const CHANNEL_3_ID = createChannelId('1003');
+const CHANNEL_4_ID = createChannelId('1004');
+const DM_CHANNEL_ID = createChannelId('2001');
 
-const UNMUTED_CHANNELS: DiscordMcpChannelInfo[] = [
-    { channelId: CHANNEL_1_ID, channelName: 'general',  guildId: 'guild-1', isMuted: false },
-    { channelId: CHANNEL_2_ID, channelName: 'random',   guildId: 'guild-1', isMuted: false },
-    { channelId: CHANNEL_3_ID, channelName: 'projects', guildId: 'guild-1', isMuted: false },
-    { channelId: CHANNEL_4_ID, channelName: 'fourth',   guildId: 'guild-1', isMuted: false },
+type RegisteredChannel = Awaited<ReturnType<ChannelRegistryManager['getUnmutedChannels']>>[number];
+
+function channel(channelId: ChannelId, channelName: string, guildId: ChannelScope = createGuildId('3001')): RegisteredChannel {
+    const at = '2026-01-01T00:00:00.000Z';
+    return { channelId, channelName, guildId, isMuted: false, discoveredAt: at, lastSeenAt: at, updatedAt: at };
+}
+
+const UNMUTED_CHANNELS: RegisteredChannel[] = [
+    channel(CHANNEL_1_ID, 'general'),
+    channel(CHANNEL_2_ID, 'random'),
+    channel(CHANNEL_3_ID, 'projects'),
+    channel(CHANNEL_4_ID, 'fourth'),
 ];
+
+const ALICE_DM = { ...channel(DM_CHANNEL_ID, '@alice', DM_SCOPE), recipientId: 'user-123' };
+const BOB_DM = channel(createChannelId('2002'), '@bob', DM_SCOPE);
 
 const DISCORD_SCOPE: HistoryFetchParams['scope'] = { platform: 'discord', discordUserId: 'user-123' };
 
@@ -84,27 +96,10 @@ function createMockSearchService(): {
     };
 }
 
-function createMockChannelRegistry(): {
-    getUnmutedChannels: ReturnType<typeof mock>
-    resolveChannelId:   ReturnType<typeof mock>
-    muteChannel:        ReturnType<typeof mock>
-    unmuteChannel:      ReturnType<typeof mock>
-    getAllChannels:     ReturnType<typeof mock>
-} & DiscordMcpChannelRegistry {
+function createMockChannelRegistry() {
     return {
-        getUnmutedChannels: mock(async (): Promise<DiscordMcpChannelInfo[]> => []),
-        resolveChannelId:   mock(() => CHANNEL_1_ID),
-        muteChannel:        mock(async () => {}),
-        unmuteChannel:      mock(async () => {}),
-        getAllChannels:     mock((): DiscordMcpChannelInfo[] => []),
-    };
-}
-
-function createMockDMTracker(): {
-    getOrCreateDMByUsername: ReturnType<typeof mock>
-} & MCPDMTracker {
-    return {
-        getOrCreateDMByUsername: mock(async (): Promise<ChannelId | null> => null),
+        getUnmutedChannels: mock(async (): Promise<RegisteredChannel[]> => []),
+        getChannelsByScope: mock(async (_scope: ChannelScope): Promise<RegisteredChannel[]> => []),
     };
 }
 
@@ -115,14 +110,12 @@ function createMockDMTracker(): {
 describe('DiscordHistoryProvider', () => {
     let searchService: ReturnType<typeof createMockSearchService>;
     let channelRegistry: ReturnType<typeof createMockChannelRegistry>;
-    let dmTracker: ReturnType<typeof createMockDMTracker>;
     let provider: DiscordHistoryProvider;
 
     beforeEach(() => {
         searchService   = createMockSearchService();
         channelRegistry = createMockChannelRegistry();
-        dmTracker       = createMockDMTracker();
-        provider        = new DiscordHistoryProvider(searchService, channelRegistry, BOT_USER_ID, dmTracker);
+        provider        = new DiscordHistoryProvider(searchService, channelRegistry);
         mockLogger.warn.mockReset();
     });
 
@@ -148,19 +141,98 @@ describe('DiscordHistoryProvider', () => {
             expect(result).toEqual({ platform: 'discord', entries: [], coverage: 'complete', truncated: false, failures: [] });
         });
 
-        test('fetches from unmuted channels with identifier as query', async () => {
-            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 2));
-            searchService.searchMessages.mockResolvedValue(page([]));
+        test('finds what the person wrote, not what mentions them', async () => {
+            const written = {
+                [DM_CHANNEL_ID]: [makeMessage('1', 'user-123', 'alice', 'hello Izzy', '2026-01-01T10:00:00.000Z')],
+                [CHANNEL_1_ID]:  [
+                    makeMessage('2', 'user-456', 'bob', 'where is alice?', '2026-01-01T11:00:00.000Z'),
+                    makeMessage('3', 'user-123', 'alice', 'on my way', '2026-01-01T12:00:00.000Z'),
+                ],
+            } as Record<string, unknown[]>;
+            const summarizeMessageBatch = mock(async () => []);
+            const realSearch = createMessageSearchService({
+                fetcher:    { fetchMessages: async ({ channelId }: { channelId: string }) => ({ messages: written[channelId], limitReached: false }) },
+                summarizer: { summarizeMessageBatch },
+            } as unknown as Parameters<typeof createMessageSearchService>[0]);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
+            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
 
-            await provider.fetchHistory({ identifier: 'Alice' });
+            const result = await new DiscordHistoryProvider(realSearch, channelRegistry).fetchHistory({ identifier: 'Alice' });
 
-            expect(searchService.searchMessages).toHaveBeenCalledTimes(2);
-            expect(searchService.searchMessages).toHaveBeenCalledWith(
-                expect.objectContaining({ channelId: CHANNEL_1_ID, query: 'Alice' })
-            );
-            expect(searchService.searchMessages).toHaveBeenCalledWith(
-                expect.objectContaining({ channelId: CHANNEL_2_ID, query: 'Alice' })
-            );
+            expect(result.entries.map(entry => entry.summary)).toEqual(['alice: hello Izzy', 'alice: on my way']);
+        });
+
+        test('keeps the newest messages of the person when a channel has more than the limit', async () => {
+            const written = Array.from({ length: 21 }, (_, i) => makeMessage(String(101 + i), 'user-123', 'alice', `message ${i + 1}`, '2026-01-01T10:00:00.000Z'));
+            const summarizeMessageBatch = mock(async () => []);
+            const realSearch = createMessageSearchService({
+                fetcher:    { fetchMessages: async () => ({ messages: written, limitReached: false }) },
+                summarizer: { summarizeMessageBatch },
+            } as unknown as Parameters<typeof createMessageSearchService>[0]);
+            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
+
+            const result = await new DiscordHistoryProvider(realSearch, channelRegistry).fetchHistory({ identifier: 'alice', maxMessages: 20 });
+
+            expect(result.entries.map(entry => entry.summary)).toEqual(Array.from({ length: 20 }, (_, i) => `alice: message ${i + 2}`));
+            expect(result.truncated).toBe(true);
+            expect(summarizeMessageBatch).not.toHaveBeenCalled();
+        });
+
+        test('with a user id, reads the direct channel of that user, not of the new owner of the old name', async () => {
+            const renamedDM = { ...channel(createChannelId('2003'), '@alice.new', DM_SCOPE), recipientId: 'user-123' };
+            channelRegistry.getChannelsByScope.mockResolvedValue([{ ...ALICE_DM, recipientId: 'user-999' }, BOB_DM, renamedDM]);
+
+            await provider.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
+
+            expect(searchService.searchMessages.mock.calls.map(([params]) => params.channelId)).toEqual([renamedDM.channelId]);
+        });
+
+        test('with a user id, reads no direct channel when only the name matches', async () => {
+            channelRegistry.getChannelsByScope.mockResolvedValue([{ ...ALICE_DM, recipientId: 'user-999' }, { ...ALICE_DM, recipientId: undefined }]);
+
+            await provider.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
+
+            expect(searchService.searchMessages).not.toHaveBeenCalled();
+        });
+
+        test('searches the direct channel, then the server channels, by user name and for the newest page', async () => {
+            channelRegistry.getChannelsByScope.mockResolvedValue([BOB_DM, { ...ALICE_DM, channelName: '@ALICE', isMuted: true }]);
+            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
+
+            await provider.fetchHistory({ identifier: ' Alice', maxMessages: 7 });
+
+            const common = { author: { username: ' Alice' }, startTime: undefined, endTime: undefined, limit: 7, keep: 'newest' };
+            expect(channelRegistry.getChannelsByScope.mock.calls).toEqual([[DM_SCOPE]]);
+            expect(searchService.searchMessages.mock.calls).toEqual([
+                [{ channelId: DM_CHANNEL_ID, ...common }],
+                [{ channelId: CHANNEL_1_ID, ...common }],
+            ]);
+        });
+
+        test('adds the Discord user id to the author when the scope has it', async () => {
+            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
+
+            await provider.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
+
+            expect(searchService.searchMessages.mock.calls[0]?.[0].author).toEqual({ username: 'alice', id: 'user-123' });
+        });
+
+        test('takes no user id from the scope of another platform', async () => {
+            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
+
+            await provider.fetchHistory({ identifier: 'alice', scope: { platform: 'bsky', kind: 'author-feed' } });
+
+            expect(Object.keys(searchService.searchMessages.mock.calls[0]?.[0].author)).toEqual(['username']);
+        });
+
+        test('leaves out the direct channels of other people, also when it counts the server channels', async () => {
+            channelRegistry.getChannelsByScope.mockResolvedValue([BOB_DM]);
+            channelRegistry.getUnmutedChannels.mockResolvedValue([BOB_DM, ...UNMUTED_CHANNELS.slice(0, 3)]);
+
+            const result = await provider.fetchHistory({ identifier: 'alice' });
+
+            expect(searchService.searchMessages.mock.calls.map(([params]) => params.channelId)).toEqual([CHANNEL_1_ID, CHANNEL_2_ID, CHANNEL_3_ID]);
+            expect(result.truncated).toBe(false);
         });
 
         test('caps channel search at 3 channels and marks the result truncated when more unmuted channels exist', async () => {
@@ -186,7 +258,7 @@ describe('DiscordHistoryProvider', () => {
 
         test('keeps guild channel results and reports a dm failure when the DM channel lookup throws', async () => {
             const error = new Error('dm lookup down');
-            dmTracker.getOrCreateDMByUsername.mockRejectedValue(error);
+            channelRegistry.getChannelsByScope.mockRejectedValue(error);
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
             searchService.searchMessages.mockResolvedValue(page([makeMessage('g-1', 'user-1', 'Alice', 'guild hi', '2026-01-01T10:00:00.000Z')]));
 
@@ -195,7 +267,7 @@ describe('DiscordHistoryProvider', () => {
             expect(searchService.searchMessages).toHaveBeenCalledTimes(1);
             expect(result).toEqual({
                 platform:  'discord',
-                entries:   [{ platform: 'discord', timestamp: '2026-01-01T10:00:00.000Z', summary: 'Alice: guild hi', direction: 'inbound' }],
+                entries:   [{ platform: 'discord', timestamp: '2026-01-01T10:00:00.000Z', summary: 'Alice: guild hi' }],
                 coverage:  'partial',
                 truncated: false,
                 failures:  [{ source: 'dm', category: 'transient', error }],
@@ -206,7 +278,7 @@ describe('DiscordHistoryProvider', () => {
 
         test('keeps DM results and reports a guild-channels failure when the unmuted channel listing throws', async () => {
             const error = new Error('registry down');
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(DM_CHANNEL_ID);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
             channelRegistry.getUnmutedChannels.mockRejectedValue(error);
             searchService.searchMessages.mockResolvedValue(page([makeMessage('dm-1', 'user-1', 'Alice', 'dm hi', '2026-01-01T10:00:00.000Z')]));
 
@@ -215,7 +287,7 @@ describe('DiscordHistoryProvider', () => {
             expect(searchService.searchMessages).toHaveBeenCalledTimes(1);
             expect(result).toEqual({
                 platform:  'discord',
-                entries:   [{ platform: 'discord', timestamp: '2026-01-01T10:00:00.000Z', summary: 'Alice: dm hi', direction: 'inbound' }],
+                entries:   [{ platform: 'discord', timestamp: '2026-01-01T10:00:00.000Z', summary: 'Alice: dm hi' }],
                 coverage:  'partial',
                 truncated: false,
                 failures:  [{ source: 'guild-channels', category: 'transient', error }],
@@ -243,7 +315,7 @@ describe('DiscordHistoryProvider', () => {
         test('reports unavailable coverage with both failures when the DM lookup and channel listing both throw', async () => {
             const dmError = new Error('dm lookup down');
             const listError = new Error('registry down');
-            dmTracker.getOrCreateDMByUsername.mockRejectedValue(dmError);
+            channelRegistry.getChannelsByScope.mockRejectedValue(dmError);
             channelRegistry.getUnmutedChannels.mockRejectedValue(listError);
 
             const result = await provider.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
@@ -255,42 +327,14 @@ describe('DiscordHistoryProvider', () => {
             ]);
         });
 
-        test('converts messages to HistoryEntry format with inbound direction for non-bot', async () => {
+        test('converts messages to HistoryEntry format', async () => {
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
             const msg = makeMessage('msg-1', 'user-123', 'Alice', 'Hello there', '2026-01-01T10:00:00.000Z');
             searchService.searchMessages.mockResolvedValue(page([msg]));
 
             const { entries: result } = await provider.fetchHistory({ identifier: 'Alice' });
 
-            expect(result).toHaveLength(1);
-            expect(result[0]).toMatchObject({
-                platform:  'discord',
-                timestamp: '2026-01-01T10:00:00.000Z',
-                summary:   'Alice: Hello there',
-                direction: 'inbound',
-            });
-        });
-
-        test('sets direction to outbound when author is bot', async () => {
-            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
-            const msg = makeMessage('msg-1', BOT_USER_ID, 'Isambard', 'I respond here', '2026-01-01T10:00:00.000Z');
-            searchService.searchMessages.mockResolvedValue(page([msg]));
-
-            const { entries: result } = await provider.fetchHistory({ identifier: 'Alice' });
-
-            expect(result[0]?.direction).toBe('outbound');
-        });
-
-        test('sets direction to mutual when botUserId is empty (pre-login construction)', async () => {
-            // Constructed before Discord login — botUserId will be empty string
-            const earlyProvider = new DiscordHistoryProvider(searchService, channelRegistry, '');
-            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
-            const msg = makeMessage('msg-1', 'user-123', 'Alice', 'Hello', '2026-01-01T10:00:00.000Z');
-            searchService.searchMessages.mockResolvedValue(page([msg]));
-
-            const { entries: result } = await earlyProvider.fetchHistory({ identifier: 'Alice' });
-
-            expect(result[0]?.direction).toBe('mutual');
+            expect(result).toEqual([{ platform: 'discord', timestamp: '2026-01-01T10:00:00.000Z', summary: 'Alice: Hello there' }]);
         });
 
         test('truncates long message content to ~200 chars', async () => {
@@ -386,7 +430,7 @@ describe('DiscordHistoryProvider', () => {
         });
 
         test('labels a failed DM search with the dm source rather than its channel ID', async () => {
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(DM_CHANNEL_ID);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
             searchService.searchMessages
                 .mockRejectedValueOnce(new Error('dm closed'))
@@ -399,7 +443,7 @@ describe('DiscordHistoryProvider', () => {
         });
 
         test('keeps DM precedence and good guild results when another guild search fails', async () => {
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(DM_CHANNEL_ID);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 3));
             searchService.searchMessages.mockImplementation(async ({ channelId }: { channelId: string }) => {
                 if(channelId === DM_CHANNEL_ID) {
@@ -417,7 +461,7 @@ describe('DiscordHistoryProvider', () => {
                 return page([makeMessage('guild-3', 'user-3', 'Third', 'good', '2026-01-01T12:00:00.000Z')]);
             });
 
-            const result = await provider.fetchHistory({ identifier: 'Alice', scope: { platform: 'discord', discordUserId: 'user-1' } });
+            const result = await provider.fetchHistory({ identifier: 'Alice', scope: DISCORD_SCOPE });
 
             expect(result.entries.map(entry => entry.summary)).toEqual(['DM: wins', 'Guild: good', 'Third: good']);
             expect(result.coverage).toBe('partial');
@@ -486,27 +530,8 @@ describe('DiscordHistoryProvider', () => {
             );
         });
 
-        test('fetches from DM channel when the scope carries a discordUserId', async () => {
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(DM_CHANNEL_ID);
-            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
-            const dmMsg      = makeMessage('dm-1', 'user-123', 'Alice', 'DM message', '2026-01-01T10:00:00.000Z');
-            const chanMsg    = makeMessage('ch-1', 'user-123', 'Alice', 'Channel msg', '2026-01-01T09:00:00.000Z');
-            searchService.searchMessages
-                .mockResolvedValueOnce(page([dmMsg]))  // DM channel
-                .mockResolvedValueOnce(page([chanMsg])); // regular channel
-
-            const result = await provider.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
-
-            expect(dmTracker.getOrCreateDMByUsername).toHaveBeenCalledWith('alice');
-            expect(searchService.searchMessages).toHaveBeenCalledWith(
-                expect.objectContaining({ channelId: DM_CHANNEL_ID })
-            );
-            expect(result.entries).toHaveLength(2);
-            expect(result.coverage).toBe('complete');
-        });
-
         test('places DM results before guild results so first source order remains observable', async () => {
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(DM_CHANNEL_ID);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
             channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
             const dmMsg = makeMessage('dm-1', 'user-123', 'Alice', 'DM message', '2026-01-01T10:00:00.000Z');
             const guildMsg = makeMessage('guild-1', 'user-123', 'Alice', 'guild message', '2026-01-01T09:00:00.000Z');
@@ -517,38 +542,6 @@ describe('DiscordHistoryProvider', () => {
             const { entries } = await provider.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
 
             expect(entries.map(entry => entry.summary)).toEqual(['Alice: DM message', 'Alice: guild message']);
-        });
-
-        test('skips the DM lookup when no Discord scope is given even with a dmTracker', async () => {
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(DM_CHANNEL_ID);
-            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
-
-            await provider.fetchHistory({ identifier: 'alice' });
-
-            expect(dmTracker.getOrCreateDMByUsername).not.toHaveBeenCalled();
-            expect(searchService.searchMessages).toHaveBeenCalledTimes(1);
-        });
-
-        test('skips DM lookup when no dmTracker provided', async () => {
-            const providerNoDM = new DiscordHistoryProvider(searchService, channelRegistry, BOT_USER_ID);
-            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
-            searchService.searchMessages.mockResolvedValue(page([]));
-
-            await providerNoDM.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
-
-            // Only channel searches, no DM lookup
-            expect(searchService.searchMessages).toHaveBeenCalledTimes(1);
-        });
-
-        test('skips DM search when getOrCreateDMByUsername returns null', async () => {
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(null);
-            channelRegistry.getUnmutedChannels.mockResolvedValue(UNMUTED_CHANNELS.slice(0, 1));
-            searchService.searchMessages.mockResolvedValue(page([]));
-
-            await provider.fetchHistory({ identifier: 'alice', scope: DISCORD_SCOPE });
-
-            // Only 1 channel search, no DM search
-            expect(searchService.searchMessages).toHaveBeenCalledTimes(1);
         });
 
         test('merges results from multiple channels', async () => {
@@ -661,7 +654,7 @@ describe('DiscordHistoryProvider', () => {
         });
 
         test('passes startTime and endTime to the DM channel search without swapping them', async () => {
-            dmTracker.getOrCreateDMByUsername.mockResolvedValue(DM_CHANNEL_ID);
+            channelRegistry.getChannelsByScope.mockResolvedValue([ALICE_DM]);
             channelRegistry.getUnmutedChannels.mockResolvedValue([]);
             searchService.searchMessages.mockResolvedValue(page([]));
             const startTime = new Date('2026-01-01T00:00:00.000Z');
