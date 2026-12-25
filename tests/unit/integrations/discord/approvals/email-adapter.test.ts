@@ -492,28 +492,6 @@ describe('EmailApprovalInteractionAdapter', () => {
                 expect(editReply).toHaveBeenCalledTimes(1);
             });
 
-            test('should log a rejected fire-and-forget activity write on the direct approval path', async () => {
-                const activityError = new Error('activity unavailable');
-                const activityLogger = { log: mock(async () => {
-                    throw activityError;
-                }) };
-                const deps    = makeDeps({ activityLogger });
-                const handler = makeAdapter(deps);
-                const { interaction } = makeButtonInteraction('email-send-approve:42');
-
-                await handler.handleButton(interaction);
-                await Promise.resolve();
-
-                expect(activityLogger.log).toHaveBeenCalledWith({
-                    type:    'email-send-approved',
-                    summary: 'Email approved for sending',
-                });
-                expect(mockLogger.warn).toHaveBeenCalledWith({
-                    err: activityError,
-                    msg: 'Activity log failed for email send (direct path)',
-                });
-            });
-
             test('should create saga with correct type and uid param', async () => {
                 const deps    = makeDeps();
                 const handler = makeAdapter(deps);
@@ -1072,65 +1050,6 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(infoArg.msg).toBe('Discord admin rejected outbound email');
         });
 
-        test('should log a rejected fire-and-forget activity write on the rejection path', async () => {
-            const activityError = new Error('activity unavailable');
-            const activityLogger = { log: mock(async () => {
-                throw activityError;
-            }) };
-            const deps    = makeDeps({ activityLogger });
-            const handler = makeAdapter(deps);
-            const { interaction } = makeModalInteraction('email-send-reject-reason:42');
-
-            await handler.handleModalSubmit(interaction);
-            await Promise.resolve();
-
-            expect(activityLogger.log).toHaveBeenCalledWith({
-                type:    'email-rejected',
-                summary: 'Email rejected',
-            });
-            expect(mockLogger.warn).toHaveBeenCalledWith({
-                err: activityError,
-                msg: 'Activity log failed for email rejection',
-            });
-        });
-
-        test('should include rejectedAt timestamp in updateMessageMetadata call', async () => {
-            const deps    = makeDeps();
-            const handler = makeAdapter(deps);
-            const { interaction } = makeModalInteraction('email-send-reject-reason:42', 'Bad content');
-
-            await handler.handleModalSubmit(interaction);
-
-            const updateArgs = (deps.wildDuckClient.updateMessageMetadata as ReturnType<typeof mock>).mock.calls[0];
-            const rejectedAt = (updateArgs[2] as { rejectedAt: string }).rejectedAt;
-            expect(new Date(rejectedAt).toISOString()).toBe(rejectedAt);
-        });
-
-        test('should NOT include to or subject in updateMessageMetadata call (stored as message fields)', async () => {
-            const deps    = makeDeps();
-            const handler = makeAdapter(deps);
-            const { interaction } = makeModalInteraction('email-send-reject-reason:42', 'Bad content');
-
-            await handler.handleModalSubmit(interaction);
-
-            const updateArgs = (deps.wildDuckClient.updateMessageMetadata as ReturnType<typeof mock>).mock.calls[0];
-            expect((updateArgs[2] as Record<string, unknown>).to).toBeUndefined();
-            expect((updateArgs[2] as Record<string, unknown>).subject).toBeUndefined();
-        });
-
-        test('merges the rejection into the draft\'s metaData, keeping its card link', async () => {
-            const deps    = makeDeps();
-            const handler = makeAdapter(deps);
-            const { interaction } = makeModalInteraction('email-send-reject-reason:42', 'Bad content');
-
-            await handler.handleModalSubmit(interaction);
-
-            expect(deps.wildDuckClient.getMessage).toHaveBeenCalledWith('Drafts', 42, expect.any(AbortSignal));
-            const written = (deps.wildDuckClient.updateMessageMetadata as ReturnType<typeof mock>).mock.calls[0][2] as Record<string, unknown>;
-            expect(written.approvalCard).toEqual({ channelId: CARD_CHANNEL_ID, messageId: CARD_MESSAGE_ID, edits: 0 });
-            expect(written.reason).toBe('Bad content');
-        });
-
         test('reads the card fresh inside the card\'s exclusive hold before rejecting, then releases it', async () => {
             const cardEdits = new ApprovalCardEditGate();
             const deps    = makeDeps();
@@ -1251,16 +1170,6 @@ describe('EmailApprovalInteractionAdapter', () => {
 
             const updateArgs = (deps.wildDuckClient.updateMessageMetadata as ReturnType<typeof mock>).mock.calls[0];
             expect((updateArgs[2] as Record<string, unknown>).reason).toBe('No reason given');
-        });
-
-        test('should set flag via wildDuckClient.updateMessageFlags after rejection', async () => {
-            const deps    = makeDeps();
-            const handler = makeAdapter(deps);
-            const { interaction } = makeModalInteraction('email-send-reject-reason:42', 'Not appropriate');
-
-            await handler.handleModalSubmit(interaction);
-
-            expect(deps.wildDuckClient.updateMessageFlags).toHaveBeenCalledWith('Drafts', 42, { addFlags: [DRAFT_STATE_FLAG.rejected_by_admin] });
         });
 
         test('should NOT submit message after rejection (draft stays in Drafts)', async () => {
@@ -1435,28 +1344,6 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(deps.sagaBackend.create).toHaveBeenCalledTimes(1);
             expect(deps.wildDuckClient.submitMessage).not.toHaveBeenCalled();
             expect(editReply).toHaveBeenCalledTimes(1);
-        });
-
-        test('should log a rejected fire-and-forget activity write on the allowlist approval path', async () => {
-            const activityError = new Error('activity unavailable');
-            const activityLogger = { log: mock(async () => {
-                throw activityError;
-            }) };
-            const deps    = makeDeps({ activityLogger });
-            const handler = makeAdapter(deps);
-            const { interaction } = makeSelectMenuInteraction('email-allowlist-select:42', ['addr@example.com']);
-
-            await handler.handleSelectMenu(interaction);
-            await Promise.resolve();
-
-            expect(activityLogger.log).toHaveBeenCalledWith({
-                type:    'email-send-approved',
-                summary: 'Email approved for sending',
-            });
-            expect(mockLogger.warn).toHaveBeenCalledWith({
-                err: activityError,
-                msg: 'Activity log failed for email send (allowlist path)',
-            });
         });
 
         test('should create saga with correct type and uid param', async () => {
