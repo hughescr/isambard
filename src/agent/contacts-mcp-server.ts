@@ -1,7 +1,7 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { mcpJsonResult, mcpTextResult, withToolErrorHandling } from './mcp-helpers';
+import { createToolMaker, mcpJsonResult, mcpTextResult } from './mcp-helpers';
 import { contactIdentifierSchema, contactSchema, createPersonId, platformTypeSchema, type Contact, type ContactBackend, type ContactChangeRequest } from '@/storage';
 
 /**
@@ -37,6 +37,7 @@ function stripInternal(contact: Contact): Omit<Contact, '_internal'> {
  */
 export function createContactsMCPServer(options: ContactsMCPServerOptions) {
     const { backend, sendContactApprovalRequest } = options;
+    const tool = createToolMaker();
 
     return createSdkMcpServer({
         name:    'contacts',
@@ -48,13 +49,13 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                 {
                     query: z.string().describe('Name, email address, Bluesky handle, Discord name, or any other identifier to search for'),
                 },
-                withToolErrorHandling('lookupContact', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     const results = await backend.fuzzyLookup(args.query);
                     if(results.length === 0) {
                         return mcpTextResult('No contacts found matching that query.');
                     }
                     return mcpJsonResult(results.map(c => stripInternal(c)));
-                }),
+                },
                 { annotations: { title: 'Look Up Contact', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -65,7 +66,7 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                     personId: z.string().describe('The personId of the contact (e.g., "craig-hughes")'),
                     platform: platformTypeSchema.describe("Platform to look up: 'name', 'nickname', 'discord', 'email', or 'bsky'"),
                 },
-                withToolErrorHandling('lookupContactId', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     const contact = await backend.getContact(args.personId as Parameters<typeof backend.getContact>[0]);
                     if(!contact) {
                         return mcpTextResult(`Contact '${args.personId}' not found.`);
@@ -78,7 +79,7 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                     }
                     // Stryker disable next-line llm: the zero-length guard returns above, so matches is non-empty here.
                     return mcpJsonResult({ personId: contact.personId, platform: args.platform, values: matches.map(id => id.value) });
-                }),
+                },
                 { annotations: { title: 'Look Up Contact ID', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -90,7 +91,7 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                     identifiers: z.array(contactIdentifierSchema).min(1).describe('At least one identifier for the contact'),
                     notes:       z.string().optional().describe('Optional notes about the contact'),
                 },
-                withToolErrorHandling('requestContactCreate', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     const request: ContactChangeRequest = {
                         action:         'create',
                         displayName:    args.displayName,
@@ -99,7 +100,7 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                     };
                     await sendContactApprovalRequest(request);
                     return mcpTextResult('Contact creation request sent to admin for approval.');
-                }),
+                },
                 { annotations: { title: 'Request Contact Create', readOnlyHint: false, destructiveHint: false, idempotentHint: false } }
             ),
 
@@ -115,7 +116,7 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                     })).optional().describe('Identifiers to remove from the contact'),
                     notes: z.string().optional().describe('New notes for the contact (replaces existing notes)'),
                 },
-                withToolErrorHandling('requestContactUpdate', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     const personId = createPersonId(args.personId);
                     // Verify the contact exists first
                     const contact = await backend.getContact(personId);
@@ -132,7 +133,7 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                     };
                     await sendContactApprovalRequest(request);
                     return mcpTextResult(`Contact update request for '${args.personId}' sent to admin for approval.`);
-                }),
+                },
                 { annotations: { title: 'Request Contact Update', readOnlyHint: false, destructiveHint: false, idempotentHint: false } }
             ),
 
@@ -140,13 +141,13 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                 'listContacts',
                 'List all known contacts in the address book.',
                 {},
-                withToolErrorHandling('listContacts', async (): Promise<CallToolResult> => {
+                async (): Promise<CallToolResult> => {
                     const contacts = await backend.listContacts();
                     if(contacts.length === 0) {
                         return mcpTextResult('No contacts in the address book.');
                     }
                     return mcpJsonResult(contacts.map(c => stripInternal(c)));
-                }),
+                },
                 { annotations: { title: 'List Contacts', readOnlyHint: true, idempotentHint: true } }
             ),
         ],

@@ -112,32 +112,14 @@ async function bootContextOf(instance: FakeQuery, source: 'startup' | 'resume' |
     return (result as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput?.additionalContext;
 }
 
-const FAKE_MCP_SERVERS: MCPServers = {
-    memoryMcpServer:    { name: 'memory' } as unknown as MCPServers['memoryMcpServer'],
-    discordMcpServer:   { name: 'discord' } as unknown as MCPServers['discordMcpServer'],
-    inboxMcpServer:     { name: 'inbox' } as unknown as MCPServers['inboxMcpServer'],
-    wikipediaMcpServer: { name: 'wikipedia' } as unknown as MCPServers['wikipediaMcpServer'],
-    mediaMcpServer:     { name: 'media' } as unknown as MCPServers['mediaMcpServer'],
-};
+/** One server under each of `names`; each value is told apart by its name. */
+function fakeServers(...names: (keyof MCPServers)[]): MCPServers {
+    return Object.fromEntries(names.map(name => [name, { name }])); // boundary cast: nothing calls these servers
+}
+const FAKE_MCP_SERVERS = fakeServers('memory', 'discord', 'inbox', 'wikipedia', 'media');
 
-type FakeMcpServerConfig = MCPServers['memoryMcpServer'];
-
-/** All thirteen server slots populated, each with a distinguishable value, for asserting the exact key mapping onto `SessionMcpServers`. */
-const FULL_MCP_SERVERS: Required<MCPServers> = {
-    memoryMcpServer:        { name: 'memory' } as unknown as FakeMcpServerConfig,
-    discordMcpServer:       { name: 'discord' } as unknown as FakeMcpServerConfig,
-    inboxMcpServer:         { name: 'inbox' } as unknown as FakeMcpServerConfig,
-    bskyMcpServer:          { name: 'bsky' } as unknown as FakeMcpServerConfig,
-    caldavMcpServer:        { name: 'caldav' } as unknown as FakeMcpServerConfig,
-    wikipediaMcpServer:     { name: 'wikipedia' } as unknown as FakeMcpServerConfig,
-    contactsMcpServer:      { name: 'contacts' } as unknown as FakeMcpServerConfig,
-    personContextMcpServer: { name: 'user-context' } as unknown as FakeMcpServerConfig,
-    mediaMcpServer:         { name: 'media' } as unknown as FakeMcpServerConfig,
-    browserMcpServer:       { name: 'browser' } as unknown as FakeMcpServerConfig,
-    emailMcpServer:         { name: 'email' } as unknown as FakeMcpServerConfig,
-    healthMcpServer:        { name: 'health' } as unknown as FakeMcpServerConfig,
-    zoteroMcpServer:        { name: 'zotero' } as unknown as FakeMcpServerConfig,
-};
+/** All thirteen servers. */
+const FULL_MCP_SERVERS = fakeServers('memory', 'discord', 'inbox', 'bsky', 'caldav', 'wikipedia', 'contacts', 'user-context', 'media', 'browser', 'email', 'health', 'zotero');
 
 const DEFAULT_CONFIG: SessionConfig = sessionConfigSchema.parse({});
 
@@ -1044,21 +1026,7 @@ describe('createConversationConductor', () => {
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
-        expect(h.instances[0].receivedParams?.options.mcpServers).toEqual({
-            memory:         FULL_MCP_SERVERS.memoryMcpServer,
-            discord:        FULL_MCP_SERVERS.discordMcpServer,
-            inbox:          FULL_MCP_SERVERS.inboxMcpServer,
-            bsky:           FULL_MCP_SERVERS.bskyMcpServer,
-            caldav:         FULL_MCP_SERVERS.caldavMcpServer,
-            wikipedia:      FULL_MCP_SERVERS.wikipediaMcpServer,
-            contacts:       FULL_MCP_SERVERS.contactsMcpServer,
-            'user-context': FULL_MCP_SERVERS.personContextMcpServer,
-            media:          FULL_MCP_SERVERS.mediaMcpServer,
-            browser:        FULL_MCP_SERVERS.browserMcpServer,
-            email:          FULL_MCP_SERVERS.emailMcpServer,
-            health:         FULL_MCP_SERVERS.healthMcpServer,
-            zotero:         FULL_MCP_SERVERS.zoteroMcpServer,
-        });
+        expect(h.instances[0].receivedParams?.options.mcpServers).toEqual(FULL_MCP_SERVERS);
     });
 
     it('lists the running tasks in the boot bundle, by id where one has no description', async () => {
@@ -1412,13 +1380,14 @@ describe('createPerchConductor', () => {
 
         expect(createInstancesSpy).toHaveBeenCalledWith(h.params.mcpShared, { role: 'perch', emailServerFactory });
         const mcpServersOption = h.instances[0].receivedParams?.options.mcpServers as Record<string, unknown>;
-        expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.emailMcpServer);
+        expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.email);
         expect(h.instances[0].receivedParams?.options.allowedTools).toContain('mcp__email__*');
     });
 
-    it('wires no browser MCP server for perch (the single WebView belongs to conversation), but does wire email, health and zotero', async () => {
+    it('gives the perch session the servers that were built for it, and permits their tools', async () => {
         const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FULL_MCP_SERVERS);
+        const perchServers = { ...FULL_MCP_SERVERS, browser: undefined };
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(perchServers);
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
@@ -1426,14 +1395,10 @@ describe('createPerchConductor', () => {
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
-        const mcpServersOption = h.instances[0].receivedParams?.options.mcpServers as Record<string, unknown>;
-        expect(mcpServersOption.browser).toBeUndefined();
-        expect(mcpServersOption.email).toBe(FULL_MCP_SERVERS.emailMcpServer);
-        expect(mcpServersOption.memory).toBe(FULL_MCP_SERVERS.memoryMcpServer);
-        expect(mcpServersOption.wikipedia).toBe(FULL_MCP_SERVERS.wikipediaMcpServer);
-        expect(mcpServersOption.health).toBe(FULL_MCP_SERVERS.healthMcpServer);
-        expect(mcpServersOption.zotero).toBe(FULL_MCP_SERVERS.zoteroMcpServer);
+        const { browser: _browser, ...expected } = FULL_MCP_SERVERS;
+        expect(h.instances[0].receivedParams?.options.mcpServers).toEqual(expected);
         expect(h.instances[0].receivedParams?.options.allowedTools).toContain('mcp__zotero__*');
+        expect(h.instances[0].receivedParams?.options.allowedTools).not.toContain('mcp__browser__*');
     });
 
     it('defers an identity reopen until the open perch slot ends', async () => {

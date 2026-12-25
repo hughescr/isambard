@@ -1,16 +1,12 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import type { DirectoryListing, SubdirectorySummary } from '../../../src/storage/memory-tool/types';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
+import { registeredTools, type RegisteredTool } from '../../helpers/sdk-mcp-client';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { textContent } from '../../setup';
-
-type Handler = (...args: unknown[]) => Promise<CallToolResult>;
-interface Field { description?: string, unwrap: () => { safeParse: (value: unknown) => { success: boolean } } }
-interface RegisteredTools { _registeredTools: Record<string, { handler: Handler, description: string, inputSchema: { shape: Record<string, Field> } }> }
 
 const LATEST = '2026-12-04T19:02:11.000Z';
 const OLDER = '2026-12-03T08:00:00.000Z';
@@ -20,12 +16,12 @@ const OLDER_MEMORY = { path: '/events/bar', updatedAt: OLDER };
 describe('memory list tool', () => {
     let listSubdirectories: ReturnType<typeof mock<(dir: string, options?: unknown) => Promise<SubdirectorySummary[]>>>;
     let listMemoriesIn: ReturnType<typeof mock<(dir: string, options?: unknown) => Promise<DirectoryListing>>>;
-    let handler: Handler;
-    let registered: RegisteredTools['_registeredTools']['list'];
+    let handler: RegisteredTool['handler'];
+    let registered: RegisteredTool;
 
     function build(backend: unknown): void {
         const server = createMemoryMCPServer(backend as MemoryToolBackend, { keywordSearch: noKeywordSearch });
-        registered = (server.instance as unknown as RegisteredTools)._registeredTools.list;
+        registered = registeredTools(server).list;
         handler = registered.handler;
     }
 
@@ -86,11 +82,8 @@ describe('memory list tool', () => {
             ['startDate', 'not-a-date'],
             ['endDate', ''],
             ['endDate', 'not-a-date'],
-        ])('reports an unparseable %s %j as an error without querying the store', async (field, bound) => {
-            const result = await handler({ path: '/events', [field]: bound });
-
-            expect(result.isError).toBe(true);
-            expect(textContent(result.content[0])).toStartWith('Error listing directory: ');
+        ])('takes no unparseable %s %j, so it does not query the store', async (field, bound) => {
+            await expect(handler({ path: '/events', [field]: bound })).rejects.toThrow('Invalid ISO datetime');
             expect(listMemoriesIn).not.toHaveBeenCalled();
             expect(listSubdirectories).not.toHaveBeenCalled();
         });
@@ -262,23 +255,23 @@ describe('memory list tool', () => {
         });
 
         test('accepts recursive as an optional boolean only', () => {
-            const recursive = registered.inputSchema.shape.recursive.unwrap();
+            const recursive = registered.inputSchema.shape.recursive;
             expect(recursive.safeParse(true).success).toBe(true);
             expect(recursive.safeParse(false).success).toBe(true);
             expect(recursive.safeParse('true').success).toBe(false);
         });
 
         test('keeps the page size a positive integer', () => {
-            const limit = registered.inputSchema.shape.limit.unwrap();
+            const limit = registered.inputSchema.shape.limit;
             expect(limit.safeParse(10).success).toBe(true);
             expect(limit.safeParse(0).success).toBe(false);
             expect(limit.safeParse(1.5).success).toBe(false);
         });
 
         test('accepts the date window as ISO8601 datetimes only', () => {
-            expect(registered.inputSchema.shape.startDate.unwrap().safeParse('2026-12-01T00:00:00.000Z').success).toBe(true);
-            expect(registered.inputSchema.shape.startDate.unwrap().safeParse('not-a-date').success).toBe(false);
-            expect(registered.inputSchema.shape.endDate.unwrap().safeParse('not-a-date').success).toBe(false);
+            expect(registered.inputSchema.shape.startDate.safeParse('2026-12-01T00:00:00.000Z').success).toBe(true);
+            expect(registered.inputSchema.shape.startDate.safeParse('not-a-date').success).toBe(false);
+            expect(registered.inputSchema.shape.endDate.safeParse('not-a-date').success).toBe(false);
         });
     });
 

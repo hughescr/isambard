@@ -1,10 +1,10 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import type { TagSearchItem } from '../../../src/storage/memory-tool/queries';
 import type { MemoryPath, MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
+import { getToolHandler, registeredTools } from '../../helpers/sdk-mcp-client';
 import { textContent } from '../../setup';
 
 // Helper to create mock memory item data
@@ -43,21 +43,11 @@ describe('Memory MCP Server Pagination', () => {
         } as unknown as MemoryToolBackend;
     });
 
-    interface SafeParseResult { success: boolean }
-    interface UnwrappedSchema { safeParse: (v: unknown) => SafeParseResult }
-    interface ToolInputSchema { shape: Record<string, { unwrap: () => UnwrappedSchema }> }
-    interface RegisteredTool { handler: (...args: unknown[]) => Promise<CallToolResult>, inputSchema: ToolInputSchema }
-    interface RegisteredToolInstance { _registeredTools: Record<string, RegisteredTool> }
-    // Helper function to get tool handler from server instance
-    const getToolHandler = (server: ReturnType<typeof createMemoryMCPServer>, toolName: string): ((...args: unknown[]) => Promise<CallToolResult>) => {
-        return (server.instance as unknown as RegisteredToolInstance)._registeredTools[toolName].handler;
-    };
-
     describe('list tool pagination', () => {
         describe('schema', () => {
             test('should have pagination parameters in input schema', () => {
                 const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-                const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
+                const listTool = registeredTools(server).list;
 
                 expect(listTool.inputSchema.shape.limit).toBeDefined();
                 expect(listTool.inputSchema.shape.cursor).toBeDefined();
@@ -70,8 +60,8 @@ describe('Memory MCP Server Pagination', () => {
                 ['non-integer', 1.5, false],
             ])('should validate limit: %s', (_label, value, shouldPass) => {
                 const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-                const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
-                const result = listTool.inputSchema.shape.limit.unwrap().safeParse(value);
+                const listTool = registeredTools(server).list;
+                const result = listTool.inputSchema.shape.limit.safeParse(value);
                 expect(result.success).toBe(shouldPass);
             });
         });
@@ -81,10 +71,10 @@ describe('Memory MCP Server Pagination', () => {
         describe('schema', () => {
             test('should have cursor parameter in input schema', () => {
                 const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-                const searchTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.search;
+                const searchTool = registeredTools(server).search;
 
                 expect(searchTool.inputSchema.shape.cursor).toBeDefined();
-                const result = searchTool.inputSchema.shape.cursor.unwrap().safeParse('some-cursor-value');
+                const result = searchTool.inputSchema.shape.cursor.safeParse('some-cursor-value');
                 expect(result.success).toBe(true);
             });
         });
@@ -188,7 +178,7 @@ describe('Memory MCP Server Pagination', () => {
         describe('schema', () => {
             test('should have date parameters in input schema', () => {
                 const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-                const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
+                const listTool = registeredTools(server).list;
 
                 expect(listTool.inputSchema.shape.startDate).toBeDefined();
                 expect(listTool.inputSchema.shape.endDate).toBeDefined();
@@ -199,8 +189,8 @@ describe('Memory MCP Server Pagination', () => {
                 ['invalid string', 'not-a-date', false],
             ])('should validate startDate: %s', (_label, value, shouldPass) => {
                 const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-                const listTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.list;
-                const result = listTool.inputSchema.shape.startDate.unwrap().safeParse(value);
+                const listTool = registeredTools(server).list;
+                const result = listTool.inputSchema.shape.startDate.safeParse(value);
                 expect(result.success).toBe(shouldPass);
             });
         });
@@ -210,11 +200,11 @@ describe('Memory MCP Server Pagination', () => {
         describe('schema', () => {
             test('should have date parameters in input schema', () => {
                 const server = createMemoryMCPServer(mockBackend, { keywordSearch: noKeywordSearch });
-                const searchTool = (server.instance as unknown as RegisteredToolInstance)._registeredTools.search;
+                const searchTool = registeredTools(server).search;
 
                 expect(searchTool.inputSchema.shape.startDate).toBeDefined();
                 expect(searchTool.inputSchema.shape.endDate).toBeDefined();
-                const result = searchTool.inputSchema.shape.startDate.unwrap().safeParse('2024-01-01T00:00:00.000Z');
+                const result = searchTool.inputSchema.shape.startDate.safeParse('2024-01-01T00:00:00.000Z');
                 expect(result.success).toBe(true);
             });
         });

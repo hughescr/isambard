@@ -8,11 +8,11 @@
  * error (design §8.3).
  */
 
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { BrowserHostPolicy } from './browser';
-import { mcpErrorResult, mcpJsonResult, withToolErrorHandling } from './mcp-helpers';
+import { createToolMaker, mcpErrorResult, mcpJsonResult } from './mcp-helpers';
 import {
     UNTRUSTED_NOTICE,
     ZOTERO_MAX_PAGE_BYTES,
@@ -273,6 +273,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
         maxPdfBytes:  deps.maxStoredFileBytes,
     });
     const fetchPdf = fetchWith('pdf');
+    const tool = createToolMaker();
     const fileDeps = (): ZoteroFileDeps => ({ client: deps.client, root, maxStoredFileBytes: deps.maxStoredFileBytes, fetchPdf, now });
 
     async function readItems(keys: string[], includeChildren: boolean, includeAnnotations: boolean): Promise<Record<string, unknown>> {
@@ -358,7 +359,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     sort:          z.enum(['dateAdded', 'dateModified', 'title', 'creator', 'date']).default('dateModified').describe('Sort field (default dateModified)'),
                     direction:     z.enum(['asc', 'desc']).default('desc').describe('Sort direction (default desc)'),
                 },
-                withToolErrorHandling('searchLibrary', async (args): Promise<CallToolResult> => {
+                async (args): Promise<CallToolResult> => {
                     if(args.inTrash && args.collectionKey !== undefined) {
                         return invalid('collectionKey cannot be combined with inTrash: the Trash search covers the whole group');
                     }
@@ -377,7 +378,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                         direction: args.direction,
                     });
                     return mcpJsonResult({ totalResults, start: args.start, items: items.map(item => summarizeItem(item, deps.izzyUserId)) });
-                }),
+                },
                 { annotations: { title: 'Search Zotero Library', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -389,7 +390,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     includeChildren:    z.boolean().default(true).describe('Include child notes and attachments (default true)'),
                     includeAnnotations: z.boolean().default(true).describe('Include reader annotations on PDF attachments (default true)'),
                 },
-                withToolErrorHandling('getItems', async args => mcpJsonResult(await readItems(args.keys, args.includeChildren, args.includeAnnotations))),
+                async args => mcpJsonResult(await readItems(args.keys, args.includeChildren, args.includeAnnotations)),
                 { annotations: { title: 'Get Zotero Items', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -399,9 +400,9 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                 {
                     includeTrashed: z.boolean().default(false).describe('Include collections in the Trash (default false)'),
                 },
-                withToolErrorHandling('listCollections', async args => mcpJsonResult({
+                async args => mcpJsonResult({
                     collections: collectionRows(await deps.client.listCollections({ includeTrashed: args.includeTrashed })),
-                })),
+                }),
                 { annotations: { title: 'List Zotero Collections', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -418,7 +419,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     tags:           z.array(tagName).min(1).optional().describe('Tag new items with these tags'),
                     attachPdf:      z.boolean().default(true).describe('Try to attach a PDF to each new item (default true)'),
                 },
-                withToolErrorHandling('addPapers', async (args) => {
+                async (args) => {
                     const results = await addPapers({
                         client:    deps.client,
                         metadata:  deps.metadata,
@@ -432,7 +433,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                         attachPdf: args.attachPdf,
                     });
                     return mcpJsonResult({ results });
-                }),
+                },
                 { annotations: { title: 'Add Papers to Zotero', readOnlyHint: false, idempotentHint: false } }
             ),
 
@@ -455,9 +456,9 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     collectionKeys: z.array(zoteroKey).min(1).optional().describe('Put new items in these collections'),
                     tags:           z.array(tagName).min(1).optional().describe('Tag new items with these tags'),
                 },
-                withToolErrorHandling('addItems', async args => mcpJsonResult({
+                async args => mcpJsonResult({
                     results: await addItems({ client: deps.client, lock: deps.addPapersLock }, args.items, { collectionKeys: args.collectionKeys, tags: args.tags }),
-                })),
+                }),
                 { annotations: { title: 'Add Items to Zotero', readOnlyHint: false, idempotentHint: false } }
             ),
 
@@ -475,7 +476,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                         title: z.string().optional().describe('Attachment title (default "Full Text PDF")'),
                     })).min(1).max(10).describe('Up to 10 PDFs'),
                 },
-                withToolErrorHandling('attachPdfs', async args => mcpJsonResult({ results: await attachPdfs(fileDeps(), args.attachments) })),
+                async args => mcpJsonResult({ results: await attachPdfs(fileDeps(), args.attachments) }),
                 { annotations: { title: 'Attach PDFs in Zotero', readOnlyHint: false, idempotentHint: false } }
             ),
 
@@ -485,7 +486,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                 {
                     keys: z.array(zoteroKey).min(1).max(10).describe('Attachment or parent item keys (up to 10)'),
                 },
-                withToolErrorHandling('downloadAttachments', async args => mcpJsonResult({ ...await downloadAttachments(fileDeps(), args.keys), ...NOTICE })),
+                async args => mcpJsonResult({ ...await downloadAttachments(fileDeps(), args.keys), ...NOTICE }),
                 { annotations: { title: 'Download Zotero Attachments', readOnlyHint: true, idempotentHint: true } }
             ),
 
@@ -509,7 +510,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                         removeFromCollections: z.array(zoteroKey).min(1).optional(),
                     })).min(1).max(50).describe('Up to 50 updates, one per item'),
                 },
-                withToolErrorHandling('updateItems', async (args) => {
+                async (args) => {
                     const problems = args.updates.map(update => updateProblem(update)).filter(problem => problem !== undefined);
                     if(problems.length > 0) {
                         return invalid(`nothing was changed: ${problems.join('; ')}`);
@@ -520,7 +521,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                         apply:           current => applyUpdate(update, current),
                     })));
                     return mcpJsonResult({ results: outcomes.map(outcome => outcomeRow(outcome)) });
-                }),
+                },
                 { annotations: { title: 'Update Zotero Items', readOnlyHint: false, idempotentHint: false } }
             ),
 
@@ -539,7 +540,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                         text:    z.string().min(1).describe('The full new text'),
                     })).min(1).max(50).optional().describe('Notes to rewrite'),
                 },
-                withToolErrorHandling('writeNotes', async (args) => {
+                async (args) => {
                     if(args.create === undefined && args.edit === undefined) {
                         return invalid('give create, edit, or both');
                     }
@@ -564,7 +565,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     }
                     const edited = await secondPhase(done, 'editing the notes', async () => editNotes(edits));
                     return 'failure' in edited ? edited.failure : mcpJsonResult({ ...done, edited: edited.value });
-                }),
+                },
                 { annotations: { title: 'Write Zotero Notes', readOnlyHint: false, idempotentHint: false } }
             ),
 
@@ -583,7 +584,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                         parentKey: zoteroKey.nullable().optional().describe('New parent collection, or null for top level'),
                     })).min(1).max(50).optional(),
                 },
-                withToolErrorHandling('manageCollections', async (args) => {
+                async (args) => {
                     if(args.create === undefined && args.update === undefined) {
                         return invalid('give create, update, or both');
                     }
@@ -613,7 +614,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     }
                     const updated = await secondPhase(done, 'updating the collections', async () => updateCollections(updates));
                     return 'failure' in updated ? updated.failure : mcpJsonResult({ ...done, updated: updated.value });
-                }),
+                },
                 { annotations: { title: 'Manage Zotero Collections', readOnlyHint: false, idempotentHint: false } }
             ),
 
@@ -625,7 +626,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     itemKeys:       z.array(zoteroKey).min(1).max(50).optional(),
                     collectionKeys: z.array(zoteroKey).min(1).max(50).optional(),
                 },
-                withToolErrorHandling('trashOrRestore', async (args) => {
+                async (args) => {
                     if(args.itemKeys === undefined && args.collectionKeys === undefined) {
                         return invalid('give itemKeys, collectionKeys, or both');
                     }
@@ -642,7 +643,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                     }
                     const collections = await secondPhase(done, 'trashing or restoring the collections', async () => deps.client.setCollectionsDeleted(collectionKeys.map(key => ({ key })), deleted));
                     return 'failure' in collections ? collections.failure : mcpJsonResult({ ...done, collections: collections.value.map(outcome => outcomeRow(outcome)) });
-                }),
+                },
                 { annotations: { title: 'Trash or Restore in Zotero', readOnlyHint: false, idempotentHint: true, destructiveHint: false } }
             ),
         ],

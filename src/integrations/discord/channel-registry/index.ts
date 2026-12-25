@@ -22,9 +22,6 @@ export { ChannelRegistryManager } from './manager';
 // DM tracker
 export { DMTracker } from './dm-tracker';
 
-// Resolve
-export { resolveChannelId } from './resolve';
-
 // Response router
 export { ResponseRouter, type EnvelopeDeliveryTarget } from './response-router';
 export type { EnvelopeRoutingResult, RoutingResult } from './response-router';

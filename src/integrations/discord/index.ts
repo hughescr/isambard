@@ -24,8 +24,7 @@ export {
 export {
     ChannelRegistryBackend,
     ChannelRegistryManager,
-    DMTracker,
-    resolveChannelId
+    DMTracker
 } from './channel-registry';
 
 // Inbox (no conflicts — safe for export *)

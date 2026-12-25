@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { mcpErrorResult } from './mcp-helpers';
+import { mcpErrorResult, mcpRefusal } from './mcp-helpers';
 import { EmailProcessingError, WildDuckAuthError, WildDuckError, type WildDuckErrorKind } from '@/errors';
 
 /**
@@ -128,26 +128,15 @@ export function emailToolErrorText(toolName: string, failure: EmailToolFailure):
 }
 
 /**
- * Wraps an email tool handler: a thrown failure is logged and returned as its classified tool
- * text ({@link emailToolErrorText}). An EmailProcessingError is Isambard's own text about the
+ * Answers the failure of an email tool: it is logged and returned as its classified tool text
+ * ({@link emailToolErrorText}). An EmailProcessingError is Isambard's own text about the
  * request (a missing attachment file, say), so it is returned as `Error: <message>` unchanged.
  */
-export function withEmailToolErrorHandling<T>(
-    toolName: string,
-    handler: (args: T) => Promise<CallToolResult>,
-    newReference: () => string = newErrorReference
-): (args: T) => Promise<CallToolResult> {
-    return async (args: T) => {
-        try {
-            return await handler(args);
-        } catch (error) {
-            if(error instanceof EmailProcessingError) {
-                logger.warn({ tool: toolName, error: error.message, msg: 'Email tool failed' });
-                // Stryker disable next-line LlmProperty: mcpErrorResult reads an Error's message, and String() of that string-typed message is itself, so passing error or error.message gives the same "Error: <message>" text.
-                return mcpErrorResult(error);
-            }
-            const failure = recordEmailToolFailure(toolName, error, newReference);
-            return { content: [{ type: 'text' as const, text: emailToolErrorText(toolName, failure) }], isError: true };
-        }
-    };
+export function answerEmailToolFailure(toolName: string, error: unknown, newReference: () => string = newErrorReference): CallToolResult {
+    if(error instanceof EmailProcessingError) {
+        logger.warn({ tool: toolName, error: error.message, msg: 'Email tool failed' });
+        // Stryker disable next-line LlmProperty: mcpErrorResult reads an Error's message, and String() of that string-typed message is itself, so passing error or error.message gives the same "Error: <message>" text.
+        return mcpErrorResult(error);
+    }
+    return mcpRefusal(emailToolErrorText(toolName, recordEmailToolFailure(toolName, error, newReference)));
 }

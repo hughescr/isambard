@@ -12,7 +12,7 @@ import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
 import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
 import { createJevOutboxFailureClassifier } from '@/integrations/typesafe';
-import { createZoteroDeps, type ZoteroDeps } from '@/integrations/zotero';
+import { createZoteroDeps } from '@/integrations/zotero';
 import { ServiceHealthRegistryImpl, createReconnectionLoop, createOutboxDrainer, createOutboxDrainListener, ApprovedOutboundActionBackend, createApprovedOutboundActionExecutor, createApprovedActionOutcomeReporter, createWakingActionWriter, AllowlistSagaBackend, AllowlistSagaExecutor, registerErrorBoundaries, type ReconnectionLoop, type OutboxDrainer, type ApprovedActionOutcomeReporter, type ApprovedOutboundActionExecutor } from '@/services';
 import { PersonAllowlist, loadEmbedder, searchMemoryKeywords, listRevisions, getRevision, type ContactChangeRequest, type Embedder } from '@/storage';
 import { resolveTimezone } from '@/utils';
@@ -186,14 +186,6 @@ export async function createApp(): Promise<App> {
     }
 }
 
-/**
- * Zotero (#157): built once so both sessions share one client (its Backoff deadline and template
- * memo) and one addPapers lock. No network call; undefined when ZOTERO_API_KEY is unset.
- */
-function buildZoteroDeps(config: Config): ZoteroDeps | undefined {
-    return config.zotero ? createZoteroDeps(config.zotero) : undefined;
-}
-
 const noop = (): void => undefined;
 
 /** What {@link buildAppLifecycle} builds; `createApp` puts the guard for one start and one stop around it. */
@@ -365,7 +357,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // Must happen before creating the context builder so the email service can be wired into the perch prompt
     //
     // Design: create WildDuckClient eagerly and wire all downstream objects immediately so
-    // that consumer references (historyProviders, emailService, emailMcpServer, etc.) are
+    // that consumer references (historyProviders, emailService, etc.) are
     // stable.  Only init() (authenticate + load mailboxes) is retried on failure — the client
     // object itself never changes, so no stale-reference problem exists after reconnection.
     let emailSetup: EmailSetupResult | undefined;
@@ -758,52 +750,51 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
     // Browser adapter: macOS only (Bun.WebView requires darwin). The host policy is built on every platform.
     const { browserAdapter, browserPolicy } = createBrowserIntegration(process.platform, createWebViewAdapter);
-    const browserMaxScreenshotBytes = 2_000_000;
-    const browserMaxTextBytes = 100_000;
     registerCleanup({ name: 'browser adapter', run: () => browserAdapter?.close() });
-
-    const zoteroDeps = buildZoteroDeps(config);
 
     // Shared once: built here so the conversation and perch conductors (built further below),
     // each of which builds its own MCP instance set, reuse the same singleton state (DMTracker,
     // BskyCheckpointManager) rather than constructing it twice.
     function buildMcpSharedDeps(): ReturnType<typeof createMcpSharedDeps> {
         return createMcpSharedDeps({
-            memoryBackend:             storage.memoryBackend,
-            memoryKeywordSearch:       keywordOptions => searchMemoryKeywords(storage.db, keywordOptions),
-            memoryRevisions:           { listRevisions: revisionOptions => listRevisions(storage.db, revisionOptions), getRevision: id => getRevision(storage.db, id) },
-            operationalStateStore:     storage.operationalStateStore,
-            messageSearchService:      discordInfra.messageSearchService,
-            discordClient:             discordInfra.discordClient,
-            discordCapability,
-            verifiedSender,
-            questionRegistry,
-            channelRegistry:           discordInfra.channelRegistry,
-            inboxManager:              discordInfra.inboxManager,
-            timezone:                  resolveTimezone(),
-            recordAccess:              paths => storage.memoryBackend.recordMemoryAccess(paths, new Date()),
-            bskyClient,
-            bskyAllowlist:             bskySetup?.allowlist,
-            bskyRateLimiter:           bskySetup?.rateLimiter,
-            bskySendApprovalRequest:   bskySetup?.sendApprovalRequest,
-            bskySendDMApprovalRequest: bskySetup?.sendDMApprovalRequest,
-            bskyRejectionBackend:      bskySetup?.rejectionBackend,
-            caldavClient:              calendarService?.client,
-            caldavRegistry:            calendarService?.registry,
-            contacts:                  { backend: storage.contactBackend, sendApprovalRequest: sendContactApprovalRequest },
-            historyCoordinator,
             healthRegistry,
-            discordReconnectionLoop,
-            bskyReconnectionLoop,
-            emailReconnectionLoop,
-            browserAdapter,
-            browserPolicy,
-            browserMaxScreenshotBytes,
-            browserMaxTextBytes,
-            vectors:                   storage.vectors,
-            embedder,
-            personAllowlist,
-            zotero:                    zoteroDeps,
+            operationalStateStore: storage.operationalStateStore,
+            memory:                {
+                backend:       storage.memoryBackend,
+                keywordSearch: keywordOptions => searchMemoryKeywords(storage.db, keywordOptions),
+                revisions:     { listRevisions: revisionOptions => listRevisions(storage.db, revisionOptions), getRevision: id => getRevision(storage.db, id) },
+                recordAccess:  paths => storage.memoryBackend.recordMemoryAccess(paths, new Date()),
+                vectors:       storage.vectors,
+                embedder,
+            },
+            discord: {
+                client:               discordInfra.discordClient,
+                messageSearchService: discordInfra.messageSearchService,
+                capability:           discordCapability,
+                verifiedSender,
+                questionRegistry,
+                channelRegistry:      discordInfra.channelRegistry,
+                inboxManager:         discordInfra.inboxManager,
+                timezone:             resolveTimezone(),
+                personAllowlist,
+                reconnectionLoop:     discordReconnectionLoop,
+            },
+            bsky: bskyClient && {
+                client:                bskyClient,
+                allowlist:             bskySetup?.allowlist,
+                rateLimiter:           bskySetup?.rateLimiter,
+                sendApprovalRequest:   bskySetup?.sendApprovalRequest,
+                sendDMApprovalRequest: bskySetup?.sendDMApprovalRequest,
+                rejectionBackend:      bskySetup?.rejectionBackend,
+                reconnectionLoop:      bskyReconnectionLoop,
+            },
+            calendar: calendarService,
+            contacts: { backend: storage.contactBackend, sendContactApprovalRequest },
+            historyCoordinator,
+            browser:  browserAdapter && { adapter: browserAdapter, policy: browserPolicy, maxScreenshotBytes: 2_000_000, maxTextBytes: 100_000 },
+            // Built once so that both sessions share one client (its Backoff deadline and template memo) and
+            // one addPapers lock (#157). No network call.
+            zotero:   config.zotero && { ...createZoteroDeps(config.zotero), hostPolicy: browserPolicy },
         });
     }
     const mcpSharedDeps = buildMcpSharedDeps();

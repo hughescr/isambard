@@ -85,7 +85,6 @@ ignores:
   - 'tests/unit/agent/session/synopsis-generator.test.ts'
   - 'tests/unit/agent/session/task-launch-registry.test.ts'
   - 'tests/unit/app/lifecycle.test.ts'
-  - 'tests/unit/app/mcp-servers.test.ts'
   - 'tests/unit/app/sessions.test.ts'
   - 'tests/unit/index.test.ts'
   - 'tests/unit/integrations/bsky/dm-poller.test.ts'

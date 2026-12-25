@@ -3,7 +3,7 @@
  * `updateItems`, `writeNotes`, `manageCollections` and `trashOrRestore` — their zod schema bounds
  * (array/string min/max, exact `.describe()` text) and a few behavioural edges (the cycle check's
  * trashed-collection scan, the two-phase "nothing was created yet" error shape, and the tool name
- * `withToolErrorHandling` logs on an unexpected throw).
+ * `createToolMaker` logs on an unexpected throw).
  */
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 import pLimit from 'p-limit';
