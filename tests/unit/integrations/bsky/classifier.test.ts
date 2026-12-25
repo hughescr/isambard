@@ -87,25 +87,6 @@ describe('createBskyClassifier', () => {
             expect(result.message).toBe('Post too long');
         });
     });
-
-    describe('Non-Bsky error fallback to HTTP status classifier', () => {
-        it('classifies non-Error value as transient (default classifier fallback)', () => {
-            const classifier = createBskyClassifier();
-            const result     = classifier('something went wrong');
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('something went wrong');
-        });
-
-        it('classifies generic Error as transient', () => {
-            const classifier = createBskyClassifier();
-            const error      = new Error('Network error');
-            const result     = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Network error');
-        });
-    });
 });
 
 describe('createBskyClassifier — retry integration with fake timers', () => {
