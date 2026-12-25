@@ -78,130 +78,130 @@ describe('OperationalStateBackend', () => {
     });
 
     describe('put', () => {
-        test('writes exactly one row: owner, name, the value as JSON and the clock time', async () => {
-            await backend.put(channelKey, { n: 1 });
+        test('writes exactly one row: owner, name, the value as JSON and the clock time', () => {
+            backend.put(channelKey, { n: 1 });
 
             expect(rows()).toEqual([{
                 owner: 'discord', name: 'channels/123/checkpoint', content: '{"n":1}', updated_at: '2026-09-24T01:02:03.456Z',
             }]);
         });
 
-        test('uses the system clock when no clock is injected', async () => {
+        test('uses the system clock when no clock is injected', () => {
             jest.useFakeTimers();
             jest.setSystemTime(new Date('2026-10-01T00:00:00.500Z'));
 
-            await new OperationalStateBackend(db).put(channelKey, { n: 1 });
+            new OperationalStateBackend(db).put(channelKey, { n: 1 });
 
             expect(rows()[0]?.updated_at).toBe('2026-10-01T00:00:00.500Z');
         });
 
-        test('a second put for the same key replaces the content and the time', async () => {
-            await backend.put(channelKey, { n: 1 });
-            await new OperationalStateBackend(db, () => new Date('2026-09-25T00:00:00.000Z')).put(channelKey, { n: 2 });
+        test('a second put for the same key replaces the content and the time', () => {
+            backend.put(channelKey, { n: 1 });
+            new OperationalStateBackend(db, () => new Date('2026-09-25T00:00:00.000Z')).put(channelKey, { n: 2 });
 
             expect(rows()).toEqual([{
                 owner: 'discord', name: 'channels/123/checkpoint', content: '{"n":2}', updated_at: '2026-09-25T00:00:00.000Z',
             }]);
         });
 
-        test('the same name under each owner is a separate row', async () => {
-            await backend.put({ owner: 'discord', name: 'dm/checkpoint' }, { n: 1 });
-            await backend.put({ owner: 'bsky', name: 'dm/checkpoint' }, { n: 2 });
+        test('the same name under each owner is a separate row', () => {
+            backend.put({ owner: 'discord', name: 'dm/checkpoint' }, { n: 1 });
+            backend.put({ owner: 'bsky', name: 'dm/checkpoint' }, { n: 2 });
 
             expect(rows().map(row => [row.owner, row.content])).toEqual([['bsky', '{"n":2}'], ['discord', '{"n":1}']]);
         });
 
-        test('a plain string that does not look like JSON is stored JSON-encoded and reads back as the same string', async () => {
-            await backend.put(channelKey, 'hello world');
+        test('a plain string that does not look like JSON is stored JSON-encoded and reads back as the same string', () => {
+            backend.put(channelKey, 'hello world');
 
             expect(rows()[0]?.content).toBe('"hello world"');
-            await expect(backend.read(channelKey, z.string())).resolves.toEqual({ status: 'valid', value: 'hello world' });
+            expect(backend.read(channelKey, z.string())).toEqual({ status: 'valid', value: 'hello world' });
         });
 
-        test('rejects with the database error when the write fails', async () => {
+        test('throws the database error when the write fails', () => {
             db.close();
 
-            await expect(backend.put(channelKey, { n: 1 })).rejects.toThrow();
+            expect(() => backend.put(channelKey, { n: 1 })).toThrow();
         });
     });
 
     describe('read', () => {
-        test('a missing key is absent, whatever other keys exist', async () => {
-            await backend.put({ owner: 'bsky', name: 'channels/123/checkpoint' }, { n: 1 });
-            await backend.put({ owner: 'discord', name: 'channels/124/checkpoint' }, { n: 2 });
+        test('a missing key is absent, whatever other keys exist', () => {
+            backend.put({ owner: 'bsky', name: 'channels/123/checkpoint' }, { n: 1 });
+            backend.put({ owner: 'discord', name: 'channels/124/checkpoint' }, { n: 2 });
 
-            await expect(backend.read(channelKey, schema)).resolves.toEqual({ status: 'absent' });
+            expect(backend.read(channelKey, schema)).toEqual({ status: 'absent' });
         });
 
-        test('read returns what put wrote, immediately and for the same key only', async () => {
-            await backend.put(channelKey, { n: 5 });
-            await expect(backend.read(channelKey, schema)).resolves.toEqual({ status: 'valid', value: { n: 5 } });
+        test('read returns what put wrote, immediately and for the same key only', () => {
+            backend.put(channelKey, { n: 5 });
+            expect(backend.read(channelKey, schema)).toEqual({ status: 'valid', value: { n: 5 } });
 
-            await backend.put(channelKey, { n: 6 });
-            await expect(backend.read(channelKey, schema)).resolves.toEqual({ status: 'valid', value: { n: 6 } });
+            backend.put(channelKey, { n: 6 });
+            expect(backend.read(channelKey, schema)).toEqual({ status: 'valid', value: { n: 6 } });
         });
 
-        test('non-JSON content is stored byte for byte and read as invalid json', async () => {
+        test('non-JSON content is stored byte for byte and read as invalid json', () => {
             const text = '{oops é \u{1F600} \n\t%_';
             insertRaw('discord', 'channels/123/checkpoint', text);
 
-            const read = await backend.read(channelKey, schema);
+            const read = backend.read(channelKey, schema);
 
             expect(read).toEqual({ status: 'invalid', reason: 'json', error: expect.any(SyntaxError) });
             expect(rows()[0]?.content).toBe(text);
         });
 
-        test('content that fails the schema is invalid schema', async () => {
-            await backend.put(channelKey, { n: 'x' });
+        test('content that fails the schema is invalid schema', () => {
+            backend.put(channelKey, { n: 'x' });
 
-            const read = await backend.read(channelKey, schema);
+            const read = backend.read(channelKey, schema);
 
             expect(read).toEqual({ status: 'invalid', reason: 'schema', error: expect.any(z.ZodError) });
         });
 
-        test('rejects with the database error when the read fails', async () => {
+        test('throws the database error when the read fails', () => {
             db.close();
 
-            await expect(backend.read(channelKey, schema)).rejects.toThrow();
+            expect(() => backend.read(channelKey, schema)).toThrow();
         });
     });
 
     describe('listByOwner', () => {
-        test('returns every value of the owner in name order, whatever the put order, and no other owner\'s', async () => {
+        test('returns every value of the owner in name order, whatever the put order, and no other owner\'s', () => {
             db.run('PRAGMA reverse_unordered_selects = ON');
-            await backend.put({ owner: 'discord', name: 'channels/2/checkpoint' }, { n: 2 });
-            await backend.put({ owner: 'discord', name: 'channels/10/checkpoint' }, { n: 10 });
-            await backend.put({ owner: 'discord', name: 'channels/1/checkpoint' }, { n: 1 });
-            await backend.put({ owner: 'bsky', name: 'channels/1/checkpoint' }, { n: 4 });
+            backend.put({ owner: 'discord', name: 'channels/2/checkpoint' }, { n: 2 });
+            backend.put({ owner: 'discord', name: 'channels/10/checkpoint' }, { n: 10 });
+            backend.put({ owner: 'discord', name: 'channels/1/checkpoint' }, { n: 1 });
+            backend.put({ owner: 'bsky', name: 'channels/1/checkpoint' }, { n: 4 });
 
-            await expect(backend.listByOwner('discord', schema)).resolves.toEqual([{ n: 1 }, { n: 10 }, { n: 2 }]);
-            await expect(backend.listByOwner('bsky', schema)).resolves.toEqual([{ n: 4 }]);
+            expect(backend.listByOwner('discord', schema)).toEqual([{ n: 1 }, { n: 10 }, { n: 2 }]);
+            expect(backend.listByOwner('bsky', schema)).toEqual([{ n: 4 }]);
         });
 
-        test('the query is a search on the owner, in key order without a sort', async () => {
+        test('the query is a search on the owner, in key order without a sort', () => {
             const query = spyOn(db, 'query');
 
-            await backend.listByOwner('discord', schema);
+            backend.listByOwner('discord', schema);
 
             const sql = String(query.mock.calls[0]?.[0]);
             const plan = db.query<{ detail: string }, { owner: string }>(`EXPLAIN QUERY PLAN ${sql}`).all({ owner: 'discord' });
             expect(plan.map(step => step.detail)).toEqual(['SEARCH operational_state USING PRIMARY KEY (owner=?)']);
         });
 
-        test('returns an empty list and logs nothing when the owner has no row', async () => {
-            await backend.put({ owner: 'bsky', name: 'dm/checkpoint' }, { n: 1 });
+        test('returns an empty list and logs nothing when the owner has no row', () => {
+            backend.put({ owner: 'bsky', name: 'dm/checkpoint' }, { n: 1 });
 
-            await expect(backend.listByOwner('discord', schema)).resolves.toEqual([]);
+            expect(backend.listByOwner('discord', schema)).toEqual([]);
             expect(mockLogger.warn).not.toHaveBeenCalled();
         });
 
-        test('skips an undecodable row with one exact warning while the rows around it are returned', async () => {
-            await backend.put({ owner: 'discord', name: 'channels/1/checkpoint' }, { n: 1 });
-            await backend.put({ owner: 'discord', name: 'channels/2/checkpoint' }, { n: 'bad' });
+        test('skips an undecodable row with one exact warning while the rows around it are returned', () => {
+            backend.put({ owner: 'discord', name: 'channels/1/checkpoint' }, { n: 1 });
+            backend.put({ owner: 'discord', name: 'channels/2/checkpoint' }, { n: 'bad' });
             insertRaw('discord', 'channels/3/checkpoint', '{oops');
-            await backend.put({ owner: 'discord', name: 'channels/4/checkpoint' }, { n: 4 });
+            backend.put({ owner: 'discord', name: 'channels/4/checkpoint' }, { n: 4 });
 
-            await expect(backend.listByOwner('discord', schema)).resolves.toEqual([{ n: 1 }, { n: 4 }]);
+            expect(backend.listByOwner('discord', schema)).toEqual([{ n: 1 }, { n: 4 }]);
 
             expect(mockLogger.warn).toHaveBeenCalledTimes(2);
             expect(mockLogger.warn).toHaveBeenNthCalledWith(1, {
@@ -220,10 +220,10 @@ describe('OperationalStateBackend', () => {
             });
         });
 
-        test('rejects with the database error when the query fails', async () => {
+        test('throws the database error when the query fails', () => {
             db.close();
 
-            await expect(backend.listByOwner('discord', schema)).rejects.toThrow();
+            expect(() => backend.listByOwner('discord', schema)).toThrow();
         });
     });
 

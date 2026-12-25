@@ -95,27 +95,10 @@ describe('BskyCheckpointManager', () => {
         jest.useRealTimers();
     });
 
-    /** Makes the next write hang until released, and tells whether `start()` settled before that. */
-    async function settlesBeforeWrite(start: () => Promise<unknown>): Promise<boolean> {
-        const writeStarted = Promise.withResolvers<void>();
-        const writeGate    = Promise.withResolvers<void>();
+    function failNextWrite(): void {
         store.put.mockImplementationOnce(() => {
-            writeStarted.resolve();
-            return writeGate.promise;
+            throw new Error('disk full');
         });
-        let settled = false;
-        const operation = start().finally(() => {
-            settled = true;
-        });
-        await writeStarted.promise;
-        for(let i = 0; i < 10; i++) {
-            // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-            await Promise.resolve();
-        }
-        const early = settled;
-        writeGate.resolve();
-        await operation;
-        return early;
     }
 
     describe('processFeedItems()', () => {
@@ -184,11 +167,20 @@ describe('BskyCheckpointManager', () => {
             expect(store.stored(FEED_KEY)).toMatchObject({ processedUris: ['at://did:plc:abc/app.bsky.feed.post/123', 'at://uri/twice'] });
         });
 
-        test('waits for the store write, and rejects when it fails', async () => {
-            expect(await settlesBeforeWrite(() => manager.processFeedItems('following', []))).toBeFalse();
-            store.put.mockImplementationOnce(async () => {
-                throw new Error('disk full');
-            });
+        test('two calls at the same time report an item once, and store the items of both', async () => {
+            const [first, both, second] = ['at://uri/1', 'at://uri/both', 'at://uri/2'].map(uri => makeFeedItem(uri));
+
+            const results = await Promise.all([
+                manager.processFeedItems('following', [first, both]),
+                manager.processFeedItems('following', [both, second]),
+            ]);
+
+            expect(results.map(({ newItems }) => newItems)).toEqual([[first, both], [second]]);
+            expect(store.stored(FEED_KEY)).toMatchObject({ processedUris: ['at://uri/1', 'at://uri/both', 'at://uri/2'] });
+        });
+
+        test('rejects when the store write fails', async () => {
+            failNextWrite();
             await expect(manager.processFeedItems('following', [])).rejects.toThrow('disk full');
         });
     });
@@ -251,11 +243,17 @@ describe('BskyCheckpointManager', () => {
             expect(result.hadExistingCheckpoint).toBeFalse();
         });
 
-        test('waits for the store write, and rejects when it fails', async () => {
-            expect(await settlesBeforeWrite(() => manager.processNotifications([]))).toBeFalse();
-            store.put.mockImplementationOnce(async () => {
-                throw new Error('disk full');
-            });
+        test('two calls at the same time report a notification once, and store the notifications of both', async () => {
+            const [first, both, second] = ['at://n/1', 'at://n/both', 'at://n/2'].map(uri => makeNotification(uri));
+
+            const results = await Promise.all([manager.processNotifications([first, both]), manager.processNotifications([both, second])]);
+
+            expect(results.map(({ newNotifications }) => newNotifications)).toEqual([[first, both], [second]]);
+            expect(store.stored(NOTIF_KEY)).toMatchObject({ processedUris: ['at://n/1', 'at://n/both', 'at://n/2'] });
+        });
+
+        test('rejects when the store write fails', async () => {
+            failNextWrite();
             await expect(manager.processNotifications([])).rejects.toThrow('disk full');
         });
     });
@@ -317,11 +315,14 @@ describe('BskyCheckpointManager', () => {
             expect(store.stored(DM_KEY)).toEqual({ service: 'bsky', type: 'dm', processedMessageIds: ['msg-existing', 'msg-new'], updatedAt: NOW });
         });
 
-        test('waits for the store write, and rejects when it fails', async () => {
-            expect(await settlesBeforeWrite(() => manager.markDirectMessagesSeen([makeConvo('msg-1')]))).toBeFalse();
-            store.put.mockImplementationOnce(async () => {
-                throw new Error('disk full');
-            });
+        test('two calls at the same time store the messages of both', async () => {
+            await Promise.all([manager.markDirectMessagesSeen([makeConvo('msg-1')]), manager.markDirectMessagesSeen([makeConvo('msg-2')])]);
+
+            expect(store.stored(DM_KEY)).toMatchObject({ processedMessageIds: ['msg-1', 'msg-2'] });
+        });
+
+        test('rejects when the store write fails', async () => {
+            failNextWrite();
             await expect(manager.markDirectMessagesSeen([makeConvo('msg-1')])).rejects.toThrow('disk full');
         });
     });

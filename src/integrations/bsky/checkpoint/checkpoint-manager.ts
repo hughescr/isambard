@@ -50,6 +50,10 @@ function rememberIds<T>(remembered: readonly string[] | undefined, items: readon
  * Persists them in the operational-state store (src/storage/operational-state.ts), not as memories.
  * An absent or invalid stored checkpoint counts as an empty one.
  *
+ * Each write reads the row, changes it and stores it without an `await` in between, so that two
+ * calls at the same time lose nothing of each other. The methods are `async` only so that a
+ * failure of the store rejects instead of throwing at the call.
+ *
  * Keys, all in the `bsky` partition: `feeds/{sanitizedFeedName}/checkpoint`,
  * `notifications/checkpoint` and `dm/checkpoint`.
  */
@@ -70,7 +74,7 @@ export class BskyCheckpointManager {
      */
     async processFeedItems(feedName: string, items: BskyFeedItem[]): Promise<{ newItems: BskyFeedItem[], totalFetched: number }> {
         const key = feedCheckpointKey(feedName);
-        const { value: stored } = await this.store.read(key, bskyFeedCheckpointSchema);
+        const { value: stored } = this.store.read(key, bskyFeedCheckpointSchema);
         const { newItems, ids } = rememberIds(stored?.processedUris, items, item => item.post.uri);
 
         const checkpoint: BskyFeedCheckpoint = {
@@ -80,7 +84,7 @@ export class BskyCheckpointManager {
             processedUris: ids,
             updatedAt:     new Date().toISOString(),
         };
-        await this.store.put(key, checkpoint);
+        this.store.put(key, checkpoint);
 
         return { newItems, totalFetched: items.length };
     }
@@ -94,7 +98,7 @@ export class BskyCheckpointManager {
      * @returns newNotifications (not yet processed), totalFetched count, lastSeenAt (max indexedAt), and hadExistingCheckpoint
      */
     async processNotifications(notifications: BskyNotification[]): Promise<{ newNotifications: BskyNotification[], totalFetched: number, lastSeenAt: string | undefined, hadExistingCheckpoint: boolean }> {
-        const { value: stored } = await this.store.read(NOTIFICATION_CHECKPOINT_KEY, bskyNotificationCheckpointSchema);
+        const { value: stored } = this.store.read(NOTIFICATION_CHECKPOINT_KEY, bskyNotificationCheckpointSchema);
         const { newItems, ids } = rememberIds(stored?.processedUris, notifications, notification => notification.uri);
 
         // Compute lastSeenAt (max indexedAt of fetched notifications via lexicographic sort)
@@ -109,7 +113,7 @@ export class BskyCheckpointManager {
             processedUris: ids,
             updatedAt:     new Date().toISOString(),
         };
-        await this.store.put(NOTIFICATION_CHECKPOINT_KEY, checkpoint);
+        this.store.put(NOTIFICATION_CHECKPOINT_KEY, checkpoint);
 
         return { newNotifications: newItems, totalFetched: notifications.length, lastSeenAt, hadExistingCheckpoint: stored !== undefined };
     }
@@ -126,7 +130,7 @@ export class BskyCheckpointManager {
      * @param convos - All fetched conversations
      */
     async findNewDirectMessages(convos: BskyConversation[]): Promise<ConversationWithMessage[]> {
-        const { value: stored } = await this.store.read(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);
+        const { value: stored } = this.store.read(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);
         const unread = convos.filter(
             (c): c is ConversationWithMessage =>
                 // eslint-disable-next-line @stylistic/operator-linebreak -- Keep the operator with the first predicate so the Stryker directive targets only the second predicate.
@@ -144,13 +148,13 @@ export class BskyCheckpointManager {
      * @param convos - Conversations from {@link findNewDirectMessages} whose notice was accepted
      */
     async markDirectMessagesSeen(convos: readonly ConversationWithMessage[]): Promise<void> {
-        const { value: stored } = await this.store.read(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);
+        const { value: stored } = this.store.read(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);
         const checkpoint: BskyDmCheckpoint = {
             service:             'bsky',
             type:                'dm',
             processedMessageIds: rememberIds(stored?.processedMessageIds, convos, c => c.lastMessage.id).ids,
             updatedAt:           new Date().toISOString(),
         };
-        await this.store.put(DM_CHECKPOINT_KEY, checkpoint);
+        this.store.put(DM_CHECKPOINT_KEY, checkpoint);
     }
 }

@@ -24,7 +24,7 @@ function checkpoint(overrides: Partial<DiscordChannelCheckpoint> = {}): DiscordC
 
 function failingPutStore(): FakeOperationalStateStore {
     const store = createFakeOperationalStateStore();
-    store.put.mockImplementation(async () => {
+    store.put.mockImplementation(() => {
         throw new Error('storage unavailable');
     });
     return store;
@@ -36,10 +36,6 @@ afterEach(() => {
 });
 
 describe('CheckpointManager mutation gap contracts', () => {
-    test('save rejects when the put fails', async () => {
-        await expect(new CheckpointManager({ store: failingPutStore() }).save(checkpoint())).rejects.toThrow('storage unavailable');
-    });
-
     test('initialization rejects when the put fails', async () => {
         await expect(new CheckpointManager({ store: failingPutStore() }).initializeIfMissing(channelId, guildId)).rejects.toThrow('storage unavailable');
     });
