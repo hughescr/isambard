@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { SDKNotificationMessage, SDKStatusMessage } from '@anthropic-ai/claude-agent-sdk';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import * as frames from '../../../helpers/sdk-frames';
 import { createCompactionGuard, type CompactionFailureReason, type CompactionGuard, type CreateCompactionGuardParams } from '@/agent/session/compaction-guard';
@@ -123,9 +124,7 @@ describe('createCompactionGuard', () => {
             return undefined;
         });
 
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
 
         resolveSubmit?.();

@@ -4,6 +4,7 @@ import type { MemorySearchVectors } from '../../../src/agent/memory-content-sear
 import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import { pathNamespaceSchema, createMemoryPath } from '../../../src/storage/memory-tool/types';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { callSdkTool, getTool, registeredTools, type RegisteredTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import { withReaderText } from '@/errors';
@@ -18,14 +19,6 @@ const query = new Uint8Array(128);
 query[0] = 3;
 const args = { query: 'The project uses SQLite', limit: 5, mode: 'hybrid' };
 const NOTICE = 'Semantic ranking was unavailable; these results are keyword matches only.';
-
-/** Lets every microtask already queued, and those they queue in turn, run. */
-async function flush(count = 20): Promise<void> {
-    for(let index = 0; index < count; index += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain, not a real async loop
-        await Promise.resolve();
-    }
-}
 
 function resultText(text: string): CallToolResult {
     return { content: [{ type: 'text', text }] };
@@ -66,7 +59,7 @@ describe('search_content MCP tool', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(now);
-        mockLogger.warn.mockClear();
+
         backend = {} as MemoryToolBackend;
         vectors = { db: { db: {} } as unknown as storage.VecDatabase, activeModel };
         keywordSearch = mock<KeywordSearch>(() => []);
@@ -80,7 +73,6 @@ describe('search_content MCP tool', () => {
     afterEach(() => {
         jest.restoreAllMocks();
         jest.useRealTimers();
-        mockLogger.warn.mockClear();
     });
 
     function toolWith(extra: { recordAccess?: (paths: storage.MemoryPath[]) => Promise<void>, withVectors?: boolean } = {}): RegisteredTool {
@@ -442,7 +434,7 @@ describe('search_content MCP tool', () => {
             });
 
             const result = await toolWith({ recordAccess }).handler({ ...args, mode: 'keyword' });
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(result).toEqual(resultText('/state/one [layer: state, matched: keyword]\none\n\n/state/two [layer: state, matched: keyword]\ntwo'));
             expect(mockLogger.warn).toHaveBeenCalledTimes(1);
@@ -457,7 +449,7 @@ describe('search_content MCP tool', () => {
             });
 
             const result = await toolWith({ recordAccess }).handler({ ...args, mode: 'keyword' });
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(result).toEqual(resultText('/state/one [layer: state, matched: keyword]\none'));
             expect(mockLogger.warn).toHaveBeenCalledTimes(1);
@@ -476,12 +468,12 @@ describe('search_content MCP tool', () => {
                 return result;
             });
 
-            await flush();
+            flushMicrotasks();
 
             expect(recordAccess).toHaveBeenCalledTimes(1);
             expect(settled).toEqual(resultText('/state/one [layer: state, matched: keyword]\none'));
             release();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(mockLogger.warn).not.toHaveBeenCalled();
         });
 

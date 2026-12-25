@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import {
     EMAIL_TOOL_ERROR_SENTENCES,
     answerEmailToolFailure,
@@ -136,10 +136,6 @@ describe('newErrorReference', () => {
 });
 
 describe('recordEmailToolFailure', () => {
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-    });
-
     test('logs the tool, code, reference, status, kind and the error itself, and returns the code and reference', () => {
         const error = httpError(502);
         const failure = recordEmailToolFailure('getEmailContent', error, () => 'feedf00d');
@@ -190,10 +186,6 @@ describe('recordEmailToolFailure', () => {
 });
 
 describe('answerEmailToolFailure', () => {
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-    });
-
     test('turns a WildDuck failure into the classified tool text, never the upstream text', () => {
         expect(answerEmailToolFailure('deleteDraft', httpError(500), () => '0badc0de')).toEqual({
             content: [{ type: 'text', text: 'deleteDraft failed (unavailable): The mail service is unavailable or failed while handling this, so it is not known whether a change took effect. Check the current state before trying again later; if it keeps failing, tell the admin. Reference: 0badc0de.' }],

@@ -174,7 +174,6 @@ describe('SQLite memory list and search', () => {
     });
 
     afterEach(() => {
-        mockLogger.warn.mockClear();
         db.close();
     });
 
@@ -807,7 +806,6 @@ describe('SQLite memory list and search', () => {
     });
 
     test('directory, layer and time listings skip and warn about a malformed stored memory', async () => {
-        mockLogger.warn.mockClear();
         seed({ path: '/state/broken', created: 'not a timestamp' }, { path: '/state/valid' });
 
         const [directory, layer, range, since] = await Promise.all([

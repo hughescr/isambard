@@ -1,16 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { mapBounded } from '@/utils/map-bounded';
 
 // Drains pending promise continuations with no real timers. Admitting the next item costs
 // several microtask hops (the mapper settles -> its `await` resumes -> the worker recurses
 // into the next item), so a single `await Promise.resolve()` does not observe the hand-off.
-// Over-draining is harmless: the drained chain is parked on a gate the test controls.
-const flushMicrotasks = async (remaining = 16): Promise<void> => {
-    if(remaining > 0) {
-        await Promise.resolve();
-        await flushMicrotasks(remaining - 1);
-    }
-};
 
 describe('mapBounded', () => {
     test('limits in-flight work and returns results in input order', async () => {
@@ -29,10 +23,10 @@ describe('mapBounded', () => {
 
         expect(releases).toHaveLength(2);
         releases.shift()?.();
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(releases).toHaveLength(2);
         releases.shift()?.();
-        await flushMicrotasks();
+        flushMicrotasks();
         releases.shift()?.();
         releases.shift()?.();
 
@@ -57,7 +51,7 @@ describe('mapBounded', () => {
         await expect(pending).rejects.toThrow('failed');
         expect(started).toEqual([1, 2]);
         release();
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(started).toEqual([1, 2]);
     });
     test('rejects a sparse input instead of passing an absent item to the mapper', async () => {
@@ -97,11 +91,11 @@ describe('mapBounded', () => {
             return value;
         });
 
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(started).toEqual([1]);
 
         releases.shift()?.();
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(started).toEqual([1, 2]);
 
         releases.shift()?.();

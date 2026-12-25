@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { buildAdminRejectedSubsection, formatMemoryPreview } from '@/agent/context-builder';
 import { createMemoryPath } from '@/storage/memory-tool/types';
 
@@ -89,8 +90,7 @@ describe('draft fetch concurrency and escalation count', () => {
         }));
 
         const resultPromise = buildAdminRejectedSubsection({ uids, hasMore: false }, makeWildDuck(getMessage));
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(getMessage).toHaveBeenCalledTimes(8);
         for(const release of releases) {

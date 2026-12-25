@@ -72,7 +72,7 @@ describe('EmailHistoryProvider', () => {
     beforeEach(() => {
         mockSearchPage.mockClear();
         mockGetMailboxId.mockClear();
-        mockLogger.warn.mockClear();
+
         mailboxIds = { ...MAILBOX_IDS };
         pages = {};
         gate = undefined;

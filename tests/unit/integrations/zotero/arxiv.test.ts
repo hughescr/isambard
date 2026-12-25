@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
 import { ABS_ATTENTION, ABS_MALDACENA } from '../../../fixtures/zotero/arxiv-abs-pages';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { deferred, fakeClock, hangingFetch, recordingFetch, status, type FakeClock, type FakeHandler, type RecordedCall } from '../../../helpers/zotero-fake';
 import { readerText, ZoteroMetadataError } from '@/errors';
 import { ArxivResolver } from '@/integrations/zotero/arxiv';
@@ -143,14 +144,6 @@ function stuckCancel(code: number, brokenText: boolean) {
         });
     }
     return { response, cancel };
-}
-
-/** Lets every already-queued continuation run (far more turns than any lookup step needs). */
-async function drainMicrotasks(): Promise<void> {
-    for(let turn = 0; turn < 100; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn must finish before the next is queued
-        await Promise.resolve();
-    }
 }
 
 /** A sleep whose first call after `arm()` waits for `gate`; every other call advances the clock at once. */
@@ -819,10 +812,9 @@ describe('ArxivResolver abs-page fallback', () => {
             () => (stuck === 'abs' ? pending.response : html(ABS_ATTENTION))
         ));
 
-        const settled = await Promise.race([
-            resolver.lookupIds(['1706.03762']).then(() => 'resolved').catch(() => 'rejected'),
-            drainMicrotasks().then(() => 'stuck'),
-        ]);
+        const lookup = resolver.lookupIds(['1706.03762']).then(() => 'resolved').catch(() => 'rejected');
+        flushMicrotasks();
+        const settled = await Promise.race([lookup, 'stuck']);
 
         expect(settled).toBe(outcome);
         expect(pending.cancel).toHaveBeenCalledTimes(1);

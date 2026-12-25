@@ -1,14 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { createArrivalOrder } from '@/integrations/discord/arrival-order';
 
 describe('createArrivalOrder', () => {
-    async function settle(): Promise<void> {
-        for(let i = 0; i < 20; i++) {
-            // eslint-disable-next-line no-await-in-loop -- sequential: each turn of the queue can start the next step
-            await Promise.resolve();
-        }
-    }
-
     /** Gives tasks to one arrival order: `start` queues one, `started` lists those that run. */
     function setup() {
         const inOrder = createArrivalOrder();
@@ -30,10 +24,10 @@ describe('createArrivalOrder', () => {
         const second = start('a', 'second');
         const third = start('a', 'third');
 
-        await settle();
+        flushMicrotasks();
         expect(started).toEqual(['first']);
         first.resolve('one');
-        await settle();
+        flushMicrotasks();
         expect(started).toEqual(['first', 'second']);
         second.resolve('two');
         third.resolve('three');
@@ -47,12 +41,12 @@ describe('createArrivalOrder', () => {
         const first = start('a', 'first');
         const other = start('b', 'other');
 
-        await settle();
+        flushMicrotasks();
 
         expect(started).toEqual(['first', 'other']);
         first.resolve('');
         other.resolve('');
-        await settle();
+        flushMicrotasks();
     });
 
     test('gives a failure to the caller of the task and goes on with the next one', async () => {

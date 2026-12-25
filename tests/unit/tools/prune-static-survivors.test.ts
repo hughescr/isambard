@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pruneStaticSurvivors, runCli } from '../../../tools/prune-static-survivors';
+import { flushMicrotasks } from '../../helpers/event-loop';
 
 /**
  * Creates a real, process-unique temp dir for the tests below that do real file IO.
@@ -17,14 +18,6 @@ import { pruneStaticSurvivors, runCli } from '../../../tools/prune-static-surviv
  */
 function makeRealTempDir(): string {
     return mkdtempSync(path.join(tmpdir(), 'prune-static-survivors-'));
-}
-
-/** Flushes enough microtask ticks for promise chains to settle. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 10; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
 }
 
 describe('pruneStaticSurvivors', () => {
@@ -399,7 +392,7 @@ describe('runCli', () => {
             rename,
         });
 
-        await flush();
+        flushMicrotasks();
         expect(writeFile).toHaveBeenCalled();
         expect(rename).not.toHaveBeenCalled();
 
@@ -425,7 +418,7 @@ describe('runCli', () => {
             write:      (t) => { writes.push(t); },
         });
 
-        await flush();
+        flushMicrotasks();
         expect(rename).toHaveBeenCalled();
         expect(writes).toEqual([]);
 
@@ -449,7 +442,7 @@ describe('runCli', () => {
                 rename,
             });
 
-            await flush();
+            flushMicrotasks();
             expect(writeSpy).toHaveBeenCalled();
             expect(rename).not.toHaveBeenCalled();
 

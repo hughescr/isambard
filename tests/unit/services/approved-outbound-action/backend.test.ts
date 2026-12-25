@@ -190,14 +190,12 @@ describe('ApprovedOutboundActionBackend', () => {
         jest.setSystemTime(new Date(NOW));
         db = createTestDatabase();
         backend = new ApprovedOutboundActionBackend(db);
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         db.close();
         jest.restoreAllMocks();
         jest.useRealTimers();
-        mockLogger.warn.mockClear();
     });
 
     describe('create', () => {

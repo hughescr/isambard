@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock, jest } from 'bun:test';
 import type { Message, TextChannel } from 'discord.js';
+import { flushMicrotasks } from '../helpers/event-loop';
 import { printedCalls } from '../helpers/printed-log';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger } from '../setup';
@@ -324,18 +325,14 @@ describe('createApp', () => {
         originalDbPath = process.env.ISAMBARD_DB_PATH;
         process.env.ISAMBARD_DB_PATH = TEST_APP_DB_PATH;
         openAppDatabase = mockAppDatabase();
-        spies = [openAppDatabase];
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
         // Calls through to the real createApp, recording each app so afterEach can stop it.
         // Stop each app to close its database and cancel process-global work before the next test.
-        spies.push(spyOn(staticIndexModule, 'createApp').mockImplementation(async () => {
+        const createApp = spyOn(staticIndexModule, 'createApp').mockImplementation(async () => {
             const app = await realCreateApp();
             builtApps.push(app);
             return app;
-        }));
+        });
+        spies = [openAppDatabase, createApp];
     });
 
     afterEach(async () => {
@@ -453,10 +450,7 @@ describe('createApp', () => {
         spies.push(close);
         const stopping = app.stop();
         try {
-            for(let turn = 0; turn < 100; turn++) {
-                // eslint-disable-next-line no-await-in-loop -- let the failed host stop reach the no-session fallback
-                await Promise.resolve();
-            }
+            flushMicrotasks();
             expect(stopSends).toHaveBeenCalledTimes(1);
             expect(close).not.toHaveBeenCalled();
         } finally {
@@ -532,7 +526,6 @@ describe('createApp', () => {
             // @ts-expect-error - Test replaces the constructor with a client whose login fails
             spyOn(staticBskyModule, 'BlueskyClient').mockImplementation(() => ({ login }))
         );
-        mockLogger.error.mockClear();
 
         await staticIndexModule.createApp();
 
@@ -584,10 +577,7 @@ describe('createApp', () => {
         const app = await staticIndexModule.createApp();
         mockLogger.error.mockClear();
         const stopping = app.stop();
-        for(let turn = 0; turn < 200; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- lets the stop run until it waits for the preview
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(cleanUp).toHaveBeenCalledTimes(1);
         const host = createBotSpy.mock.results[0].value as staticDiscordModule.DiscordBot;
         expect(host.stop).toHaveBeenCalledBefore(cleanUp);
@@ -639,7 +629,7 @@ describe('createApp', () => {
         const app = await staticIndexModule.createApp();
         await retryStarted;
         const stop = app.stop();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(shutdown).not.toHaveBeenCalled();
         resolveRetry?.();
         await stop;
@@ -684,7 +674,7 @@ describe('createApp', () => {
         void building.finally(() => {
             settled = true;
         }).catch(() => undefined);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
         expect(shutdown).not.toHaveBeenCalled();
         rejectRetry?.(new Error('retry mailbox creation failed'));
@@ -721,7 +711,7 @@ describe('createApp', () => {
         void building.finally(() => {
             settled = true;
         }).catch(() => undefined);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
         finishDestroy?.();
         await expect(building).rejects.toBe(constructionError);
@@ -874,8 +864,7 @@ describe('createApp', () => {
 
             const { onIdentityWrite } = (staticMemoryToolModule.MemoryToolBackend as unknown as ReturnType<typeof mock>).mock.calls[0][1] as { onIdentityWrite: () => void };
             onIdentityWrite();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(readsAtStart).toBe(2);
             expect(loadCoreIdentity).toHaveBeenCalledTimes(4);
@@ -1592,8 +1581,7 @@ describe('createApp', () => {
 
             const capability = createMcpSharedDepsSpy.mock.calls[0]?.[0].discord.capability as unknown as { deps: { onQueued: () => void } };
             capability.deps.onQueued();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(drain).toHaveBeenCalledTimes(1);
             expect(drain).toHaveBeenCalledWith('discord');
@@ -1806,14 +1794,9 @@ describe('createApp', () => {
                 await stopHost();
             });
             const stopping = app.stop();
-            async function settle(): Promise<void> {
-                for(let turn = 0; turn < 100; turn++) {
-                    // eslint-disable-next-line no-await-in-loop -- advance the shutdown chain to its next blocked join
-                    await Promise.resolve();
-                }
-            }
+
             try {
-                await settle();
+                flushMicrotasks();
                 expect(dmPollerStop).toHaveBeenCalledTimes(1);
                 expect(options.producerDrain).toBeDefined();
                 expect(options.producerDrain?.finish).toBe(supervisor.mock.calls[0][0].joinProducers);
@@ -1822,7 +1805,7 @@ describe('createApp', () => {
                 expect(close).not.toHaveBeenCalled();
                 interaction.resolve();
                 send.resolve();
-                await settle();
+                flushMicrotasks();
                 expect(close).not.toHaveBeenCalled();
             } finally {
                 interaction.resolve();

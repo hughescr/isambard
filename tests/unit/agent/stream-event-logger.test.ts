@@ -3,22 +3,10 @@
  * for each long-lived session. Also covers {@link createRoleLogger}, which stamps a
  * `role` field onto every log call it forwards.
  */
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import { createStreamEventLogger, createRoleLogger } from '../../../src/agent/stream-event-logger';
 import type { AgentStreamEvent } from '../../../src/agent/types';
 import { mockLogger } from '../../setup';
-
-beforeEach(() => {
-    mockLogger.debug.mockClear();
-    mockLogger.info.mockClear();
-    mockLogger.error.mockClear();
-});
-
-afterEach(() => {
-    mockLogger.debug.mockClear();
-    mockLogger.info.mockClear();
-    mockLogger.error.mockClear();
-});
 
 const userEvent: AgentStreamEvent = { type: 'user', message: { content: 'hi' } };
 const assistantToolUseEvent: AgentStreamEvent = {

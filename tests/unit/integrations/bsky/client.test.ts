@@ -330,8 +330,6 @@ describe('BlueskyClient', () => {
         mockRichTextState.facets         = undefined;
         latestAgentOptions                = undefined;
         lastRichTextConstructorText       = undefined;
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
     });
 
     // -----------------------------------------------------------------------
@@ -2962,7 +2960,6 @@ describe('BlueskyClient — rate-limit retry behavior', () => {
         mockRichTextState.graphemeLength = 10;
         mockRichTextState.text           = 'Hello Bluesky!';
         mockRichTextState.facets         = undefined;
-        mockLogger.error.mockClear();
     });
 
     afterEach(() => {
@@ -3396,7 +3393,6 @@ describe('BlueskyClient — delivery-check reads', () => {
             },
         }));
         mockLogin.mockResolvedValue({});
-        mockLogger.error.mockClear();
     });
 
     describe('ownDid', () => {

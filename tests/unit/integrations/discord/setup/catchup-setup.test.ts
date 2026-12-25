@@ -8,6 +8,7 @@
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
 import type { Client } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { formatTimeHeader, systemClock, type BootRecoveryRuntime, type SendOutcome } from '@/agent';
 import { createChannelId } from '@/agent/types';
 import { createBootRecoveryRuntime } from '@/app/runtime';
@@ -198,7 +199,6 @@ describe('submitAndDeliverConductorEnvelope', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'skipped', reason: 'missing' }));
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
-        warnSpy.mockClear();
 
         await expect(submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
@@ -214,7 +214,6 @@ describe('submitAndDeliverConductorEnvelope', () => {
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockRejectedValue(new ResponseUnavailableError()));
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
-        warnSpy.mockClear();
 
         await submitAndDeliverConductorEnvelope(
             { id: 'e1', mode: 'query', kind: 'catchup', text: 'x', createdAt: new Date(0) },
@@ -565,7 +564,7 @@ describe('runConductorInboxInit', () => {
         const router = new ResponseRouter({ manager: registry as never });
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
-        warnSpy.mockClear();
+
         let delivered: SendOutcome | undefined;
         const conductor = makeFakeConductor({
             deliver: mock(async (_envelopeId: string, send: () => Promise<SendOutcome>) => {
@@ -797,7 +796,7 @@ describe('runConductorInboxInit', () => {
         });
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
-        warnSpy.mockClear();
+
         const inboxManager = makeFakeInboxManager({
             replayUnhandled: mock(async () => [
                 { id: '100', channelId: 'chan-1', channelName: 'general', guildId: 'guild-1', author: 'alice', content: 'hi', timestamp: new Date(0).toISOString(), isRead: false },
@@ -1063,7 +1062,7 @@ describe('runConductorInboxInit', () => {
                 }),
             });
             const warnSpy = spyOn(loggerModule.logger, 'warn');
-            warnSpy.mockClear();
+
             spies.push(warnSpy, spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
             const journal = makeFakeJournal({
                 readSince: mock(() => [
@@ -1326,8 +1325,7 @@ describe('setupInboxAndCatchUp', () => {
             return undefined;
         });
 
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(resolved).toBe(false);
         expect(inboxManager.loadUnread).not.toHaveBeenCalled();
         expect(infoSpy).toHaveBeenCalledWith({
@@ -1336,7 +1334,7 @@ describe('setupInboxAndCatchUp', () => {
 
         changeListener?.({ service: 'email', newState: 'online' });
         changeListener?.({ service: 'discord', newState: 'offline' });
-        await Promise.resolve();
+        flushMicrotasks();
         expect(inboxManager.loadUnread).not.toHaveBeenCalled();
         expect(unsubscribe).not.toHaveBeenCalled();
 

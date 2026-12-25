@@ -1045,7 +1045,6 @@ describe('createMessageSearchService', () => {
                     messages:     ['1', '2', '3'].map(digit => createMockSearchResult({ id: `10000000000000000${digit}` })),
                     limitReached: false,
                 });
-                mockLogger.warn.mockClear();
             });
 
             test('a failed summary leaves the messages and the count', async () => {

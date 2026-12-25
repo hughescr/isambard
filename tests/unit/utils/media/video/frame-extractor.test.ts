@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import {
     extractSceneFrames,
     extractFramesAtTimestamps,
@@ -171,11 +172,11 @@ describe('extractFramesAtTimestamps', () => {
             return { stdout: FAKE_PNG_BUFFER, stderr: '', exitCode: 0 };
         };
         const task = extractFramesAtTimestamps('/test/video.mp4', [1, 2, 3, 4, 5, 6], runner);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(maximum).toBe(4);
         async function releasePending(): Promise<void> {
             releases.shift()?.();
-            await Promise.resolve();
+            flushMicrotasks();
             if(releases.length > 0) {
                 await releasePending();
             }
@@ -200,13 +201,10 @@ describe('extractFramesAtTimestamps', () => {
             return undefined;
         });
 
-        await Promise.resolve();
+        flushMicrotasks();
         try {
             pending[0].resolve();
-            for(let i = 0; i < 20; i += 1) {
-                // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain for the promise-combinator witness
-                await Promise.resolve();
-            }
+            flushMicrotasks();
 
             expect(settled).toBe(false);
         } finally {

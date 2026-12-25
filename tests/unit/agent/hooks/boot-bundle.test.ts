@@ -1,4 +1,4 @@
-import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
 import type { HookCallback, SessionStartHookInput } from '@anthropic-ai/claude-agent-sdk';
 import { createBootBundleHooks } from '../../../../src/agent/hooks/boot-bundle';
 import * as frames from '../../../helpers/sdk-frames';
@@ -23,14 +23,6 @@ function sessionStartInput(source: SessionStartHookInput['source']): SessionStar
         source,
     };
 }
-
-beforeEach(() => {
-    mockLogger.warn.mockClear();
-});
-
-afterEach(() => {
-    mockLogger.warn.mockClear();
-});
 
 describe('createBootBundleHooks', () => {
     test('returns a SessionStart matcher only', () => {

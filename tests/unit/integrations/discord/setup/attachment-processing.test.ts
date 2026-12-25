@@ -16,8 +16,6 @@ describe('processAttachments', () => {
             spy.mockRestore();
         }
         spies.length = 0;
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     function context(messageId: string, attachments: DiscordMessageContext['attachments']): DiscordMessageContext {
@@ -35,7 +33,6 @@ describe('processAttachments', () => {
     }
 
     test.each([['an empty list of', []], ['no', undefined]])('returns empty media for a message with %s attachments and does not invoke either persistence boundary', async (_what, attachments) => {
-        mockLogger.info.mockClear();
         const fetchImages = spyOn(attachmentsModule, 'fetchImages');
         const save = spyOn(attachmentsModule, 'saveNonImageAttachment');
         spies.push(fetchImages, save);
@@ -100,7 +97,6 @@ describe('processAttachments', () => {
     test('does not produce an image-fetch summary for a non-image-only context', async () => {
         const document = { filename: 'notes.txt', contentType: 'text/plain', url: 'https://example.test/notes.txt', size: 32 };
         spies.push(spyOn(attachmentsModule, 'saveNonImageAttachment').mockResolvedValue(null));
-        mockLogger.info.mockClear();
 
         await processAttachments(context('message-1', [document]));
 

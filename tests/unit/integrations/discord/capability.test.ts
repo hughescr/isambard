@@ -8,6 +8,7 @@ import { createOutboxReplayDeliverFn,  deliveryTokenFor } from '../../../../src/
 import type { ServiceHealthRegistry } from '../../../../src/services/health-registry';
 import type { OutboxBackend, OutboxItem } from '../../../../src/services/outbox';
 import { appendDeliveryCode, decodeDeliveryCode, maxContentLengthForDeliveryCode } from '../../../../src/utils/delivery-code';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 
 afterEach(() => {
@@ -418,10 +419,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
         })));
 
         const sending = cap.sendToChannel(createChannelId('channel-1'), 'Hello');
-        for(let tick = 0; tick < 10; tick++) {
-            // eslint-disable-next-line no-await-in-loop -- flush the send's microtasks up to the pending outbox write
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(outbox.enqueue).toHaveBeenCalledTimes(1);
         expect(onQueued).not.toHaveBeenCalled();
         written.resolve(undefined);

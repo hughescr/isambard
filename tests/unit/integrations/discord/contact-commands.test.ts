@@ -8,6 +8,7 @@ import {
     ContactCommandHandler,
     ContactApprovalHandler
 } from '../../../../src/integrations/discord/contact-commands';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { ContactNotFoundError, ContactLastIdentifierError, withReaderText } from '@/errors';
@@ -16,13 +17,6 @@ import { ContactBackend, contactFingerprint, createPersonId, type Contact, type 
 // ---------------------------------------------------------------------------
 // Test constants
 // ---------------------------------------------------------------------------
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 const ADMIN_USER_ID = '423276934781468692';
 
@@ -395,9 +389,6 @@ describe('ContactCommandHandler - permission check', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
     });
 
     test('replies with ephemeral denial for non-admin user', async () => {
@@ -441,8 +432,6 @@ describe('ContactCommandHandler - add subcommand', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
-        mockLogger.info.mockClear();
     });
 
     test('creates contact with display name and name identifier', async () => {
@@ -618,8 +607,6 @@ describe('ContactCommandHandler - link subcommand', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     test('calls addIdentifier with correct arguments', async () => {
@@ -746,8 +733,6 @@ describe('ContactCommandHandler - unlink subcommand', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     test('calls removeIdentifier with correct arguments', async () => {
@@ -839,7 +824,6 @@ describe('ContactCommandHandler - link and unlink alike', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
     });
 
     test.each(['link', 'unlink'])('%s refuses an unknown platform before changing anything', async (subcommand) => {
@@ -876,7 +860,6 @@ describe('ContactCommandHandler - list subcommand', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
     });
 
     test('replies with empty message when no contacts', async () => {
@@ -961,7 +944,6 @@ describe('ContactCommandHandler - show subcommand', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
     });
 
     test('shows contact by exact personId', async () => {
@@ -1171,9 +1153,6 @@ describe('ContactApprovalHandler - handleButton()', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactApprovalHandler(backend as unknown as ContactBackend);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
     });
 
     test.each([
@@ -1468,7 +1447,6 @@ describe('ContactApprovalHandler - approve create against the real SQLite backen
         db = createTestDatabase();
         backend = new ContactBackend(db);
         handler = new ContactApprovalHandler(backend);
-        mockLogger.info.mockClear();
     });
 
     afterEach(() => {
@@ -1565,9 +1543,6 @@ describe('ContactCommandHandler - delete subcommand', () => {
         backend         = createMockBackend();
         approvalHandler = new ContactApprovalHandler(backend as unknown as ContactBackend);
         handler         = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID, approvalHandler);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
     });
 
     test('shows confirmation embed when contact found by exact personId', async () => {
@@ -1675,9 +1650,6 @@ describe('ContactApprovalHandler - delete confirmation', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactApprovalHandler(backend as unknown as ContactBackend);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
     });
 
     test('confirm button calls deleteContact and shows Deleted embed', async () => {
@@ -1815,9 +1787,6 @@ describe('ContactCommandHandler - edit subcommand', () => {
     beforeEach(() => {
         backend = createMockBackend();
         handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
     });
 
     test('updates notes when provided', async () => {
@@ -2130,7 +2099,7 @@ describe('Contact command public response contracts', () => {
             expect(editReply).not.toHaveBeenCalled();
             deferGate.resolve();
             await editGate.started;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(completed).toBe(false);
             editGate.resolve();
             await completion;
@@ -2224,7 +2193,7 @@ describe('Contact command public response contracts', () => {
             });
             try {
                 await replyGate.started;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed, entry.name).toBe(false);
                 replyGate.resolve();
                 await completion;
@@ -2289,7 +2258,7 @@ describe('Contact command public response contracts', () => {
             });
             try {
                 await replyGate.started;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed, entry.name).toBe(false);
                 replyGate.resolve();
                 await completion;
@@ -2327,7 +2296,7 @@ describe('Contact command public response contracts', () => {
         });
         try {
             await gate.started;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(completed).toBe(false);
             // The card shows the result only once the change has worked.
             expect(button.editReply).toHaveBeenCalledTimes(pendingReply === 'editReply' || failing === 'editReply' ? 1 : 0);

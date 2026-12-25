@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import type { NotifyParams } from '@/agent';
@@ -57,7 +58,7 @@ describe('BskyOutboundApprovals', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(NOW));
-        mockLogger.warn.mockClear();
+
         db = createTestDatabase();
         requests = new BskyApprovalRequestBackend(db);
         actions = new ApprovedOutboundActionBackend(db);
@@ -114,7 +115,7 @@ describe('BskyOutboundApprovals', () => {
             activityLog.mockRejectedValue(failure);
 
             expect(await makeOps().approve(requests.create(request), CARD)).toEqual(request);
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(mockLogger.warn.mock.calls as unknown[]).toEqual([[{ err: failure, msg }]]);
         });
@@ -192,7 +193,7 @@ describe('BskyOutboundApprovals', () => {
             activityLog.mockRejectedValue(failure);
 
             await makeOps().reject(requests.create(DM), 'No');
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(mockLogger.warn.mock.calls as unknown[]).toEqual([[{ err: failure, type: 'dm', msg: 'Activity log failed for Bluesky rejection' }]]);
         });

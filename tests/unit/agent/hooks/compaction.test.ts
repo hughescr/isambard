@@ -33,7 +33,6 @@ describe('createCompactionHooks', () => {
     let sink: ReturnType<typeof makeMockSink>;
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
         sink = makeMockSink();
     });
 

@@ -1,4 +1,5 @@
 import { describe, test, expect, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import type { ApprovedOutboundAction } from '@/services/approved-outbound-action/types';
 import { createWakingActionWriter } from '@/services/approved-outbound-action/waking-writer';
 
@@ -32,7 +33,7 @@ describe.each([
         const wake = mock((): void => undefined);
 
         const pending = call(createWakingActionWriter(writerWith(method, () => write.promise), wake));
-        await Promise.resolve();
+        flushMicrotasks();
         expect(wake).not.toHaveBeenCalled();
 
         write.resolve(recorded);

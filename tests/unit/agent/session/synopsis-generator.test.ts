@@ -317,16 +317,6 @@ describe('SynopsisGenerator', () => {
     beforeEach(() => {
         mockGenerateTextWithSystemPrompt.mockReset();
         mockGenerateTextWithSystemPrompt.mockResolvedValue('Pondering deeply...');
-        // Clear logger mocks - use try/catch in case another test corrupted the mock
-        try {
-            mockLogger.debug.mockClear();
-            mockLogger.info.mockClear();
-            mockLogger.warn.mockClear();
-            mockLogger.error.mockClear();
-        } catch{
-            // Logger mocks may have been corrupted by another test modifying the logger object
-            // This is a known issue with context-builder-loading.test.ts
-        }
     });
 
     afterEach(() => {

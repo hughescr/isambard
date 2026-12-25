@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn, jest } from 'bun:test';
 import type { Client } from 'discord.js';
+import { flushMicrotasks } from '../helpers/event-loop';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import '../setup'; // the shared test mocks are applied via side effects
 import type { Conductor, ContextPolicy, LedgerStore, SessionJournal } from '@/agent';
@@ -797,24 +798,16 @@ describe('Bot Lifecycle Integration', () => {
                 })
             );
 
-            /** Enough microtask turns for shutdown to reach its next waiting step. */
-            async function settle(): Promise<void> {
-                for(let turn = 0; turn < 50; turn++) {
-                    // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the shutdown chain.
-                    await Promise.resolve();
-                }
-            }
-
             const app = await createApp();
             await app.start();
             const stopping = app.stop();
-            await settle();
+            flushMicrotasks();
             expect(order).toEqual(['outbox drainer stopping']);
             drainerStopped.resolve(undefined);
-            await settle();
+            flushMicrotasks();
             expect(order.at(-1)).toBe('approval executor stopping');
             executorStopped.resolve(undefined);
-            await settle();
+            flushMicrotasks();
             expect(order.at(-1)).toBe('outcome reporter stopping');
             reporterStopped.resolve(undefined);
             await stopping;

@@ -26,7 +26,6 @@ describe('createHealthMCPServer', () => {
 
     describe('getServiceHealth tool', () => {
         test('logs its tool identity if collecting health fails', async () => {
-            mockLogger.warn.mockClear();
             const registry = {
                 ...makeHealthRegistry(),
                 getAll: () => { throw new Error('registry unavailable'); },

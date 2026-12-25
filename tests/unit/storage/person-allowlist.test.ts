@@ -36,8 +36,6 @@ describe('PersonAllowlist', () => {
     let allowlist: PersonAllowlist;
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
         db = createTestDatabase();
         contacts = new ContactBackend(db);
         allowlist = new PersonAllowlist(db);

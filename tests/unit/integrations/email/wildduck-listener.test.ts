@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { EmailFolder } from '@/config';
 import { withReaderText } from '@/errors';
@@ -46,14 +47,6 @@ function inbox(count: number): Page {
     return page(range(1, count));
 }
 
-/** Enough microtask turns for a pass over a full batch to settle. */
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 150; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the pass's promise chain.
-        await Promise.resolve();
-    }
-}
-
 describe('createWildDuckListener', () => {
     let listMessagesPage: ReturnType<typeof mock<(folder: string, options: { unseen?: boolean, limit?: number, next?: string }) => Promise<Page>>>;
     let getFullMessage: ReturnType<typeof mock<(folder: string, uid: number) => Promise<EmailMetadata | null>>>;
@@ -74,7 +67,7 @@ describe('createWildDuckListener', () => {
     /** Let `ms` pass, and the pass that comes due finish. */
     async function elapse(ms: number): Promise<void> {
         jest.advanceTimersByTime(ms);
-        await flush();
+        flushMicrotasks();
     }
 
     /** Start the listener as the application does, and let the first pass finish. */
@@ -86,8 +79,6 @@ describe('createWildDuckListener', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
         listMessagesPage = mock(async () => inbox(0));
         getFullMessage = mock(async (_folder: string, uid: number) => makeEmail(uid));
         processEmail = mock(async () => undefined);
@@ -614,7 +605,7 @@ describe('createWildDuckListener', () => {
             for(const resolve of finish.slice(0, 3)) {
                 resolve();
             }
-            await flush();
+            flushMicrotasks();
             expect(stopped).toBe(false);
 
             finish[3]();

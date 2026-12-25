@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { Collection, type Client } from 'discord.js';
 import { writeChannel } from '../helpers/channel-rows';
-import { eventLoopTurn } from '../helpers/event-loop';
+import { eventLoopTurn, flushMicrotasks } from '../helpers/event-loop';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import { networkGuard } from '../helpers/network-guard';
 import * as frames from '../helpers/sdk-frames';
@@ -80,14 +80,6 @@ async function until(what: string, condition: () => boolean, stepMs = 25): Promi
         }
     }
     throw new Error(`never happened: ${what}; errors ${JSON.stringify(mockLogger.error.mock.calls)}`);
-}
-
-/** Runs pending promise steps for a while, to show that something does not happen. */
-async function settle(): Promise<void> {
-    for(let turn = 0; turn < 300; turn += 1) {
-        // eslint-disable-next-line no-await-in-loop -- drains one promise step at a time
-        await Promise.resolve();
-    }
 }
 
 /**
@@ -269,7 +261,6 @@ describe('an application whose bot becomes ready', () => {
 
     /** Builds the application over an empty database, which a test can then fill before the start. */
     async function build(config: Config = CONFIG): Promise<void> {
-        mockLogger.error.mockClear();
         discord = fakeDiscord();
         const openDatabase = mockAppDatabase();
         await launch(config);
@@ -399,8 +390,7 @@ describe('an application whose bot becomes ready', () => {
     /** Ends each turn as it comes, and acknowledges each note, until there is no new one for 20 seconds: a slow channel can hold a search up for 15. Returns all {@link prompts}. */
     async function answerAll(session: FakeQuery): Promise<string[]> {
         for(let read = session.consumedPrompts.length, idle = 0; idle < 20; idle += 1) {
-            // eslint-disable-next-line no-await-in-loop -- one turn after the other
-            await settle();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             const added = session.consumedPrompts.slice(read);
             if(added.length > 0) {
@@ -467,7 +457,7 @@ describe('an application whose bot becomes ready', () => {
         expect(JSON.stringify(session.consumedPrompts[1].message.content)).toContain('A message was lost');
 
         const stopping = stop();
-        await settle();
+        flushMicrotasks();
         expect([stopping.done, session.interruptCalls, session.closeCalls, savedAtClose]).toEqual([false, 0, 0, undefined]);
 
         session.emit(frames.resultSuccess({ result: 'I will send it again' }));
@@ -480,7 +470,7 @@ describe('an application whose bot becomes ready', () => {
         await build();
         const session = await startOpening();
         const stopping = stop();
-        await settle();
+        flushMicrotasks();
         expect([stopping.done, savedAtClose]).toEqual([false, undefined]);
 
         session.emit(frames.init(SESSION));
@@ -498,7 +488,7 @@ describe('an application whose bot becomes ready', () => {
 
         const stopping = stop();
         discord.events.emit('clientReady', discord.client);
-        await settle();
+        flushMicrotasks();
         const whileStarting = [stopping.done, savedAtClose, sessions.length];
 
         // A session that opened by mistake gets its answer, and nothing is checked before the stop has
@@ -525,7 +515,7 @@ describe('an application whose bot becomes ready', () => {
         await until('the tool sends', () => sending.mock.calls.length > 0);
 
         const stopping = stop();
-        await settle();
+        flushMicrotasks();
         expect([stopping.done, savedAtClose]).toEqual([false, undefined]);
         post.reject(Object.assign(new Error('Service Unavailable'), { status: 503 }));
         await finish(stopping);
@@ -549,7 +539,7 @@ describe('an application whose bot becomes ready', () => {
 
         await becomeReady();
         await until('the answer is posted', () => discord.posts.length > 0);
-        await settle();
+        flushMicrotasks();
         await finish(stop());
 
         expect(discord.posts).toEqual([{ channel: DM, content: 'The photos are ready' }]);
@@ -591,7 +581,7 @@ describe('an application whose bot becomes ready', () => {
         const session = await startOpening();
         discord.say('Hello Izzy');
         const checkpoints = new CheckpointManager({ store: new OperationalStateBackend(db) });
-        await settle();
+        flushMicrotasks();
         const [{ id }] = discord.history;
         expect(await checkpoints.load(DM)).toMatchObject({ lastSeenMessageId: id, handled: { messageId: String(BigInt(id) - 1n) } });
         expect(prompts(session)).toEqual([]);
@@ -601,7 +591,7 @@ describe('an application whose bot becomes ready', () => {
         await until('the message reaches the session', () => prompts(session).length === 1);
         session.emit(frames.resultSuccess({ result: 'Hello Craig' }));
         await until('the answer is posted', () => discord.posts.length === 1);
-        await settle();
+        flushMicrotasks();
 
         expect(prompts(session)).toEqual([expect.stringContaining('Hello Izzy')]);
         expect(discord.posts).toEqual([{ channel: DM, content: 'Hello Craig' }]);
@@ -612,13 +602,13 @@ describe('an application whose bot becomes ready', () => {
         const session = await startOpening();
         const attachments = new Map([['1', { url: 'https://cdn.discordapp.com/photo.png', name: 'photo.png', contentType: 'image/png', size: 10, width: 1, height: 1 }]]);
         discord.say('', 'dm', { attachments });
-        await settle();
+        flushMicrotasks();
         session.emit(frames.init(SESSION));
         session.emitAck(session.consumedPrompts[0]);
         await until('the message reaches the session', () => prompts(session).length === 1);
         session.emit(frames.resultSuccess({ result: 'A nice photo' }));
         await until('the answer is posted', () => discord.posts.length === 1);
-        await settle();
+        flushMicrotasks();
 
         // The download fails, because the test has no network; Izzy is told of the attachment.
         expect(prompts(session)).toEqual([expect.stringContaining('photo.png')]);
@@ -641,7 +631,7 @@ describe('an application whose bot becomes ready', () => {
         await until('the mention reaches the session', () => prompts(session).length === 1);
         session.emit(frames.resultSuccess({ result: 'Done' }));
         await until('the answer is posted', () => discord.posts.length === 1);
-        await settle();
+        flushMicrotasks();
 
         expect(prompts(session)).toEqual([expect.stringContaining('water them')]);
         expect(prompts(session)[0]).not.toMatch(/roses|tulips/);
@@ -650,7 +640,7 @@ describe('an application whose bot becomes ready', () => {
     test('an ordinary message and then a mention, sent at once, reach the session in that order', async () => {
         await build();
         const session = await becomeReady();
-        await settle();
+        flushMicrotasks();
         discord.say('The roses are out', 'garden');
         discord.say(`<@${BOT}> water them`, 'garden');
         await until('a message reaches the session', () => prompts(session).length === 1);
@@ -680,7 +670,7 @@ describe('an application whose bot becomes ready', () => {
         await build();
         await becomeReady();
         discord.say('Hello Izzy');
-        await settle();
+        flushMicrotasks();
         await rebuild();
         const at = new Date(Date.now() - 60_000);
         const before = new SessionJournalBackend(db);
@@ -705,7 +695,7 @@ describe('an application whose bot becomes ready', () => {
         await becomeReady();
         discord.say('Hello Izzy');
         discord.say('The roses are out', 'garden');
-        await settle();
+        flushMicrotasks();
         await rebuild();
         discord.write('Are you there?');
         await new SessionJournalBackend(db).append('conversation', { type: 'task_started', taskId: 'task-1', description: 'Index the photos', at: new Date(Date.now() - 60_000) });
@@ -713,7 +703,7 @@ describe('an application whose bot becomes ready', () => {
         jest.advanceTimersByTime(1000);
         const session = await startOpening();
         discord.say('Back again');
-        await settle();
+        flushMicrotasks();
         session.emit(frames.init(SESSION));
         session.emitAck(session.consumedPrompts[0]);
         await sessionsAttached();
@@ -765,7 +755,7 @@ describe('an application whose bot becomes ready', () => {
             await until('the message reaches the session', () => prompts(session).length === 1, 1000);
             session.emit(frames.resultSuccess({ result: 'Hello Craig' }));
             await until('the answer is posted', () => discord.posts.length === 1);
-            await settle();
+            flushMicrotasks();
 
             expect(prompts(session)).toEqual([expect.stringContaining('Hello Izzy')]);
             expect(discord.posts).toEqual([{ channel: DM, content: 'Hello Craig' }]);
@@ -818,7 +808,7 @@ describe('an application whose bot becomes ready', () => {
             await until('the mention reaches the session', () => prompts(session).length === 1, 1000);
             session.emit(frames.resultSuccess({ result: 'Done' }));
             await until('the answer is posted', () => discord.posts.length === 1);
-            await settle();
+            flushMicrotasks();
 
             expect(prompts(session)).toEqual([expect.stringContaining('water them')]);
             expect(prompts(session)[0]).not.toMatch(/roses are|tulips/);
@@ -941,7 +931,7 @@ describe('an application whose bot becomes ready', () => {
             const receipt = Promise.withResolvers<void>();
             jest.spyOn(InboxManager.prototype, 'recordActivity').mockImplementationOnce(() => receipt.promise);
             discord.say('Back again');
-            await settle();
+            flushMicrotasks();
             await markRead(session);
             receipt.reject(new Error('disk I/O error'));
             expect(await answerAll(session)).toEqual([
@@ -960,7 +950,7 @@ describe('an application whose bot becomes ready', () => {
             jest.advanceTimersByTime(1000);
             discord.startSession();
             discord.events.emit('messageCreate', answered);
-            await settle();
+            flushMicrotasks();
             discord.say('Back again');
             await until('the new message reaches the session', () => session.consumedPrompts.length === 3);
             discord.events.emit('shardReady', 0);
@@ -994,7 +984,7 @@ describe('an application whose bot becomes ready', () => {
             const session = await loseConnection();
             discord.write('Are you there?');
             discord.events.emit('shardResume', 0, 1);
-            await settle();
+            flushMicrotasks();
 
             expect(session.consumedPrompts).toHaveLength(2);
         });
@@ -1027,7 +1017,7 @@ describe('an application whose bot becomes ready', () => {
             discord.write('Are you there?');
             discord.search.failure = new Error('read ECONNRESET');
             discord.replaceSession();
-            await settle();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             discord.say('Back again');
             expect(await answerAll(session)).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining('Back again')]);
@@ -1040,7 +1030,7 @@ describe('an application whose bot becomes ready', () => {
             await build();
             const session = await startOpening();
             discord.say('Hello Izzy');
-            await settle();
+            flushMicrotasks();
             discord.events.emit('shardReconnecting', 0);
             jest.advanceTimersByTime(1000);
             discord.write('Are you there?');
@@ -1070,7 +1060,7 @@ describe('an application whose bot becomes ready', () => {
             discord.write('Are you there?');
             discord.search.failure = new Error('read ECONNRESET');
             discord.replaceSession();
-            await settle();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             discord.say('Back again');
             expect(await answerAll(session)).toHaveLength(2);
@@ -1126,7 +1116,7 @@ describe('an application whose bot becomes ready', () => {
             discord.search.failure = new Error('read ECONNRESET');
             const receipt = jest.spyOn(CheckpointManager.prototype, 'updateLastSeen').mockRejectedValueOnce(new Error('database is locked'));
             discord.replaceSession();
-            await settle();
+            flushMicrotasks();
             discord.say('Back again');
             await until('the receipt fails', () => receipt.mock.calls.length === 1);
             jest.advanceTimersByTime(1000);
@@ -1169,9 +1159,9 @@ describe('an application whose bot becomes ready', () => {
             discord.write('So are the tulips', 'garden');
             jest.advanceTimersByTime(1000);
             discord.say('And the lilies', 'garden');
-            await settle();
+            flushMicrotasks();
             session.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
-            await settle();
+            flushMicrotasks();
             discord.replaceSession();
             const told = await answerAll(session);
 
@@ -1203,7 +1193,7 @@ describe('an application whose bot becomes ready', () => {
         await build();
         await storeChannel(GARDEN, true);
         const session = await becomeReady();
-        await settle();
+        flushMicrotasks();
         const original = Promise.withResolvers<unknown>();
         const fetchReference = mock(() => original.promise);
         discord.say('Yes, the red ones', 'garden', { reference: { messageId: '1' }, fetchReference });
@@ -1219,10 +1209,10 @@ describe('an application whose bot becomes ready', () => {
         await build();
         await storeChannel(GARDEN, true);
         await becomeReady();
-        await settle();
+        flushMicrotasks();
         discord.say('Yes, the red ones', 'garden', { reference: { messageId: '1' }, fetchReference: async () => ({ author: { id: BOT } }) });
         discord.say(`<@${BOT}> water them`, 'garden', { mentions: { users: new Map([[BOT, {}]]), has: () => true } });
-        await settle();
+        flushMicrotasks();
         await rebuild();
         discord.unfetchable.set('1', Object.assign(new Error('Service Unavailable'), { status: 503 }));
         const told = await answerAll(await becomeReady());
@@ -1241,7 +1231,7 @@ describe('an application whose bot becomes ready', () => {
         }
         await until('all messages are received', () => received.mock.calls.length === 52, 0);
         // The gate gets a message just after its receipt.
-        await settle();
+        flushMicrotasks();
         session.emit(frames.init(SESSION));
         session.emitAck(session.consumedPrompts[0]);
         await sessionsAttached();
@@ -1293,7 +1283,7 @@ describe('an application whose bot becomes ready', () => {
         expect(discord.posts).toEqual([{ channel: ADMIN, content: expect.stringMatching(new RegExp(`^<@${CRAIG}> Izzy's perch session ended at <t:\\d+:f> and could not be reopened\\.`)) }]);
         mockLogger.info.mockClear();
         jest.advanceTimersByTime(3 * 3_600_000);
-        await settle();
+        flushMicrotasks();
         expect(mockLogger.info).not.toHaveBeenCalledWith(expect.anything(), 'Starting perch slot');
 
         await ask(conversation, 'Hello Izzy');
@@ -1309,7 +1299,7 @@ describe('an application whose bot becomes ready', () => {
         const { conversation, perch } = await becomeReadyWithPerch(async () => {
             discord.say('The roses are out', 'garden');
             discord.say('So are the tulips', 'garden');
-            await settle();
+            flushMicrotasks();
         });
         await until('the first message reaches the perch session', () => prompts(perch).length === 1);
         expect(prompts(perch)[0]).toContain('The roses are out');
@@ -1330,7 +1320,7 @@ describe('an application whose bot becomes ready', () => {
         await build(withPerch);
         await storeChannel(GARDEN, false, 'perch-time');
         const { conversation, perch } = await becomeReadyWithPerch();
-        await settle();
+        flushMicrotasks();
         discord.say('The roses are out', 'garden');
         await until('the message reaches the perch session', () => prompts(perch).length === 1);
         if(isAnswered) {
@@ -1354,19 +1344,19 @@ describe('an application whose bot becomes ready', () => {
         await build(withPerch);
         await storeChannel(GARDEN, false, 'perch-time');
         const { perch } = await becomeReadyWithPerch();
-        await settle();
+        flushMicrotasks();
         if(isDuringSlot) {
             await until('the slot starts', () => prompts(perch).length === 1, 100);
         }
         discord.say('The roses are out', 'garden');
-        await settle();
+        flushMicrotasks();
         if(isDuringSlot) {
             perch.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
         }
         await until('the message reaches the perch session', () => prompts(perch).some(prompt => prompt.includes('The roses are out')));
 
         const stopping = stop();
-        await settle();
+        flushMicrotasks();
         expect(stopping.done).toBe(false);
         const { posts } = discord;
         perch.emit(frames.resultSuccess({ result: 'I will water them' }));
@@ -1384,7 +1374,7 @@ describe('an application whose bot becomes ready', () => {
         await build(withPerch);
         await storeChannel(GARDEN, false, 'perch-time');
         const { perch } = await becomeReadyWithPerch();
-        await settle();
+        flushMicrotasks();
         const posting = Promise.withResolvers<undefined>();
         discord.gate.accept = () => posting.promise;
         discord.say('The roses are out', 'garden');
@@ -1394,9 +1384,9 @@ describe('an application whose bot becomes ready', () => {
         await until('the second message reaches the perch session', () => prompts(perch).length === 2);
 
         const stopping = stop();
-        await settle();
+        flushMicrotasks();
         perch.emit(frames.resultSuccess({ result: 'I will water the tulips' }));
-        await settle();
+        flushMicrotasks();
         expect(stopping.done).toBe(false);
         const { posts } = discord;
         posting.resolve(undefined);
@@ -1414,10 +1404,10 @@ describe('an application whose bot becomes ready', () => {
         const { perch } = await becomeReadyWithPerch();
         await until('the slot starts', () => prompts(perch).length === 1, 100);
         discord.say('The roses are out', 'garden');
-        await settle();
+        flushMicrotasks();
 
         const stopping = stop();
-        await settle();
+        flushMicrotasks();
         perch.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
         await rebuild(withPerch, stopping);
         const next = await becomeReadyWithPerch();
@@ -1472,7 +1462,7 @@ describe('an application whose bot becomes ready', () => {
 
         const stopping = stop();
         lastAttempt.fail(new Error('the CLI does not start'));
-        await settle();
+        flushMicrotasks();
         expect([stopping.done, savedAtClose]).toEqual([false, undefined]);
         commands.resolve(undefined);
         await starting;
@@ -1495,7 +1485,7 @@ describe('an application whose bot becomes ready', () => {
             dedupeKey:   'waiting',
             progress:    { attemptCount: 0, deliveryToken: 'waiting' },
         });
-        await settle();
+        flushMicrotasks();
         expect(discord.posts).toEqual([]);
 
         await app!.start();

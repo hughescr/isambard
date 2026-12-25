@@ -1,6 +1,7 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
 import type { Channel } from 'discord.js';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import type { NotifyParams } from '@/agent';
 import type { ChannelId } from '@/config';
@@ -97,11 +98,6 @@ function editedEmbeds(h: Harness): unknown[] {
 }
 
 describe('createApprovedActionOutcomeDelivery', () => {
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
-    });
-
     test('notifies Izzy with the described source, key, text and wake', async () => {
         const h = makeHarness();
 
@@ -165,10 +161,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
         }));
 
         const delivery = h.deliver(row());
-        for(let turn = 0; turn < 10; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- drain the delivery's microtask hops up to the pending edit.
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(h.edit).toHaveBeenCalledTimes(1);
         expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeDefined();
 
@@ -372,8 +365,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
         const release = inspectCardEditGate(h.cardEdits).hold('card-msg');
 
         const delivery = h.deliver(row());
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(h.fetchChannel).not.toHaveBeenCalled();
         expect(h.edit).not.toHaveBeenCalled();
 
@@ -530,10 +522,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
             const releaseClick = inspectCardEditGate(h.cardEdits).hold('card-msg');
 
             const delivery = h.deliver(ESCALATED);
-            for(let turn = 0; turn < 10; turn++) {
-                // eslint-disable-next-line no-await-in-loop -- drain the delivery's microtask hops up to the held card.
-                await Promise.resolve();
-            }
+            flushMicrotasks();
             expect(h.get).not.toHaveBeenCalled();
 
             h.get.mockImplementation(async () => ({ ...ESCALATED, state: 'approved', updatedAt: '2026-09-25T12:00:00.000Z' }));
@@ -587,10 +576,7 @@ describe('createApprovedActionOutcomeDelivery', () => {
                 settled = true;
                 return result;
             });
-            for(let turn = 0; turn < 20; turn++) {
-                // eslint-disable-next-line no-await-in-loop -- drain delivery's microtask hops up to the pending send.
-                await Promise.resolve();
-            }
+            flushMicrotasks();
             expect(h.send).toHaveBeenCalledTimes(1);
             expect(settled).toBe(false);
             expect(h.markAdminNotified).not.toHaveBeenCalled();

@@ -80,12 +80,11 @@ describe('AllowlistSagaBackend', () => {
         backend = new AllowlistSagaBackend(db);
         jest.useFakeTimers();
         jest.setSystemTime(new Date(writeTime));
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         jest.useRealTimers();
-        mockLogger.warn.mockClear();
+
         db.close();
     });
 

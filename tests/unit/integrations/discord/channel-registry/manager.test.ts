@@ -72,8 +72,6 @@ describe('ChannelRegistryManager', () => {
         for(const server of servers.values()) {
             server.available = true;
         }
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {

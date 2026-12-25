@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, mock, jest, spyOn } from 'bun:test';
 import { type Client, ActivityType  } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { PresenceManager, type PresenceManagerDeps  } from '@/integrations/discord/presence/manager';
 import type { PresenceView } from '@/integrations/discord/presence/presence-view';
 import type { PresencePhase, PresenceConfig } from '@/integrations/discord/presence/types';
@@ -46,14 +47,6 @@ describe('PresenceManager Lifecycle', () => {
             logger:                mockLogger,
             ...overrides,
         });
-    }
-
-    /** Lets a fired interval callback's refresh (generate → retry wrapper → setActivity) settle. */
-    async function drainMicrotasks(): Promise<void> {
-        for(let i = 0; i < 10; i++) {
-            // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch)
-            await Promise.resolve();
-        }
     }
 
     beforeEach(() => {
@@ -136,7 +129,7 @@ describe('PresenceManager Lifecycle', () => {
 
             await manager.applyView(activeView);
             queuedCallback?.();
-            await drainMicrotasks();
+            flushMicrotasks();
 
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(idleCalls);
             expect(mockClient.user.setActivity).toHaveBeenLastCalledWith(thinkingActivity);
@@ -150,14 +143,14 @@ describe('PresenceManager Lifecycle', () => {
 
             // One tick while still idle: the loop is live.
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(2);
 
             await manager.applyView(activeView);
             expect(jest.getTimerCount()).toBe(0);
 
             jest.advanceTimersByTime(config.idleRefreshIntervalMs * 5);
-            await drainMicrotasks();
+            flushMicrotasks();
 
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(2);
         });
@@ -187,7 +180,7 @@ describe('PresenceManager Lifecycle', () => {
             const setActivityCalls = mockClient.user.setActivity.mock.calls.length;
 
             manager.start();
-            await drainMicrotasks();
+            flushMicrotasks();
 
             expect(setIntervalSpy.mock.calls).toHaveLength(setIntervalCalls);
             expect(jest.getTimerCount()).toBe(expectedTimers);
@@ -199,7 +192,7 @@ describe('PresenceManager Lifecycle', () => {
             const manager = createManager();
 
             expect(() => manager.start()).not.toThrow();
-            await drainMicrotasks();
+            flushMicrotasks();
             manager.stop();
 
             expect(mockIdleGenerator.generate).not.toHaveBeenCalled();
@@ -228,7 +221,7 @@ describe('PresenceManager Lifecycle', () => {
             expect(jest.getTimerCount()).toBe(0);
             expect(mockLogger.debug).toHaveBeenCalledWith('Stopped idle status refresh');
             jest.advanceTimersByTime(config.idleRefreshIntervalMs + 50);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(idleCalls);
         });
     });
@@ -353,7 +346,7 @@ describe('PresenceManager Lifecycle', () => {
             expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
 
             jest.advanceTimersByTime(config.idleRefreshIntervalMs + 50);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
             expect(setIntervalSpy).toHaveBeenCalledTimes(1);
             expect(mockClient.user.setActivity).toHaveBeenLastCalledWith({ name: '💬 • 1 🪾 • Status for responding', type: ActivityType.Custom });

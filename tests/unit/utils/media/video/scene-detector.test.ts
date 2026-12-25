@@ -42,7 +42,6 @@ describe('detectScenes', () => {
     it('warns only for nonzero exit with no scene output', async () => {
         const warnSpy = spyOn(logger, 'warn');
         try {
-            warnSpy.mockClear();
             await detectScenes('input.mp4', 10, makeRunner('', 0));
             await detectScenes('input.mp4', 10, makeRunner('lavfi.scd.time=3.000', 1));
             expect(warnSpy).not.toHaveBeenCalled();

@@ -1,18 +1,11 @@
 import { describe, test, expect, beforeEach, afterEach, mock, jest, type Mock } from 'bun:test';
 import type { Logger } from '@hughescr/logger';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import type { ActivityLogger } from '@/agent/activity-types';
 import { createPerchDriver, type PerchDriverDeps, type PerchSlotHooks } from '@/agent/perch/perch-driver';
 import type { PerchConfig } from '@/agent/perch/types';
 import type { Conductor, Envelope, SubmitOptions, TurnResult } from '@/agent/session';
-
-/** Flushes enough microtask ticks for a promise chain (e.g. an awaited contextBuilder call) to settle. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 5; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
 
 const RESULT_BASE = { envelopeId: 'envelope-id', sessionId: 'session-id', contextUsagePercent: 0 };
 
@@ -176,7 +169,7 @@ describe('createPerchDriver', () => {
             driver.runSlot('afternoon');
             clock.advance((MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS);
             context.resolve('');
-            await flush();
+            flushMicrotasks();
 
             expect(conductor.submissions[0].options.signal?.aborted).toBe(true);
         });
@@ -185,7 +178,7 @@ describe('createPerchDriver', () => {
             const driver = createPerchDriver(deps);
             driver.runSlot('afternoon');
             conductor.submissions[0].resolve(makeTurnResult());
-            await flush();
+            flushMicrotasks();
             clock.advance(MINUTE_MS);
             driver.runSlot('afternoon');
 
@@ -218,7 +211,7 @@ describe('createPerchDriver', () => {
             expect(driver.runSlot('afternoon')).toBe('refused');
             paused = false;
             conductor.submissions[0].resolve(makeTurnResult());
-            await flush();
+            flushMicrotasks();
 
             expect(conductor.submit).toHaveBeenCalledTimes(1);
         });
@@ -230,13 +223,13 @@ describe('createPerchDriver', () => {
             expect(driver.runSlot('afternoon')).toBe('deferred');
             paused = true;
             conductor.submissions[0].resolve(makeTurnResult());
-            await flush();
+            flushMicrotasks();
             expect(conductor.submit).toHaveBeenCalledTimes(1);
 
             paused = false;
             expect(driver.runSlot('afternoon')).toBe('started');
             conductor.submissions[1].resolve(makeTurnResult());
-            await flush();
+            flushMicrotasks();
             expect(conductor.submit).toHaveBeenCalledTimes(2);
         });
     });
@@ -267,7 +260,7 @@ describe('createPerchDriver', () => {
         const driver = createPerchDriver(deps);
         driver.runSlot('afternoon');
         conductor.submissions[0].resolve({ ...RESULT_BASE, status: 'withdrawn', response: null, cancellationSource: 'caller_signal' });
-        await flush();
+        flushMicrotasks();
 
         expect(activityLogger.log).toHaveBeenLastCalledWith({ type: 'perch-end', summary: 'Perch slot withdrawn before its turn started' });
         expect(logger.info).toHaveBeenLastCalledWith({ slot: 'afternoon' }, 'Perch slot withdrawn before its turn started');
@@ -298,7 +291,7 @@ describe('createPerchDriver', () => {
         expect(conductor.submit).toHaveBeenCalledTimes(1);
 
         conductor.submissions[0].resolve(makeTurnResult());
-        await Promise.resolve();
+        flushMicrotasks();
 
         // Exactly one new submission, for the hour current at completion time (11 -> unscheduled).
         expect(conductor.submit).toHaveBeenCalledTimes(2);
@@ -306,7 +299,7 @@ describe('createPerchDriver', () => {
         expect(conductor.submissions[1].envelope.text).toContain('Unscheduled');
 
         conductor.submissions[1].resolve(makeTurnResult());
-        await flush();
+        flushMicrotasks();
         expect(conductor.submit).toHaveBeenCalledTimes(2);
     });
 
@@ -315,7 +308,7 @@ describe('createPerchDriver', () => {
         driver.runSlot('afternoon');
 
         conductor.submissions[0].resolve(makeTurnResult());
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(activityLogger.log).toHaveBeenCalledWith({
             type:    'perch-end',
@@ -361,7 +354,7 @@ describe('createPerchDriver', () => {
             driver.runSlot('afternoon');
 
             conductor.submissions[0].resolve(makeTurnResult());
-            await flush();
+            flushMicrotasks();
 
             expect(calls).toEqual(['start', 'end']);
         });
@@ -374,7 +367,7 @@ describe('createPerchDriver', () => {
             clock.advance((MAX_SESSION_MINUTES + INTERRUPT_GRACE_MINUTES) * MINUTE_MS);
             expect(calls).toEqual(['start']);
             conductor.submissions[0].resolve(makeInterruptedTurnResult());
-            await flush();
+            flushMicrotasks();
 
             expect(calls).toEqual(['start', 'end']);
         });
@@ -386,7 +379,7 @@ describe('createPerchDriver', () => {
             driver.runSlot('afternoon');
 
             conductor.submissions[0].resolve(makeTurnResult());
-            await flush();
+            flushMicrotasks();
 
             expect(calls).toEqual(['start', 'end', 'start']);
         });
@@ -397,7 +390,7 @@ describe('createPerchDriver', () => {
             driver.runSlot('afternoon');
 
             conductor.submissions[0].reject(new Error('slot turn failed'));
-            await flush();
+            flushMicrotasks();
 
             expect(calls).toEqual(['start', 'end']);
         });
@@ -411,14 +404,14 @@ describe('createPerchDriver', () => {
         driver.runSlot('afternoon');
         const close = mock(() => undefined);
         const stopping = Promise.resolve(driver.stop()).then(close);
-        await flush();
+        flushMicrotasks();
         expect(close).not.toHaveBeenCalled();
         conductor.submissions[0].resolve(makeTurnResult());
-        await flush();
+        flushMicrotasks();
         expect(log).toHaveBeenCalledTimes(2);
         expect(driver.runSlot('afternoon')).toBe('refused');
         end.resolve();
-        await flush();
+        flushMicrotasks();
         expect(close).not.toHaveBeenCalled();
         start.resolve();
         await stopping;
@@ -435,7 +428,7 @@ describe('createPerchDriver', () => {
         const close = mock(() => undefined);
         const stopping = Promise.resolve(driver.stop()).then(close);
         context.resolve('context');
-        await flush();
+        flushMicrotasks();
         expect(conductor.submit).not.toHaveBeenCalled();
         expect(log).toHaveBeenCalledTimes(2);
         expect(close).not.toHaveBeenCalled();
@@ -471,7 +464,7 @@ describe('createPerchDriver', () => {
         driver.runSlot('afternoon');
 
         conductor.submissions[0].reject(new Error('SDK submit rejected'));
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), slot: 'afternoon' }), 'Perch slot turn failed');
         expect(activityLogger.log).toHaveBeenCalledWith(expect.objectContaining({ type: 'perch-end' }));
@@ -483,7 +476,7 @@ describe('createPerchDriver', () => {
         const driver = createPerchDriver(deps);
 
         driver.runSlot('afternoon');
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), type: 'perch-start' }), 'Failed to log perch activity');
     });
@@ -516,7 +509,7 @@ describe('createPerchDriver', () => {
             const driver = createPerchDriver(deps);
 
             driver.runSlot('afternoon');
-            await flush();
+            flushMicrotasks();
 
             expect(conductor.submissions[0].envelope.text).toContain('Quiet night, nothing pending.');
         });
@@ -527,7 +520,7 @@ describe('createPerchDriver', () => {
             const driver = createPerchDriver(deps);
 
             driver.runSlot('afternoon');
-            await flush();
+            flushMicrotasks();
 
             expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), slot: 'afternoon' }), 'Failed to build perch context; continuing without it');
             expect(conductor.submit).toHaveBeenCalledTimes(1);

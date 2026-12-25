@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { logger } from '@hughescr/logger';
 import type { Client, Message } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { mockLogger } from '../../../../setup';
 import { createContextPolicy, formatTimeHeader, systemClock, type Conductor } from '@/agent';
@@ -91,7 +92,6 @@ describe('messages found again after a restart', () => {
         muted = new Set();
         registered = [general];
         channelRequests = [];
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
@@ -177,13 +177,6 @@ describe('messages found again after a restart', () => {
     async function replayedIds(inbox: InboxManager = start()): Promise<string[]> {
         const replayed = await inbox.replayUnhandled();
         return replayed.map(message => message.id);
-    }
-
-    async function settle(): Promise<void> {
-        for(let i = 0; i < 50; i++) {
-            // eslint-disable-next-line no-await-in-loop -- sequential: each turn of the queue can start the next step
-            await Promise.resolve();
-        }
     }
 
     test('the newest received message is found in a channel with history', async () => {
@@ -352,9 +345,9 @@ describe('messages found again after a restart', () => {
             return undefined;
         });
 
-        await settle();
+        flushMicrotasks();
         jest.advanceTimersByTime(14_999);
-        await settle();
+        flushMicrotasks();
         expect(result).toBeUndefined();
         expect(mockLogger.warn).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
@@ -546,7 +539,7 @@ describe('messages found again after a restart', () => {
             hanging.add(general);
             const inbox = start();
             const replay = replayedIds(inbox);
-            await settle();
+            flushMicrotasks();
             jest.advanceTimersByTime(15_000);
             expect(await replay).toEqual([]);
             await receiveLive(inbox, live);

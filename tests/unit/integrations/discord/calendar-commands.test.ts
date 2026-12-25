@@ -1,5 +1,6 @@
 import { type Mock, describe, test, expect, beforeEach, mock } from 'bun:test';
 import { ComponentType, MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { withReaderText } from '@/errors';
 import type { CalendarRegistryBackend } from '@/integrations/caldav/calendar-registry/backend';
@@ -116,19 +117,6 @@ function createDeferred<T>(): PromiseWithResolvers<T> {
     return Promise.withResolvers<T>();
 }
 
-// The handler's await chain is finite and entirely microtask-driven (every collaborator here is
-// a resolved mock), so draining a fixed number of microtasks — far more than that chain can
-// contain — deterministically proves whether execution advanced past an awaited call, without a
-// real timer or a wall-clock delay.
-const MICROTASK_DRAIN = 200;
-
-async function drainMicrotasks(): Promise<void> {
-    for(let i = 0; i < MICROTASK_DRAIN; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- sequential awaits are the point: each turn must be its own microtask
-        await Promise.resolve();
-    }
-}
-
 async function expectHandlerToWaitForReply(
     invoke:    () => Promise<void>,
     editReply: Mock<(...args: unknown[]) => Promise<unknown>>,
@@ -142,7 +130,7 @@ async function expectHandlerToWaitForReply(
         await invoke();
         resolved = true;
     })();
-    await drainMicrotasks();
+    flushMicrotasks();
 
     expect(editReply).toHaveBeenCalledWith(expected);
     expect(resolved).toBe(false);
@@ -150,10 +138,6 @@ async function expectHandlerToWaitForReply(
     await handling;
     expect(resolved).toBe(true);
 }
-
-beforeEach(() => {
-    mockLogger.error.mockClear();
-});
 
 // ─── buildCalendarCommand() ───────────────────────────────────────────────────
 
@@ -283,7 +267,7 @@ describe('CalendarCommandHandler - permission checks', () => {
         deferReply.mockImplementation(() => acknowledgement.promise);
 
         const handling = handler.handle(asChatInput);
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(editReply).not.toHaveBeenCalled();
         acknowledgement.resolve();
@@ -301,7 +285,7 @@ describe('CalendarCommandHandler - permission checks', () => {
             await handler.handle(asChatInput);
             resolved = true;
         })();
-        await drainMicrotasks();
+        flushMicrotasks();
 
         expect(editReply).toHaveBeenCalledWith({ content: 'Only the admin can manage other users\' calendars.' });
         expect(resolved).toBe(false);
@@ -316,7 +300,7 @@ describe('CalendarCommandHandler - permission checks', () => {
         const { asChatInput, editReply } = createMockInteraction(USER_ID, null, 'list');
 
         const handling = handler.handle(asChatInput);
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(editReply).not.toHaveBeenCalled();
         record.resolve(null);
@@ -577,7 +561,7 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
                 await handler.handle(asChatInput);
                 resolved = true;
             })();
-            await drainMicrotasks();
+            flushMicrotasks();
 
             expect(editReply).toHaveBeenLastCalledWith({ content: expected, components: [] });
             expect(resolved).toBe(false);
@@ -760,9 +744,7 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
         ['of another protocol', null, 'alice:marker-secret@caldav.example.com/'],
     ])('refuses a server URL %s, and neither repeats, logs nor uses it', async (_name, group, serverUrl) => {
         const logMethods = Object.values(mockLogger);
-        for(const method of logMethods) {
-            method.mockClear();
-        }
+
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, group, 'add-server', {
             server_url: serverUrl, username: 'alice', password: 'typed-password', description: 'Work',
         });
@@ -936,7 +918,7 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
         awaitComponent.mockResolvedValue({ values: ['0'], deferUpdate: () => acknowledgement.promise });
 
         const handling = handler.handle(asChatInput);
-        await drainMicrotasks();
+        flushMicrotasks();
 
         expect(mockRegistry.addServer).not.toHaveBeenCalled();
         acknowledgement.resolve();
@@ -962,13 +944,13 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
             await handler.handle(asChatInput);
             resolved = true;
         })();
-        await drainMicrotasks();
+        flushMicrotasks();
 
         expect(mockRegistry.addServer).toHaveBeenCalledTimes(1);
         expect(editReply).not.toHaveBeenCalled();
         expect(resolved).toBe(false);
         stored.resolve();
-        await drainMicrotasks();
+        flushMicrotasks();
         expect(editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'Added server "Server" with 1 calendar(s):\n  - Only' }));
         expect(resolved).toBe(false);
         reply.resolve({});
@@ -1755,12 +1737,12 @@ describe('CalendarCommandHandler - /calendar shared add-server', () => {
             await handler.handle(asChatInput);
             resolved = true;
         })();
-        await drainMicrotasks();
+        flushMicrotasks();
 
         expect(mockRegistry.addSharedServer).toHaveBeenCalledTimes(1);
         expect(editReply).not.toHaveBeenCalled();
         stored.resolve();
-        await drainMicrotasks();
+        flushMicrotasks();
         expect(editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'Added shared server "Shared" with 1 calendar(s):\n  - Only' }));
         expect(resolved).toBe(false);
         reply.resolve({});

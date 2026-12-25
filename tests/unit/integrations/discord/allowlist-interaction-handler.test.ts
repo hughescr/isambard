@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { ButtonStyle, MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { AllowlistInteractionHandler, type AllowlistInteractionHandlerDeps } from '@/integrations/discord/allowlist-interaction-handler';
 import { BLUE, BRIGHT_GREEN } from '@/integrations/discord/colors';
@@ -10,13 +11,6 @@ import { contactFingerprint, type ContactBackend, type Contact, type PersonId } 
 // ---------------------------------------------------------------------------
 // Test constants
 // ---------------------------------------------------------------------------
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 const SAGA_ID           = 'saga-abc-123';
 const PERSON_ID         = 'person-xyz' as PersonId;
@@ -36,7 +30,7 @@ async function finishesBefore(reply: ReturnType<typeof mock>, handled: Promise<v
         return undefined;
     });
     try {
-        await drainMicrotasks(20);
+        flushMicrotasks();
         expect(reply).toHaveBeenCalledTimes(1);
         return settled;
     } finally {
@@ -137,8 +131,6 @@ describe('AllowlistInteractionHandler', () => {
     beforeEach(() => {
         deps    = makeDeps();
         handler = new AllowlistInteractionHandler(deps);
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     // -----------------------------------------------------------------------
@@ -700,7 +692,7 @@ describe('AllowlistInteractionHandler', () => {
             deferUpdate.mockImplementation(() => deferGate.promise);
             const pending = handler.handleModalSubmit(interaction);
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(deps.executor.submitName).not.toHaveBeenCalled();
             } finally {
                 deferGate.resolve();
@@ -718,7 +710,7 @@ describe('AllowlistInteractionHandler', () => {
                 return undefined;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(editReply).toHaveBeenCalledTimes(1);
                 expect(settled).toBe(false);
             } finally {
@@ -752,7 +744,7 @@ describe('AllowlistInteractionHandler', () => {
                 return undefined;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(showModal).toHaveBeenCalledTimes(1);
                 expect(settled).toBe(false);
             } finally {
@@ -767,7 +759,7 @@ describe('AllowlistInteractionHandler', () => {
             deferUpdate.mockImplementation(() => deferGate.promise);
             const pending = handler.handleButton(interaction);
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(deps.executor.confirmMatch).not.toHaveBeenCalled();
             } finally {
                 deferGate.resolve();
@@ -785,7 +777,7 @@ describe('AllowlistInteractionHandler', () => {
                 return undefined;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(editReply).toHaveBeenCalledTimes(1);
                 expect(settled).toBe(false);
             } finally {
@@ -813,7 +805,7 @@ describe('AllowlistInteractionHandler', () => {
                 return result;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(followUp).toHaveBeenCalledTimes(1);
                 expect(settled).toBe(false);
             } finally {
@@ -833,7 +825,7 @@ describe('AllowlistInteractionHandler', () => {
                 return result;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(followUp).toHaveBeenCalledTimes(1);
                 expect(settled).toBe(false);
             } finally {
@@ -853,7 +845,7 @@ describe('AllowlistInteractionHandler', () => {
                 return undefined;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(editReply).toHaveBeenCalledTimes(1);
                 expect(settled).toBe(false);
             } finally {
@@ -876,7 +868,7 @@ describe('AllowlistInteractionHandler', () => {
                 return undefined;
             });
             try {
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(editReply).toHaveBeenCalledTimes(1);
                 expect(settled).toBe(false);
             } finally {

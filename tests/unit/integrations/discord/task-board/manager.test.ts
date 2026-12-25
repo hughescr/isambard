@@ -6,6 +6,7 @@
  */
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
 import { EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import { TaskBoardManager } from '@/integrations/discord/task-board/manager';
 import type { TaskBoardTask, TaskBoardView } from '@/integrations/discord/task-board/types';
@@ -46,15 +47,6 @@ function distinct(description: string): TaskBoardView {
 /** A settled view for the same key, whose render differs from every other `settled(...)` view. */
 function settled(description: string, finishedAt: Date): TaskBoardView {
     return boardView({ state: 'done', tasks: [boardTask({ description, status: 'completed' })], finishedAt });
-}
-
-/** Drains the microtask queue deeply enough for the manager's send/edit chains to settle. */
-async function settle(): Promise<void> {
-    let chain = Promise.resolve();
-    for(let i = 0; i < 16; i++) {
-        chain = chain.then(() => undefined);
-    }
-    await chain;
 }
 
 /** The embeds payload passed to the Nth call of `sendPayloadToChannel` or `editMessage`. */
@@ -111,7 +103,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(fetchChannel).toHaveBeenCalledWith('chan-1');
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
@@ -132,7 +124,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager(3000, 'America/Los_Angeles');
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(embedOf(sendPayloadToChannel.mock.calls, 0).data.footer?.text).toBe('Updates every few seconds · Last update 1:36:43 PM');
         });
@@ -144,7 +136,7 @@ describe('TaskBoardManager', () => {
                 boardView(),
                 boardView({ key: 'chan-2:turn-9', channelId: 'chan-2', turnId: 'turn-9' }),
             ]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
         });
@@ -153,7 +145,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             const debugCalls = logger.debug.mock.calls as [Record<string, unknown>][];
             const posted = debugCalls.filter(call => call[0].msg === 'Task board posted');
@@ -167,7 +159,7 @@ describe('TaskBoardManager', () => {
 
             manager.applyViews([boardView()]);
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
         });
@@ -177,7 +169,7 @@ describe('TaskBoardManager', () => {
 
             manager.applyViews([distinct('first')]);
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
             expect(editMessage).toHaveBeenCalledTimes(1);
@@ -193,9 +185,9 @@ describe('TaskBoardManager', () => {
             const manager = makeManager(3000, 'America/Los_Angeles');
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).not.toHaveBeenCalled();
         });
@@ -204,16 +196,16 @@ describe('TaskBoardManager', () => {
             const manager = makeManager(3000, 'America/Los_Angeles');
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             advance(100);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(2900);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(embedOf(editMessage.mock.calls, 1).data.footer?.text).toBe('Updates every few seconds · Last update 1:36:46 PM');
@@ -223,9 +215,9 @@ describe('TaskBoardManager', () => {
             const manager = makeManager(3000, 'America/Los_Angeles');
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             expect(embedOf(editMessage.mock.calls, 0).data.footer?.text).toBe('Updates every few seconds · Last update 1:36:43 PM');
         });
@@ -240,7 +232,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
             expect(editMessage).not.toHaveBeenCalled();
@@ -250,9 +242,9 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).not.toHaveBeenCalled();
         });
@@ -261,9 +253,9 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
             expect(fetchChannel).toHaveBeenCalledTimes(1);
@@ -276,9 +268,9 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             expect((editMessage.mock.calls[0][1] as { embeds: EmbedBuilder[] }).embeds).toHaveLength(1);
         });
@@ -289,10 +281,10 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
 
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(embedOf(editMessage.mock.calls, 0).data.fields?.[0].name).toContain('second');
 
@@ -300,15 +292,15 @@ describe('TaskBoardManager', () => {
             manager.applyViews([distinct('third')]);
             advance(100);
             manager.applyViews([distinct('fourth')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(2799);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(1);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toContain('fourth');
         });
@@ -317,14 +309,14 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(3000);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toContain('third');
@@ -334,17 +326,17 @@ describe('TaskBoardManager', () => {
             const manager = makeManager(500);
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             advance(100);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(400);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
         });
 
@@ -352,18 +344,18 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(2999);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(1);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
         });
     });
@@ -373,18 +365,18 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
 
             const done = boardView({ state: 'done', tasks: [boardTask({ status: 'completed' })], finishedAt: new Date(clockMs) });
             manager.applyViews([done]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(embedOf(editMessage.mock.calls, 0).data.color).toBe(0x3B_A5_5C);
             expect((editMessage.mock.calls[0][1] as { embeds: EmbedBuilder[] }).embeds).toHaveLength(1);
 
             manager.applyViews([done]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
         });
@@ -393,10 +385,10 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
 
             manager.applyViews([boardView({ state: 'failed', tasks: [boardTask({ status: 'failed' })], finishedAt: new Date(clockMs) })]);
-            await settle();
+            flushMicrotasks();
 
             expect(embedOf(editMessage.mock.calls, 0).data.color).toBe(0xDA_37_3C);
         });
@@ -405,22 +397,22 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(100);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.applyViews([boardView({ state: 'done', tasks: [boardTask({ status: 'completed' })], finishedAt: new Date(clockMs) })]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             advance(10_000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
         });
 
@@ -430,17 +422,17 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(3000);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
             expect(editMessage).toHaveBeenCalledTimes(2);
@@ -453,22 +445,22 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
             advance(3000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             manager.applyViews([settled('second', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(3);
             expect(embedOf(editMessage.mock.calls, 2).data.color).toBe(0x3B_A5_5C);
 
             manager.applyViews([settled('third', new Date(clockMs))]);
             advance(10_000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(3);
         });
 
@@ -476,15 +468,15 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([boardView({ state: 'done', tasks: [boardTask({ status: 'completed' })], finishedAt: new Date(clockMs) })]);
-            await settle();
+            flushMicrotasks();
 
             manager.applyViews([]);
-            await settle();
+            flushMicrotasks();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
         });
 
@@ -493,7 +485,7 @@ describe('TaskBoardManager', () => {
             const view = boardView({ key: 'Chan-1:Turn-1', channelId: 'Chan-1' });
 
             manager.applyViews([view]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
 
             // If the live-key set were lowercased before checking `this.boards.keys()` (which
@@ -501,7 +493,7 @@ describe('TaskBoardManager', () => {
             // `live`, the board would be forgotten, and this second apply would post it again
             // as brand new instead of leaving it alone.
             manager.applyViews([view]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
         });
     });
@@ -514,7 +506,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
 
             const firstWarns = (logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board send failed; will retry on the next update');
@@ -522,7 +514,7 @@ describe('TaskBoardManager', () => {
             expect(firstWarns[0][0].boardKey).toBe('chan-1:turn-1');
 
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
 
             const abandonWarns = (logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board send failed twice; abandoning this board');
@@ -530,7 +522,7 @@ describe('TaskBoardManager', () => {
             expect(abandonWarns[0][0].boardKey).toBe('chan-1:turn-1');
 
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
             expect(editMessage).not.toHaveBeenCalled();
         });
@@ -548,7 +540,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
             expect(logger.warn).not.toHaveBeenCalled();
@@ -561,13 +553,13 @@ describe('TaskBoardManager', () => {
             });
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('third')]);
             manager.applyViews([settled('fourth', new Date(clockMs))]);
             advance(10_000);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
             expect(editMessage).not.toHaveBeenCalled();
         });
@@ -579,12 +571,12 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
 
             manager.applyViews([distinct('second')]);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
         });
@@ -601,9 +593,9 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
             expect(embedOf(sendPayloadToChannel.mock.calls, 1).data.fields?.[0].name).toContain('second');
@@ -639,7 +631,7 @@ describe('TaskBoardManager', () => {
                 const manager = makeManager();
 
                 manager.applyViews([distinct('first')]);
-                await settle();
+                flushMicrotasks();
 
                 const [first, second] = payloads();
                 expect(first.nonce).toMatch(/^iz[0-9a-f]{17}000000$/);
@@ -651,7 +643,7 @@ describe('TaskBoardManager', () => {
                 const manager = makeManager();
 
                 manager.applyViews([boardView(), boardView({ key: 'chan-2:turn-9', channelId: 'chan-2', turnId: 'turn-9' })]);
-                await settle();
+                flushMicrotasks();
 
                 const [first, second] = payloads();
                 expect(second.nonce).not.toBe(first.nonce);
@@ -662,7 +654,7 @@ describe('TaskBoardManager', () => {
                 const manager = makeManager();
 
                 manager.applyViews([distinct('first')]);
-                await settle();
+                flushMicrotasks();
                 expect(logger.warn.mock.calls).toEqual([[{
                     boardKey:  'chan-1:turn-1',
                     channelId: 'chan-1',
@@ -672,7 +664,7 @@ describe('TaskBoardManager', () => {
 
                 clockMs += 5000;
                 manager.applyViews([distinct('second')]);
-                await settle();
+                flushMicrotasks();
 
                 const [first, second] = payloads();
                 expect(second).toEqual(first);
@@ -690,7 +682,7 @@ describe('TaskBoardManager', () => {
                 const manager = makeManager();
 
                 manager.applyViews([distinct('first')]);
-                await settle();
+                flushMicrotasks();
 
                 expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
                 expect(logger.warn.mock.calls).toEqual([[{
@@ -707,11 +699,11 @@ describe('TaskBoardManager', () => {
                 const manager = makeManager();
 
                 manager.applyViews([distinct('first')]);
-                await settle();
+                flushMicrotasks();
                 manager.applyViews([distinct('second')]);
-                await settle();
+                flushMicrotasks();
                 manager.applyViews([distinct('third')]);
-                await settle();
+                flushMicrotasks();
 
                 expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
                 expect(logger.warn).toHaveBeenCalledTimes(2);
@@ -735,11 +727,11 @@ describe('TaskBoardManager', () => {
                 });
                 const manager = makeManager();
                 manager.applyViews([distinct('first')]);
-                await settle();
+                flushMicrotasks();
                 manager.applyViews([settled('finished', new Date(clockMs))]);
                 expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
                 first.reject(failure);
-                await settle();
+                flushMicrotasks();
             }
 
             test('an unclear failure repeats the first message at once and edits in the newer view', async () => {
@@ -777,7 +769,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).not.toHaveBeenCalled();
             const warns = (logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board send failed; will retry on the next update');
@@ -789,7 +781,7 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([boardView()]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).not.toHaveBeenCalled();
             expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -809,29 +801,29 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(warnsWith('Task board final edit failed; retrying once')).toHaveLength(1);
             expect(warnsWith('Task board final edit failed; retrying once')[0][0].boardKey).toBe('chan-1:turn-1');
 
             advance(2999);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(1);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(warnsWith('Task board final edit failed twice; leaving the board as it stands')).toHaveLength(1);
 
             advance(10_000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             // The board was never finalised, so a genuinely new terminal view is still edited.
             manager.applyViews([settled('second', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(3);
         });
 
@@ -846,7 +838,7 @@ describe('TaskBoardManager', () => {
             });
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             // The warning is logged before the retry timer is armed; a view applied from inside it
             // arms its own trailing timer first, which then edits and leaves the board `live`.
             logger.warn = mock((entry: Record<string, unknown>) => {
@@ -857,29 +849,29 @@ describe('TaskBoardManager', () => {
             });
 
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             advance(2000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toBe('🔬 running again');
 
             // The retry timer fires into a board with no timer-holding phase, so it edits nothing.
             advance(1000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
         });
 
         test('ignores a stale finished update after another task has started on the same board', async () => {
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             advance(3000);
-            await settle();
+            flushMicrotasks();
             expect(embedOf(editMessage.mock.calls, editMessage.mock.calls.length - 1).data.fields?.[0].name).toContain('second');
             expect(embedOf(editMessage.mock.calls, editMessage.mock.calls.length - 1).data.color).toBe(0x4E_8F_E6);
         });
@@ -896,18 +888,18 @@ describe('TaskBoardManager', () => {
             });
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
             manager.applyViews([distinct('second')]);
             rejectFinal?.(new Error('superseded failure'));
-            await settle();
+            flushMicrotasks();
 
             expect((logger.debug.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board update resolved after the board was dropped; discarding')).toHaveLength(0);
             expect(logger.warn).not.toHaveBeenCalled();
             advance(3000);
-            await settle();
+            flushMicrotasks();
             expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toContain('second');
         });
 
@@ -923,20 +915,20 @@ describe('TaskBoardManager', () => {
             });
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
             manager.applyViews([distinct('second')]);
             manager.applyViews([settled('first', new Date(clockMs))]);
             resolveFinal?.(sentMessage);
-            await settle();
+            flushMicrotasks();
             advance(3000);
-            await settle();
+            flushMicrotasks();
             expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toContain('second');
             expect(embedOf(editMessage.mock.calls, 1).data.color).toBe(0x4E_8F_E6);
             manager.applyViews([settled('second', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(3);
             expect(embedOf(editMessage.mock.calls, 2).data.fields?.[0].name).toContain('second');
         });
@@ -953,18 +945,18 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(3000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             manager.applyViews([settled('second', new Date(clockMs))]);
             advance(10_000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
         });
 
@@ -980,22 +972,22 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(3000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toContain('second');
             expect(embedOf(editMessage.mock.calls, 1).data.color).toBe(0x4E_8F_E6);
 
             advance(3000);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(3);
         });
 
@@ -1013,31 +1005,31 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             advance(100);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.applyViews([settled('third', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(warnsWith('Task board final edit failed; retrying once')).toHaveLength(1);
 
             // T0 + 3000: when the cancelled trailing edit would have fired.
             advance(2900);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             advance(99);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             // T0 + 3100: one full interval after the failed final edit.
             advance(1);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(3);
             expect(editMessage.mock.calls[2][0]).toBe(sentMessage);
             const retried = embedOf(editMessage.mock.calls, 2);
@@ -1061,30 +1053,30 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             advance(1000);
             manager.applyViews([settled('second', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(embedOf(editMessage.mock.calls, 1).data.fields?.[0].name).toContain('second');
             expect(warnsWith('Task board final edit failed; retrying once')).toHaveLength(2);
 
             // T0 + 3000: when the superseded retry would have fired.
             advance(2000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             advance(999);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(2);
 
             // T0 + 4000: one full interval after the second failed final edit.
             advance(1);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(3);
             const retried = embedOf(editMessage.mock.calls, 2);
             expect(retried.data.color).toBe(0x3B_A5_5C);
@@ -1107,20 +1099,20 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(warnsWith('Task board final edit failed; retrying once')).toHaveLength(1);
 
             advance(1000);
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.applyViews([]);
             advance(10_000);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
@@ -1140,7 +1132,7 @@ describe('TaskBoardManager', () => {
             manager.applyViews([distinct('first')]);
             manager.applyViews([distinct('second')]);
             manager.applyViews([]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
             expect(editMessage).not.toHaveBeenCalled();
@@ -1156,7 +1148,7 @@ describe('TaskBoardManager', () => {
             manager.applyViews([distinct('first')]);
             manager.applyViews([distinct('second')]);
             manager.stop();
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).not.toHaveBeenCalled();
             expect(discards()).toHaveLength(1);
@@ -1169,10 +1161,10 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
             manager.applyViews([]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(discards()).toHaveLength(1);
@@ -1180,7 +1172,7 @@ describe('TaskBoardManager', () => {
             expect((logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board final edit failed; retrying once')).toHaveLength(0);
 
             advance(10_000);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
         });
 
@@ -1192,7 +1184,7 @@ describe('TaskBoardManager', () => {
 
             manager.applyViews([distinct('first')]);
             manager.applyViews([]);
-            await settle();
+            flushMicrotasks();
 
             expect(discards()).toHaveLength(1);
             expect(discards()[0][0].stage).toBe('send');
@@ -1215,15 +1207,15 @@ describe('TaskBoardManager', () => {
             });
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
             manager.applyViews([settled('second', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(landed).toEqual([]);
 
             running.resolve(undefined);
-            await settle();
+            flushMicrotasks();
 
             expect(landed).toHaveLength(2);
             expect(landed[0]).toBe('⏳ Working in the background · 1 running');
@@ -1245,14 +1237,14 @@ describe('TaskBoardManager', () => {
             });
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
             manager.applyViews([settled('second', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             backoff.resolve(undefined);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage.mock.calls.map((_call, index) => embedOf(editMessage.mock.calls, index).data.color)).toEqual([0x4E_8F_E6, 0x4E_8F_E6, 0x3B_A5_5C]);
         });
@@ -1266,10 +1258,10 @@ describe('TaskBoardManager', () => {
             });
             const manager = makeManager();
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
             manager.applyViews([settled('second', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(embedOf(editMessage.mock.calls, 1).data.color).toBe(0x3B_A5_5C);
@@ -1281,10 +1273,10 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
             const other = (description: string) => boardView({ key: 'chan-2:turn-9', turnId: 'turn-9', tasks: [boardTask({ description })] });
             manager.applyViews([distinct('first'), other('one')]);
-            await settle();
+            flushMicrotasks();
 
             manager.applyViews([distinct('second'), other('two')]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(2);
         });
@@ -1298,9 +1290,9 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             const warns = (logger.warn.mock.calls as [Record<string, unknown>][]).filter(call => call[0].msg === 'Task board edit failed');
             expect(warns).toHaveLength(1);
@@ -1309,7 +1301,7 @@ describe('TaskBoardManager', () => {
 
             advance(3000);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(2);
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(1);
@@ -1321,15 +1313,15 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
 
             manager.applyViews([]);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).not.toHaveBeenCalled();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
         });
 
@@ -1337,17 +1329,17 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             advance(100);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.applyViews([]);
             advance(10_000);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(1);
         });
@@ -1359,14 +1351,14 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([settled('first', new Date(clockMs))]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.applyViews([]);
             advance(10_000);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(1);
         });
@@ -1377,20 +1369,20 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             advance(100);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             advance(100);
             manager.applyViews([distinct('fourth')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.applyViews([]);
             advance(10_000);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(1);
             expect(embedOf(editMessage.mock.calls, 0).data.fields?.[0].name).toContain('second');
@@ -1402,11 +1394,11 @@ describe('TaskBoardManager', () => {
             const other = boardView({ key: 'chan-2:turn-9', channelId: 'chan-2', turnId: 'turn-9' });
 
             manager.applyViews([distinct('first'), other]);
-            await settle();
+            flushMicrotasks();
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
 
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
 
             expect(sendPayloadToChannel).toHaveBeenCalledTimes(2);
             expect(editMessage).toHaveBeenCalledTimes(1);
@@ -1418,17 +1410,17 @@ describe('TaskBoardManager', () => {
             const manager = makeManager();
 
             manager.applyViews([distinct('first')]);
-            await settle();
+            flushMicrotasks();
             manager.applyViews([distinct('second')]);
-            await settle();
+            flushMicrotasks();
             advance(100);
             manager.applyViews([distinct('third')]);
-            await settle();
+            flushMicrotasks();
             expect(editMessage).toHaveBeenCalledTimes(1);
 
             manager.stop();
             advance(10_000);
-            await settle();
+            flushMicrotasks();
 
             expect(editMessage).toHaveBeenCalledTimes(1);
         });

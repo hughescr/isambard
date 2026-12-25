@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest, mock, spyOn } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { createChannelId } from '@/agent/types';
 import { ChannelNotFoundByIdError, withReaderText } from '@/errors';
@@ -26,14 +27,6 @@ function makeItem(overrides?: Partial<OutboxItem>): OutboxItem {
         progress:    { attemptCount: 0 },
         ...overrides,
     };
-}
-
-/** Enough microtask turns for a drain to reach its next await. */
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 20; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the drain's promise chain.
-        await Promise.resolve();
-    }
 }
 
 describe('createOutboxDrainer', () => {
@@ -174,8 +167,7 @@ describe('createOutboxDrainer', () => {
             deliverFn.mockImplementation((): Promise<void> => gate.promise);
 
             const first = drainer.drain(SERVICE);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             const second = drainer.drain(SERVICE);
             gate.resolve();
             expect(await second).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
@@ -339,7 +331,7 @@ describe('createOutboxDrainer', () => {
         expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'offline', { retryable: true, nextAttemptAt: '1970-01-01T00:00:01.100Z' });
         expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 0);
         jest.advanceTimersByTime(0);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         await retrying.stop();
     });
@@ -377,7 +369,7 @@ describe('createOutboxDrainer', () => {
         expect(outboxBackend.markUnknown).toHaveBeenCalledWith(item, 'unverified', '1970-01-01T00:00:01.100Z');
         expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 0);
         jest.advanceTimersByTime(0);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         await retrying.stop();
     });
@@ -399,8 +391,7 @@ describe('createOutboxDrainer', () => {
         const retrying = createOutboxDrainer({ ...deps, now: () => 1000 });
         const draining = retrying.drain(SERVICE);
 
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(jest.getTimerCount()).toBe(0);
         persisted.resolve();
         expect(await draining).toEqual({ delivered: 0, failed: 0, discarded: 0, unacknowledged: 0 });
@@ -441,10 +432,10 @@ describe('createOutboxDrainer', () => {
             const drains = outboxBackend.dequeue.mock.calls.length;
             expect(jest.getTimerCount()).toBe(1);
             jest.advanceTimersByTime(delay - 1);
-            await flush();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(drains);
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(drains + 1);
         }
 
@@ -548,7 +539,7 @@ describe('createOutboxDrainer', () => {
                 deliverFn.mockReturnValueOnce(gate.promise);
                 outboxBackend.markUnknown.mockRejectedValueOnce(LOCKED);
                 const active = drainer.drain(SERVICE);
-                await flush();
+                flushMicrotasks();
                 await drainer.drain(SERVICE);
                 gate.reject(new OutboxVerificationPendingError());
                 await active;
@@ -625,10 +616,10 @@ describe('createOutboxDrainer', () => {
 
         await retrying.drain(SERVICE);
         jest.advanceTimersByTime(99);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         jest.advanceTimersByTime(1);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         await retrying.stop();
     });
@@ -722,8 +713,7 @@ describe('createOutboxDrainer', () => {
 
         await drainer.drain(SERVICE);
         jest.advanceTimersByTime(100);
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
     });
@@ -742,10 +732,10 @@ describe('createOutboxDrainer', () => {
         await retrying.drain(SERVICE);
         expect(jest.getTimerCount()).toBe(1);
         jest.advanceTimersByTime(100);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         jest.advanceTimersByTime(25_500);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         await retrying.stop();
     });
@@ -783,10 +773,10 @@ describe('createOutboxDrainer', () => {
         expect(await retrying.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
         expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'offline', { retryable: true, nextAttemptAt: '1970-01-01T00:01:01.000Z' });
         jest.advanceTimersByTime(59_999);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         jest.advanceTimersByTime(1);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         await retrying.stop();
     });
@@ -871,7 +861,7 @@ describe('createOutboxDrainer', () => {
             // The only timer is the kept row's 30 s retry, not a continuation of the batch.
             expect(outboxBackend.markPendingDiscard).toHaveBeenCalledWith(exhausted, 'permanent_error', expect.any(String));
             jest.advanceTimersByTime(100);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         });
 
@@ -982,11 +972,11 @@ describe('createOutboxDrainer', () => {
             expect(jest.getTimerCount()).toBe(1);
 
             jest.advanceTimersByTime(999);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
 
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
             await defaultDrainer.stop();
         });
@@ -1009,7 +999,7 @@ describe('createOutboxDrainer', () => {
 
             // Advance timer so second drain runs
             jest.advanceTimersByTime(200);
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         });
@@ -1029,10 +1019,10 @@ describe('createOutboxDrainer', () => {
             expect(await retrying.drain(SERVICE)).toEqual({ delivered: 2, failed: 1, discarded: 0, unacknowledged: 0 });
             expect(outboxBackend.markFailed).toHaveBeenCalledWith(failing, 'offline', { retryable: true, nextAttemptAt: '1970-01-01T00:00:01.200Z' });
             jest.advanceTimersByTime(199);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
             await retrying.stop();
         });
@@ -1132,16 +1122,15 @@ describe('createOutboxDrainer', () => {
             expect(await retrying.drain(SERVICE)).toEqual({ delivered: 3, failed: 0, discarded: 0, unacknowledged: 0 });
             clock += 100;
             jest.advanceTimersByTime(100);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
             expect(outboxBackend.dequeue).toHaveBeenNthCalledWith(2, SERVICE, 3, expect.any(Function));
             clock += 29_899;
             jest.advanceTimersByTime(29_899);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(3);
             await retrying.stop();
         });
@@ -1157,7 +1146,7 @@ describe('createOutboxDrainer', () => {
 
             await retrying.drain(SERVICE);
             jest.advanceTimersByTime(0);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
             await retrying.stop();
         });
@@ -1177,8 +1166,7 @@ describe('createOutboxDrainer', () => {
             const retrying = createOutboxDrainer({ ...deps, now: () => clock });
 
             const active = retrying.drain(SERVICE);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(jest.getTimerCount()).toBe(1);
             clock += 30_000;
             jest.advanceTimersByTime(30_000);
@@ -1187,13 +1175,12 @@ describe('createOutboxDrainer', () => {
             expect(await active).toEqual({ delivered: 1, failed: 0, discarded: 0, unacknowledged: 0 });
             expect(jest.getTimerCount()).toBe(1);
             jest.advanceTimersByTime(99);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(jest.getTimerCount()).toBe(0);
             await retrying.stop();
         });
@@ -1206,19 +1193,16 @@ describe('createOutboxDrainer', () => {
                 .mockImplementation(async (): Promise<OutboxItem[]> => []);
 
             const active = drainer.drain(SERVICE);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             await drainer.drain(SERVICE);
             await drainer.drain(SERVICE);
             gate.resolve();
             await active;
             jest.advanceTimersByTime(100);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
             jest.advanceTimersByTime(1000);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
             expect(jest.getTimerCount()).toBe(0);
         });
@@ -1229,8 +1213,7 @@ describe('createOutboxDrainer', () => {
             outboxBackend.dequeue.mockImplementation(async (): Promise<OutboxItem[]> => [makeItem()]);
 
             const active = drainer.drain(SERVICE);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             await drainer.drain(SERVICE);
             const stopping = drainer.stop();
             gate.resolve();
@@ -1465,7 +1448,7 @@ describe('createOutboxDrainer', () => {
 
             const active = reporting.drain(SERVICE);
             try {
-                await flush();
+                flushMicrotasks();
                 expect(outboxBackend.discard).toHaveBeenCalledWith(item, 'card_target_gone');
                 expect(await Promise.race([active, Promise.resolve('pending')])).toBe('pending');
             } finally {
@@ -1489,7 +1472,7 @@ describe('createOutboxDrainer', () => {
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 2, failed: 0, discarded: 0, unacknowledged: 0 });
             expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: vanished.id, reason: 'card_target_gone', error }, 'Failed to discard outbox item');
             jest.advanceTimersByTime(100);
-            await flush();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         });
 
@@ -1505,10 +1488,10 @@ describe('createOutboxDrainer', () => {
             expect(outboxBackend.discard).not.toHaveBeenCalled();
             expect(logger.info).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, reason: 'permanent_error' }, 'Outbox discard waits until Izzy can be told');
             jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         });
 
@@ -1539,10 +1522,10 @@ describe('createOutboxDrainer', () => {
             expect(await reporting.drain(SERVICE)).toEqual({ delivered: 0, failed: 1, discarded: 0, unacknowledged: 0 });
             expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'Channel unavailable', { retryable: true, nextAttemptAt: DEFERRED_AT });
             jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         });
 
@@ -1559,7 +1542,7 @@ describe('createOutboxDrainer', () => {
             expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: items[0].id, reason: 'permanent_error', attemptCount: 10, error: failure }, 'Failed to discard outbox item');
             expect(outboxBackend.markPendingDiscard).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
-            await flush();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         });
 
@@ -1577,21 +1560,7 @@ describe('createOutboxDrainer', () => {
             const pending = reporting.drain(SERVICE).finally(() => {
                 settled = true;
             });
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.markPendingDiscard).toHaveBeenCalledTimes(1);
             expect(settled).toBe(false);
             release();
@@ -1616,10 +1585,10 @@ describe('createOutboxDrainer', () => {
             expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, reason: 'permanent_error', attemptCount: 10, error: discardError }, 'Failed to discard outbox item');
             expect(deliverFn).not.toHaveBeenCalled();
             jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         });
 
@@ -1671,10 +1640,10 @@ describe('createOutboxDrainer', () => {
             expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, reason: 'classified_abandon', error: discardError }, 'Failed to discard classified outbox item');
             expect(outboxBackend.markPendingDiscard).toHaveBeenCalledWith(rejected, 'classified_abandon', DEFERRED_AT);
             jest.advanceTimersByTime(OUTBOX_DEFERRED_RETRY_DELAY_MS - 1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
             jest.advanceTimersByTime(1);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(2);
         });
 
@@ -1718,7 +1687,7 @@ describe('createOutboxDrainer', () => {
 
             // Ensure dequeue was only called once (stop prevented the scheduled second drain)
             jest.advanceTimersByTime(500);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(outboxBackend.dequeue).toHaveBeenCalledTimes(1);
         });
 
@@ -1738,7 +1707,7 @@ describe('createOutboxDrainer', () => {
                 stopped = true;
                 return undefined;
             });
-            await flush();
+            flushMicrotasks();
             expect(stopped).toBe(false);
 
             listing.reject(new Error('database is closed'));
@@ -1755,7 +1724,7 @@ describe('createOutboxDrainer', () => {
             outboxBackend.markPendingDiscard.mockImplementationOnce(async (): Promise<undefined> => deferring.promise);
             const reporting = createOutboxDrainer({ ...deps, reportDiscard: () => false });
             const draining = reporting.drain(SERVICE);
-            await flush();
+            flushMicrotasks();
             expect(outboxBackend.markPendingDiscard).toHaveBeenCalledTimes(1);
 
             const stopping = reporting.stop();
@@ -1810,7 +1779,7 @@ describe('createOutboxDrainer', () => {
                     queuedAtStop = queued();
                     return undefined;
                 });
-                await flush();
+                flushMicrotasks();
                 expect(queuedAtStop).toBeUndefined();
 
                 delivery.resolve(undefined);

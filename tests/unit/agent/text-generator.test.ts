@@ -818,17 +818,13 @@ describe('empty-result diagnostics', () => {
 
         mockFsPromises.mkdtemp.mockClear();
         mockFsPromises.mkdtemp.mockImplementation(async (prefix: string) => `${prefix}mock1`);
-
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
     });
 
     afterEach(() => {
         jest.useRealTimers();
         jest.restoreAllMocks();
         resetMockFs();
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
+
         mockGenerateText.mockReset();
         mockGenerateText.mockImplementation(originalGenerateText);
         mockGenerateTextWithSystemPrompt.mockReset();

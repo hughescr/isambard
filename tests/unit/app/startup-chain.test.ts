@@ -6,6 +6,7 @@
  * extracted guard) is covered separately by `tests/unit/index.test.ts`.
  */
 import { describe, test, expect, mock } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { createStartupChain } from '@/app/startup-chain';
 
 describe('createStartupChain', () => {
@@ -88,7 +89,7 @@ describe('createStartupChain', () => {
         expect(signal.aborted).toBe(true);
         expect(chain.isStopping()).toBe(true);
         expect(chain.stop()).toBe(stopping);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(shutdown).not.toHaveBeenCalled();
         finish();
         await stopping;

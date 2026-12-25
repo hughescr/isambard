@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, jest, mock, spyOn } from 'bun:test';
+import { describe, test, expect, afterEach, jest, mock, spyOn } from 'bun:test';
 import { mockLogger } from '../../../../setup';
 import { WildDuckAuthError, WildDuckError } from '@/errors';
 import { withInboundPreviewMeta } from '@/integrations/email/inbound-preview-meta';
@@ -121,12 +121,6 @@ function noneCalled(h: Harness): void {
 }
 
 describe('createInboundPreviewHandler', () => {
-    beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
-    });
-
     afterEach(() => {
         jest.restoreAllMocks();
     });

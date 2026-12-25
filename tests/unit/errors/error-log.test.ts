@@ -97,7 +97,7 @@ describe('showErrorTextsOnlyOf', () => {
     test('is about the logger of the process unless another is given', () => {
         const { debug, info, warn, error } = mockLogger;
         mockSetTrustedErrorClasses.mockClear();
-        warn.mockClear();
+
         try {
             showErrorTextsOnlyOf([IsambardError]);
             mockLogger.warn({ error: REQUEST });

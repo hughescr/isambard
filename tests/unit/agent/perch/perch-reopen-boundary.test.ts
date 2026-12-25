@@ -13,6 +13,7 @@
  * and the next slot's envelope plays on the REPLACEMENT session.
  */
 import { describe, test, expect, afterEach, mock, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { FakeJournal } from '../../../helpers/fake-journal';
 import { fakeQueryFn } from '../../../helpers/fake-query';
@@ -24,14 +25,6 @@ import { createConductor } from '@/agent/session/conductor';
 import { createLedgerStore } from '@/agent/session/ledger';
 import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema } from '@/config/schemas';
-
-/** Flushes enough microtask ticks for the conductor's promise chains to settle. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 10; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
 
 const PERCH_CONFIG: PerchConfig = {
     enabled:  true,
@@ -79,14 +72,14 @@ describe('perch slot rollover and a requested reopen', () => {
         });
 
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         instances[0].emit(frames.init('perch-sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         // Slot one starts and its envelope opens a turn on the first session.
         expect(driver.runSlot('afternoon')).toBe('started');
-        await flush();
+        flushMicrotasks();
         expect(instances).toHaveLength(1);
 
         // A second trigger arrives mid-slot and is folded into `pending`, so the driver will start
@@ -96,7 +89,7 @@ describe('perch slot rollover and a requested reopen', () => {
         // Slot one's turn settles: onSlotEnd requests the reopen, and the driver immediately runs
         // slot two, whose envelope is submitted into the conductor.
         instances[0].emit(frames.resultSuccess());
-        await flush();
+        flushMicrotasks();
 
         // The reopen happened, and slot two's envelope did NOT open a turn on the dying session.
         expect(instances).toHaveLength(2);
@@ -104,8 +97,7 @@ describe('perch slot rollover and a requested reopen', () => {
         expect(instances[1].receivedParams?.options.resume).toBe('perch-sess-1');
 
         instances[1].emit(frames.init('perch-sess-1'));
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         // Slot two's envelope was never lost — it plays on the replacement session, behind that
         // session's own boot handshake.
@@ -147,16 +139,16 @@ describe('perch slot rollover and a requested reopen', () => {
         });
 
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         instances[0].emit(frames.init('perch-sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         driver.runSlot('afternoon');
-        await flush();
+        flushMicrotasks();
         driver.runSlot('afternoon');
         instances[0].emit(frames.resultSuccess());
-        await flush();
+        flushMicrotasks();
 
         expect(onSlotEnd).toHaveBeenCalledTimes(1);
         // No reopen was asked for, so the second slot runs on the very same session.

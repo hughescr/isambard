@@ -2,7 +2,7 @@ import { describe, test, expect, afterEach, beforeEach, mock, spyOn, jest } from
 import type { Logger } from '@hughescr/logger';
 import * as loggerModule from '@hughescr/logger';
 import { MessageFlags, type Client } from 'discord.js';
-import { eventLoopTurn } from '../../../helpers/event-loop';
+import { eventLoopTurn, flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { FakeJournal } from '../../../helpers/fake-journal';
@@ -45,14 +45,6 @@ import * as taskBoardSetupModule from '@/integrations/discord/task-board/setup';
 import { createChannelId, createGuildId, createUserId, type ExchangeSpeaker } from '@/integrations/discord/types';
 import { resolveTimezone } from '@/utils';
 
-/** Flushes enough microtask ticks for a chained promise sequence to settle. */
-async function flushMicrotasks(count = 10): Promise<void> {
-    for(let i = 0; i < count; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
-
 async function expectPromiseToRemainPending(promise: Promise<unknown>): Promise<void> {
     let settled = false;
     void promise.then(() => {
@@ -61,7 +53,7 @@ async function expectPromiseToRemainPending(promise: Promise<unknown>): Promise<
     }).catch(() => {
         settled = true;
     });
-    await flushMicrotasks();
+    flushMicrotasks();
     expect(settled).toBe(false);
 }
 
@@ -823,7 +815,7 @@ describe('createDiscordBot', () => {
                 settled = true;
                 return undefined;
             });
-            await flushMicrotasks();
+            flushMicrotasks();
             expect(settled).toBe(false);
 
             failure.reject(new Error('question teardown failed'));
@@ -858,7 +850,7 @@ describe('createDiscordBot', () => {
             void stopping.finally(() => {
                 settled = true;
             }).catch(() => undefined);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(settled).toBe(false);
             expect(client.removeAllListeners).toHaveBeenCalledTimes(1);
             expect(stopOrder).toEqual(['question', 'client']);
@@ -1196,7 +1188,7 @@ describe('createDiscordBot', () => {
                 settled = true;
                 return undefined;
             });
-            await flushMicrotasks(100);
+            flushMicrotasks();
             expect(settled).toBe(false);
             completion.resolve();
             await stopping;
@@ -1265,7 +1257,7 @@ describe('createDiscordBot', () => {
             await triggerReady(client);
             onDrain?.({ id: 'first' });
             onDrain?.({ id: 'second' });
-            await flushMicrotasks();
+            flushMicrotasks();
             expect(dispatched).toEqual(['first', 'second']);
             expect(errorLog).toHaveBeenCalledWith({ err: failure, msg: 'dispatchAdmittedMessage failed for a gate-drained message' });
         });
@@ -1290,7 +1282,7 @@ describe('createDiscordBot', () => {
             createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ perch: { conductor: perchConductor } }) });
             await triggerReady(client);
             onDrain?.({ id: 'buffered' });
-            await flushMicrotasks();
+            flushMicrotasks();
             expect(perchValues).toEqual([undefined]);
         });
 
@@ -1347,7 +1339,7 @@ describe('createDiscordBot', () => {
 
             test('waits until the boot recovery has ended', async () => {
                 const { setup, recover, recovery, starting } = await readyBot();
-                await flushMicrotasks(50);
+                flushMicrotasks();
                 expect(recover).toHaveBeenCalledTimes(1);
                 await expectPromiseToRemainPending(setup.mock.calls[0][0].recovered);
 
@@ -1998,19 +1990,19 @@ describe('createDiscordBot', () => {
                     channelRegistry:   { ...mockChannelRegistry, wellKnownChannelId: () => 'channel' } as unknown as ChannelRegistryManager,
                 });
                 const ready = triggerReady(client);
-                await flushMicrotasks(50);
+                flushMicrotasks();
                 instances[0].emit(frames.init('perch'));
                 await ready;
                 const { driver } = setup.mock.results[0].value as ReturnType<typeof perchSetupModule.setupPerchDriverAndScheduler>;
                 driver.runSlot('afternoon');
-                await flushMicrotasks();
+                flushMicrotasks();
                 const stopping = bot.stop();
-                await flushMicrotasks(50);
+                flushMicrotasks();
                 expect(perchConductor.status().lifecycle).toBe('closing');
                 clock.advance(5000);
                 await expect(capability.sendToChannel(createChannelId('channel'), 'mid-turn tool send')).resolves.toHaveProperty('status', 'sent');
                 instances[0].emit(frames.resultSuccess({ result: 'perch reply' }));
-                await flushMicrotasks(50);
+                flushMicrotasks();
                 expect(send).toHaveBeenCalledTimes(2);
                 expect(journal.byKind('session_ended')).toHaveLength(0);
                 expect(client.destroy).not.toHaveBeenCalled();
@@ -2097,7 +2089,7 @@ describe('createDiscordBot', () => {
                         settled = true;
                         return undefined;
                     });
-                    await flushMicrotasks(100);
+                    flushMicrotasks();
                     expect(settled).toBe(false);
                     if(phase === 'driver') {
                         // The slot can only settle when the conductor releases its active turn.
@@ -2203,11 +2195,11 @@ describe('createDiscordBot', () => {
                 order.push('ready');
                 return undefined;
             });
-            await flushMicrotasks();
+            flushMicrotasks();
             expect(order).toEqual([]);
 
             await fireReady(client, bot);
-            await flushMicrotasks();
+            flushMicrotasks();
 
             expect(order).toEqual(['setWakeTurnDelivery', 'initializeChannelRegistry', 'ready']);
         });
@@ -2396,7 +2388,7 @@ describe('createDiscordBot', () => {
             const startup = createStartupChain(signal => startSessions({ host: bot, supervisor, logger: mockLogger, signal }));
             await fireReady(client, bot);
             const starting = startup();
-            await flushMicrotasks();
+            flushMicrotasks();
             instances[0].emit(frames.init('conversation'));
             await perchOpening.promise;
             expect(notificationBridge.notify({ source: 'health', key: 'wake', text: 'Wake up', wake: true })).toBe(true);
@@ -2408,13 +2400,13 @@ describe('createDiscordBot', () => {
             const stopping = stopSessions({ startup, host: bot, supervisor });
             perchOpened.resolve({ sessionId: 'perch', resumed: false, lostTasks: [] });
             await starting;
-            await flushMicrotasks(50);
+            flushMicrotasks();
             const toolSend = await discordCapability.sendToChannel(channelId, 'mid-turn tool send');
             instances[0].emit(frames.resultSuccess({ result: 'wake reply' }));
-            await flushMicrotasks(100);
+            flushMicrotasks();
             // The conductor leaves a reply one turn of the event loop to start.
             await eventLoopTurn();
-            await flushMicrotasks(100);
+            flushMicrotasks();
             const destroyedWhileApprovalPending = (client.destroy as ReturnType<typeof mock>).mock.calls.length;
             const sendsClosedWhileApprovalPending = closeSends.mock.calls.length;
             approval.resolve();
@@ -2650,7 +2642,7 @@ describe('createDiscordBot', () => {
             // The guild handler finds the channels of a left guild in the bot's own registry
             const guildDeleteHandler = onceCalls.find(([event]) => event === 'guildDelete')?.[1] as unknown as (guild: { id: string }) => void;
             guildDeleteHandler({ id: '222333444555666777' });
-            await flushMicrotasks();
+            flushMicrotasks();
             expect(mockCoordinator.removeGuildChannels.mock.calls as unknown[][]).toEqual([[['channel-1']]]);
         });
     });
@@ -2885,7 +2877,7 @@ describe('createDiscordBot', () => {
             spies.push(join);
             const stopping = bot.stop();
             const late = dispatch(button);
-            await flushMicrotasks(100);
+            flushMicrotasks();
             expect(handleButton).toHaveBeenCalledTimes(1);
             expect(begin).toHaveBeenCalledTimes(1);
             // The completed interaction is no longer retained: only the driver and the

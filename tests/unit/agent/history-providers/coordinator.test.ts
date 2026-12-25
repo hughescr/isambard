@@ -387,7 +387,6 @@ describe('PersonHistoryCoordinator', () => {
                 ],
             });
 
-            mockLogger.warn.mockClear();
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [failingProvider('discord'), makeProvider('email', [workingEntry])] }));
             const result = observed(await historyOf(coord, 'craig'));
 

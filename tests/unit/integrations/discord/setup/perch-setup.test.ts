@@ -5,7 +5,7 @@
  * wrapped so a settled slot turn's response is delivered to the well-known
  * `perch-time` channel.
  */
-import { afterEach, beforeEach, describe, expect, it, jest, mock } from 'bun:test';
+import { afterEach, describe, expect, it, jest, mock } from 'bun:test';
 import { mockLogger } from '../../../../setup';
 import * as agentModule from '@/agent';
 import { type SendOutcome, type PerchConfig, type TurnResult  } from '@/agent';
@@ -56,16 +56,10 @@ describe('setupPerchDriverAndScheduler', () => {
     // The shared `mockLogger` preload singleton can arrive carrying calls recorded by
     // whichever randomly-ordered file ran before this one; the `not.toHaveBeenCalled()`
     // assertions below must only see this test's own calls.
-    beforeEach(() => {
-        mockLogger.error.mockClear();
-        mockLogger.info.mockClear();
-    });
 
     afterEach(() => {
         jest.useRealTimers();
         jest.restoreAllMocks();
-        mockLogger.error.mockClear();
-        mockLogger.info.mockClear();
     });
 
     it('creates a driver on the wrapped conductor and starts a scheduler', async () => {

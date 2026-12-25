@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, mock, jest, spyOn } from 'bun:test';
 import { type Client, type ActivitiesOptions, ActivityType  } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../../setup';
 import { PresenceManager, type PresenceManagerDeps  } from '@/integrations/discord/presence/manager';
 import type { PresenceView } from '@/integrations/discord/presence/presence-view';
@@ -51,14 +52,6 @@ describe('PresenceManager', () => {
             logger:                mockLogger,
             ...overrides,
         });
-    }
-
-    /** Lets a fired interval callback's refresh (generate → retry wrapper → setActivity) settle. */
-    async function drainTicks(): Promise<void> {
-        for(let i = 0; i < 10; i++) {
-            // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch)
-            await Promise.resolve();
-        }
     }
 
     /** Makes the idle generator hold every phrase, in call order, until the test releases it. */
@@ -137,7 +130,7 @@ describe('PresenceManager', () => {
         expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
         mockClient.isReady = () => false;
         jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-        await drainTicks();
+        flushMicrotasks();
         expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
         manager.stop();
     });
@@ -204,7 +197,7 @@ describe('PresenceManager', () => {
 
             expect(jest.getTimerCount()).toBe(0);
             jest.advanceTimersByTime(config.idleRefreshIntervalMs + 50);
-            await drainTicks();
+            flushMicrotasks();
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(idleCallCount);
         });
     });
@@ -311,11 +304,11 @@ describe('PresenceManager', () => {
             expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
 
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
             expect(mockClient.user.setActivity).toHaveBeenCalledTimes(2);
 
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
             expect(mockClient.user.setActivity).toHaveBeenCalledTimes(3);
 
             expect(mockLogger.debug).not.toHaveBeenCalledWith(expect.anything(), 'Presence unchanged, skipping update');
@@ -529,12 +522,12 @@ describe('PresenceManager', () => {
 
             // Wait for one interval - second refresh should happen
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(2);
 
             // Wait for another interval - third refresh
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(3);
             expect(mockClient.user.setActivity.mock.calls).toEqual([[dozingActivity], [dozingActivity], [dozingActivity]]);
         });
@@ -553,7 +546,7 @@ describe('PresenceManager', () => {
 
             // Wait for what would be idle refresh
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
 
             // No new idle refreshes should have occurred
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(idleCountAfterActive);
@@ -594,11 +587,11 @@ describe('PresenceManager', () => {
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
 
             void manager.applyView({ ...idleView, prefix: '💤' });
-            await drainTicks();
+            flushMicrotasks();
             expect(mockClient.user.setActivity).toHaveBeenLastCalledWith({ name: '💤 • Dozing peacefully', type: ActivityType.Custom });
 
             releases[0]('Stirring a little');
-            await drainTicks();
+            flushMicrotasks();
             expect(mockClient.user.setActivity.mock.calls.map(([activity]) => (activity as ActivitiesOptions).name)).toEqual([
                 '💤 • 1 🪾 • Dozing peacefully', '💤 • Dozing peacefully', '💤 • Stirring a little',
             ]);
@@ -634,7 +627,7 @@ describe('PresenceManager', () => {
             expect(mockClient.user.setActivity).not.toHaveBeenCalled();
 
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
             expect(mockClient.user.setActivity.mock.calls).toEqual([[dozingActivity]]);
         });
 
@@ -663,7 +656,7 @@ describe('PresenceManager', () => {
             // Idle refresh loop was stopped: advancing time triggers no further idle generation
             expect(jest.getTimerCount()).toBe(0);
             jest.advanceTimersByTime(config.idleRefreshIntervalMs + 50);
-            await Promise.resolve();
+            flushMicrotasks();
             expect(mockIdleGenerator.generate.mock.calls).toHaveLength(idleCallCount);
         });
 
@@ -695,7 +688,7 @@ describe('PresenceManager', () => {
             // event — nothing calls applyView() again, but the periodic timer still fires.
             paused = false;
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
 
             expect(mockClient.user.setActivity).toHaveBeenLastCalledWith({ name: '💤 • Dozing peacefully', type: ActivityType.Custom });
         });
@@ -737,7 +730,7 @@ describe('PresenceManager', () => {
             mockClient.user.setActivity.mockClear();
 
             jest.advanceTimersByTime(config.idleRefreshIntervalMs);
-            await drainTicks();
+            flushMicrotasks();
 
             expect(mockClient.user.setActivity.mock.calls).toEqual([[{ name: '💤 • 3 🪾 • Dozing peacefully', type: ActivityType.Custom }]]);
         });
@@ -748,12 +741,12 @@ describe('PresenceManager', () => {
 
             void manager.applyView(idleView);
             void manager.applyView({ ...idleView, prefix: '💤 • 2 🪾' });
-            await drainTicks();
+            flushMicrotasks();
             expect(releases).toHaveLength(1);
             expect(mockClient.user.setActivity).not.toHaveBeenCalled();
 
             releases[0]('Settling in');
-            await drainTicks();
+            flushMicrotasks();
 
             expect(mockClient.user.setActivity.mock.calls).toEqual([[{ name: '💤 • 2 🪾 • Settling in', type: ActivityType.Custom }]]);
         });
@@ -768,12 +761,12 @@ describe('PresenceManager', () => {
             mockClient.user.setActivity.mockClear();
 
             releases[0]('Written for the last idle period');
-            await drainTicks();
+            flushMicrotasks();
             expect(mockClient.user.setActivity).not.toHaveBeenCalled();
             expect(mockLogger.debug).toHaveBeenCalledWith('Ignoring idle phrase, its idle period has ended');
 
             releases[1]('Written for this one');
-            await drainTicks();
+            flushMicrotasks();
             expect(mockClient.user.setActivity.mock.calls).toEqual([[{ name: '💤 • 1 🪾 • Written for this one', type: ActivityType.Custom }]]);
         });
 
@@ -791,7 +784,7 @@ describe('PresenceManager', () => {
             expect(jest.getTimerCount()).toBe(0);
 
             releases[0]('Too late');
-            await drainTicks();
+            flushMicrotasks();
 
             expect(mockClient.user.setActivity).not.toHaveBeenCalled();
             expect(setPreviousStatus).not.toHaveBeenCalled();
@@ -803,11 +796,11 @@ describe('PresenceManager', () => {
 
             void manager.applyView(idleView);
             void manager.applyView(idleView);
-            await drainTicks();
+            flushMicrotasks();
             expect(releases).toHaveLength(1);
 
             releases[0]('Once');
-            await drainTicks();
+            flushMicrotasks();
 
             expect(mockClient.user.setActivity).toHaveBeenCalledTimes(1);
             const startedLogs = (mockLogger.debug as MockWithCalls).mock.calls.filter(call => call.at(-1) === 'Started idle status refresh');
@@ -823,12 +816,6 @@ describe('PresenceManager', () => {
         // the observable here is the promise's pending state: hold the downstream Discord write
         // (or the Haiku generation feeding it) open, drain every microtask a mutant could have
         // used, and assert applyView is still unsettled. Nothing here waits on a real timer.
-        async function drainMicrotasks(): Promise<void> {
-            for(let i = 0; i < 30; i++) {
-                // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch), covering generate → refreshIdlePhrase → forcePresenceUpdate → retry wrapper
-                await Promise.resolve();
-            }
-        }
 
         it('applyView(idle) stays pending until the phrase it asked for has been written and applied', async () => {
             const releases = holdIdlePhrases();
@@ -839,7 +826,7 @@ describe('PresenceManager', () => {
                 settled = true;
             });
 
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(settled).toBe(false);
 
             releases[0]('Gated idle line');
@@ -865,7 +852,7 @@ describe('PresenceManager', () => {
                 settled = true;
             });
 
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(settled).toBe(false);
 
             releaseRetry();
@@ -897,7 +884,7 @@ describe('PresenceManager', () => {
                 settled = true;
             });
 
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(settled).toBe(false);
 
             releaseRetry();
@@ -932,7 +919,7 @@ describe('PresenceManager', () => {
                 settled = true;
             });
 
-            await drainMicrotasks();
+            flushMicrotasks();
             // The idle line has been generated by now; only the Discord write is still outstanding.
             expect(mockIdleGenerator.generate).toHaveBeenCalledTimes(1);
             expect(settled).toBe(false);

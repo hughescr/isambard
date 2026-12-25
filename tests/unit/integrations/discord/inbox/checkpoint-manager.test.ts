@@ -29,7 +29,6 @@ describe('CheckpointManager', () => {
     beforeEach(() => {
         store = createFakeOperationalStateStore();
         manager = new CheckpointManager({ store });
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {

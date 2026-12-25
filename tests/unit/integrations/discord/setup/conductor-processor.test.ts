@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Message } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { FakeClock } from '../../../../helpers/fake-clock';
 import { makeHealthEntry, makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import { FakeJournal } from '../../../../helpers/fake-journal';
@@ -173,14 +174,6 @@ function makeContext(overrides: Partial<DiscordMessageContext> = {}): DiscordMes
     };
 }
 
-/** Flushes enough microtask ticks for the processor's own promise chain (attachments, Promise.all, envelope build, submit) to settle. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 20; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
-
 function makeDiscordMessage(channelId: string, id: string, content: string): Message {
     return {
         id, content, channelId, channel: { id: channelId, isDMBased: () => false },
@@ -221,7 +214,7 @@ describe('createConductorProcessor', () => {
 
     it('submits one envelope naming the resolved channel/author, and injects the user memory block on first contact', async () => {
         coordinator.handleMessage(makeContext(), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(conductor.submitCalls).toHaveLength(1);
         const { envelope, options } = conductor.submitCalls[0];
@@ -243,7 +236,7 @@ describe('createConductorProcessor', () => {
             makeContext({ messageId: 'source-msg', content: 'source text' }),
             makeDiscordMessage('chan-1', 'msg-1', 'hello')
         );
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({
             now,
@@ -274,7 +267,7 @@ describe('createConductorProcessor', () => {
         });
 
         void processor(batch, null, new AbortController().signal);
-        await flush();
+        flushMicrotasks();
 
         expect(processSpy.mock.calls).toEqual(batch.map(context => [context]));
         const images = attached.flatMap(message => message.images);
@@ -296,7 +289,7 @@ describe('createConductorProcessor', () => {
 
     it('debounce-interrupts a held envelope into exactly one merged resubmission — no duplicate submit', async () => {
         coordinator.handleMessage(makeContext({ messageId: 'msg-A1', content: 'first' }), makeDiscordMessage('chan-1', 'msg-A1', 'first'));
-        await flush();
+        flushMicrotasks();
         expect(conductor.submitCalls).toHaveLength(1);
 
         // A2 arrives while A1 is still held by the fake conductor (never settled) — queued, not
@@ -307,14 +300,14 @@ describe('createConductorProcessor', () => {
         // Debounce expires: the coordinator aborts A1's signal, which the fake conductor resolves
         // as withdrawn, and the coordinator immediately resubmits A1+A2 merged into one call.
         jest.advanceTimersByTime(100);
-        await flush();
+        flushMicrotasks();
 
         expect(conductor.submitCalls).toHaveLength(2);
         expect(conductor.submitCalls[1].envelope.text).toContain('first');
         expect(conductor.submitCalls[1].envelope.text).toContain('second');
 
         conductor.settleOldest();
-        await flush();
+        flushMicrotasks();
 
         expect(conductor.submitCalls).toHaveLength(2);
     });
@@ -336,7 +329,7 @@ describe('createConductorProcessor', () => {
             logger,
         });
         const opened = real.open();
-        await flush();
+        flushMicrotasks();
         instances[0].emit(frames.init('sess-1'));
         await opened;
         processor = createConductorProcessor({ conductor: real, contextPolicy, timeHeader: formatTimeHeader, envelopeProvider, contextBuilder, resolveTimezone, logger });
@@ -355,21 +348,20 @@ describe('createConductorProcessor', () => {
 
         async function say(content: string, channelId = 'chan-1'): Promise<void> {
             coordinator.handleMessage(makeContext({ channelId: createChannelId(channelId), messageId: `msg-${content}`, content }), makeDiscordMessage(channelId, `msg-${content}`, content));
-            await flush();
+            flushMicrotasks();
         }
 
         /** A newer message that interrupts the one that runs or waits, once the debounce has expired. */
         async function interruptWith(content: string): Promise<void> {
             await say(content);
             jest.advanceTimersByTime(100);
-            await flush();
+            flushMicrotasks();
         }
 
-        /** Sends `frame` from the newest session; two flushes take the end of one turn as far as the next prompt. */
+        /** Sends `frame` from the newest session. */
         async function emit(frame: SDKMessage): Promise<void> {
             instances.at(-1)!.emit(frame);
-            await flush();
-            await flush();
+            flushMicrotasks();
         }
 
         /** Ends the running attempt with an error that the conductor tries again after a wait. */
@@ -419,7 +411,7 @@ describe('createConductorProcessor', () => {
             await emit(frames.assistantText('hello, I was'));
             await failAttempt();
             clock.advance(60_000);
-            await flush();
+            flushMicrotasks();
             await interruptWith('second');
             await emit(frames.resultInterrupted());
 
@@ -444,7 +436,7 @@ describe('createConductorProcessor', () => {
             await emit(frames.assistantToolUse('Bash', {}, 'tool-1'));
             await failAttempt();
             clock.advance(60_000);
-            await flush();
+            flushMicrotasks();
             await emit(frames.assistantText('all done'));
             await emit(frames.assistantText(''));
             await interruptWith('second');
@@ -475,7 +467,7 @@ describe('createConductorProcessor', () => {
             await say('first');
             await emit(frames.assistantText('hello, I was'));
             instances[0].fail(new Error('worker crashed'));
-            await flush();
+            flushMicrotasks();
             await interruptWith('second');
             await emit(frames.init('sess-1'));
 
@@ -489,7 +481,7 @@ describe('createConductorProcessor', () => {
             await say('first');
             await emit(frames.assistantText('hello, I was'));
             instances[0].fail(new Error('worker crashed'));
-            await flush();
+            flushMicrotasks();
             await emit(frames.init('sess-1'));
             await interruptWith('second');
             await emit(frames.resultInterrupted());
@@ -548,26 +540,25 @@ describe('createConductorProcessor', () => {
             const { real, instances: [sdk] } = await openRealConductor();
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-H' }), makeDiscordMessage('chan-1', 'msg-H', 'first'));
-            await flush();
+            flushMicrotasks();
             if(announced) {
                 real.adoptWakeTurn({ taskId: 'task-a', toolUseId: 'tool-a', summary: 'task a finished' });
             }
             sdk.emit(frames.init('sess-1'));
             sdk.emit(frames.assistantText('private reply for A'));
             sdk.emit(frames.resultSuccess({ result: 'private reply for A', ...frames.taskOrigin('run-a') }));
-            await flush();
+            flushMicrotasks();
             const echo = frames.echoOf(sdk.consumedPrompts[1]);
             sdk.emit({ ...frames.init('sess-1'), ...echo });
             if(ownText !== undefined) {
                 sdk.emit(frames.assistantText(ownText, echo));
             }
-            await flush();
+            flushMicrotasks();
             coordinator.handleMessage(makeContext({ messageId: 'msg-F', content: 'second' }), makeDiscordMessage('chan-1', 'msg-F', 'second'));
             jest.advanceTimersByTime(100);
-            await flush();
+            flushMicrotasks();
             sdk.emit(frames.resultInterrupted(echo));
-            await flush();
-            await flush();
+            flushMicrotasks();
 
             expect(sdk.consumedPrompts).toHaveLength(3);
             return JSON.stringify(sdk.consumedPrompts[2].message);
@@ -594,7 +585,7 @@ describe('createConductorProcessor', () => {
 
     it('submits no [RESUME NOTE] section on a fresh (non-continuation) turn', async () => {
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(conductor.submitCalls[0].envelope.text).not.toContain('[RESUME NOTE]');
     });
@@ -622,7 +613,7 @@ describe('createConductorProcessor', () => {
         }), { response: null, wasInterrupted: true, partialWork: PARTIAL_WORK }],
     ])('maps a %s TurnResult onto the ProcessResult', async (_status, build, expected) => {
         const resultPromise = processor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
-        await flush();
+        flushMicrotasks();
         const envelope = conductor.settleOldestWith(build);
 
         await expect(resultPromise).resolves.toEqual({ ...expected, envelopeId: envelope.id });
@@ -637,7 +628,7 @@ describe('createConductorProcessor', () => {
         })],
     ])('still marks events seen and the memory block injected for a %s turn (only a withdrawn one never reached the SDK)', async (_status, build) => {
         const resultPromise = processor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
-        await flush();
+        flushMicrotasks();
         conductor.settleOldestWith(build);
         await resultPromise;
 
@@ -647,30 +638,30 @@ describe('createConductorProcessor', () => {
 
     it('logs contextUsagePercent on every settled result, including a withdrawn one', async () => {
         coordinator.handleMessage(makeContext({ messageId: 'msg-A1' }), makeDiscordMessage('chan-1', 'msg-A1', 'first'));
-        await flush();
+        flushMicrotasks();
         conductor.settleOldest({ contextUsagePercent: 17 });
-        await flush();
+        flushMicrotasks();
 
         expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ contextUsagePercent: 17, status: 'completed' }), 'Conductor turn settled');
 
         logger.info.mockClear();
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-B1' }), makeDiscordMessage('chan-1', 'msg-B1', 'held'));
-        await flush();
+        flushMicrotasks();
         coordinator.handleMessage(makeContext({ messageId: 'msg-B2', content: 'second' }), makeDiscordMessage('chan-1', 'msg-B2', 'second'));
         jest.advanceTimersByTime(100);
-        await flush();
+        flushMicrotasks();
 
         expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ contextUsagePercent: 3, status: 'withdrawn' }), 'Conductor turn settled');
     });
 
     it('marks the memory block injected (with the loaded block, R1 fingerprint contract), and still marks events seen for a completed turn', async () => {
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
         expect(contextBuilder.loadUserMemories).toHaveBeenCalledWith('user-1');
 
         conductor.settleOldest();
-        await flush();
+        flushMicrotasks();
         expect(contextPolicy.markInjected).toHaveBeenCalledTimes(1);
         expect(contextPolicy.markInjected).toHaveBeenCalledWith('user-1', '');
         expect(contextPolicy.markEventsSeen).toHaveBeenCalledTimes(1);
@@ -684,11 +675,11 @@ describe('createConductorProcessor', () => {
         processor = noInjectProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
         expect(contextBuilder.loadUserMemories).toHaveBeenCalledWith('user-1');
 
         conductor.settleOldest();
-        await flush();
+        flushMicrotasks();
         expect(contextPolicy.markInjected).toHaveBeenCalledWith('user-1', '');
         expect(contextPolicy.markEventsSeen).toHaveBeenCalledTimes(1);
     });
@@ -711,31 +702,31 @@ describe('createConductorProcessor', () => {
         processor = statefulProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
         conductor.settleOldest();
-        await flush();
+        flushMicrotasks();
         expect(buildDiscordEnvelopeSpy).toHaveBeenNthCalledWith(1, expect.objectContaining({ userMemoryBlock: firstBlock }));
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'hello again'));
-        await flush();
+        flushMicrotasks();
         conductor.settleOldest();
-        await flush();
+        flushMicrotasks();
         expect(buildDiscordEnvelopeSpy).toHaveBeenNthCalledWith(2, expect.objectContaining({ userMemoryBlock: undefined }));
 
         loadUserMemories.mockImplementation(() => Promise.resolve(changedBlock));
         coordinator.handleMessage(makeContext({ messageId: 'msg-3' }), makeDiscordMessage('chan-1', 'msg-3', 'hello once more'));
-        await flush();
+        flushMicrotasks();
         conductor.settleOldest();
-        await flush();
+        flushMicrotasks();
         expect(buildDiscordEnvelopeSpy).toHaveBeenNthCalledWith(3, expect.objectContaining({ userMemoryBlock: changedBlock }));
     });
 
     it('skips both context-policy marks for a withdrawn turn', async () => {
         coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'held'));
-        await flush();
+        flushMicrotasks();
         coordinator.handleMessage(makeContext({ messageId: 'msg-3', content: 'third' }), makeDiscordMessage('chan-1', 'msg-3', 'third'));
         jest.advanceTimersByTime(100);
-        await flush();
+        flushMicrotasks();
 
         expect(contextPolicy.markInjected).not.toHaveBeenCalled();
         expect(contextPolicy.markEventsSeen).not.toHaveBeenCalled();
@@ -746,7 +737,7 @@ describe('createConductorProcessor', () => {
         // makeContextPolicy's default eventsDelta already resolves [].
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ newEvents: undefined }));
     });
@@ -761,7 +752,7 @@ describe('createConductorProcessor', () => {
         processor = eventsProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ newEvents: events }));
     });
@@ -775,7 +766,7 @@ describe('createConductorProcessor', () => {
         });
 
         coordinator.handleMessage(makeContext(), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ newEvents: events }));
     });
@@ -789,7 +780,7 @@ describe('createConductorProcessor', () => {
         processor = emptyChannelsProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ channelList: undefined }));
     });
@@ -799,7 +790,7 @@ describe('createConductorProcessor', () => {
         // makeEnvelopeProvider's default channelList() already resolves ['general', 'random'].
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ channelList: 'general\nrandom' }));
     });
@@ -812,7 +803,7 @@ describe('createConductorProcessor', () => {
         });
 
         coordinator.handleMessage(makeContext(), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ channelList: 'general' }));
     });
@@ -827,7 +818,7 @@ describe('createConductorProcessor', () => {
         processor = stateChangedProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(contextPolicy.stateTopSetDelta).toHaveBeenCalledTimes(1);
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: delta }));
@@ -837,7 +828,7 @@ describe('createConductorProcessor', () => {
         const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: undefined }));
     });
@@ -850,10 +841,10 @@ describe('createConductorProcessor', () => {
         });
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
         expect(contextPolicy.markStateTopSetSeen).not.toHaveBeenCalled();
         conductor.settleOldest();
-        await flush();
+        flushMicrotasks();
 
         expect(contextPolicy.markEventsSeen).toHaveBeenCalledWith(EVENTS_READ_AT_MS);
         expect(contextPolicy.markStateTopSetSeen).toHaveBeenCalledTimes(1);
@@ -871,7 +862,7 @@ describe('createConductorProcessor', () => {
         /** Starts a turn for `messageId` and returns the text of its envelope with the promise that settles with the turn. */
         async function startTurn(messageId: string, signal: AbortSignal = new AbortController().signal) {
             const settled = processor([makeContext({ messageId })], null, signal);
-            await flush();
+            flushMicrotasks();
             return { settled, text: conductor.submitCalls.at(-1)!.envelope.text };
         }
 
@@ -968,7 +959,7 @@ describe('createConductorProcessor', () => {
         processor = addedOnlyProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: delta }));
     });
@@ -983,17 +974,17 @@ describe('createConductorProcessor', () => {
         processor = removedOnlyProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: delta }));
     });
 
     it('does not mark the state top set seen for a withdrawn turn', async () => {
         coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'held'));
-        await flush();
+        flushMicrotasks();
         coordinator.handleMessage(makeContext({ messageId: 'msg-3', content: 'third' }), makeDiscordMessage('chan-1', 'msg-3', 'third'));
         jest.advanceTimersByTime(100);
-        await flush();
+        flushMicrotasks();
 
         expect(contextPolicy.markStateTopSetSeen).not.toHaveBeenCalled();
     });
@@ -1008,7 +999,7 @@ describe('createConductorProcessor', () => {
         processor = singleChangeProcessor;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ stateChanged: delta }));
     });
@@ -1034,7 +1025,7 @@ describe('createConductorProcessor', () => {
             processor = londonCalendarProcessor;
 
             coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
+            flushMicrotasks();
 
             expect(calendarAgendaSpy).toHaveBeenCalledWith('user-42', 'Europe/London');
         });
@@ -1042,10 +1033,10 @@ describe('createConductorProcessor', () => {
         it('passes the agenda text and the health note through to buildDiscordEnvelope, or undefined when there are none', async () => {
             const buildDiscordEnvelopeSpy = jest.spyOn(agentModule, 'buildDiscordEnvelope');
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
+            flushMicrotasks();
             expect(buildDiscordEnvelopeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ calendarAgenda: undefined, healthNote: undefined }));
             conductor.settleOldest();
-            await flush();
+            flushMicrotasks();
 
             contextPolicy = makeContextPolicy({
                 calendarAgenda: jest.fn(() => Promise.resolve({ text: 'the whole agenda', resetCount: 0 })),
@@ -1053,7 +1044,7 @@ describe('createConductorProcessor', () => {
             });
             processor = createConductorProcessor({ conductor, contextPolicy, timeHeader: formatTimeHeader, envelopeProvider, contextBuilder, resolveTimezone, logger });
             coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'hello'));
-            await flush();
+            flushMicrotasks();
             expect(buildDiscordEnvelopeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ calendarAgenda: 'the whole agenda', healthNote: 'Email is offline.' }));
         });
 
@@ -1073,14 +1064,12 @@ describe('createConductorProcessor', () => {
             processor = createConductorProcessor({ conductor, contextPolicy, timeHeader: formatTimeHeader, envelopeProvider, contextBuilder, resolveTimezone, logger });
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            // The real calendar path takes more microtask turns than one flush() drains.
-            await flush();
-            await flush();
+
+            flushMicrotasks();
             conductor.settleOldest();
-            await flush();
+            flushMicrotasks();
             coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'again'));
-            await flush();
-            await flush();
+            flushMicrotasks();
 
             const [firstText, secondText] = conductor.submitCalls.map(call => call.envelope.text);
             expect(firstText).toMatch(/\[Calendar\]\n## Calendar\n[^⚠]*Team sync/);
@@ -1099,7 +1088,7 @@ describe('createConductorProcessor', () => {
             processor = flakyCalendarProcessor;
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
+            flushMicrotasks();
 
             expect(conductor.submitCalls).toHaveLength(1);
             expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ calendarAgenda: undefined }));
@@ -1128,8 +1117,7 @@ describe('createConductorProcessor', () => {
             async function send(channel: string): Promise<string> {
                 const messageId = `msg-${channel}`;
                 coordinator.handleMessage(makeContext({ messageId, channelId: createChannelId(channel) }), makeDiscordMessage(channel, messageId, 'hello'));
-                await flush();
-                await flush();
+                flushMicrotasks();
                 return conductor.submitCalls.at(-1)!.envelope.text;
             }
 
@@ -1137,12 +1125,12 @@ describe('createConductorProcessor', () => {
                 conductor.settleOldestWith(envelopeId => ({
                     status: 'withdrawn', envelopeId, response: null, sessionId: undefined, contextUsagePercent: 3, cancellationSource: 'caller_signal',
                 }));
-                await flush();
+                flushMicrotasks();
             }
 
             async function settleOldest(): Promise<void> {
                 conductor.settleOldest();
-                await flush();
+                flushMicrotasks();
             }
 
             it('settling a turn does not mark an agenda that only a withdrawn turn in another channel carried', async () => {
@@ -1194,9 +1182,9 @@ describe('createConductorProcessor', () => {
             contextPolicy = makeContextPolicy({ calendarAgenda: jest.fn(() => Promise.resolve(agenda)), healthNote: jest.fn(() => note) });
             processor = createConductorProcessor({ conductor, contextPolicy, timeHeader: formatTimeHeader, envelopeProvider, contextBuilder, resolveTimezone, logger });
             coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-            await flush();
+            flushMicrotasks();
             conductor.settleOldest();
-            await flush();
+            flushMicrotasks();
 
             expect(contextPolicy.markCalendarSeen).toHaveBeenCalledWith('user-1', agenda);
             expect(contextPolicy.healthNote).toHaveBeenCalledTimes(1);
@@ -1206,10 +1194,10 @@ describe('createConductorProcessor', () => {
 
         it('does not mark the calendar or health seen for a withdrawn turn', async () => {
             coordinator.handleMessage(makeContext({ messageId: 'msg-2' }), makeDiscordMessage('chan-1', 'msg-2', 'held'));
-            await flush();
+            flushMicrotasks();
             coordinator.handleMessage(makeContext({ messageId: 'msg-3', content: 'third' }), makeDiscordMessage('chan-1', 'msg-3', 'third'));
             jest.advanceTimersByTime(100);
-            await flush();
+            flushMicrotasks();
 
             expect(contextPolicy.markCalendarSeen).not.toHaveBeenCalled();
             expect(contextPolicy.markHealthSeen).not.toHaveBeenCalled();
@@ -1231,7 +1219,7 @@ describe('createConductorProcessor', () => {
             const send = async (channel: string): Promise<string> => {
                 const messageId = `msg-${channel}`;
                 coordinator.handleMessage(makeContext({ messageId, channelId: createChannelId(channel) }), makeDiscordMessage(channel, messageId, 'hello'));
-                await flush();
+                flushMicrotasks();
                 return conductor.submitCalls.at(-1)!.envelope.text;
             };
 
@@ -1240,11 +1228,11 @@ describe('createConductorProcessor', () => {
             setEmail('offline');
             expect(await send('chan-b')).toContain('[Service health]\nEmail is offline.');
             conductor.settleOldest();
-            await flush();
+            flushMicrotasks();
             conductor.settleOldestWith(envelopeId => ({
                 status: 'withdrawn', envelopeId, response: null, sessionId: undefined, contextUsagePercent: 3, cancellationSource: 'caller_signal',
             }));
-            await flush();
+            flushMicrotasks();
 
             expect(await send('chan-c')).toContain('[Service health]\nEmail is offline.');
         });
@@ -1258,7 +1246,7 @@ describe('createConductorProcessor', () => {
         processor = londonProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(contextBuilder.loadUserTimezone).toHaveBeenCalledWith('user-42');
         expect(resolveTimezone).toHaveBeenCalledWith('Europe/London');
@@ -1272,7 +1260,7 @@ describe('createConductorProcessor', () => {
         processor = londonProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         const expectedStamp = formatEnvelopeStamp(new Date(1000), 'Europe/London');
         const expectedTimeHeader = formatTimeHeader('Europe/London');
@@ -1293,7 +1281,7 @@ describe('createConductorProcessor', () => {
         processor = ambientProcessor;
 
         coordinator.handleMessage(makeContext({ userId: createUserId('user-42') }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(timeHeader).toHaveBeenCalledWith('Europe/London');
         expect(conductor.submitCalls[0].envelope.text).toContain('- Perch: idle');
@@ -1308,7 +1296,7 @@ describe('createConductorProcessor', () => {
         processor = processorWithMemories;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ userMemoryBlock: 'Craig likes TypeScript.' }));
     });
@@ -1322,7 +1310,7 @@ describe('createConductorProcessor', () => {
         processor = processorEmptyMemory;
 
         coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
+        flushMicrotasks();
 
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ userMemoryBlock: undefined }));
     });

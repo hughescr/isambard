@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
 import { DateTime } from 'luxon';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { LiveSignals, type LiveSignalsDepsInternal } from '@/agent/live-signals';
 import type { MemoryToolItemData } from '@/storage';
 
@@ -25,15 +26,6 @@ function deps(overrides: Partial<LiveSignalsDepsInternal> = {}): LiveSignalsDeps
         },
         ...overrides,
     };
-}
-
-/** Drain snapshot's finite promise chain without advancing the clock. */
-async function drain(): Promise<void> {
-    let chain = Promise.resolve();
-    for(let step = 0; step < 20; step++) {
-        chain = chain.then(() => undefined);
-    }
-    await chain;
 }
 
 describe('LiveSignals boundary contracts', () => {
@@ -97,10 +89,10 @@ describe('LiveSignals boundary contracts', () => {
         });
         try {
             jest.advanceTimersByTime(1999);
-            await drain();
+            flushMicrotasks();
             expect(settled).toBe(false);
             jest.advanceTimersByTime(1);
-            await drain();
+            flushMicrotasks();
             expect(settled).toBe(true);
             const signals = await pending;
             expect(signals.some(signal => signal.kind === 'activity')).toBe(false);

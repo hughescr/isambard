@@ -449,6 +449,10 @@ enableRunningLoopTracking();
 
 beforeEach(() => {
     timerGuard.markTestStart();
+    // Every test starts with an empty log, whatever the tests before it logged.
+    for(const method of Object.values(mockLogger)) {
+        method.mockClear();
+    }
 });
 
 // Preload (global) hooks run after a test file's own afterEach / afterAll hooks (verified on Bun

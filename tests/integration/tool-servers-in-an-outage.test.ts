@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, jest, test } from 'bun:test';
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
+import { flushMicrotasks } from '../helpers/event-loop';
 import { FakeClock } from '../helpers/fake-clock';
 import { makeHealthEntry, makeHealthRegistry } from '../helpers/fake-health-registry';
 import { FakeJournal } from '../helpers/fake-journal';
@@ -120,13 +121,6 @@ const ALICE = {
     identifiers: [{ platform: 'discord', value: 'alice#1' }, { platform: 'email', value: 'alice@example.com' }, { platform: 'bsky', value: 'alice.bsky.social' }],
 };
 
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 60; turn += 1) {
-        // eslint-disable-next-line no-await-in-loop -- drains one promise step at a time
-        await Promise.resolve();
-    }
-}
-
 describe('the tools of a session in an outage', () => {
     /** Every call that reached a service, by the name of the method. */
     const reached: string[] = [];
@@ -210,7 +204,7 @@ describe('the tools of a session in an outage', () => {
         } as unknown as CreateConversationConductorParams; // boundary cast: the context builder is a partial fake
         const { conductor } = role === 'perch' ? await createPerchConductor(params) : await createConversationConductor(params);
         const opened = conductor.open();
-        await flush();
+        flushMicrotasks();
         instances[0].emit(frames.init('session'));
         await opened;
         return instances[0].receivedParams!.options.mcpServers!;

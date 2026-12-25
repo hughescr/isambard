@@ -3,19 +3,12 @@
  * unhandled rejection is fatal under Bun) even when the health check or the logger throws (#236).
  */
 import { describe, it, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { mockLogger } from '../../../setup';
 import type { BlueskyClient } from '@/integrations/bsky';
 import type { BskyCheckpointManager } from '@/integrations/bsky/checkpoint';
 import { createBskyDmPoller, type BskyDmPollerOptions } from '@/integrations/bsky/dm-poller';
-
-/** Flush enough microtask turns for a tick's `await`-chain to settle. */
-async function flushMicrotasks(): Promise<void> {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-}
 
 describe('bsky-dm-poller tick guard', () => {
     let listConversations: ReturnType<typeof mock>;
@@ -25,7 +18,6 @@ describe('bsky-dm-poller tick guard', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
-        mockLogger.error.mockClear();
 
         listConversations = mock(async () => ({ conversations: [] }));
         notify = mock(() => true);
@@ -56,7 +48,7 @@ describe('bsky-dm-poller tick guard', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(isAvailable).toHaveBeenCalledTimes(1);
         expect(isAvailable).toHaveBeenCalledWith('bsky');
@@ -65,7 +57,7 @@ describe('bsky-dm-poller tick guard', () => {
         expect(listConversations).not.toHaveBeenCalled();
 
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(isAvailable).toHaveBeenCalledTimes(2);
         expect(mockLogger.error).toHaveBeenCalledTimes(2);
@@ -85,13 +77,13 @@ describe('bsky-dm-poller tick guard', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(injectedError).toHaveBeenCalledTimes(1);
         expect(injectedError).toHaveBeenCalledWith({ err: pollError, msg: 'Bluesky DM poll tick failed' });
 
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(2);
         expect(injectedError).toHaveBeenCalledTimes(2);
@@ -111,9 +103,9 @@ describe('bsky-dm-poller tick guard', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(isAvailable).toHaveBeenCalledTimes(2);
         expect(injectedError).toHaveBeenCalledTimes(2);
@@ -131,11 +123,11 @@ describe('bsky-dm-poller tick guard', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(listConversations).not.toHaveBeenCalled();
 
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(1);
         expect(mockLogger.error).toHaveBeenCalledTimes(1);

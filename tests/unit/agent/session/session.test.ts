@@ -2,10 +2,11 @@
  * Tests for {@link openSession}, the long-lived session handle. Uses P3's {@link FakeQuery}/
  * {@link fakeQueryFn} test doubles to drive the reader loop deterministically.
  */
-import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { InputQueue } from '../../../../src/agent/session/input-queue';
 import { openSession, sdkFrameToAgentStreamEvent } from '../../../../src/agent/session/session';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { fakeQueryFn } from '../../../helpers/fake-query';
 import { mockLogger } from '../../../setup';
 
@@ -37,26 +38,6 @@ function queueWithPendingAck(): { queue: InputQueue, ack: SDKMessage } {
     const ack = { type: 'result', subtype: 'success', user_message_uuid: uuid, user_message_uuids: [uuid] } as unknown as Extract<SDKMessage, { type: 'result' }>;
     return { queue, ack };
 }
-
-/** Flushes enough microtask ticks for the first prompt to be read and the reader loop's promise chain (pull -> yield -> for-await -> handleFrame) to settle. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 12; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
-
-beforeEach(() => {
-    mockLogger.debug.mockClear();
-    mockLogger.info.mockClear();
-    mockLogger.error.mockClear();
-});
-
-afterEach(() => {
-    mockLogger.debug.mockClear();
-    mockLogger.info.mockClear();
-    mockLogger.error.mockClear();
-});
 
 describe('openSession', () => {
     test('preserves non-init system frames for observability consumers', () => {
@@ -183,7 +164,7 @@ describe('openSession', () => {
         expect(session.sessionId()).toBeUndefined();
 
         instances[0].emit(initFrame('sess-abc'));
-        await flush();
+        flushMicrotasks();
 
         expect(session.sessionId()).toBe('sess-abc');
         expect(session.state()).toBe('open');
@@ -204,7 +185,7 @@ describe('openSession', () => {
         });
 
         instances[0].emit(initFrame('injected-session'));
-        await flush();
+        flushMicrotasks();
 
         expect(injectedLogger.info).toHaveBeenCalledWith(expect.objectContaining({ role: 'perch', sessionId: 'injected-session' }));
     });
@@ -216,11 +197,11 @@ describe('openSession', () => {
         });
 
         instances[0].emit(initFrame('sess-abc'));
-        await flush();
+        flushMicrotasks();
         mockLogger.info.mockClear();
 
         instances[0].emit(resultFrame());
-        await flush();
+        flushMicrotasks();
 
         expect(session.sessionId()).toBe('sess-abc');
         expect(session.state()).toBe('open');
@@ -234,11 +215,11 @@ describe('openSession', () => {
         });
 
         instances[0].emit(initFrame('sess-first'));
-        await flush();
+        flushMicrotasks();
         mockLogger.info.mockClear();
 
         instances[0].emit(initFrame('sess-second'));
-        await flush();
+        flushMicrotasks();
 
         expect(session.sessionId()).toBe('sess-second');
         expect(session.state()).toBe('open');
@@ -256,7 +237,7 @@ describe('openSession', () => {
         const second = resultFrame();
         instances[0].emit(first);
         instances[0].emit(second);
-        await flush();
+        flushMicrotasks();
 
         expect(received).toEqual([first, second]);
     });
@@ -272,7 +253,7 @@ describe('openSession', () => {
         const interruptPromise = session.interrupt().finally(() => {
             settled = true;
         });
-        await flush();
+        flushMicrotasks();
         expect(settled).toBe(false);
         expect(fake.interruptCalls).toBe(1);
         expect(mockLogger.debug).toHaveBeenCalledWith({ role: 'conversation', msg: 'Session interrupt requested' });
@@ -294,7 +275,7 @@ describe('openSession', () => {
 
         const boom = new Error('boom');
         instances[0].fail(boom);
-        await flush();
+        flushMicrotasks();
 
         expect(session.state()).toBe('failed');
         expect(closedWith).toBe(boom);
@@ -319,7 +300,7 @@ describe('openSession', () => {
         });
 
         instances[0].end();
-        await flush();
+        flushMicrotasks();
 
         expect(session.state()).toBe('closed');
         expect(onClosedCalls).toBe(1);
@@ -357,7 +338,7 @@ describe('openSession', () => {
         });
 
         instances[0].emit(initFrame('sess-abc'));
-        await flush();
+        flushMicrotasks();
 
         expect(session.state()).toBe('open');
         expect(onClosedCalls).toBe(0);
@@ -365,7 +346,7 @@ describe('openSession', () => {
 
         // The reader loop must still be alive: a subsequent frame does not throw or fail the session.
         instances[0].emit(resultFrame());
-        await flush();
+        flushMicrotasks();
         expect(session.state()).toBe('open');
     });
 
@@ -418,13 +399,13 @@ describe('openSession', () => {
         const userFrame = { type: 'user', message: { content: 'hi' } } as unknown as Extract<SDKMessage, { type: 'user' }>;
 
         a.instances[0].emit(assistantToolUse);
-        await flush();
+        flushMicrotasks();
         mockLogger.debug.mockClear();
 
         // b never saw a tool request; its user frame must log a plain send, carrying role 'perch',
         // not a's pending tool response.
         b.instances[0].emit(userFrame);
-        await flush();
+        flushMicrotasks();
 
         expect(mockLogger.debug).toHaveBeenCalledWith(expect.objectContaining({ role: 'perch', eventType: 'user' }));
         expect(mockLogger.debug).not.toHaveBeenCalledWith(expect.objectContaining({ eventType: 'tool_response' }));
@@ -437,7 +418,7 @@ describe('openSession', () => {
         });
 
         instances[0].emit(initFrame('sess-role'));
-        await flush();
+        flushMicrotasks();
 
         expect(mockLogger.info).toHaveBeenCalledWith(expect.objectContaining({ role: 'perch' }));
     });
@@ -456,9 +437,9 @@ describe('openSession', () => {
 
             instances[0].emit(init);
             instances[0].emit(ack);
-            await flush();
+            flushMicrotasks();
             instances[0].emit(other);
-            await flush();
+            flushMicrotasks();
 
             expect(received).toEqual([init, other]);
             expect(received[1]).toBe(other);
@@ -478,7 +459,7 @@ describe('openSession', () => {
 
             instances[0].emit(initFrame('sess-ack'));
             instances[0].emit(ack);
-            await flush();
+            flushMicrotasks();
 
             expect(received).toHaveLength(1);
             expect(session.state()).toBe('open');
@@ -495,7 +476,7 @@ describe('openSession', () => {
 
             instances[0].emit(initFrame('sess-ack'));
             instances[0].emit(ack);
-            await flush();
+            flushMicrotasks();
 
             expect(session.state()).toBe('open');
             expect(mockLogger.error).toHaveBeenCalledWith({ role: 'conversation', error: boom, msg: 'Frame observer threw' });

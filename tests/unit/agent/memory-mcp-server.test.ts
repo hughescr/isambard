@@ -4,6 +4,7 @@ import { createMemoryMCPServer } from '../../../src/agent/memory-mcp-server';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
 import type { TagSearchItem } from '../../../src/storage/memory-tool/queries';
 import { createMemoryPath, type MemoryPath, type ContentType, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { noKeywordSearch } from '../../helpers/no-keyword-search';
 import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
@@ -35,11 +36,6 @@ describe('createMemoryMCPServer', () => {
     let mockBackend: MemoryToolBackend;
 
     beforeEach(() => {
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
-
         mockBackend = {
             create:        mock(async () => createMockItem()),
             get:           mock(async () => undefined),
@@ -240,8 +236,7 @@ describe('createMemoryMCPServer', () => {
             await handler({ path: '/state/test' });
 
             // Flush microtask queue to let fire-and-forget promise settle
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(recordAccess).toHaveBeenCalledTimes(1);
             expect(recordAccess).toHaveBeenCalledWith(['/state/test']);
@@ -260,8 +255,7 @@ describe('createMemoryMCPServer', () => {
             await handler({ path });
 
             // Flush microtask queue to let fire-and-forget promise settle
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(recordAccess).not.toHaveBeenCalled();
         });
@@ -279,8 +273,7 @@ describe('createMemoryMCPServer', () => {
             await handler({ path: '/events/test/timestamp' });
 
             // Flush microtask queue to let fire-and-forget promise settle
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(recordAccess).not.toHaveBeenCalled();
         });
@@ -296,7 +289,7 @@ describe('createMemoryMCPServer', () => {
             const handler = getToolHandler(server, 'view');
 
             await handler({ path: '/users/alice/state/note' });
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(recordAccess).not.toHaveBeenCalled();
         });
@@ -332,8 +325,7 @@ describe('createMemoryMCPServer', () => {
             const result = await handler({ path: '/state/test' });
 
             // Flush microtask queue to let fire-and-forget promise settle
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             // Should still return content successfully (fire-and-forget)
             expect(textContent(result.content[0])).toBe('Test content');

@@ -57,8 +57,6 @@ const timed = (start: string, end: string, timezone?: string) => createCalendarT
 
 describe('CalDAVClient reading real calendar text', () => {
     beforeEach(() => {
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
         // node-ical prints a line about a value that it cannot read.
         spyOn(console, 'warn').mockImplementation(() => undefined);
     });

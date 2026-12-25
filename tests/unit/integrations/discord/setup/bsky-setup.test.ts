@@ -1,6 +1,7 @@
 /** Tests for bsky-setup.ts: the approval cards it sends, and what it wires together. */
 import type { Database } from 'bun:sqlite';
 import { describe, it, expect, mock, beforeEach, jest, afterEach } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
@@ -19,7 +20,6 @@ describe('setupBsky', () => {
     let db: Database;
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
         db = createTestDatabase();
         options = {
             bskyClient:            { getPost: mock(async () => { throw new Error('no post'); }) } as unknown as BlueskyClient,
@@ -215,7 +215,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
         const result = await setupBsky(options);
 
         jest.advanceTimersByTime(10 * 60 * 1000);
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(options.bskyClient.listConversations).not.toHaveBeenCalled();
         expect(result.dmPoller).toBeDefined();
@@ -233,10 +233,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
 
         result.dmPoller.start();
         await jest.advanceTimersByTimeAsync(1000);
-        for(let i = 0; i < 5; i++) {
-            // eslint-disable-next-line no-await-in-loop -- sequential microtask flush by design
-            await Promise.resolve();
-        }
+        flushMicrotasks();
 
         expect(options.notify).toHaveBeenCalledTimes(1);
         expect((options.notify as ReturnType<typeof mock>).mock.calls[0]?.[0]).toMatchObject({
@@ -255,7 +252,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
 
         result.dmPoller.start();
         jest.advanceTimersByTime(1);
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(options.bskyClient.listConversations).toHaveBeenCalledTimes(1);
 

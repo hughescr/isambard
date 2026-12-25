@@ -61,12 +61,11 @@ describe('BskyRejectionBackend', () => {
         backend = new BskyRejectionBackend(db);
         jest.useFakeTimers();
         jest.setSystemTime(new Date(now));
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         jest.useRealTimers();
-        mockLogger.warn.mockClear();
+
         db.close();
     });
 

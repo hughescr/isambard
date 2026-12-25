@@ -7,6 +7,7 @@
  * node:fs/promises is globally mocked via tests/setup.ts; we use mockFsPromises.access.
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { printedError } from '../../helpers/printed-log';
 import {
     mockFsPromises,
@@ -451,7 +452,7 @@ describe('Embedder mutation witnesses', () => {
             rejected = true;
         });
         await disposalStarted;
-        await Promise.resolve();
+        flushMicrotasks();
         expect(rejected).toBe(false);
 
         finishDisposal?.();

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { type CliDeps, EXIT_USAGE, createDefaultDeps, runCli } from '../../../tools/mutation-baseline';
 import { SEED_COMMAND, USAGE, loadMeta, serializeMeta } from '../../../tools/mutation-baseline-core';
+import { flushMicrotasks } from '../../helpers/event-loop';
 
 const NOW = new Date('2026-11-17T12:00:00.000Z');
 const NOW_ISO = '2026-11-17T12:00:00.000Z';
@@ -85,14 +86,6 @@ function harness(env: Record<string, string | undefined>, files: Record<string, 
     return { deps, hold, pending, ops, files: store, stdout, stderr, written, listed, loadedGlobs };
 }
 
-/** Flushes enough microtask ticks for promise chains to settle. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 20; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
-
 /**
  * Runs the CLI with every write/append held open and releases them one at a time. Each write
  * must be awaited before the next begins and before the CLI returns, so at most one is ever
@@ -106,8 +99,7 @@ async function runSerially(h: Harness, args: string[]): Promise<number> {
         exit = await runCli(args, h.deps);
     })();
     for(;;) {
-        // eslint-disable-next-line no-await-in-loop -- steps must be released one at a time
-        await flush();
+        flushMicrotasks();
         if(h.pending.length === 0) {
             break;
         }

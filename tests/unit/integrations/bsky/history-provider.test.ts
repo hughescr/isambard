@@ -101,7 +101,6 @@ describe('BskyHistoryProvider', () => {
     let provider: BskyHistoryProvider;
 
     beforeEach(() => {
-        mockLogger.warn.mockReset();
         mockGetAuthorFeed.mockReset();
         mockListConversations.mockReset();
         mockGetMessages.mockReset();
