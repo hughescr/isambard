@@ -91,11 +91,6 @@ function commandText(args: readonly string[]): string {
     return `\`tailscale ${args.join(' ')}\``;
 }
 
-function errorText(err: unknown): string {
-    // Stryker disable next-line LlmLogical: an added `&& err.message !== undefined` differs only for an Error whose own message was forced to undefined (Object.defineProperty), never for one built by the engine or this code, whose message is always a string (Error.prototype.message is '').
-    return err instanceof Error ? err.message : String(err);
-}
-
 function targetFor(port: number): string {
     return `http://127.0.0.1:${port}`;
 }
@@ -130,10 +125,10 @@ export async function openTailscaleCli(deps: TailscaleDeps): Promise<TailscaleCl
         try {
             result = await deps.run([cli, ...args], { timeout: deps.timeoutMs });
         } catch (err: unknown) {
-            throw new EmailPreviewError(`${commandText(args)} did not finish: ${errorText(err)}`, err);
+            throw new EmailPreviewError(`${commandText(args)} did not finish`, err);
         }
         if(result.exitCode !== 0) {
-            throw new EmailPreviewError(`${commandText(args)} failed (exit ${result.exitCode}): ${result.stderr.trim().replaceAll(/\s+/gu, ' ')}`);
+            throw new EmailPreviewError(`${commandText(args)} failed (exit ${result.exitCode}); run it by hand to see why`);
         }
         return result.stdout;
     }
@@ -165,7 +160,7 @@ export async function openTailscaleCli(deps: TailscaleDeps): Promise<TailscaleCl
         async readSelf() {
             const status = await query(['status', '--json'], statusSchema);
             if(status.BackendState !== 'Running') {
-                throw new EmailPreviewError(`Tailscale is not connected on this Mac (state ${status.BackendState}); open Tailscale and sign in`);
+                throw new EmailPreviewError('Tailscale is not connected on this Mac; open Tailscale and sign in');
             }
             const self = status.Self;
             if(!self?.DNSName) {
@@ -190,9 +185,10 @@ export async function openTailscaleCli(deps: TailscaleDeps): Promise<TailscaleCl
             const target = targetFor(port);
             const mountPath = previewMountPath(port);
             for(const path of [mountPath, `${mountPath}/`]) {
-                const foreign = sessions.map(session => handlerAt(session, hostPort, path)).find(handler => handler !== undefined && handler.Proxy !== target);
-                if(foreign !== undefined) {
-                    throw new EmailPreviewError(`https://${hostPort}${path} is already served by ${foreign.Proxy ?? 'a handler that is not a proxy'}, not this Izzy (${target}); refusing to replace it: remove that mount or set EMAIL_PREVIEW_PORT to another port`);
+                const handlers = sessions.map(session => handlerAt(session, hostPort, path));
+                if(handlers.some(handler => handler !== undefined && handler.Proxy !== target)) {
+                    // The target of the other mount stays out: it can be a private URL, and the log shows this message.
+                    throw new EmailPreviewError(`https://${hostPort}${path} already serves something other than this Izzy (${target}); refusing to replace it: remove that mount (\`tailscale serve status\` shows it) or set EMAIL_PREVIEW_PORT to another port`);
                 }
             }
         },

@@ -269,16 +269,14 @@ describe('submitApprovedDraft', () => {
         });
 
         test.each([
-            ['an error\'s message', new WildDuckError('WildDuck API error: 503 Service Unavailable', undefined, { status: 503, kind: 'http' }), 'WildDuck API error: 503 Service Unavailable'],
-            ['a thrown string', 'socket hang up', 'socket hang up'],
-            ['a 500-character message whole', new WildDuckError('x'.repeat(500)), 'x'.repeat(500)],
-            ['a 501-character message cut to 500', new WildDuckError('x'.repeat(501)), `${'x'.repeat(499)}…`],
-        ])('logs %s at warn', async (_label, thrown, logged) => {
+            ['the error itself', new WildDuckError('WildDuck API error: 503', undefined, { status: 503, kind: 'http' })],
+            ['a thrown string', 'socket hang up'],
+        ])('logs %s at warn', async (_label, thrown) => {
             failRead(thrown);
 
             await failure();
 
-            expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, actionId: ACTION_ID, error: logged, msg: 'Could not read the approved draft before sending it' }]]);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, actionId: ACTION_ID, error: thrown, msg: 'Could not read the approved draft before sending it' }]]);
         });
 
         test('gives up on a read still unanswered after exactly 10 s, not a millisecond earlier, never submitting', async () => {

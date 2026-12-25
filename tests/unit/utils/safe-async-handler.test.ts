@@ -110,7 +110,7 @@ describe('safeAsyncHandler', () => {
     });
 
     describe('context parameter', () => {
-        test('includes context in logged message when context is provided', async () => {
+        test('logs the error itself under the given context', async () => {
             const error = new Error('oops');
             const handler = async (): Promise<void> => {
                 throw error;
@@ -123,11 +123,12 @@ describe('safeAsyncHandler', () => {
             await Promise.resolve();
 
             expect(errorMock).toHaveBeenCalledTimes(1);
-            const [message, _meta] = errorMock.mock.calls[0];
-            expect(message).toBe('SIGINT handler: Error: oops');
+            const [message, meta] = errorMock.mock.calls[0];
+            expect(message).toBe('SIGINT handler');
+            expect(meta.error).toBe(error);
         });
 
-        test('logs just the error string when no context is provided', async () => {
+        test('logs the error itself under a general text when no context is provided', async () => {
             const error = new Error('bare error');
             const handler = async (): Promise<void> => {
                 throw error;
@@ -140,8 +141,9 @@ describe('safeAsyncHandler', () => {
             await Promise.resolve();
 
             expect(errorMock).toHaveBeenCalledTimes(1);
-            const [message, _meta] = errorMock.mock.calls[0];
-            expect(message).toBe('Error: bare error');
+            const [message, meta] = errorMock.mock.calls[0];
+            expect(message).toBe('Unhandled error in an event handler');
+            expect(meta.error).toBe(error);
         });
     });
 });

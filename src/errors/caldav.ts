@@ -7,6 +7,7 @@
 
 import { IsambardError } from './base';
 import { ErrorCode } from './codes';
+import { withReaderText } from './reader-text';
 
 // ============================================================================
 // Base CalDAV Error
@@ -61,15 +62,17 @@ export class CaldavTimeoutError extends CaldavError {
  * Prompts the user to use an exact ID.
  */
 export class AmbiguousCalendarMatchError extends CaldavError {
-    declare public readonly context: { entityType: 'server' | 'calendar', input: string, matches: { id: string, label: string }[] };
+    declare public readonly context: { entityType: 'server' | 'calendar', matchCount: number };
 
+    /** The names and ids of the matches are only in the text for the reader, because the log must not hold them. */
     constructor(entityType: 'server' | 'calendar', input: string, matches: { id: string, label: string }[]) {
-        const matchList = matches.map(m => `"${m.label}" (${m.id})`).join(', ');
         super(
-            `Multiple ${entityType}s match "${input}": ${matchList}. Please use the exact ID.`,
+            `The given name matches ${matches.length} ${entityType}s. Please use the exact ID.`,
             ErrorCode.CALDAV_AMBIGUOUS_MATCH,
-            { entityType, input, matches }
+            { entityType, matchCount: matches.length }
         );
         this.name = 'AmbiguousCalendarMatchError';
+        const matchList = matches.map(m => `"${m.label}" (${m.id})`).join(', ');
+        withReaderText(this, `Multiple ${entityType}s match "${input}": ${matchList}. Please use the exact ID.`);
     }
 }

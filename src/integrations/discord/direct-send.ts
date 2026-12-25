@@ -18,7 +18,7 @@ const LOOK_PAUSES_MS = [1000, 3000];
 const LOOK_LIMIT_MS = 10_000;
 
 /** Rejects a send that was asked for, or that finished, after {@link VerifiedSender.stop}. */
-class DirectSendsStoppedError extends Error {
+export class DirectSendsStoppedError extends Error {
     constructor() {
         super('Discord sends have stopped because Isambard is shutting down');
         this.name = 'DirectSendsStoppedError';

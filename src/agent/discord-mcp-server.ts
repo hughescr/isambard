@@ -9,7 +9,7 @@ import type { DiscordMcpChannelRegistry, MCPDMTracker, MCPMessageSearchService, 
 import { checkServiceHealth, createToolMaker, mcpJsonResult, mcpRefusal } from './mcp-helpers';
 import { type QuestionRegistry, questionOptionSchema  } from './question-registry';
 import { createChannelId, createUserId, type ChannelId, type UserId } from './types';
-import { InvariantViolationError, PathSecurityError } from '@/errors';
+import { InvariantViolationError, PathSecurityError, readerText } from '@/errors';
 import type { ServiceHealthRegistry, ReconnectionLoop } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 import { appendDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode, validateFilePaths, formatLocalDateTime } from '@/utils';
@@ -200,7 +200,7 @@ const NEVER_QUEUED_NOTE = 'Messages with files or createThread are sent directly
  * been posted, so this never claims nothing was sent, and it lists every confirmed message.
  */
 function directSendFailure(error: unknown, sentMessages: Message[], chunkCount: number): CallToolResult {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = readerText(error);
     if(sentMessages.length === 0) {
         return mcpRefusal(`Error: delivery could not be confirmed: ${message}. ${NEVER_QUEUED_NOTE}; check the channel before sending again.`);
     }
@@ -637,7 +637,7 @@ async function sendDirect(args: SendDiscordMessageArgs, validatedFiles: string[]
         // sendAllChunks throws before returning when the splitter yields no first chunk.
         threadId = await createThreadIfRequested(channelResult.channel, sentMessages[0]!, options.verifiedSender, args.createThread, args.threadName);
     } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = readerText(error);
         return mcpRefusal(`Error: the message was sent (messageIds: ${messageIds.join(', ')}) but the thread could not be created: ${message}. Do not send the message again.`);
     }
 
@@ -858,7 +858,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                             validatedFiles = await validateFilePaths(args.files);
                         } catch (error) {
                             if(error instanceof PathSecurityError) {
-                                logger.warn({ tool: 'sendDiscordMessage', error: error.message, path: error.context.path }, 'Discord tool returned security error');
+                                logger.warn({ tool: 'sendDiscordMessage', error, path: error.context.path }, 'Discord tool returned security error');
                                 return mcpRefusal(`Security Error: ${error.message}`);
                             }
                             throw error;
@@ -940,7 +940,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     try {
                         sentMessage = await options.verifiedSender.sendMessage(targetChannel, deliveryToken, () => targetChannel.send(messageOptions));
                     } catch (error: unknown) {
-                        const message = error instanceof Error ? error.message : String(error);
+                        const message = readerText(error);
                         return mcpRefusal(`Error: the question's delivery could not be confirmed (questions are never queued): ${message}. Check the channel; if the question is not there, ask again when Discord is available.`);
                     }
 
@@ -1003,6 +1003,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     // Add reactions sequentially
                     const addedEmojis: string[] = [];
                     const failedEmojis: { emoji: string, error: string }[] = [];
+                    const failures: { emoji: string, error: unknown }[] = [];
 
                     for(const emoji of emojis) {
                         try {
@@ -1012,8 +1013,8 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                             );
                             addedEmojis.push(emoji);
                         } catch (error) {
-                            const errorMessage = error instanceof Error ? error.message : String(error);
-                            failedEmojis.push({ emoji, error: errorMessage });
+                            failedEmojis.push({ emoji, error: readerText(error) });
+                            failures.push({ emoji, error });
                         }
                     }
 
@@ -1026,7 +1027,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     };
 
                     if(failedEmojis.length > 0) {
-                        logger.warn({ tool: 'addReaction', channelId: args.channelId, messageId: args.messageId, failedEmojis }, 'Discord tool returned partial error: Some reactions failed');
+                        logger.warn({ tool: 'addReaction', channelId: args.channelId, messageId: args.messageId, failedEmojis: failures }, 'Discord tool returned partial error: Some reactions failed');
                     }
 
                     return {

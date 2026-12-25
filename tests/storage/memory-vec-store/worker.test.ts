@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
+import { VectorIndexError } from '@/errors';
 import { ggufFilename } from '@/storage/memory-vec/paths';
 import { ensureVecTables, loadVecExtension, type VecDatabase } from '@/storage/memory-vec-store/vec-tables';
 import { countOrphanVectors, countPendingEmbeddings, createEmbeddingWorker } from '@/storage/memory-vec-store/worker';
@@ -131,7 +132,7 @@ describe('database-backed embedding worker', () => {
         embedder.encode.mockImplementation(texts => (texts.includes('/state/bad\nbad') ? Promise.reject(error) : Promise.resolve(vectors(texts))));
         await worker.runPass();
         expect(indexed()).toEqual([expected(1, '/state/good', 'ok'), expected(3, '/state/end', 'ok')]);
-        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: 'bad text', msg: FAILURE_SUMMARY }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: new Error('bad text'), msg: FAILURE_SUMMARY }]]);
         expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
         embedder.encode.mockImplementation(texts => Promise.resolve(vectors(texts)));
         expect(() => worker.wake()).not.toThrow();
@@ -155,7 +156,7 @@ describe('database-backed embedding worker', () => {
         embedder.encode.mockResolvedValueOnce({ data: new Uint8Array(length) });
         await worker.runPass();
         expect(indexed()).toEqual([]);
-        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [1], error: `Expected 128 embedding bytes; got ${length}`, msg: FAILURE_SUMMARY }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [1], error: new VectorIndexError(`Expected 128 embedding bytes; got ${length}`), msg: FAILURE_SUMMARY }]]);
     });
 
     it.each([
@@ -171,7 +172,7 @@ describe('database-backed embedding worker', () => {
         await three.runPass();
         await three.close();
         expect(embedder.encode.mock.calls.map(([batch]) => batch)).toEqual(calls);
-        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [badId], error: 'bad text', msg: FAILURE_SUMMARY }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [badId], error: new Error('bad text'), msg: FAILURE_SUMMARY }]]);
         expect(indexed()).toHaveLength(2);
     });
 
@@ -208,7 +209,7 @@ describe('database-backed embedding worker', () => {
         const calls: [readonly string[]][] = [[['/state/a\na', '/state/b\nb']], [['/state/a\na']], [['/state/b\nb']],
             [['/state/c\nc', '/state/d\nd']], [['/state/c\nc']], [['/state/d\nd']], [['/state/e\ne']]];
         expect(embedder.encode.mock.calls).toEqual(calls);
-        const summary = { failed: 5, firstIds: [1, 2, 3, 4, 5], error: 'first failed item', msg: FAILURE_SUMMARY };
+        const summary = { failed: 5, firstIds: [1, 2, 3, 4, 5], error, msg: FAILURE_SUMMARY };
         expect(logger.error.mock.calls).toEqual([[summary]]);
         expect(indexed()).toEqual([]);
         expect(countPendingEmbeddings(ready, model, 100)).toBe(5);
@@ -230,7 +231,7 @@ describe('database-backed embedding worker', () => {
         expect(embedder.encode).toHaveBeenLastCalledWith(['/state/good\ngood']);
         expect(indexed()).toEqual([expected(17, '/state/good', 'good')]);
         expect(countPendingEmbeddings(ready, model, 100)).toBe(16);
-        expect(logger.error.mock.calls).toEqual([[{ failed: 16, firstIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], error: 'bad text', msg: FAILURE_SUMMARY }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 16, firstIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], error, msg: FAILURE_SUMMARY }]]);
     });
 
     it('continues past a page where only some items failed', async () => {
@@ -240,7 +241,7 @@ describe('database-backed embedding worker', () => {
         const error = new Error('bad text');
         embedder.encode.mockImplementation(texts => (texts.includes('/state/bad\nbad') ? Promise.reject(error) : Promise.resolve(vectors(texts))));
         await worker.runPass();
-        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: 'bad text', msg: FAILURE_SUMMARY }]]);
+        expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: new Error('bad text'), msg: FAILURE_SUMMARY }]]);
         expect(indexed().map(row => row[0])).toEqual([1, 3, 4, 5]);
         expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
     });

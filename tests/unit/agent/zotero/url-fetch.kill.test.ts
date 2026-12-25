@@ -8,7 +8,7 @@ import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import type http from 'node:http';
 import type https from 'node:https';
 import { fetchUnderHostPolicy, type UrlFetchOptions } from '../../../../src/agent/zotero/url-fetch';
-import { ZoteroFileError, type ZoteroUrlFetchError } from '../../../../src/errors';
+import { readerText, ZoteroFileError, type ZoteroUrlFetchError } from '../../../../src/errors';
 
 interface FakeReply {
     status:     number
@@ -176,7 +176,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
             // toStrictEqual (unlike toEqual) fails if `status` is present as an explicit `undefined` key.
-            expect((error as ZoteroUrlFetchError).context).toStrictEqual({ url: 'https://a.test/x', reason: 'unsupported content-type application/json' });
+            expect((error as ZoteroUrlFetchError).context).toStrictEqual({ host: 'a.test', reason: 'unsupported content-type' });
         });
     });
 
@@ -217,7 +217,8 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).context).toStrictEqual({ url: 'https://a.test/x', reason: 'connection failed' });
+            expect((error as ZoteroUrlFetchError).context).toStrictEqual({ host: 'a.test', reason: 'connection failed' });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: connection failed');
         });
 
         test('still stringifies a non-Error rejection', async () => {
@@ -225,7 +226,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: boom');
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: boom');
         });
     });
 
@@ -355,7 +356,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
             const outcome = await deadlineResult(result);
             dns.resolve([{ address: '8.8.8.8', family: 4 }]);
 
-            expect(outcome).toMatchObject({ context: { url: 'https://a.test/x', reason: 'no response within 30 s' } });
+            expect(outcome).toMatchObject({ context: { host: 'a.test', reason: 'no response within 30 s' } });
             expect(calls).toHaveLength(0);
             expect(jest.getTimerCount()).toBe(0);
         });
@@ -429,7 +430,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
             jest.advanceTimersByTime(1);
             final.result.reject(new Error('fixture released the trickling read'));
 
-            expect(await pending).toMatchObject({ context: { url: 'https://a.test/pdf', reason: 'still downloading after 5 minutes' } });
+            expect(await pending).toMatchObject({ context: { host: 'a.test', reason: 'still downloading after 5 minutes' } });
             expect(response.destroy).toHaveBeenCalledTimes(1);
             expect(jest.getTimerCount()).toBe(0);
         });
@@ -522,7 +523,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
             const error = await fetchError('https://a.test/x', baseOptions({ accept: 'pdf', resolve, request }));
 
             expect(error).toBeInstanceOf(ZoteroFileError);
-            expect((error as ZoteroFileError).message).toBe('https://a.test/x is not a PDF (no content type)');
+            expect(readerText(error)).toBe('https://a.test/x is not a PDF (no content type)');
         });
     });
 
@@ -534,7 +535,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
             const error = await fetchError('https://a.test/x', baseOptions({ maxPdfBytes: 10, resolve, request: transportReturning(response) }));
 
             expect(error).toBeInstanceOf(ZoteroFileError);
-            expect((error as ZoteroFileError).message).toBe('The PDF at https://a.test/x is larger than the 10-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)');
+            expect(readerText(error)).toBe('The PDF at https://a.test/x is larger than the 10-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)');
             expect(destroySpy).toHaveBeenCalledTimes(1);
         });
 
@@ -628,7 +629,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: HTTP 199');
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: HTTP 199');
         });
 
         test('treats status 299 as success', async () => {
@@ -645,7 +646,7 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request: transportReturning(response) }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: HTTP 300');
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: HTTP 300');
             expect(destroySpy).toHaveBeenCalledTimes(1);
         });
 
@@ -654,8 +655,8 @@ describe('fetchUnderHostPolicy (mutant kills)', () => {
 
             const error = await fetchError('https://a.test/x', baseOptions({ resolve, request: transportReturning(response) }));
 
-            expect((error as ZoteroUrlFetchError).message).toBe('Fetching https://a.test/x failed: HTTP 0');
-            expect((error as ZoteroUrlFetchError).context).toEqual({ url: 'https://a.test/x', reason: 'HTTP 0', status: 0 });
+            expect(readerText(error)).toBe('Fetching https://a.test/x failed: HTTP 0');
+            expect((error as ZoteroUrlFetchError).context).toEqual({ host: 'a.test', reason: 'HTTP 0', status: 0 });
         });
     });
 });

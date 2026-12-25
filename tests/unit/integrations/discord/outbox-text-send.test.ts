@@ -1,6 +1,7 @@
 import { afterEach, describe, test, expect, mock } from 'bun:test';
 import type { Client, Message, TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
+import { withReaderText } from '../../../../src/errors';
 import { DiscordCapabilityImpl, type DiscordCapabilityLogger } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { boundNoticeText, createOutboxReplayDeliverFn, deliveryTokenFor, describeDroppedReply, DISCARD_NOTICE_TEXT_LIMIT, isIndeterminateDiscordError, maxPartTextLengthFor, messageChunksFor, textPartPayload } from '../../../../src/integrations/discord/outbox-replay';
@@ -777,7 +778,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
         expect(result).toEqual({ status: 'queued', outboxId: item.id, mayBePosted: true, sentMessageIds: ['m0'], chunkCount: 2 });
         expect(item.payload).toEqual({ text, replyToMessageId: REPLY_ID });
         expect(item.progress).toEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Service Unavailable', lastAttemptAt: expect.any(String), deliveredParts: 1 });
-        expect(logger.warn).toHaveBeenCalledWith({ error: 'Service Unavailable', channelId: 'ch-1', sentParts: 1 }, 'Discord text send failed');
+        expect(logger.warn).toHaveBeenCalledWith({ error: expect.objectContaining({ message: 'Service Unavailable', status: 503 }), channelId: 'ch-1', sentParts: 1 }, 'Discord text send failed');
     });
 
     test('reports a definitive rejection as failed without queueing it', async () => {
@@ -833,7 +834,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
             expect(channel.send).toHaveBeenCalledTimes(3);
             expect(result).toEqual({ status: 'queued', outboxId: item.id, mayBePosted: true, sentMessageIds: ['m0'], chunkCount: 2 });
             expect(item.progress).toEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Missing Permissions', lastAttemptAt: expect.any(String), deliveredParts: 1 });
-            expect(logger.warn).toHaveBeenCalledWith({ error: 'Missing Permissions', channelId: 'ch-1', sentParts: 1 }, 'Discord text send failed');
+            expect(logger.warn).toHaveBeenCalledWith({ error: refused, channelId: 'ch-1', sentParts: 1 }, 'Discord text send failed');
         });
 
         test('a first part that may be posted is reported so, though no part was confirmed', async () => {
@@ -905,9 +906,12 @@ describe('DiscordCapabilityImpl.sendText', () => {
         expect(item.progress).toStrictEqual({ attemptCount: 0, deliveryToken: expect.any(String), outcome: 'unknown', lastError: 'Forbidden', lastAttemptAt: expect.any(String), deliveredParts: 0 });
     });
 
-    test('reports a non-Error rejection by its string form', async () => {
+    test.each<[string, unknown]>([
+        ['a non-Error rejection by its string form', 'odd failure'],
+        ['an Error by its fuller text', withReaderText(new Error('short'), 'odd failure')],
+    ])('reports %s', async (_label, thrown) => {
         const channel = makeSendChannel(async () => {
-            throw 'odd failure';
+            throw thrown;
         });
         const { cap } = makeTextCapability({ ready: true, channel, outbox: makeOutbox() });
 

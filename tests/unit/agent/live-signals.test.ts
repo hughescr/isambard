@@ -444,7 +444,7 @@ describe('LiveSignals.snapshot()', () => {
 
             // debug log carries the thrown error's message (not its stack or "Error: ..." prefix)
             expect(debugSpy).toHaveBeenCalledWith({
-                error: 'ring buffer exploded', msg: 'LiveSignals: signal source threw, omitting',
+                error: new Error('ring buffer exploded'), msg: 'LiveSignals: signal source threw, omitting',
             });
         });
 
@@ -1160,7 +1160,7 @@ describe('LiveSignals.snapshot()', () => {
             const signals = await ls.snapshot();
             expect(signals.find(s => s.kind === 'perch')).toBeDefined();
             expect(debugSpy).toHaveBeenCalledWith({
-                error: 'notif API broken', msg: 'LiveSignals: bsky-notifications fetch failed',
+                error: new Error('notif API broken'), msg: 'LiveSignals: bsky-notifications fetch failed',
             });
         });
 
@@ -1505,7 +1505,7 @@ describe('LiveSignals.snapshot()', () => {
             expect(signals.find(s => s.kind === 'perch')).toBeDefined();
             expect(signals.find(s => s.kind === 'time')).toBeDefined();
             expect(debugSpy).toHaveBeenCalledWith({
-                error: 'DDB read failed', msg: 'LiveSignals: activity-log fetch failed',
+                error: new Error('DDB read failed'), msg: 'LiveSignals: activity-log fetch failed',
             });
         });
 

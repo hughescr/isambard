@@ -7,6 +7,7 @@
 
 import { logger } from '@hughescr/logger';
 import pLimit from 'p-limit';
+import { readerText } from '@/errors';
 import type { BlueskyClient, BskyRejectionBackend } from '@/integrations/bsky';
 import { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type UnreadCalendars, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The perch context consumes public email display and draft-state contracts.
@@ -266,10 +267,7 @@ function classifyCalendarError(error: unknown): string {
     if(error instanceof CaldavAuthError) {
         return 'authentication failed for calendar server';
     }
-    if(error instanceof Error) {
-        return error.message;
-    }
-    return String(error);
+    return readerText(error);
 }
 
 /**

@@ -1,5 +1,4 @@
 import { logger } from '@hughescr/logger';
-import { truncate } from 'lodash-es';
 import { readDraftSendMeta } from './draft-approval-meta';
 import { emailSendParamsSchema, FINGERPRINT_READ_TIMEOUT_MS } from './outbound-approvals';
 import type { WildDuckClient, WildDuckMessage } from './wildduck-client';
@@ -10,9 +9,6 @@ import { createDeadline } from '@/utils';
 
 /** How long an approved send waits to read its draft before submitting it (10 seconds). */
 export const APPROVED_SEND_CHECK_TIMEOUT_MS = FINGERPRINT_READ_TIMEOUT_MS;
-
-/** The most of a failed pre-send read's own message that is logged (500 characters). */
-export const READ_FAILURE_LOG_MAX_LENGTH = 500;
 
 /** What a status-less WildDuck read failure is called in the action row, by its kind. */
 const WILDDUCK_FAILURE_DETAIL: Record<WildDuckErrorKind, string> = {
@@ -37,8 +33,9 @@ function wildDuckFailureDetail({ status, kind }: WildDuckErrorContext): string {
 }
 
 /**
- * A failed pre-send read, re-raised with a short message of Isambard's own: the original can
- * carry WildDuck's whole response body, which would otherwise land in the action row. It keeps
+ * A failed pre-send read, re-raised with a short message of Isambard's own: the text for the
+ * reader of the original can be WildDuck's whole answer, which would otherwise land in the action
+ * row. It keeps
  * what the executor reads — a WildDuckError's class, code, status, kind and retry time,
  * a DOMException's name — so the send is classified and retried as before; anything else (a network
  * failure) becomes an EmailProcessingError, which is classified as ambiguous just as it was.
@@ -114,8 +111,7 @@ function changed(detail: string): ApprovedDraftChangedError {
  * false: the row was claimed before) of a draft that is gone, no longer a draft or another
  * message: an earlier partial submit may have sent it, so that throws an EmailProcessingError,
  * which the executor treats as an unknown outcome and checks Sent Mail for before any resend. A
- * read that fails or times out is logged at warn (its message cut to
- * {@link READ_FAILURE_LOG_MAX_LENGTH} characters) and re-thrown with a short message that keeps
+ * read that fails or times out is logged at warn and re-thrown with a short message that keeps
  * its classification (the executor's ambiguous or retry handling); unparseable params throw a
  * ZodError before any read.
  */
@@ -127,8 +123,7 @@ export async function submitApprovedDraft(client: Pick<WildDuckClient, 'getMessa
     try {
         draft = await client.getMessage(EmailFolder.Drafts, uid, AbortSignal.any([signal, deadline.signal]));
     } catch (err: unknown) {
-        const error = truncate(err instanceof Error ? err.message : String(err), { length: READ_FAILURE_LOG_MAX_LENGTH, omission: '…' });
-        logger.warn({ uid, actionId: attempt.actionId, error, msg: 'Could not read the approved draft before sending it' });
+        logger.warn({ uid, actionId: attempt.actionId, error: err, msg: 'Could not read the approved draft before sending it' });
         throw readFailure(err);
     } finally {
         deadline.clear();

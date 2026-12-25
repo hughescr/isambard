@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock, jest } from 'bun:test';
 import type { Message, TextChannel } from 'discord.js';
+import { printedCalls } from '../helpers/printed-log';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger } from '../setup';
 // Static (file-scope) imports used throughout this file's tests instead of per-test
@@ -41,6 +42,7 @@ import { createSessionAmbience as importedCreateSessionAmbience } from '@/app/se
 import * as staticSessionsModule from '@/app/sessions';
 import type { SessionConfig } from '@/config';
 import * as staticConfigModule from '@/config/loader';
+import { WildDuckError, withReaderText } from '@/errors';
 import type { App } from '@/index';
 import * as staticIndexModule from '@/index';
 import * as staticBskyModule from '@/integrations/bsky';
@@ -292,6 +294,26 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     };
 }
 
+describe('runEntry', () => {
+    test('restricts what the log shows of errors before it launches the application', async () => {
+        const order: string[] = [];
+        const restrict = spyOn(staticAppModule, 'logOnlyOwnErrorTexts').mockImplementation(() => {
+            order.push('restrict the log');
+        });
+        const launch = mock<typeof staticAppModule.launchApp>(async () => {
+            order.push('launch');
+        });
+        try {
+            await staticIndexModule.runEntry(launch);
+        } finally {
+            restrict.mockRestore();
+        }
+
+        expect(order).toEqual(['restrict the log', 'launch']);
+        expect(launch).toHaveBeenCalledExactlyOnceWith({ create: expect.any(Function), logger: mockLogger, exit: expect.any(Function) });
+    });
+});
+
 describe('createApp', () => {
     let spies: ReturnType<typeof spyOn>[];
     /** Every app a test builds, so afterEach can stop it (#181). */
@@ -352,7 +374,7 @@ describe('createApp', () => {
 
         await expect(app.stop()).resolves.toBeUndefined();
         expect(mockLogger.error).toHaveBeenCalledWith({
-            error: 'listener stop failed',
+            error: new Error('listener stop failed'),
             msg:   'Best-effort shutdown failed: email listener',
         });
     });
@@ -446,9 +468,33 @@ describe('createApp', () => {
         expect(close).toHaveBeenCalledTimes(1);
         expect(botStop).toHaveBeenCalledTimes(1);
         expect(mockLogger.error).toHaveBeenCalledWith({
-            error: 'listener stop failed',
+            error: new Error('listener stop failed'),
             msg:   'Best-effort shutdown failed: email listener',
         });
+    });
+
+    test.each(['email', 'bsky'] as const)('a failed first login to %s shows its full text in the health state, not in the log', async (service) => {
+        wireHappyPath(spies, {}, {}, service === 'bsky');
+        const events = spyOn(staticServicesModule.ServiceHealthRegistryImpl.prototype, 'sendEvent');
+        const login = mock(async () => {
+            throw withReaderText(new WildDuckError('own words'), 'PRIVATE answer');
+        });
+        const wildDuck = { init: service === 'email' ? login : mock(async () => undefined), shutdown: mock(async () => undefined) };
+        spies.unshift(
+            events,
+            // @ts-expect-error - Test replaces the constructor with a client whose login fails
+            spyOn(staticWildDuckClientModule, 'WildDuckClient').mockImplementation(() => wildDuck),
+            // @ts-expect-error - Test replaces the constructor with a client whose login fails
+            spyOn(staticBskyModule, 'BlueskyClient').mockImplementation(() => ({ login }))
+        );
+        mockLogger.error.mockClear();
+
+        await staticIndexModule.createApp();
+
+        expect(events.mock.calls).toContainEqual([service, { type: 'CONNECT_FAIL', error: 'PRIVATE answer' }]);
+        const lines = printedCalls('error').join('\n');
+        expect(lines).toContain('own words');
+        expect(lines).not.toContain('PRIVATE');
     });
 
     test('closes the eager WildDuck client after setupEmail fails', async () => {
@@ -510,7 +556,7 @@ describe('createApp', () => {
 
         expect(shutdown).toHaveBeenCalledTimes(1);
         expect(cleanUp).toHaveBeenCalledTimes(1);
-        expect(mockLogger.error.mock.calls).toEqual(failure === undefined ? [] : [[{ error: 'tailscale failed', msg: 'Best-effort shutdown failed: email preview server' }]]);
+        expect(mockLogger.error.mock.calls).toEqual(failure === undefined ? [] : [[{ error: new Error('tailscale failed'), msg: 'Best-effort shutdown failed: email preview server' }]]);
     });
 
     test('waits for an in-flight email reconnect before closing its client', async () => {
@@ -742,7 +788,7 @@ describe('createApp', () => {
 
             const error = await staticIndexModule.createApp().catch((error_: unknown) => error_);
 
-            // The fatal log prints this message and stack as plain text (launchApp).
+            // The fatal log prints this message (launchApp).
             expect((error as Error).message).toBe('Izzy\'s identity could not be read in two attempts, so no session can open with it: Error');
             expect((error as Error).stack).not.toContain('PRIVATE');
             expect(prompts()).toEqual([]);
@@ -761,10 +807,10 @@ describe('createApp', () => {
             const botOptions = createBotSpy.mock.calls[0]?.[0];
             expect(botOptions.perchConductor).toBeUndefined();
             expect(botOptions.isPerchPaused()).toBe(true);
-            expect(mockLogger.error).toHaveBeenCalledWith({
-                error: 'Izzy\'s identity could not be read in two attempts, so no session can open with it: Error (SQLITE_IOERR)',
-                msg:   'Perch session not built — perch disabled for this process, no restart',
-            });
+            const lines = printedCalls('error').join('\n');
+            expect(lines).toContain('Perch session not built — perch disabled for this process, no restart');
+            expect(lines).toContain('Izzy\'s identity could not be read in two attempts, so no session can open with it: Error (SQLITE_IOERR)');
+            expect(lines).not.toContain('PRIVATE');
         });
 
         test('any other failure to build perch still stops the start', async () => {

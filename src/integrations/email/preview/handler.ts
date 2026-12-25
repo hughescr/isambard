@@ -1,7 +1,7 @@
 import { logger } from '@hughescr/logger';
 import { hasDecisionMarker, previewTokenMatches, readDraftApprovalMeta } from '../draft-approval-meta';
 import type { WildDuckClient, WildDuckMessage } from '../wildduck-client';
-import { MAIL_SERVER_ERROR, NOT_FOUND, PAGE_CSP, attachmentResponse, errorText, refuseRequest, respond, text, withoutMount } from './http';
+import { MAIL_SERVER_ERROR, NOT_FOUND, PAGE_CSP, attachmentResponse, refuseRequest, respond, text, withoutMount } from './http';
 import { renderPreviewPage } from './render';
 import { EmailFolder } from '@/config';
 
@@ -70,7 +70,7 @@ export function createDraftPreviewHandler(deps: DraftPreviewHandlerDeps): (reque
         try {
             draft = await wildDuckClient.getMessage(EmailFolder.Drafts, uid, request.signal);
         } catch (err: unknown) {
-            logger.warn({ uid, status: 502, error: errorText(err), msg: 'Draft preview could not read the draft' });
+            logger.warn({ uid, status: 502, error: err, msg: 'Draft preview could not read the draft' });
             return text(502, MAIL_SERVER_ERROR);
         }
         const meta = readDraftApprovalMeta(draft?.metaData);

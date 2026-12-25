@@ -5,7 +5,8 @@
  * arXiv metadata lookups it uses. All errors extend ZoteroError which extends IsambardError.
  *
  * Messages are written for Izzy to act on. No message or context ever carries the API key or a
- * request header.
+ * request header, nor the text of a server's answer: that goes into the text for the reader
+ * (`withReaderText`), which Izzy sees and the log does not.
  */
 
 import { IsambardError } from './base';
@@ -116,7 +117,8 @@ export class ZoteroFileError extends ZoteroError {
 
 /** A URL fetch was blocked by the host policy, resolved to a blocked address, or failed. */
 export class ZoteroUrlFetchError extends ZoteroError {
-    constructor(message: string, context: { url: string, reason?: string, status?: number }) {
+    /** `context` has the host only, because the log shows it and the rest of the URL can be private. */
+    constructor(message: string, context: { host: string | undefined, reason?: string, status?: number }) {
         super(message, ErrorCode.ZOTERO_URL_FETCH_ERROR, context);
         this.name = 'ZoteroUrlFetchError';
     }

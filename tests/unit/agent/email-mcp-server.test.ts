@@ -389,7 +389,7 @@ describe('createEmailMCPServer', () => {
             const result: CallToolResult = await handler({});
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('checkInbox', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'checkInbox', detail: 'listMessages connection failed', msg: 'Email tool failed' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'checkInbox', error: new Error('listMessages connection failed'), msg: 'Email tool failed' }));
         });
 
         test('should handle WildDuck getMailboxCounts timeout gracefully', async () => {
@@ -416,7 +416,7 @@ describe('createEmailMCPServer', () => {
             const result: CallToolResult = await handler({});
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('checkInbox', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'checkInbox', error: 'string', detail: 'listMessages error string' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'checkInbox', error: 'listMessages error string' }));
         });
 
         test('should call listMessages with unseen filter when showSeen is false', async () => {
@@ -488,7 +488,7 @@ describe('createEmailMCPServer', () => {
             const handler = getToolHandler(createEmailMCPServer({ wildDuckClient: mockWildDuck }), 'getEmailContent');
             const result = await handler({ message: 'CleanInbox:42' });
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('getEmailContent', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getEmailContent', detail: 'read failed', msg: 'Email tool failed' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getEmailContent', error: new Error('read failed'), msg: 'Email tool failed' }));
         });
 
         test('should fetch email and return formatted content using Mailbox:UID format', async () => {
@@ -616,7 +616,7 @@ describe('createEmailMCPServer', () => {
                 expect(getText(result).endsWith(`\n\n${CUT_BODY}\nNote: could not save the full body text (unavailable; reference ${reference}).`)).toBe(true);
                 expect(getText(result)).not.toContain('disk full');
                 expect(mockLogger.warn).toHaveBeenCalledWith({ reference, msg: 'Failed to save full body text (best-effort)' });
-                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getEmailContent', reference, detail: 'disk full' }));
+                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getEmailContent', reference, error: new Error('disk full') }));
             });
 
             test('still returns the email when the directory cannot be made', async () => {
@@ -724,7 +724,7 @@ describe('createEmailMCPServer', () => {
             expect(result.isError).toBe(true);
             expect(getText(result)).toContain('Quarantine');
             expect(mockLogger.warn).toHaveBeenCalledWith({
-                error: 'Discord channel send failed',
+                error: new Error('Discord channel send failed'),
                 msg:   'Failed to send restricted mailbox notification',
             });
         });
@@ -1446,7 +1446,7 @@ describe('createEmailMCPServer', () => {
             expect(getText(result).split('\n').at(-1)).toBe(`- Note: could not save attachment report.pdf (unavailable; reference ${reference}).`);
             expect(getText(result)).not.toContain('upstream page');
             expect(mockLogger.warn).toHaveBeenCalledWith({ filename: 'report.pdf', reference, msg: 'Failed to save attachment (best-effort)' });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getEmailContent', reference, status: 502, detail: 'WildDuck API error: 502 Bad Gateway: <html>upstream page</html>' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getEmailContent', reference, status: 502, error: expect.any(WildDuckError) }));
         });
 
         test('should list the saved video with its metadata, and only the saved file after processing fails', async () => {
@@ -1486,7 +1486,7 @@ describe('createEmailMCPServer', () => {
                 expect(processSpy).toHaveBeenCalledTimes(2);
                 expect(processSpy).toHaveBeenCalledWith(savedPath, videoOutputDir, { run: expect.any(Function), binaryRun: expect.any(Function) });
                 expect(mockWildDuck.getAttachment).toHaveBeenCalledTimes(1);
-                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ error: 'probe failed', filename: 'clip.mp4', msg: 'Video processing failed, using generic attachment reference' }));
+                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ error: new Error('probe failed'), filename: 'clip.mp4', msg: 'Video processing failed, using generic attachment reference' }));
             } finally {
                 processSpy.mockRestore();
             }
@@ -2084,7 +2084,7 @@ describe('createEmailMCPServer', () => {
             const result: CallToolResult = await searchHandler(searchPage)({});
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('searchEmail', 'refused') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'searchEmail', status: 400, kind: 'http', detail: 'WildDuck API error: 400 Bad Request: {"error":"invalid query"}' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'searchEmail', status: 400, kind: 'http', error: expect.any(WildDuckError) }));
         });
     });
 
@@ -2608,7 +2608,7 @@ describe('createEmailMCPServer', () => {
             const result: CallToolResult = await handler({ to: 'alice@example.com', subject: 'Hi', body: 'Hello', senderProfile: 'formal' });
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('sendEmail', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'sendEmail', detail: 'WildDuck upload failed', msg: 'Email tool failed' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'sendEmail', error: new Error('WildDuck upload failed'), msg: 'Email tool failed' }));
             expect(mockSubmitMessage).not.toHaveBeenCalled();
         });
 
@@ -2642,7 +2642,7 @@ describe('createEmailMCPServer', () => {
             expect(getText(result)).toContain('check pending drafts manually');
             expect(mockLogger.warn).toHaveBeenCalled();
             expect(mockLogger.warn).toHaveBeenCalledWith({
-                error: 'Discord unavailable', msg: 'Failed to send outbound approval request',
+                error: new Error('Discord unavailable'), msg: 'Failed to send outbound approval request',
             });
             // No flag setting — outbox handles retry now
             expect(mockSendWildDuck.updateMessageFlags).not.toHaveBeenCalledWith('Drafts', 99, { addFlags: ['DiscordNotifyFailed'] });
@@ -3071,7 +3071,7 @@ describe('createEmailMCPServer', () => {
             const result = await callTool(createEmailMCPServer(fixture.deps), 'replyToEmail', reply);
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('replyToEmail', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'replyToEmail', detail: 'getMessage failed', msg: 'Email tool failed' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'replyToEmail', error: new Error('getMessage failed'), msg: 'Email tool failed' }));
         });
     });
 
@@ -3277,7 +3277,7 @@ describe('createEmailMCPServer', () => {
             const result: CallToolResult = await handler({ message: 'Drafts:42' });
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('deleteDraft', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'deleteDraft', detail: 'WildDuck delete failed', msg: 'Email tool failed' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'deleteDraft', error: new Error('WildDuck delete failed'), msg: 'Email tool failed' }));
         });
 
         describe('under the draft lock', () => {
@@ -3901,7 +3901,7 @@ describe('createEmailMCPServer', () => {
             const result: CallToolResult = await handler({ message: 'Drafts:42' });
 
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('amendAndResubmitDraft', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'amendAndResubmitDraft', detail: 'WildDuck unavailable', msg: 'Email tool failed' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'amendAndResubmitDraft', error: new Error('WildDuck unavailable'), msg: 'Email tool failed' }));
         });
 
         test('should return failure message when sendApprovalRequest fails', async () => {
@@ -4296,7 +4296,7 @@ describe('createEmailMCPServer', () => {
                         expect(getText(result)).toBe(FETCH_FAILED);
                         expectNothingChanged();
                         expect(calls).toEqual(['read', 'read', 'cancel', 'releaseLock']);
-                        expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, attachmentId: 'ATT00001', error: 'TypeError', msg: 'Could not fetch an attachment to carry into the amended draft' }]]);
+                        expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, attachmentId: 'ATT00001', errorName: 'TypeError', msg: 'Could not fetch an attachment to carry into the amended draft' }]]);
                     });
 
                     test('cancels and releases the reader once the bytes read overrun the budget', async () => {
@@ -4323,7 +4323,7 @@ describe('createEmailMCPServer', () => {
                         expect(getText(result)).toBe(FETCH_FAILED);
                         expectNothingChanged();
                         expect(calls).toEqual(['read', 'cancel', 'releaseLock']);
-                        expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, attachmentId: 'ATT00001', error: 'RangeError', msg: 'Could not fetch an attachment to carry into the amended draft' }]]);
+                        expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, attachmentId: 'ATT00001', errorName: 'RangeError', msg: 'Could not fetch an attachment to carry into the amended draft' }]]);
                     });
                 });
 
@@ -4552,16 +4552,16 @@ describe('createEmailMCPServer', () => {
                     ['WildDuck has no such attachment', async () => null, { status: 404 }],
                     ['the request fails without a status', async () => {
                         throw new WildDuckError('WildDuck API error: 400 Bad Request: secret body');
-                    }, { error: 'WildDuckError' }],
+                    }, { errorName: 'WildDuckError' }],
                     ['the connection fails', async () => {
                         throw new TypeError('fetch failed');
-                    }, { error: 'TypeError' }],
+                    }, { errorName: 'TypeError' }],
                     ['an error that is not WildDuck\'s, whatever status it carries, is thrown', async () => {
                         throw Object.assign(new RangeError('elsewhere'), { context: { status: 503 } });
-                    }, { error: 'RangeError' }],
+                    }, { errorName: 'RangeError' }],
                     ['something that is not an error is thrown', async () => {
                         throw 'plain text';
-                    }, { error: 'string' }],
+                    }, { errorName: 'string' }],
                 ])('names an attachment that could not be fetched because %s, logging only why', async (_label, open, logged) => {
                     original = { ...originalDraft, attachments: [REPORT] };
                     mockOpenStream.mockImplementation(open);
@@ -4756,7 +4756,7 @@ describe('createEmailMCPServer', () => {
                             const result = await amend();
 
                             expect(result).toEqual(refused('Could not amend draft Drafts:42: the attachments it would keep come to more than the 25.0 MB an amend can carry. Nothing was changed; leave some out with removeAttachments, or delete the draft and create a new one.'));
-                            expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, attachmentId: 'ATT00001', error: 'TypeError', msg: 'Could not fetch an attachment to carry into the amended draft' }]]);
+                            expect(mockLogger.warn.mock.calls).toEqual([[{ uid: 42, attachmentId: 'ATT00001', errorName: 'TypeError', msg: 'Could not fetch an attachment to carry into the amended draft' }]]);
                             expectNothingChanged();
                         });
                     });
@@ -5057,7 +5057,7 @@ describe('createEmailMCPServer', () => {
 
                         expect(result.isError).toBeUndefined();
                         expect(getText(result)).toBe(`${PENDING} Cc and attachments were sent to WildDuck (0 Cc, 0 attachments kept, 0 removed, 0 added) but could not be confirmed on the stored draft.${THREAD_UNVERIFIED}`);
-                        expect(mockLogger.warn).toHaveBeenCalledWith({ newUid: 55, error: 'TimeoutError', msg: 'Could not read back the amended draft' });
+                        expect(mockLogger.warn).toHaveBeenCalledWith({ newUid: 55, errorName: 'TimeoutError', msg: 'Could not read back the amended draft' });
                     });
 
                     test('stands the read-back deadline down once the read-back is done', async () => {
@@ -5396,7 +5396,7 @@ describe('createEmailMCPServer', () => {
                     const result = await amend();
 
                     expect(getText(result)).toBe(`${PENDING} Cc and attachments were sent to WildDuck (0 Cc, 0 attachments kept, 0 removed, 0 added) but could not be confirmed on the stored draft.${THREAD_UNVERIFIED}`);
-                    expect(mockLogger.warn).toHaveBeenCalledWith({ newUid: 55, error: 'Error', msg: 'Could not read back the amended draft' });
+                    expect(mockLogger.warn).toHaveBeenCalledWith({ newUid: 55, errorName: 'Error', msg: 'Could not read back the amended draft' });
                 });
 
                 test('warns that the threading is lost, read-back or not, when no reference could be passed', async () => {
@@ -5690,7 +5690,7 @@ describe('createEmailMCPServer', () => {
                 const result = await getToolHandler(server, 'amendAndResubmitDraft')({ message: 'Drafts:42' });
 
                 expect(result).toEqual({ content: [{ type: 'text', text: failureText('amendAndResubmitDraft', 'unavailable') }], isError: true });
-                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'amendAndResubmitDraft', detail: `${failing} failed`, msg: 'Email tool failed' }));
+                expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'amendAndResubmitDraft', error: new Error(`${failing} failed`), msg: 'Email tool failed' }));
                 expect(present).not.toHaveBeenCalled();
                 expect(events).toEqual(expected);
             });
@@ -6106,7 +6106,7 @@ describe('createEmailMCPServer', () => {
             const server = createEmailMCPServer({ wildDuckClient });
             const result = await getToolHandler(server, 'getRejectedDrafts')({});
             expect(result).toEqual({ content: [{ type: 'text', text: failureText('getRejectedDrafts', 'unavailable') }], isError: true });
-            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getRejectedDrafts', detail: 'search unavailable', msg: 'Email tool failed' }));
+            expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'getRejectedDrafts', error: new Error('search unavailable'), msg: 'Email tool failed' }));
         });
         test('should return an empty-but-valid result when admin-rejection search is empty', async () => {
             const wildDuckClient = {
@@ -6495,7 +6495,7 @@ describe('createEmailMCPServer', () => {
 
             await send();
 
-            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 99, error: 'TypeError', msg: 'Could not read the draft before sending it; a failed send will be reported as unknown' });
+            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 99, errorName: 'TypeError', msg: 'Could not read the draft before sending it; a failed send will be reported as unknown' });
         });
 
         test('appends the rate-limit note to each outcome', async () => {
@@ -6539,7 +6539,7 @@ describe('createEmailMCPServer', () => {
             jest.advanceTimersByTime(1);
 
             expect(getText(await sending)).toBe(unknown('refused'));
-            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 99, error: 'TimeoutError', msg: 'Could not check whether a failed send went out' });
+            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 99, errorName: 'TimeoutError', msg: 'Could not check whether a failed send went out' });
             expect(jest.getTimerCount()).toBe(0);
         });
 

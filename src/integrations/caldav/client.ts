@@ -6,7 +6,7 @@ import { createDAVClient, type DAVCalendar } from 'tsdav';
 import type { CalendarServerEntry } from './calendar-registry/types';
 import { calendarSortKey } from './time-range';
 import { createCalendarTimeRange, type CalendarInfo, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type CalendarTimeRange, type UnavailableCalendar } from './types';
-import { CaldavAuthError, CaldavError, CaldavTimeoutError } from '@/errors';
+import { CaldavAuthError, CaldavError, CaldavTimeoutError, readerText, withCause, withReaderText } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
 import { mapBounded, raceDeadline } from '@/utils';
 
@@ -369,7 +369,7 @@ export class CalDAVClient {
                 this.#recordSuccess();
             } catch (error) {
                 // Continue with the other servers, but name this server's calendars as unread so the caller never mistakes the gap for an empty calendar.
-                logger.warn({ error, serverUrl: server.serverUrl }, 'Failed to fetch events from CalDAV server, continuing with partial results');
+                logger.warn({ error, serverId: server.serverId }, 'Failed to fetch events from CalDAV server, continuing with partial results');
                 this.#recordFailure(error);
                 const reason = serverFailureReason(error);
                 allUnavailable.push(...server.calendars.map(calEntry => ({ server: server.description, calendar: calEntry.label, reason })));
@@ -425,7 +425,7 @@ export class CalDAVClient {
         if(this.#consecutiveFailures >= CONSECUTIVE_FAILURE_THRESHOLD) {
             this.#healthRegistry.sendEvent('caldav', {
                 type:  'CONNECTION_LOST',
-                error: error instanceof Error ? error.message : String(error),
+                error: readerText(error),
             });
         }
     }
@@ -449,7 +449,7 @@ export class CalDAVClient {
             }
         }
         if(unavailable.length > 0) {
-            logger.warn({ serverUrl: server.serverUrl, calendars: unavailable.map(entry => entry.calendar) }, 'Registered calendars are not listed by the CalDAV server; reporting them as unavailable');
+            logger.warn({ serverId: server.serverId, calendars: unavailable.length }, 'Registered calendars are not listed by the CalDAV server; reporting them as unavailable');
         }
         const fetched = await mapBounded(matchingCalendars, 2, ({ davCalendar }) => this.#withTimeout(signal => client.fetchCalendarObjects({
             calendar:     davCalendar,
@@ -499,10 +499,9 @@ export class CalDAVClient {
             if(error instanceof CaldavTimeoutError) {
                 throw error;
             }
-            throw new CaldavAuthError(
-                `Failed to connect to CalDAV server: ${serverUrl}`,
-                { serverUrl, originalError: String(error) }
-            );
+            // The URL can hold a user name or a password, so only the reader gets it.
+            const failure = 'Failed to connect to CalDAV server';
+            throw withReaderText(withCause(new CaldavAuthError(failure), error), `${failure}: ${serverUrl}`);
         }
     }
 

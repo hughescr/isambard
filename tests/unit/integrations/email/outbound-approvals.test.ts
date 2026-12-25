@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:t
 import { inspectCardEditGate } from '../../../helpers/card-edit-gate';
 import { mockLogger } from '../../../setup';
 import type { NotifyParams } from '@/agent';
+import { withReaderText } from '@/errors';
 import { ErrorCode } from '@/errors/codes';
 import { EmailProcessingError } from '@/errors/email';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
@@ -172,7 +173,7 @@ describe('EmailOutboundApprovals', () => {
 
         test('a failed marker write refuses as unreadable and never records a row', async () => {
             const h = makeHarness();
-            const failure = new Error('wildduck down');
+            const failure = withReaderText(new Error('own words'), 'wildduck down');
             h.updateMetadata.mockImplementation(async () => {
                 throw failure;
             });
@@ -190,7 +191,7 @@ describe('EmailOutboundApprovals', () => {
 
         test('a failed row write refuses as unrecorded and keeps the marker', async () => {
             const h = makeHarness();
-            const failure = new Error('dynamo down');
+            const failure = withReaderText(new Error('own words'), 'dynamo down');
             h.create.mockImplementation(async () => {
                 throw failure;
             });
@@ -231,7 +232,7 @@ describe('EmailOutboundApprovals', () => {
         test('a retry after a failed row write records the row once, under the marker\'s id', async () => {
             const h = makeHarness();
             h.create.mockImplementationOnce(async () => {
-                throw new Error('dynamo down');
+                throw withReaderText(new Error('own words'), 'dynamo down');
             });
 
             await h.ops.approveSend(UID, 'direct', CARD);
@@ -263,7 +264,7 @@ describe('EmailOutboundApprovals', () => {
 
         test('refuses as unreadable when the row read throws', async () => {
             const h = approvedHarness(false);
-            const failure = new Error('dynamo read down');
+            const failure = withReaderText(new Error('own words'), 'dynamo read down');
             h.get.mockImplementation(async () => {
                 throw failure;
             });
@@ -306,7 +307,7 @@ describe('EmailOutboundApprovals', () => {
 
         test('refuses as unreadable, with the error, when the draft read throws', async () => {
             const h = makeHarness();
-            const failure = new Error('WildDuck API error: 503');
+            const failure = withReaderText(new Error('own words'), 'WildDuck API error: 503');
             h.getMessage.mockImplementation(async () => {
                 throw failure;
             });
@@ -411,7 +412,7 @@ describe('EmailOutboundApprovals', () => {
         test('refuses as unreadable when the row read throws', async () => {
             const h = approvedHarness(false);
             h.get.mockImplementation(async () => {
-                throw new Error('dynamo read down');
+                throw withReaderText(new Error('own words'), 'dynamo read down');
             });
 
             expect(await h.ops.rejectSend(UID, 'nope')).toEqual({ status: 'refused', reason: 'unreadable', detail: 'Couldn\'t check the approval record (dynamo read down)' });
@@ -457,10 +458,10 @@ describe('EmailOutboundApprovals', () => {
         test('a metadata write failure propagates, flags nothing, logs no activity and releases the key', async () => {
             const h = makeHarness();
             h.updateMetadata.mockImplementation(async () => {
-                throw new Error('wildduck down');
+                throw withReaderText(new Error('own words'), 'wildduck down');
             });
 
-            await expect(h.ops.rejectSend(UID, 'nope')).rejects.toThrow('wildduck down');
+            await expect(h.ops.rejectSend(UID, 'nope')).rejects.toThrow('own words');
             expect(h.updateFlags).not.toHaveBeenCalled();
             expect(h.activityLog).not.toHaveBeenCalled();
             expect(h.events.at(-1)).toBe('release:email-draft:42');
@@ -556,7 +557,7 @@ describe('EmailOutboundApprovals', () => {
 
         test('a read error is logged and counts as not obsolete', async () => {
             const h = makeHarness();
-            const failure = new Error('wildduck down');
+            const failure = withReaderText(new Error('own words'), 'wildduck down');
             h.getMessage.mockImplementation(async () => {
                 throw failure;
             });
@@ -610,7 +611,7 @@ describe('EmailOutboundApprovals', () => {
 
         test('a failed write is logged at error and reported as false', async () => {
             const h = makeHarness();
-            const failure = new Error('wildduck down');
+            const failure = withReaderText(new Error('own words'), 'wildduck down');
             h.updateMetadata.mockImplementation(async () => {
                 throw failure;
             });
@@ -664,7 +665,7 @@ describe('EmailOutboundApprovals', () => {
             expect(await makeHarness({}, null).ops.allowlistCandidates(UID)).toEqual({ status: 'refused', reason: 'gone', detail: 'The draft is no longer in Drafts' });
             const h = approvedHarness(false);
             h.get.mockImplementation(async () => {
-                throw new Error('dynamo read down');
+                throw withReaderText(new Error('own words'), 'dynamo read down');
             });
             expect(await h.ops.allowlistCandidates(UID)).toEqual({ status: 'refused', reason: 'unreadable', detail: 'Couldn\'t check the approval record (dynamo read down)' });
         });

@@ -10,7 +10,7 @@ import { z } from 'zod';
 import type { MappedCreator, MappedItem } from './item-fields';
 import { zoteroTimestamp } from './timestamp';
 import type { FetchLike } from './types';
-import { ZoteroMetadataError } from '@/errors';
+import { readerText, withCause, withReaderText, ZoteroMetadataError } from '@/errors';
 import { createDeadline, tryParseJson } from '@/utils';
 
 /**
@@ -255,7 +255,8 @@ export class CrossrefResolver {
                     signal:  deadline.signal,
                 });
             } catch (error) {
-                throw new ZoteroMetadataError(`Crossref lookup failed: ${error instanceof Error ? error.message : String(error)}`, { source: 'crossref' });
+                const failure = 'Crossref lookup failed';
+                throw withReaderText(withCause(new ZoteroMetadataError(failure, { source: 'crossref' }), error), `${failure}: ${readerText(error)}`);
             }
             text = await response.text();
         } finally {
@@ -265,7 +266,8 @@ export class CrossrefResolver {
         const body = tryParseJson(text);
         const reason = rejectionReason(body);
         if(reason !== undefined) {
-            throw new ZoteroMetadataError(`Crossref rejected the request: ${reason}`, { source: 'crossref', status: response.status, reason: 'request rejected' });
+            const rejection = 'Crossref rejected the request';
+            throw withReaderText(new ZoteroMetadataError(rejection, { source: 'crossref', status: response.status, reason: 'request rejected' }), `${rejection}: ${reason}`);
         }
         if(!response.ok) {
             throw new ZoteroMetadataError(`Crossref lookup failed (HTTP ${response.status})`, { source: 'crossref', status: response.status });

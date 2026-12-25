@@ -109,7 +109,7 @@ export function configureConnection(db: Database, file: string): void {
         // The pragma always returns exactly one row.
         mode = (db.query<{ journal_mode: string }, []>('PRAGMA journal_mode = WAL').get() as { journal_mode: string }).journal_mode;
     } catch (error) {
-        throw new DatabaseOpenRefusedError(file, 'wal-unavailable', `setting journal_mode = WAL failed: ${String(error)}`);
+        throw new DatabaseOpenRefusedError(file, 'wal-unavailable', 'setting journal_mode = WAL failed', error);
     }
     if(mode !== expected) {
         throw new DatabaseOpenRefusedError(file, 'wal-unavailable', `journal_mode is ${mode}, expected ${expected}`);
@@ -124,7 +124,7 @@ function runCheck<Row>(db: Database, file: string, pragma: string, reason: Datab
     try {
         return db.query<Row, []>(`PRAGMA ${pragma}`).all();
     } catch (error) {
-        throw new DatabaseOpenRefusedError(file, reason, `PRAGMA ${pragma} failed: ${String(error)}`, error);
+        throw new DatabaseOpenRefusedError(file, reason, `PRAGMA ${pragma} failed`, error);
     }
 }
 
@@ -132,7 +132,7 @@ function runCheck<Row>(db: Database, file: string, pragma: string, reason: Datab
 export function verifyDatabase(db: Database, file: string): void {
     const quickCheck = runCheck<{ quick_check: string }>(db, file, 'quick_check', 'quick-check-failed').map(row => row.quick_check).join('; ');
     if(quickCheck !== 'ok') {
-        throw new DatabaseOpenRefusedError(file, 'quick-check-failed', quickCheck);
+        throw new DatabaseOpenRefusedError(file, 'quick-check-failed', 'PRAGMA quick_check reported damage', undefined, quickCheck);
     }
     const violations = runCheck<ForeignKeyViolationRow>(db, file, 'foreign_key_check', 'foreign-key-check-failed');
     if(violations.length > 0) {

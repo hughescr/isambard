@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 import pLimit from 'p-limit';
 import { createZoteroMCPServer, type ZoteroMCPServerDeps } from '../../../src/agent/zotero-mcp-server';
+import { withReaderText } from '../../../src/errors';
 import { callSdkTool } from '../../helpers/sdk-mcp-client';
 import { FakeZoteroServer, clientFor } from '../../helpers/zotero-fake';
 import { textContent } from '../../setup';
@@ -60,9 +61,9 @@ describe('a second-phase failure after a first-phase write', () => {
         s.addItem({ key: 'ITEM2345', version: 3, title: 'T' });
     }
 
-    test('reports a thrown non-Error value by its own text, after what was written', async () => {
+    test('reports the text for the reader, after what was written', async () => {
         const { deps, mcp } = setup(twoPhase);
-        jest.spyOn(deps.client, 'setCollectionsDeleted').mockRejectedValue('plain refusal');
+        jest.spyOn(deps.client, 'setCollectionsDeleted').mockRejectedValue(withReaderText(new Error('own words'), 'plain refusal'));
 
         const text = await callText(mcp, 'trashOrRestore', { action: 'trash', itemKeys: ['ITEM2345'], collectionKeys: ['CLLA2345'] });
 

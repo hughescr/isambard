@@ -1,12 +1,9 @@
 import { tool, type AnyZodRawShape, type InferShape, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { readerText } from '@/errors';
 import { type ServiceHealthRegistry, type ServiceName, type ServiceHealthEntry, type ServiceErrorCategory, type ReconnectionLoop  } from '@/services';
 import { formatShortRelativeTime } from '@/utils';
-
-function messageOf(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
 
 /** An error result with exactly `text`: a tool that refuses, or that did not find what it was asked for. */
 export function mcpRefusal(text: string): CallToolResult {
@@ -15,13 +12,13 @@ export function mcpRefusal(text: string): CallToolResult {
 
 /**
  * Creates an error result for an MCP tool call.
- * Extracts the error message from Error instances or converts unknown values to strings.
+ * Shows what {@link readerText} gives: the error's fuller text or message, or the value as a string.
  *
  * @param error - The caught error value
  * @returns CallToolResult with isError: true and "Error: <message>" text
  */
 export function mcpErrorResult(error: unknown): CallToolResult {
-    return mcpRefusal(`Error: ${messageOf(error)}`);
+    return mcpRefusal(`Error: ${readerText(error)}`);
 }
 
 /**
@@ -188,7 +185,7 @@ function checkNeeds({ service, healthRegistry, reconnectionLoop, approvalService
 }
 
 function logFailure(toolName: string, error: unknown): CallToolResult {
-    logger.warn({ tool: toolName, error: messageOf(error) }, 'MCP tool error');
+    logger.warn({ tool: toolName, error }, 'MCP tool error');
     return mcpErrorResult(error);
 }
 
@@ -218,5 +215,5 @@ export function createToolMaker({ needs, onFailure = logFailure }: ToolMakerOpti
 
 /** Declares tools that need no watched service and answer a failure with `<text>: <message>`, without a log line. */
 export function toolFailingWith(text: string) {
-    return createToolMaker({ onFailure: (_toolName, error) => mcpRefusal(`${text}: ${messageOf(error)}`) });
+    return createToolMaker({ onFailure: (_toolName, error) => mcpRefusal(`${text}: ${readerText(error)}`) });
 }

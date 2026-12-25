@@ -47,12 +47,12 @@ describe('registerAllCommands', () => {
             .resolves.toBeUndefined();
 
         expect(mockLogger.error).toHaveBeenCalledWith({
-            error: 'Discord is unavailable',
+            error: new Error('Discord is unavailable'),
             msg:   'Failed to register slash commands — bot continues without updated commands',
         });
     });
 
-    test('stringifies a non-Error rejection, preserving an empty message rather than substituting a placeholder', async () => {
+    test('logs a rejection that is not an Error as it is, even an empty string', async () => {
         // Rejecting with '' (not an Error) exercises the String(err) branch with a falsy
         // stringified value, distinguishing it from a `String(err) || 'Unknown error'` fallback.
         const set = mock(async () => {

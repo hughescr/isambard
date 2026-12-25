@@ -7,6 +7,8 @@
 
 import { IsambardError } from './base';
 import { ErrorCode } from './codes';
+import { caughtForLog } from './error-log';
+import { readerString, withReaderText } from './reader-text';
 
 // ============================================================================
 // Base Storage Errors
@@ -67,20 +69,22 @@ const DATABASE_OPEN_GUIDANCE = {
  * are open to other users, WAL cannot be set, `quick_check` or `foreign_key_check` reports a
  * problem or fails to run (the SQLite error is the `cause`), or the file's schema version is newer
  * than the code knows, or the existing-only opener was given a missing file. The store fails
- * closed; the message gives guidance for the particular reason.
+ * closed; the message gives guidance for the particular reason. What SQLite says (the text of the
+ * `cause`, or the damage `report` of a check) is only in the text for the reader
+ * ({@link withReaderText}), because the log must not hold it.
  */
 export class DatabaseOpenRefusedError extends StorageError {
     declare public readonly context: { path: string, reason: DatabaseOpenRefusalReason, detail: string };
 
-    constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string, cause?: unknown) {
-        super(
-            `Refusing to open the database ${path} (${reason}): ${detail}.${DATABASE_OPEN_GUIDANCE[reason]}`,
-            ErrorCode.DATABASE_OPEN_REFUSED,
-            { path, reason, detail }
-        );
+    constructor(path: string, reason: DatabaseOpenRefusalReason, detail: string, cause?: unknown, report = cause === undefined ? undefined : readerString(cause)) {
+        const messageWith = (details: string): string => `Refusing to open the database ${path} (${reason}): ${details}.${DATABASE_OPEN_GUIDANCE[reason]}`;
+        super(messageWith(detail), ErrorCode.DATABASE_OPEN_REFUSED, { path, reason, detail });
         this.name = 'DatabaseOpenRefusedError';
         if(cause !== undefined) {
             this.cause = cause;
+        }
+        if(report !== undefined) {
+            withReaderText(this, messageWith(`${detail}: ${report}`));
         }
     }
 }
@@ -94,12 +98,13 @@ export class TransactionRollbackFailedError extends StorageError {
 
     constructor(error: unknown, rollbackError: unknown) {
         super(
-            `A write transaction failed (${String(error)}) and rolling it back failed too (${String(rollbackError)}); the cause is the transaction failure`,
+            'A write transaction failed and rolling it back failed too; the cause is the transaction failure',
             ErrorCode.TRANSACTION_ROLLBACK_FAILED,
-            { rollbackError }
+            { rollbackError: caughtForLog(rollbackError) }
         );
         this.name = 'TransactionRollbackFailedError';
         this.cause = error;
+        withReaderText(this, `A write transaction failed (${String(error)}) and rolling it back failed too (${String(rollbackError)}); the cause is the transaction failure`);
     }
 }
 

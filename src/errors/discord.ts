@@ -8,6 +8,7 @@
 
 import { IsambardError } from './base';
 import { ErrorCode } from './codes';
+import { withReaderText } from './reader-text';
 
 /** @see WellKnownChannel in src/integrations/discord/channel-registry/types.ts */
 type WellKnownChannel = 'general' | 'catch-up' | 'perch-time' | 'fallback';
@@ -76,15 +77,14 @@ export class ResponseUnavailableError extends DiscordError {
  * Wraps generic errors during Discord API message fetch operations.
  */
 export class MessageFetchError extends DiscordError {
-    declare public readonly context: { channelId: string, reason: string };
+    declare public readonly context: { channelId: string };
 
+    /** `reason` is the text of the failed request. Only the reader gets it; the log must not hold it. */
     constructor(channelId: string, reason: string) {
-        super(
-            `Failed to fetch messages from channel ${channelId}: ${reason}`,
-            ErrorCode.MESSAGE_FETCH_ERROR,
-            { channelId, reason }
-        );
+        const failure = `Failed to fetch messages from channel ${channelId}`;
+        super(failure, ErrorCode.MESSAGE_FETCH_ERROR, { channelId });
         this.name = 'MessageFetchError';
+        withReaderText(this, `${failure}: ${reason}`);
     }
 }
 

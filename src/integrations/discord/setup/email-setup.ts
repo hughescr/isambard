@@ -151,7 +151,7 @@ async function triedOrLogged<T>(deps: PrepareInboundCardDeps, folder: EmailFolde
     try {
         return await retryAsync(operation, deps.retryDeps);
     } catch (error) {
-        logger.warn({ folder, uid, error: error instanceof Error ? error.message : String(error), msg });
+        logger.warn({ folder, uid, error, msg });
         return undefined;
     }
 }
@@ -466,7 +466,7 @@ async function sendToAdminChannel(
         }
     } catch (err) {
         logger.error({
-            error: err instanceof Error ? err.message : String(err),
+            error: err,
             msg:   errorMsg,
         });
     }

@@ -122,7 +122,7 @@ describe('LiveSignals LLM-mutant gaps', () => {
             })).snapshot();
 
             expect(signals.some(signal => signal.kind === 'tool')).toBe(false);
-            expect(debugSpy).toHaveBeenCalledWith({ error: 'ring buffer unplugged', msg: 'LiveSignals: signal source threw, omitting' });
+            expect(debugSpy).toHaveBeenCalledWith({ error: new Error('ring buffer unplugged'), msg: 'LiveSignals: signal source threw, omitting' });
         });
 
         test('a synchronous source throwing a non-Error object is stringified at the throw, before later sources run', async () => {
@@ -140,7 +140,7 @@ describe('LiveSignals LLM-mutant gaps', () => {
                 },
             })).snapshot();
 
-            expect(debugSpy).toHaveBeenCalledWith({ error: 'text at the throw', msg: 'LiveSignals: signal source threw, omitting' });
+            expect(debugSpy).toHaveBeenCalledWith({ error: new Error('text at the throw'), msg: 'LiveSignals: signal source threw, omitting' });
         });
 
         test('a failed discover fetch logs the error message under the discover failure message', async () => {
@@ -154,7 +154,7 @@ describe('LiveSignals LLM-mutant gaps', () => {
                 idleSignalsConfig: { ...NO_FEATURES, bskyDiscoverEnabled: true },
             })).snapshot();
 
-            expect(debugSpy).toHaveBeenCalledWith({ error: 'discover is down', msg: 'LiveSignals: bsky-discover fetch failed' });
+            expect(debugSpy).toHaveBeenCalledWith({ error: new Error('discover is down'), msg: 'LiveSignals: bsky-discover fetch failed' });
         });
 
         test('a notifications fetch failing with a plain string logs that string', async () => {

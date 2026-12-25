@@ -42,7 +42,7 @@ describe('startDraftPreviewServer', () => {
         expect(await response.text()).toBe('Internal error.');
         expect(response.headers.get('cache-control')).toBe('no-store');
         expect(response.headers.get('x-content-type-options')).toBe('nosniff');
-        expect(mockLogger.error).toHaveBeenCalledWith({ error: 'render blew up', msg: 'Draft preview request failed' });
+        expect(mockLogger.error).toHaveBeenCalledWith({ error: new Error('render blew up'), msg: 'Draft preview request failed' });
     });
 
     test('stops the server, closing active connections', async () => {
@@ -74,10 +74,10 @@ describe('startDraftPreviewServer', () => {
         });
 
         expect(startDraftPreviewServer(8791, async () => new Response('ok'), serve)).toBeUndefined();
-        expect(mockLogger.error).toHaveBeenCalledWith({ port: 8791, error: 'EADDRINUSE', msg: 'Draft preview server failed to start; approval cards will carry no preview links' });
+        expect(mockLogger.error).toHaveBeenCalledWith({ port: 8791, error: new Error('EADDRINUSE'), msg: 'Draft preview server failed to start; approval cards will carry no preview links' });
     });
 
-    test('logs a non-Error bind failure as a string', () => {
+    test('logs a bind failure that is not an Error', () => {
         const serve = mock((_options: PreviewServeOptions): { stop: () => Promise<void> } => {
             throw 'port taken';
         });

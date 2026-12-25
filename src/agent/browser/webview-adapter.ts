@@ -204,7 +204,7 @@ export function createWebViewAdapter(
         try {
             v.close();
         } catch (error) {
-            logger.warn(`v.close() threw during navigate timeout recovery: ${error instanceof Error ? error.message : String(error)}`);
+            logger.warn({ error, msg: 'v.close() threw during navigate timeout recovery' });
         } finally {
             view = null;
         }
@@ -252,10 +252,10 @@ export function createWebViewAdapter(
             attemptPromise.catch(() => { /* swallow eventual settle of hung promise */ });
 
             if(attempt < 2) {
-                logger.warn(`navigate(${url}) timed out on attempt ${attempt + 1}, retrying with reload()…`);
+                logger.warn(`navigate() timed out on attempt ${attempt + 1}, retrying with reload()…`);
             } else {
                 // Third timeout: close the view so lazy-reinit fires on next tool call.
-                logger.warn(`navigate(${url}) timed out 3 times; closing view for lazy-reinit`);
+                logger.warn('navigate() timed out 3 times; closing view for lazy-reinit');
                 closeViewForRecovery(v);
                 throw new BrowserNavigateTimeoutError(url, 3);
             }

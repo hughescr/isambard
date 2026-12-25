@@ -1,7 +1,7 @@
 import { describe, test, expect, afterEach, beforeEach, jest, mock } from 'bun:test';
 import { Settings } from 'luxon';
 import { createContextBuilder, type CalendarService } from '../../../src/agent/context-builder';
-import { CaldavAuthError, CaldavTimeoutError } from '../../../src/errors';
+import { CaldavAuthError, CaldavTimeoutError, withReaderText } from '../../../src/errors';
 import { CalendarRegistryBackend, createCalendarServerId, createLocalDate, formatCalendarContext, type CalDAVClient, type CalendarEventsResult, type CalendarServerEntry } from '../../../src/integrations/caldav';
 import { ColumnCipher } from '../../../src/storage';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
@@ -236,7 +236,7 @@ describe('createContextBuilder calendar context injection', () => {
             setupBackendMocks();
 
             mockCalendarRegistry.listAllServers = mock(async () => {
-                throw new Error('database scan error');
+                throw withReaderText(new Error('own words'), 'database scan error');
             });
 
             const calendarService: CalendarService = {

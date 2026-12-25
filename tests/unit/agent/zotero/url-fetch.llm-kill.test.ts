@@ -9,7 +9,7 @@ import { afterEach, describe, expect, jest, test } from 'bun:test';
 import type http from 'node:http';
 import type https from 'node:https';
 import { fetchUnderHostPolicy, type UrlFetchOptions } from '../../../../src/agent/zotero/url-fetch';
-import { ZoteroFileError, ZoteroUrlFetchError } from '../../../../src/errors';
+import { readerText, ZoteroFileError, ZoteroUrlFetchError } from '../../../../src/errors';
 
 interface FakeReply {
     status:   number
@@ -105,7 +105,7 @@ describe('a resolver that rejects with something that is not an Error', () => {
         const error = await fetchError('http://a.test/x', baseOptions({ resolve: failing }));
 
         expect(error).toBeInstanceOf(ZoteroUrlFetchError);
-        expect((error as Error).message).toBe('Fetching http://a.test/x failed: could not resolve the host (dns boom)');
+        expect(readerText(error)).toBe('Fetching http://a.test/x failed: could not resolve the host (dns boom)');
     });
 });
 
@@ -124,7 +124,7 @@ describe('a resolver that rejects with an empty or unusual value', () => {
         const error = await fetchError('http://a.test/x', baseOptions({ resolve: failing }));
 
         expect(error).toBeInstanceOf(ZoteroUrlFetchError);
-        expect((error as Error).message).toBe(`Fetching http://a.test/x failed: could not resolve the host (${expected})`);
+        expect(readerText(error)).toBe(`Fetching http://a.test/x failed: could not resolve the host (${expected})`);
     });
 });
 
@@ -145,7 +145,7 @@ describe('the declared Content-Length of a PDF is checked against the PDF cap, n
         const error = await fetchError('http://a.test/x', baseOptions({ request, maxPdfBytes: 500, maxHtmlBytes: 1000 }));
 
         expect(error).toBeInstanceOf(ZoteroFileError);
-        expect((error as ZoteroFileError).message).toBe('The PDF at http://a.test/x is larger than the 500-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)');
+        expect(readerText(error)).toBe('The PDF at http://a.test/x is larger than the 500-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)');
     });
 
     test('accepts a declared length over the HTML cap when it is within the PDF cap', async () => {
@@ -192,7 +192,7 @@ describe('a redirect chain', () => {
         const error = await fetchError('http://a.test/dir/start', baseOptions({ request }));
 
         expect(error).toBeInstanceOf(ZoteroUrlFetchError);
-        expect((error as Error).message).toBe('Fetching http://b.test/moved failed: socket closed');
+        expect(readerText(error)).toBe('Fetching http://b.test/moved failed: socket closed');
     });
 });
 

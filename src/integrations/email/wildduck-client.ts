@@ -1,7 +1,7 @@
 import { logger } from '@hughescr/logger';
 import { messageBody } from './body-text';
 import { EmailFolder } from '@/config';
-import { WildDuckError, WildDuckAuthError } from '@/errors';
+import { WildDuckError, WildDuckAuthError, withReaderText } from '@/errors';
 import { formatMailboxMessageRef, type EmailMetadata, type EmailAddress, type EmailHeaders, type SearchEmailAddress, type VerificationResults } from '@/integrations/email/types';
 import { createDeadline, discardBody, retryAfterDeadline } from '@/utils';
 
@@ -600,7 +600,7 @@ export class WildDuckClient {
             throw new WildDuckError(
                 `WildDuck move response missing destination uid for source uid ${uid}`,
                 undefined,
-                { kind: 'bad_response', sourceMailbox, uid, destMailbox }
+                { kind: 'bad_response' }
             );
         }
         return destUid;
@@ -900,7 +900,8 @@ export class WildDuckClient {
     private resolveMailboxId(mailboxPath: string): string {
         const mailboxId = this.reverseMailboxMap.get(mailboxPath);
         if(!mailboxId) {
-            throw new WildDuckError(`WildDuck: unknown mailbox path: ${mailboxPath}`, undefined, { kind: 'invalid_request' });
+            const failure = 'WildDuck: unknown mailbox path';
+            throw withReaderText(new WildDuckError(failure, undefined, { kind: 'invalid_request' }), `${failure}: ${mailboxPath}`);
         }
         return mailboxId;
     }
@@ -997,7 +998,7 @@ export class WildDuckClient {
         if(!response.ok) {
             // The error body is never read: it is released unread, so it is neither buffered nor echoed
             await releaseUnreadBody(response);
-            throw new WildDuckError(`WildDuck API error: ${response.status} ${response.statusText}`, undefined, { status: response.status, kind: 'http' });
+            throw new WildDuckError(`WildDuck API error: ${response.status}`, undefined, { status: response.status, kind: 'http' });
         }
 
         // A decoded (content-encoded) body's length differs from the header's, so it is only passed through for an identity body.
@@ -1048,11 +1049,15 @@ export class WildDuckClient {
                 const body = await response.text();
                 // Stryker disable next-line llm: response.text returns a string whose only falsy value is the same empty string.
                 const bodySuffix = body ? `: ${body}` : '';
-                throw new WildDuckError(`WildDuck API error: ${response.status} ${response.statusText}${bodySuffix}`, undefined, {
-                    status:    response.status,
-                    kind:      skipAuth ? 'auth' : 'http',
-                    retryAtMs: retryAfterDeadline(response.headers.get('Retry-After'), Date.now()),
-                });
+                const failure = `WildDuck API error: ${response.status}`;
+                throw withReaderText(
+                    new WildDuckError(failure, undefined, {
+                        status:    response.status,
+                        kind:      skipAuth ? 'auth' : 'http',
+                        retryAtMs: retryAfterDeadline(response.headers.get('Retry-After'), Date.now()),
+                    }),
+                    `${failure} ${response.statusText}${bodySuffix}`
+                );
             }
 
             return await read(response);

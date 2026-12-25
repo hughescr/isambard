@@ -1,7 +1,7 @@
 import { afterEach, describe, test, expect, expectTypeOf, jest, mock, spyOn } from 'bun:test';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Client, type Message, type TextChannel } from 'discord.js';
 import { createChannelId } from '../../../../src/agent/types';
-import { ChannelNotAccessibleError, ChannelNotFoundByIdError } from '../../../../src/errors';
+import { ChannelNotAccessibleError, ChannelNotFoundByIdError, withReaderText } from '../../../../src/errors';
 import { DiscordCapabilityImpl, sendApprovalCard, type ChannelContent, type DiscordCapabilityDeps, type DiscordCapabilityLogger, type SendOptions, type TextSendOptions } from '../../../../src/integrations/discord/capability';
 import { DISCORD_MAX_LENGTH } from '../../../../src/integrations/discord/messages';
 import { createOutboxReplayDeliverFn, DELIVERY_TOKEN_MAX_LENGTH, deliveryTokenFor } from '../../../../src/integrations/discord/outbox-replay';
@@ -388,8 +388,9 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
     });
 
     test('when ready but send throws: falls back to outbox, returns {status: queued}', async () => {
+        const failure = withReaderText(new Error('short'), 'Discord error');
         const channel = makeChannel(async () => {
-            throw new Error('Discord error');
+            throw failure;
         });
         const client  = makeClient(channel);
         const outbox  = makeOutboxBackend();
@@ -405,7 +406,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
             progress:    { attemptCount: 0, outcome: 'unknown', lastError: 'Discord error', deliveryToken: expect.any(String) },
         });
         expect(logger.warn).toHaveBeenCalledTimes(1);
-        expect(logger.warn).toHaveBeenCalledWith({ error: 'Discord error', channelId: 'channel-1' }, 'Discord send failed, attempting outbox queue');
+        expect(logger.warn).toHaveBeenCalledWith({ error: failure, channelId: 'channel-1' }, 'Discord send failed, attempting outbox queue');
     });
 
     test('wakes the drainer only after a failed send is queued, since Discord may stay online', async () => {
@@ -924,7 +925,7 @@ describe('DiscordCapabilityImpl.fetchChannel', () => {
 
         const result = await cap.fetchChannel(createChannelId('ch-1'));
         expect(result).toBeNull();
-        expect(logger.warn).toHaveBeenCalledWith({ error: 'network error', channelId: 'ch-1' }, 'Discord fetchChannel failed, returning null');
+        expect(logger.warn).toHaveBeenCalledWith({ error: new Error('network error'), channelId: 'ch-1' }, 'Discord fetchChannel failed, returning null');
     });
 
     test('when Discord says that the channel does not exist: passes its error on', async () => {

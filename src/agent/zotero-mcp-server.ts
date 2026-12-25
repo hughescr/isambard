@@ -34,6 +34,7 @@ import {
     type UrlFetchResult,
     type ZoteroFileDeps
 } from './zotero';
+import { readerText } from '@/errors';
 import {
     ZOTERO_KEY_PATTERN,
     textToNoteHtml,
@@ -128,7 +129,7 @@ async function secondPhase<T>(done: Record<string, unknown>, step: string, run: 
         if(Object.keys(done).length === 0) {
             throw error;
         }
-        const message = error instanceof Error ? error.message : String(error);
+        const message = readerText(error);
         return { failure: { ...mcpJsonResult({ ...done, error: `${step} failed: ${message}. Everything else in this result was already written; do not repeat it.` }), isError: true } };
     }
 }

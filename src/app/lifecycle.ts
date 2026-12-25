@@ -63,7 +63,7 @@ export function stopThenExit({ stop, deadlineMs, clock, logger, exit, exitCode, 
             if(hardExitTimer !== undefined) {
                 clock.clearTimer(hardExitTimer);
             }
-            logger.error({ error: error instanceof Error ? error.message : String(error), ...cause, msg: 'Shutdown failed' });
+            logger.error({ error, ...cause, msg: 'Shutdown failed' });
             exit(1);
         });
 }
@@ -111,7 +111,7 @@ export function registerSignalHandlers(params: RegisterSignalHandlersParams): ()
 export interface LaunchAppParams {
     /** Builds the application without starting it. A failed build releases what it opened itself. */
     create: () => Promise<{ start: () => Promise<void>, stop: () => Promise<void> }>
-    logger: { error: (entry: { error: string, stack?: string, msg: string }) => void }
+    logger: { error: (entry: { error: unknown, msg: string }) => void }
     /** Terminates the process — injected so tests observe the call instead of actually exiting. */
     exit:   (code: number) => void
 }
@@ -130,15 +130,14 @@ export async function launchApp({ create, logger, exit }: LaunchAppParams): Prom
             try {
                 await app.stop();
             } catch (error) {
-                logger.error({ error: error instanceof Error ? error.message : String(error), msg: 'Stop after a failed start failed' });
+                logger.error({ error, msg: 'Stop after a failed start failed' });
             }
             throw startError;
         }
     } catch (error) {
         logger.error({
-            error: error instanceof Error ? error.message : String(error),
-            stack: error instanceof Error ? error.stack : undefined,
-            msg:   'Fatal: application failed to start',
+            error,
+            msg: 'Fatal: application failed to start',
         });
         exit(1);
     }

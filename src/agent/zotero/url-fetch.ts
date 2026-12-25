@@ -17,7 +17,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP, isIPv6 } from 'node:net';
 import { checkResolvedAddress, validateUrl, type BrowserHostPolicy } from '../browser';
-import { ZoteroError, ZoteroFileError, ZoteroUrlFetchError } from '@/errors';
+import { readerText, withCause, withReaderText, ZoteroError, ZoteroFileError, ZoteroUrlFetchError } from '@/errors';
 import { createDeadline } from '@/utils';
 
 /** Zotero's fixed HTML read cap; PDF fetches instead use `maxStoredFileBytes`. */
@@ -86,14 +86,22 @@ const realResolve = async (host: string) => dnsLookup(host, { all: true });
 const realRequest = { http: http.request, https: https.request };
 // Stryker restore all
 
-function refused(url: string, reason: string, detail?: string): ZoteroUrlFetchError {
-    const suffix = detail === undefined ? '' : ` (${detail})`;
-    return new ZoteroUrlFetchError(`Fetching ${url} was refused: ${reason}${suffix}`, { url, reason });
+/**
+ * The path and query of a URL can be private, and `detail` can be the text of a server or a library,
+ * so only the reader gets them; the log gets the host and `reason`, which are safe.
+ */
+function fetchError(url: string, outcome: 'failed' | 'was refused', reason: string, detail: string, status?: number): ZoteroUrlFetchError {
+    // Stryker disable next-line LlmComparison: every caller passes a number (an HTTP status) or omits the argument; none passes null, so `== null` and `=== undefined` agree.
+    const context = { host: URL.parse(url)?.host, reason, ...status === undefined ? {} : { status } };
+    return withReaderText(new ZoteroUrlFetchError(`Fetching a URL ${outcome}: ${reason}`, context), `Fetching ${url} ${outcome}: ${detail}`);
+}
+
+function refused(url: string, reason: string, detail = reason): ZoteroUrlFetchError {
+    return fetchError(url, 'was refused', reason, detail);
 }
 
 function failed(url: string, reason: string, status?: number): ZoteroUrlFetchError {
-    // Stryker disable next-line LlmComparison: every caller passes a number (an HTTP status) or omits the argument; none passes null, so `== null` and `=== undefined` agree.
-    return new ZoteroUrlFetchError(`Fetching ${url} failed: ${reason}`, { url, reason, ...status === undefined ? {} : { status } });
+    return fetchError(url, 'failed', reason, reason, status);
 }
 
 /** Bound operations such as DNS lookup that cannot honour an AbortSignal themselves. */
@@ -110,9 +118,9 @@ async function beforeAbort<T>(signal: AbortSignal, operation: () => Promise<T>):
     }
 }
 
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
+const CONNECTION_FAILED = 'connection failed';
+const BLOCKED_ADDRESS = 'resolves to a blocked address';
+const UNSUPPORTED_TYPE = 'unsupported content-type';
 
 /**
  * Why a transport `Error` failed: its message, else its string `code` (Bun reports a connect that
@@ -123,7 +131,7 @@ function connectReason(error: Error): string {
         return error.message;
     }
     const { code } = error as { code?: unknown };
-    return typeof code === 'string' && code !== '' ? code : 'connection failed';
+    return typeof code === 'string' && code !== '' ? code : CONNECTION_FAILED;
 }
 
 /** A socket, timeout or stream failure as a fetch error; our own typed errors pass through. */
@@ -132,10 +140,12 @@ function transportFailure(url: string, error: unknown, timeoutReason: string): Z
         return error;
     }
     if(!(error instanceof Error)) {
-        return failed(url, String(error));
+        return fetchError(url, 'failed', CONNECTION_FAILED, String(error));
     }
-    const timedOut = error.name === 'AbortError' || error.name === 'TimeoutError';
-    return failed(url, timedOut ? timeoutReason : connectReason(error));
+    if(error.name === 'AbortError' || error.name === 'TimeoutError') {
+        return failed(url, timeoutReason);
+    }
+    return withCause(fetchError(url, 'failed', CONNECTION_FAILED, connectReason(error)), error);
 }
 
 /**
@@ -160,7 +170,8 @@ async function pinHost(url: URL, options: UrlFetchOptions): Promise<PinnedAnswer
         try {
             answers = await (options.resolve ?? realResolve)(host);
         } catch (error) {
-            throw new ZoteroUrlFetchError(`Fetching ${url.href} failed: could not resolve the host (${errorMessage(error)})`, { url: url.href, reason: 'could not resolve the host' });
+            const reason = 'could not resolve the host';
+            throw withCause(fetchError(url.href, 'failed', reason, `${reason} (${readerText(error)})`), error);
         }
     } else {
         answers = [{ address: host }];
@@ -172,7 +183,7 @@ async function pinHost(url: URL, options: UrlFetchOptions): Promise<PinnedAnswer
         if(!result.ok) {
             throw result.reason === 'resolver returned a malformed address'
                 ? refused(url.href, result.reason)
-                : refused(url.href, 'resolves to a blocked address', result.reason);
+                : refused(url.href, BLOCKED_ADDRESS, `${BLOCKED_ADDRESS} (${result.reason})`);
         }
         return { address: result.address, family: result.family };
     };
@@ -231,16 +242,17 @@ function decideKind(head: Uint8Array, contentType: string | undefined, url: stri
         return 'pdf';
     }
     if(accept === 'pdf') {
-        throw new ZoteroFileError(`${url} is not a PDF (${contentType ?? 'no content type'})`, { reason: 'not_pdf' });
+        throw withReaderText(new ZoteroFileError('The fetched file is not a PDF', { reason: 'not_pdf' }), `${url} is not a PDF (${contentType ?? 'no content type'})`);
     }
     if(contentType !== undefined && HTML_TYPES.has(contentType)) {
         return 'html';
     }
-    throw failed(url, `unsupported content-type ${contentType ?? '(none)'}`);
+    throw fetchError(url, 'failed', UNSUPPORTED_TYPE, `${UNSUPPORTED_TYPE} ${contentType ?? '(none)'}`);
 }
 
 function tooLarge(url: string, limit: number): ZoteroFileError {
-    return new ZoteroFileError(`The PDF at ${url} is larger than the ${limit}-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)`, { reason: 'too_large', limit });
+    const excess = `is larger than the ${limit}-byte limit (ZOTERO_MAX_STORED_FILE_BYTES)`;
+    return withReaderText(new ZoteroFileError(`The fetched PDF ${excess}`, { reason: 'too_large', limit }), `The PDF at ${url} ${excess}`);
 }
 
 async function readBody(response: http.IncomingMessage, url: string, options: UrlFetchOptions, overall: AbortSignal): Promise<UrlFetchResult> {
@@ -325,7 +337,7 @@ async function followRedirects(url: string, options: UrlFetchOptions, overall: A
     for(let hop = 0; hop <= MAX_REDIRECTS; hop++) {
         const validated = validateUrl(current, options.policy);
         if(!validated.ok) {
-            throw refused(current, validated.reason);
+            throw refused(current, 'the host policy does not allow it', validated.reason);
         }
         // eslint-disable-next-line no-await-in-loop -- sequential: each hop depends on the previous redirect
         const response = await requestHeaders(validated.url, current, options);

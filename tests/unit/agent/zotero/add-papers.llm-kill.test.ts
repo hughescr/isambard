@@ -10,6 +10,7 @@ import { afterEach, describe, expect, jest, test } from 'bun:test';
 import pLimit from 'p-limit';
 import { addPapers, type AddPapersDeps, type PaperInput } from '../../../../src/agent/zotero/add-papers';
 import type { UrlFetchResult } from '../../../../src/agent/zotero/url-fetch';
+import { withReaderText } from '../../../../src/errors';
 import type { MappedItem } from '../../../../src/integrations/zotero';
 import journalTemplate from '../../../fixtures/zotero/template-journalArticle.json';
 import preprintTemplate from '../../../fixtures/zotero/template-preprint.json';
@@ -106,7 +107,7 @@ describe('how a failed metadata lookup is worded', () => {
     test.each([
         // eslint-disable-next-line unicorn/error-message -- the point of the case: an Error whose message is empty
         ['an Error with an empty message', new Error(''), 'Crossref lookup failed: '],
-        ['an Error with a message', new Error('rate limited'), 'Crossref lookup failed: rate limited'],
+        ['an Error with a message', withReaderText(new Error('own words'), 'rate limited'), 'Crossref lookup failed: rate limited'],
         ['a thrown string', 'plain refusal', 'Crossref lookup failed: plain refusal'],
         ['a thrown null', null, 'Crossref lookup failed: null'],
         ['a thrown symbol', Symbol('boom'), 'Crossref lookup failed: Symbol(boom)'],
@@ -315,7 +316,7 @@ describe('failures are recorded against the input they belong to', () => {
     }
 
     test.each([
-        ['an Error', new Error('template exploded'), 'no Zotero template for journalArticle: template exploded'],
+        ['an Error', withReaderText(new Error('own words'), 'template exploded'), 'no Zotero template for journalArticle: template exploded'],
         ['a thrown string', 'plain refusal', 'no Zotero template for journalArticle: plain refusal'],
     ])('a template lookup that throws %s is reported by its own message, on the input that needed it', async (_label, thrown, expected) => {
         const { deps } = oneExistingOneNew();
@@ -342,7 +343,7 @@ describe('failures are recorded against the input they belong to', () => {
 
     test('a failed duplicate scan is reported by its message, and nothing is created', async () => {
         const { server, deps } = setup({ dois: { [DOI_A]: journal(DOI_A, 'A') } });
-        jest.spyOn(deps.client, 'scanTopItems').mockRejectedValue(new Error('scan exploded'));
+        jest.spyOn(deps.client, 'scanTopItems').mockRejectedValue(withReaderText(new Error('own words'), 'scan exploded'));
 
         const [result] = await addPapers(deps, [{ doi: DOI_A }], NO_PDF);
 

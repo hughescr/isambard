@@ -1,5 +1,6 @@
 import { logger } from '@hughescr/logger';
 import { EmailFolder } from '@/config';
+import { readerText } from '@/errors';
 import type { EmailProcessor } from '@/integrations/email/email-processor';
 import type { WildDuckClient } from '@/integrations/email/wildduck-client';
 import { createSingleFlightLoop, type ServiceHealthRegistry, type SingleFlightLoop } from '@/services';
@@ -42,7 +43,7 @@ export function createWildDuckListener(deps: WildDuckListenerDeps): WildDuckList
         } catch (err) {
             logger.warn({
                 uid,
-                error: err instanceof Error ? err.message : String(err),
+                error: err,
                 msg:   'Failed to process email, continuing',
             });
             return false;
@@ -111,9 +112,8 @@ export function createWildDuckListener(deps: WildDuckListenerDeps): WildDuckList
                 if(signal.aborted) {
                     return;
                 }
-                const error = err instanceof Error ? err.message : String(err);
-                logger.warn({ error, msg: 'Poll cycle failed, will retry' });
-                recordFailure(error);
+                logger.warn({ error: err, msg: 'Poll cycle failed, will retry' });
+                recordFailure(readerText(err));
             }
         },
         baseIntervalMs: POLL_INTERVAL_MS,

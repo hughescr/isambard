@@ -30,7 +30,7 @@ export function startDraftPreviewServer(port: number, handler: (request: Request
             idleTimeout: 60,
             fetch:       handler,
             error:       (err: Error) => {
-                logger.error({ error: err.message, msg: 'Draft preview request failed' });
+                logger.error({ error: err, msg: 'Draft preview request failed' });
                 return new Response('Internal error.', { status: 500, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
             },
         });
@@ -41,7 +41,7 @@ export function startDraftPreviewServer(port: number, handler: (request: Request
             },
         };
     } catch (err: unknown) {
-        logger.error({ port, error: err instanceof Error ? err.message : String(err), msg: 'Draft preview server failed to start; approval cards will carry no preview links' });
+        logger.error({ port, error: err, msg: 'Draft preview server failed to start; approval cards will carry no preview links' });
         return undefined;
     }
 }

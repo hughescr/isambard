@@ -585,8 +585,8 @@ describe('InboxManager', () => {
             expect(inbox.getChannelMessages(channelId).map(({ id }) => id)).toEqual(['100']);
             expect(mockLogger.warn.mock.calls.map(([entry]) => entry)).toEqual([{
                 channelId: slowId,
-                error:     expect.objectContaining({ name: 'MessageFetchError' }),
-                msg:       'Failed to load unread messages for channel: Failed to fetch messages from channel 111111111: no answer within 15 seconds',
+                error:     expect.objectContaining({ name: 'MessageFetchError', message: 'Failed to fetch messages from channel 111111111: no answer within 15 seconds' }),
+                msg:       'Failed to load unread messages for channel',
             }]);
         });
 

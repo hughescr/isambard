@@ -262,11 +262,11 @@ describe('createDraftPreviewHandler', () => {
             });
 
             expect(await summarise(await h.handle(get(`/d/42/${TOKEN}`)))).toEqual(plain(502, 'Could not read the draft from the mail server.'));
-            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 42, status: 502, error: 'WildDuck down', msg: 'Draft preview could not read the draft' });
+            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 42, status: 502, error: new Error('WildDuck down'), msg: 'Draft preview could not read the draft' });
             expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain(TOKEN);
         });
 
-        test('logs a non-Error failure as a string', async () => {
+        test('logs a failure that is not an Error', async () => {
             const h = harness();
             h.getMessage.mockImplementation(async () => {
                 throw 'socket closed';
@@ -434,7 +434,7 @@ describe('createDraftPreviewHandler', () => {
             });
 
             expect(await summarise(await h.handle(get(`/d/42/${TOKEN}/a/ATT00001`)))).toEqual(plain(502, 'Could not read the draft from the mail server.'));
-            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 42, status: 502, error: 'stream failed', msg: 'Draft preview could not read the attachment' });
+            expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 42, status: 502, error: new Error('stream failed'), msg: 'Draft preview could not read the attachment' });
         });
 
         test('is checked like the page', async () => {

@@ -109,7 +109,7 @@ describe('Discord Event Handlers', () => {
             // logger.error({ error, msg }) - single object with error and msg properties
             const loggedObject = firstCall[0] as { error: Error, msg: string };
             expect(loggedObject).toHaveProperty('error', testError);
-            expect(loggedObject.msg.includes('Test error message')).toBe(true);
+            expect(loggedObject.msg).toBe('Discord client error');
         });
 
         it('should log error with context about Discord', () => {

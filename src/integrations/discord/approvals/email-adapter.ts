@@ -318,7 +318,7 @@ export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInte
 
     /** Explain a refused decision privately; a vanished draft's card is marked so instead. */
     private async handleRefusal(interaction: EmailInteraction, card: { content: string }, uid: number, refusal: EmailDecisionRefusal): Promise<void> {
-        logger.info({ uid, reason: refusal.reason, detail: refusal.detail, msg: 'Email approval decision refused' });
+        logger.info({ uid, reason: refusal.reason, msg: 'Email approval decision refused' });
         switch(refusal.reason) {
             case 'gone': {
                 try {

@@ -32,7 +32,7 @@ import type { MappedCreator, MappedItem } from './item-fields';
 import { intHeader } from './request';
 import { zoteroTimestamp } from './timestamp';
 import type { FetchLike } from './types';
-import { ZoteroMetadataError } from '@/errors';
+import { readerText, withCause, withReaderText, ZoteroMetadataError } from '@/errors';
 import { createDeadline, discardBody } from '@/utils';
 
 const QUERY_URL = 'https://export.arxiv.org/api/query';
@@ -153,14 +153,14 @@ function mapAbsPage(id: string, html: string, accessDate: string): MappedItem | 
 
 /** The one error for a lookup whose export API and abs page both failed (`status` only for an HTTP answer from the abs page). */
 function absFailure(apiReason: string, id: string, absReason: string, status?: number): ZoteroMetadataError {
-    return new ZoteroMetadataError(
-        `arXiv lookup failed: export API ${apiReason}; abs page for ${id} ${absReason}`,
-        status === undefined ? { source: 'arxiv' } : { source: 'arxiv', status }
+    // The reasons can be the text of a failed request, so only the reader gets them.
+    return withReaderText(
+        new ZoteroMetadataError(
+            `arXiv lookup failed: the export API and the abs page for ${id} did not give an answer`,
+            status === undefined ? { source: 'arxiv' } : { source: 'arxiv', status }
+        ),
+        `arXiv lookup failed: export API ${apiReason}; abs page for ${id} ${absReason}`
     );
-}
-
-function describeError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 /** Either the items the export API returned, or why the API could not answer (the fallback's cue). */
@@ -259,7 +259,7 @@ export class ArxivResolver {
             }
         } catch (error) {
             discardBody(response);
-            return { reason: describeError(error) };
+            return { reason: readerText(error) };
         } finally {
             deadline.clear();
         }
@@ -329,7 +329,7 @@ export class ArxivResolver {
             }
         } catch (error) {
             discardBody(response);
-            throw absFailure(apiReason, id, describeError(error));
+            throw withCause(absFailure(apiReason, id, readerText(error)), error);
         } finally {
             deadline.clear();
         }

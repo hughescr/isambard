@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 import pLimit from 'p-limit';
 import { createZoteroMCPServer, type ZoteroMCPServerDeps } from '../../../src/agent/zotero-mcp-server';
+import { ZoteroError } from '../../../src/errors';
 import { callSdkTool, listSdkTools } from '../../helpers/sdk-mcp-client';
 import { FakeZoteroServer, clientFor, fakeKey, status } from '../../helpers/zotero-fake';
 import { mockLogger, textContent } from '../../setup';
@@ -159,7 +160,7 @@ describe('updateItems boundaries (#157)', () => {
         const result = await callTool(mcp, 'updateItems', { updates: [{ key: 'ITEM2345', version: 4, fields: { title: 'x' } }] });
 
         expect(result.isError).toBe(true);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'updateItems', error: expect.any(String) }, 'MCP tool error');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'updateItems', error: expect.any(ZoteroError) }, 'MCP tool error');
     });
 });
 
@@ -260,7 +261,7 @@ describe('writeNotes boundaries (#157)', () => {
         const result = await callTool(mcp, 'writeNotes', { create: [{ text: 'A' }] });
 
         expect(result.isError).toBe(true);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'writeNotes', error: expect.any(String) }, 'MCP tool error');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'writeNotes', error: expect.any(ZoteroError) }, 'MCP tool error');
     });
 });
 
@@ -399,7 +400,7 @@ describe('manageCollections boundaries (#157)', () => {
         const result = await callTool(mcp, 'manageCollections', { create: [{ name: 'New' }] });
 
         expect(result.isError).toBe(true);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'manageCollections', error: expect.any(String) }, 'MCP tool error');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'manageCollections', error: expect.any(ZoteroError) }, 'MCP tool error');
     });
 });
 
@@ -453,6 +454,6 @@ describe('trashOrRestore boundaries (#157)', () => {
         const result = await callTool(mcp, 'trashOrRestore', { action: 'trash', itemKeys: ['ITEM2345'] });
 
         expect(result.isError).toBe(true);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'trashOrRestore', error: expect.any(String) }, 'MCP tool error');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'trashOrRestore', error: expect.any(ZoteroError) }, 'MCP tool error');
     });
 });

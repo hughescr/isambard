@@ -19,7 +19,7 @@ import { lastSeenPosition, unansweredStretch, type CheckpointManager } from './c
 import { type InboxConfig, DEFAULT_INBOX_CONFIG  } from './config';
 import { SeenMessages } from './seen-messages';
 import type { ChannelPosition, DiscordChannelCheckpoint, UnreadMessage, UnreadOverview, UnrecoveredStretch } from './types';
-import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
+import { ChannelNotAccessibleError, MessageFetchError, readerText } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
 import type { DiscordSearchResult } from '@/integrations/discord/message-history/types';
@@ -74,6 +74,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 class SearchLimitError extends MessageFetchError {
     constructor(channelId: ChannelId) {
         super(channelId, `no answer within ${UNREAD_SEARCH_LIMIT_SECONDS} seconds`);
+        // This reason is Isambard's own text, so the log may show it.
+        this.message = readerText(this);
     }
 }
 
@@ -399,11 +401,10 @@ export class InboxManager {
                 }
                 return { status: 'success' as const, channelId, messages: unreadMessages };
             } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
                 logger.warn({
                     channelId,
                     error,
-                    msg: `Failed to load unread messages for channel: ${message}`,
+                    msg: 'Failed to load unread messages for channel',
                 });
                 // Continue processing other channels despite errors
                 return { status: 'failed' as const, channelId, messages: [] as UnreadMessage[] };

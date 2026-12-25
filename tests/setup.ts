@@ -104,8 +104,12 @@ mockLogger.warn = mock((..._args: unknown[]) => mockLogger);
 mockLogger.error = mock((..._args: unknown[]) => mockLogger);
 mockLogger.child = mock(() => mockLogger);
 
+export const mockSetTrustedErrorClasses = mock();
+
 void mock.module('@hughescr/logger', () => ({
-    logger: mockLogger,
+    logger:                 mockLogger,
+    setTimezone:            mock(),
+    setTrustedErrorClasses: mockSetTrustedErrorClasses,
 }));
 
 void mock.module('@/agent/text-generator', () => ({

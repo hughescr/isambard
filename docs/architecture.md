@@ -217,7 +217,8 @@ Choose by asking two questions: is this an MCP tool handler, and can the caller 
 - **Throw** when continuing would be unsafe: authentication, configuration, broken invariants, data integrity.
 - Throw a class from `@/errors`, never a plain `Error` (lint refuses it). Extend the nearest domain class (`StorageError`, `EmailError`, ...).
 - Add a new class only for a failure that needs its own handling or its own context data; otherwise reuse one.
-- Keep credentials and tokens out of an error's `context`.
+- The log prints the message and `context` of Isambard's own errors, but only the name, code and status of any other error. So keep credentials and the text of other software out of both: a caught error's text, a response body, program output, a private URL, mail or calendar text. Attach the caught error as `cause` (`withCause`), and give the full text to Izzy or a person with `withReaderText` and `readerText`.
+- Log a caught value itself under `error` or `err`, and never put a text of your own under these two keys: the log hides it.
 
 ## Testing
 

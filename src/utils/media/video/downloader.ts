@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createDeadline, discardBody } from '../../deadline';
 import type { SpawnRunner } from './types';
-import { MediaProcessingError } from '@/errors';
+import { MediaProcessingError, withReaderText } from '@/errors';
 
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -34,7 +34,7 @@ export async function downloadVideo(
 
         if(result.exitCode !== 0) {
             throw new MediaProcessingError(
-                `HLS download failed with exit code ${result.exitCode}: ${result.stderr}`,
+                `HLS download failed with exit code ${result.exitCode}`,
                 'ffmpeg-hls',
                 result.stderr
             );
@@ -52,11 +52,8 @@ export async function downloadVideo(
         });
 
         if(!response.ok) {
-            throw new MediaProcessingError(
-                `HTTP download failed: ${response.status} ${response.statusText}`,
-                'http-download',
-                `${response.status} ${response.statusText}`
-            );
+            const failure = `HTTP download failed: ${response.status}`;
+            throw withReaderText(new MediaProcessingError(failure, 'http-download'), `${failure} ${response.statusText}`);
         }
 
         // Stream response body directly to disk without buffering in memory

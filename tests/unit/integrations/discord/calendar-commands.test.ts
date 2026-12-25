@@ -1,6 +1,7 @@
 import { type Mock, describe, test, expect, beforeEach, mock } from 'bun:test';
 import { ComponentType, MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 import { mockLogger } from '../../../setup';
+import { withReaderText } from '@/errors';
 import type { CalendarRegistryBackend } from '@/integrations/caldav/calendar-registry/backend';
 import type { CalendarRegistryRecord } from '@/integrations/caldav/calendar-registry/types';
 import type { CalDAVClient } from '@/integrations/caldav/client';
@@ -555,7 +556,7 @@ describe('CalendarCommandHandler - /calendar add-server', () => {
         expect(replyArg.content).toContain('Failed to add server');
         expect(replyArg.content).toContain('Connection refused');
         expect(mockLogger.error).toHaveBeenCalledWith(
-            { error: expect.any(Error), serverUrl: 'https://bad.example.com' },
+            { error: expect.any(Error), host: 'bad.example.com' },
             'Failed to add calendar server'
         );
     });
@@ -1938,7 +1939,7 @@ describe('CalendarCommandHandler - /calendar shared add-server', () => {
     });
 
     test('handles shared add-server error gracefully', async () => {
-        mockCaldav.discoverCalendars.mockRejectedValue(new Error('Auth failed'));
+        mockCaldav.discoverCalendars.mockRejectedValue(withReaderText(new Error('own words'), 'Auth failed'));
 
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'shared', 'add-server', {
             server_url:  'https://bad.example.com',
@@ -1952,7 +1953,7 @@ describe('CalendarCommandHandler - /calendar shared add-server', () => {
         expect(replyArg.content).toContain('Failed to add shared server');
         expect(replyArg.content).toContain('Auth failed');
         expect(mockLogger.error).toHaveBeenCalledWith(
-            { error: expect.any(Error), serverUrl: 'https://bad.example.com' },
+            { error: expect.any(Error), host: 'bad.example.com' },
             'Failed to add shared calendar server'
         );
     });

@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { mockLogger } from '../../../../setup';
 import type { EmailPreviewConfig } from '@/config';
+import { EmailPreviewError } from '@/errors';
 import { startDraftPreview, type PreviewServeOptions, type StartDraftPreviewDeps } from '@/integrations/email/preview';
 import type { CommandResult } from '@/integrations/email/preview/bounded-runner';
 import type { WildDuckMessage } from '@/integrations/email/wildduck-client';
@@ -302,8 +303,8 @@ describe('startDraftPreview', () => {
         });
 
         test.each([
-            ['removing the mount fails', { [UNSERVE]: [{ exitCode: 1, stderr: 'handler does not exist' }] }, [STATUS_CMD, UNSERVE, 'stop server'], `\`tailscale ${UNSERVE}\` failed (exit 1): handler does not exist`],
-            ['the ownership check times out', { [STATUS_CMD]: [json(null), json(PUBLISHED), TIMED_OUT] }, [STATUS_CMD, 'stop server'], '`tailscale serve status --json` did not finish: timed out after 5000 ms and was killed'],
+            ['removing the mount fails', { [UNSERVE]: [{ exitCode: 1, stderr: 'handler does not exist' }] }, [STATUS_CMD, UNSERVE, 'stop server'], new EmailPreviewError(`\`tailscale ${UNSERVE}\` failed (exit 1); run it by hand to see why`)],
+            ['the ownership check times out', { [STATUS_CMD]: [json(null), json(PUBLISHED), TIMED_OUT] }, [STATUS_CMD, 'stop server'], new EmailPreviewError('`tailscale serve status --json` did not finish', TIMED_OUT)],
         ])('still stops the server when %s, logging why', async (_label, changes, shutdownEvents, error) => {
             const h = harness({ ...happyScript(), ...changes });
             await startDraftPreview(AUTO, h.deps)?.ready;
@@ -357,8 +358,8 @@ describe('startDraftPreview', () => {
             expect(h.events).toEqual(['status --json', STATUS_CMD]);
             expect(h.serve).not.toHaveBeenCalled();
             expect(mockLogger.warn.mock.calls).toEqual([[{
-                reason: `https://${DNS}:443/izzy-preview-8787 is already served by http://127.0.0.1:3000, not this Izzy (http://127.0.0.1:8787); refusing to replace it: remove that mount or set EMAIL_PREVIEW_PORT to another port`,
-                msg:    DISABLED,
+                error: new EmailPreviewError(`https://${DNS}:443/izzy-preview-8787 already serves something other than this Izzy (http://127.0.0.1:8787); refusing to replace it: remove that mount (\`tailscale serve status\` shows it) or set EMAIL_PREVIEW_PORT to another port`),
+                msg:   DISABLED,
             }]]);
         });
 
@@ -395,7 +396,7 @@ describe('startDraftPreview', () => {
         describe('disables the preview, logging one line, and keeps going', () => {
             test.each([
                 ['Tailscale is not installed', {}, () => null, 'Tailscale CLI not found (no `tailscale` on PATH and no /Applications/Tailscale.app); install Tailscale', []],
-                ['tailscale status fails', { 'status --json': [{ exitCode: 1, stderr: 'failed to connect' }] }, undefined, '`tailscale status --json` failed (exit 1): failed to connect', ['status --json']],
+                ['tailscale status fails', { 'status --json': [{ exitCode: 1, stderr: 'failed to connect' }] }, undefined, '`tailscale status --json` failed (exit 1); run it by hand to see why', ['status --json']],
                 ['HTTPS certificates are off', { 'status --json': [json({ ...STATUS, CertDomains: [] })] }, undefined, 'Tailscale HTTPS certificates are not enabled for this tailnet; turn on HTTPS Certificates in the Tailscale admin console (DNS page), then restart Izzy', ['status --json']],
                 ['Tailscale lists no owner login', { 'status --json': [json({ ...STATUS, User: {} })] }, undefined, 'Tailscale lists no login for this Mac\'s owner; set EMAIL_PREVIEW_ALLOWED_LOGINS', ['status --json']],
                 ['Funnel is on for the host', { 'status --json': [json(STATUS)], 'serve status --json': [json({ AllowFunnel: { [`${DNS}:443`]: true } })] }, undefined, `Tailscale Funnel is on for ${DNS}:443; refusing to publish draft previews where the internet can reach them`, ['status --json', 'serve status --json']],
@@ -407,7 +408,7 @@ describe('startDraftPreview', () => {
                 expect(await preview?.ready).toBe(false);
                 expect(preview?.urlFor(42, TOKEN)).toBeUndefined();
                 expect(h.events).toEqual(events);
-                expect(mockLogger.warn.mock.calls).toEqual([[{ reason, msg: DISABLED }]]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ error: new EmailPreviewError(reason), msg: DISABLED }]]);
             });
 
             test('when tailscale serve fails and no mount appeared, leaving the mount alone and stopping the server it bound', async () => {
@@ -418,7 +419,7 @@ describe('startDraftPreview', () => {
                 expect(await preview?.ready).toBe(false);
                 expect(preview?.urlFor(42, TOKEN)).toBeUndefined();
                 expect(h.events).toEqual(['status --json', STATUS_CMD, 'bind 127.0.0.1:8787', SERVE, STATUS_CMD, 'stop server']);
-                expect(mockLogger.warn.mock.calls).toEqual([[{ reason: `\`tailscale ${SERVE}\` failed (exit 1): already serving TCP`, msg: DISABLED }]]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ error: new EmailPreviewError(`\`tailscale ${SERVE}\` failed (exit 1); run it by hand to see why`), msg: DISABLED }]]);
             });
 
             test('when tailscale serve times out after applying the mount, removing it, stopping the server and surfacing the timeout', async () => {
@@ -427,7 +428,7 @@ describe('startDraftPreview', () => {
                 expect(await startDraftPreview(AUTO, h.deps)?.ready).toBe(false);
 
                 expect(h.events).toEqual(['status --json', STATUS_CMD, 'bind 127.0.0.1:8787', SERVE, STATUS_CMD, UNSERVE, 'stop server']);
-                expect(mockLogger.warn.mock.calls).toEqual([[{ reason: `\`tailscale ${SERVE}\` did not finish: timed out after 5000 ms and was killed`, msg: DISABLED }]]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ error: new EmailPreviewError(`\`tailscale ${SERVE}\` did not finish`, TIMED_OUT), msg: DISABLED }]]);
             });
 
             test('when tailscale serve times out and the mount now points elsewhere, leaving it in place', async () => {
@@ -445,8 +446,8 @@ describe('startDraftPreview', () => {
 
                 expect(h.events.slice(3)).toEqual([SERVE, STATUS_CMD, UNSERVE, 'stop server']);
                 expect(mockLogger.warn.mock.calls).toEqual([
-                    [{ error: `\`tailscale ${UNSERVE}\` failed (exit 1): handler does not exist`, msg: UNMOUNT_FAILED }],
-                    [{ reason: `\`tailscale ${SERVE}\` did not finish: timed out after 5000 ms and was killed`, msg: DISABLED }],
+                    [{ error: new EmailPreviewError(`\`tailscale ${UNSERVE}\` failed (exit 1); run it by hand to see why`), msg: UNMOUNT_FAILED }],
+                    [{ error: new EmailPreviewError(`\`tailscale ${SERVE}\` did not finish`, TIMED_OUT), msg: DISABLED }],
                 ]);
             });
 
@@ -470,13 +471,13 @@ describe('startDraftPreview', () => {
                 stopGate.resolve();
                 expect(await preview?.ready).toBe(false);
                 expect(settled).toBe(true);
-                expect(mockLogger.warn.mock.calls).toEqual([[{ reason: `\`tailscale ${SERVE}\` failed (exit 1): already serving TCP`, msg: DISABLED }]]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ error: new EmailPreviewError(`\`tailscale ${SERVE}\` failed (exit 1); run it by hand to see why`), msg: DISABLED }]]);
             });
 
             test.each([
-                ['does not show the mount', json(null), NOT_PUBLISHED],
-                ['times out', TIMED_OUT, '`tailscale serve status --json` did not finish: timed out after 5000 ms and was killed'],
-            ])('when serve succeeded but its verification %s, removing the mount and stopping the server', async (_label, verification, reason) => {
+                ['does not show the mount', json(null), NOT_PUBLISHED, undefined],
+                ['times out', TIMED_OUT, '`tailscale serve status --json` did not finish', TIMED_OUT],
+            ])('when serve succeeded but its verification %s, removing the mount and stopping the server', async (_label, verification, reason, cause) => {
                 const h = harness({ ...happyScript(), [STATUS_CMD]: [json(null), verification] });
 
                 const preview = startDraftPreview(AUTO, h.deps);
@@ -484,7 +485,7 @@ describe('startDraftPreview', () => {
                 expect(await preview?.ready).toBe(false);
                 expect(preview?.urlFor(42, TOKEN)).toBeUndefined();
                 expect(h.events).toEqual(['status --json', STATUS_CMD, 'bind 127.0.0.1:8787', SERVE, STATUS_CMD, UNSERVE, 'stop server']);
-                expect(mockLogger.warn.mock.calls).toEqual([[{ reason, msg: DISABLED }]]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ error: new EmailPreviewError(reason, cause), msg: DISABLED }]]);
             });
 
             test('when the removal after a failed verification fails too, still stopping the server and logging both', async () => {
@@ -494,8 +495,8 @@ describe('startDraftPreview', () => {
 
                 expect(h.events.slice(3)).toEqual([SERVE, STATUS_CMD, UNSERVE, 'stop server']);
                 expect(mockLogger.warn.mock.calls).toEqual([
-                    [{ error: `\`tailscale ${UNSERVE}\` did not finish: timed out after 5000 ms and was killed`, msg: UNMOUNT_FAILED }],
-                    [{ reason: NOT_PUBLISHED, msg: DISABLED }],
+                    [{ error: new EmailPreviewError(`\`tailscale ${UNSERVE}\` did not finish`, TIMED_OUT), msg: UNMOUNT_FAILED }],
+                    [{ error: new EmailPreviewError(NOT_PUBLISHED), msg: DISABLED }],
                 ]);
             });
 
@@ -510,7 +511,7 @@ describe('startDraftPreview', () => {
                 expect(h.stop).toHaveBeenCalledTimes(1);
             });
 
-            test('when a step throws something that is not an Error, logging it as a string', async () => {
+            test('when a step throws something that is not an Error, logging it as it is', async () => {
                 const h = harness(happyScript(), {
                     which: () => {
                         throw 'which blew up';
@@ -518,7 +519,7 @@ describe('startDraftPreview', () => {
                 });
 
                 expect(await startDraftPreview(AUTO, h.deps)?.ready).toBe(false);
-                expect(mockLogger.warn.mock.calls).toEqual([[{ reason: 'which blew up', msg: DISABLED }]]);
+                expect(mockLogger.warn.mock.calls).toEqual([[{ error: 'which blew up', msg: DISABLED }]]);
             });
 
             test('when the port is taken, running no tailscale serve', async () => {

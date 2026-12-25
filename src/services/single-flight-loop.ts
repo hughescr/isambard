@@ -137,8 +137,7 @@ export function createSingleFlightLoop<T>(deps: SingleFlightLoopDeps<T>): Single
             return;
         }
         beginRun().catch((err: unknown) => {
-            const message = err instanceof Error ? err.message : String(err);
-            logger.debug({ error: message }, `${label} poll tick threw unexpectedly; rescheduling`);
+            logger.debug({ error: err }, `${label} poll tick threw unexpectedly; rescheduling`);
         });
     }
 

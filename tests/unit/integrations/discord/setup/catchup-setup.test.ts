@@ -1381,7 +1381,7 @@ describe('setupInboxAndCatchUp', () => {
         expect(ingressGate.open).toHaveBeenCalledTimes(1);
     });
 
-    test('a non-Error failure is logged by its string form', async () => {
+    test('a failure that is not an Error is logged as it is', async () => {
         const inboxManager = makeFakeInboxManager({
             loadUnread: mock(async () => {
                 throw 'discord search unavailable';
@@ -1404,7 +1404,7 @@ describe('setupInboxAndCatchUp', () => {
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
         await expect(setupInboxAndCatchUp(conductorInboxParams({ inboxManager }) as never)).resolves.toBeUndefined();
-        expect(warnSpy).toHaveBeenCalledWith({ error: 'boom', msg: 'Failed to load inbox on startup' });
+        expect(warnSpy).toHaveBeenCalledWith({ error: new Error('boom'), msg: 'Failed to load inbox on startup' });
     });
 
     test('reports a deferred inbox initialization logging failure with its initialization context', async () => {
@@ -1432,7 +1432,7 @@ describe('setupInboxAndCatchUp', () => {
         await setup;
 
         expect(errorSpy).toHaveBeenCalledWith({
-            error: 'logger sink failed',
+            error: new Error('logger sink failed'),
             msg:   'Unhandled error in inbox initialization',
         });
     });
@@ -1452,7 +1452,7 @@ describe('setupInboxAndCatchUp', () => {
         await expect(setupInboxAndCatchUp(conductorInboxParams({ inboxManager }) as never)).resolves.toBeUndefined();
 
         expect(errorSpy).toHaveBeenCalledWith({
-            error: 'logger sink failed',
+            error: new Error('logger sink failed'),
             msg:   'Unhandled error in inbox initialization',
         });
     });
@@ -1643,9 +1643,9 @@ describe('catchup setup mutation witnesses', () => {
     });
 
     test.each([
-        ['an Error with an empty message', Object.assign(new Error('placeholder'), { message: '' }), ''],
-        ['a non-Error value', 'sink exploded', 'sink exploded'],
-    ])('reports %s thrown while logging a failed inbox initialization', async (_name, thrown, expected) => {
+        ['an Error', new Error('sink exploded')],
+        ['a non-Error value', 'sink exploded'],
+    ])('reports %s thrown while logging a failed inbox initialization', async (_name, thrown) => {
         const inboxManager = makeFakeInboxManager({
             loadUnread: mock(async () => {
                 throw new Error('load failed');
@@ -1668,15 +1668,15 @@ describe('catchup setup mutation witnesses', () => {
         } as never)).resolves.toBeUndefined();
 
         expect(errorSpy).toHaveBeenCalledWith({
-            error: expected,
+            error: thrown,
             msg:   'Unhandled error in inbox initialization',
         });
     });
 
     test.each([
-        ['an Error with an empty message', Object.assign(new Error('placeholder'), { message: '' }), ''],
-        ['a non-Error value', 'sink exploded', 'sink exploded'],
-    ])('reports %s thrown while logging a failed deferred inbox initialization', async (_name, thrown, expected) => {
+        ['an Error', new Error('sink exploded')],
+        ['a non-Error value', 'sink exploded'],
+    ])('reports %s thrown while logging a failed deferred inbox initialization', async (_name, thrown) => {
         let changeListener: ((change: { service: string, newState: string }) => void) | undefined;
         const healthRegistry = {
             isAvailable: mock(() => false),
@@ -1710,7 +1710,7 @@ describe('catchup setup mutation witnesses', () => {
         await setup;
 
         expect(errorSpy).toHaveBeenCalledWith({
-            error: expected,
+            error: thrown,
             msg:   'Unhandled error in inbox initialization',
         });
     });

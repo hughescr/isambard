@@ -249,7 +249,7 @@ describe('createPersonContextMCPServer', () => {
             const text = textContent(result.content[0]);
             expect(text).toContain('Database connection failed');
             expect(mockLogger.warn).toHaveBeenCalledWith(
-                { tool: 'getPersonContext', error: 'Database connection failed' }, 'MCP tool error');
+                { tool: 'getPersonContext', error: new Error('Database connection failed') }, 'MCP tool error');
         });
 
         test('tool has readOnlyHint and idempotentHint annotations', () => {

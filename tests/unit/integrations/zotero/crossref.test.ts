@@ -2,7 +2,7 @@ import { afterEach, describe, expect, jest, test } from 'bun:test';
 import invalidFixture from '../../../fixtures/zotero/crossref-works-select-invalid.json';
 import okFixture from '../../../fixtures/zotero/crossref-works-select-ok.json';
 import { hangingFetch, json, recordingFetch, status, type FakeHandler } from '../../../helpers/zotero-fake';
-import { ZoteroMetadataError } from '@/errors';
+import { readerText, ZoteroMetadataError } from '@/errors';
 import { CROSSREF_SELECT, CrossrefResolver } from '@/integrations/zotero/crossref';
 
 const NOW = Date.parse('2026-09-27T12:00:00.000Z');
@@ -147,7 +147,7 @@ describe('CrossrefResolver default deadline', () => {
             throw new Error('network down');
         });
 
-        await expect(new CrossrefResolver({ fetch }).lookupDois(['10.1234/x'])).rejects.toThrow('Crossref lookup failed: network down');
+        await expect(new CrossrefResolver({ fetch }).lookupDois(['10.1234/x'])).rejects.toThrow('Crossref lookup failed');
 
         expect(jest.getTimerCount()).toBe(0);
     });
@@ -219,8 +219,9 @@ describe('CrossrefResolver responses', () => {
 
         const error = await caught(resolver.lookupDois(['10.1038/nature14539']));
 
-        expect(error.message).toStartWith('Crossref rejected the request: Select \'subtype\' specified but there is no such select for this route.');
-        expect(error.message).toHaveLength('Crossref rejected the request: '.length + 300);
+        expect(readerText(error)).toStartWith('Crossref rejected the request: Select \'subtype\' specified but there is no such select for this route.');
+        expect(readerText(error)).toHaveLength('Crossref rejected the request: '.length + 300);
+        expect(error.message).toBe('Crossref rejected the request');
         expect(error.context).toEqual({ source: 'crossref', status: 400, reason: 'request rejected' });
     });
 
@@ -232,14 +233,14 @@ describe('CrossrefResolver responses', () => {
 
         const error = await caught(resolver.lookupDois(['10.1038/nature14539']));
 
-        expect(error.message).toBe('Crossref rejected the request: no reason given');
+        expect(readerText(error)).toBe('Crossref rejected the request: no reason given');
     });
 
     test('a validation-failure message type alone is a rejection', async () => {
         const { resolver } = setup(() => json({ 'message-type': 'validation-failure', message: [{ message: 'bad filter' }] }, { status: 400 }));
 
         const error = await caught(resolver.lookupDois(['10.1038/x']));
-        expect(error.message).toBe('Crossref rejected the request: bad filter');
+        expect(readerText(error)).toBe('Crossref rejected the request: bad filter');
     });
 
     test.each([500, 404])('HTTP %d is a metadata error for the batch', async (code) => {
@@ -258,7 +259,7 @@ describe('CrossrefResolver responses', () => {
 
         const error = await caught(resolver.lookupDois(['10.1038/nature14539']));
 
-        expect(error.message).toBe('Crossref lookup failed: fetch failed');
+        expect(readerText(error)).toBe('Crossref lookup failed: fetch failed');
         expect(error.context).toEqual({ source: 'crossref' });
     });
 

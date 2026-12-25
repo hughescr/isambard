@@ -5,9 +5,9 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
 import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, createIdentitySource, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
-import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, registerSignalHandlers, launchApp, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, registerSignalHandlers, launchApp, createStartupChain, logOnlyOwnErrorTexts, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
-import { ChannelNotAccessibleError, IdentityUnreadableError, InvariantViolationError } from '@/errors';
+import { ChannelNotAccessibleError, IdentityUnreadableError, InvariantViolationError, readerText } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
 import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
@@ -74,7 +74,7 @@ async function loadConfiguredEmbedder(config: Config): Promise<Embedder | undefi
         return embedder;
     } catch (err) {
         logger.warn({
-            error: err instanceof Error ? err.message : String(err),
+            error: err,
             msg:   'Embedder load failed — vector indexing disabled for this session',
         });
         return undefined;
@@ -110,8 +110,8 @@ function reportShutdownFailures(failures: readonly { step: ShutdownStep, error: 
             }
             case 'log-and-continue': {
                 logger.error({
-                    error: error instanceof Error ? error.message : String(error),
-                    msg:   `Best-effort shutdown failed: ${step.name}`,
+                    error,
+                    msg: `Best-effort shutdown failed: ${step.name}`,
                 });
                 break;
             }
@@ -177,7 +177,7 @@ export async function createApp(): Promise<App> {
             await runShutdownSteps(cleanupSteps);
         } catch (cleanupError) {
             try {
-                logger.error({ cleanupError, msg: 'Lifecycle construction cleanup failed' });
+                logger.error({ error: cleanupError, msg: 'Lifecycle construction cleanup failed' });
             } catch{
                 // A logger failure must not replace the construction error.
             }
@@ -466,7 +466,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             } catch (err) {
                 // Non-WildDuck setup failure — log and skip email.
                 logger.error({
-                    error: err instanceof Error ? err.message : String(err),
+                    error: err,
                     msg:   'Email integration setup failed (non-WildDuck), email unavailable for this session',
                 });
             }
@@ -479,9 +479,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 healthRegistry.sendEvent('email', { type: 'CONNECT_SUCCESS' });
                 logger.info('WildDuck client initialized');
             } catch (err) {
-                healthRegistry.sendEvent('email', { type: 'CONNECT_FAIL', error: err instanceof Error ? err.message : String(err) });
+                healthRegistry.sendEvent('email', { type: 'CONNECT_FAIL', error: readerText(err) });
                 logger.error({
-                    error: err instanceof Error ? err.message : String(err),
+                    error: err,
                     msg:   'WildDuck init failed, starting reconnection loop',
                 });
                 // Retry only init() — downstream objects already hold stable refs to the same client.
@@ -535,9 +535,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 healthRegistry.sendEvent('bsky', { type: 'CONNECT_SUCCESS' });
                 logger.info('Bluesky login successful');
             } catch (err) {
-                healthRegistry.sendEvent('bsky', { type: 'CONNECT_FAIL', error: err instanceof Error ? err.message : String(err) });
+                healthRegistry.sendEvent('bsky', { type: 'CONNECT_FAIL', error: readerText(err) });
                 logger.error({
-                    error: err instanceof Error ? err.message : String(err),
+                    error: err,
                     msg:   'Bluesky login failed, starting reconnection loop',
                 });
                 // Keep bskyClient alive so reconnection can retry login on the same client.
@@ -570,7 +570,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 registerCleanup({ name: 'Bluesky DM poller', run: () => bskySetup?.dmPoller.stop() });
             } catch (err) {
                 logger.error({
-                    error: err instanceof Error ? err.message : String(err),
+                    error: err,
                     msg:   'Bluesky safety rails setup failed, disabling Bluesky integration',
                 });
             }
@@ -909,7 +909,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             if(!(error instanceof IdentityUnreadableError)) {
                 throw error;
             }
-            logger.error({ error: error.message, msg: 'Perch session not built — perch disabled for this process, no restart' });
+            logger.error({ error, msg: 'Perch session not built — perch disabled for this process, no restart' });
             return undefined;
         });
         function getPerchSessionId(): string | undefined {
@@ -1084,7 +1084,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 }
                 return undefined;
             }).catch((err: unknown) => {
-                logger.error({ error: err instanceof Error ? err.message : String(err), msg: 'Could not tell the owner that a session was lost' });
+                logger.error({ error: err, msg: 'Could not tell the owner that a session was lost' });
             });
         },
         // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- the one place this process terminates on a failed or lost conversation session; the supervisor's injected exit
@@ -1184,12 +1184,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 healthRegistry.sendEvent('discord', { type: 'CONNECT_SUCCESS' });
                 logger.info('Discord connected');
             } catch (err) {
-                healthRegistry.sendEvent('discord', {
-                    type:  'CONNECT_FAIL',
-                    error: err instanceof Error ? err.message : String(err),
-                });
+                healthRegistry.sendEvent('discord', { type: 'CONNECT_FAIL', error: readerText(err) });
                 logger.warn({
-                    error: err instanceof Error ? err.message : String(err),
+                    error: err,
                     msg:   'Discord unavailable at startup, starting reconnection loop',
                 });
                 discordReconnectionLoop.start();
@@ -1208,7 +1205,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 await registerAllCommands(discordInfra.discordClient, commandBuilders);
             } catch (err) {
                 logger.warn({
-                    error: err instanceof Error ? err.message : String(err),
+                    error: err,
                     msg:   'Slash command registration failed, will retry on next startup',
                 });
             }
@@ -1361,14 +1358,20 @@ async function createEntryApplication(): Promise<App> {
     return app;
 }
 
-if(import.meta.main) {
+/** What this process does as the entry point: it sets up the log, then launches the application. */
+export async function runEntry(launch: typeof launchApp = launchApp): Promise<void> {
+    logOnlyOwnErrorTexts();
     // LOG_TIMEZONE env var, else the system default.
     setTimezone(env.get('LOG_TIMEZONE').asString() ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
 
-    await launchApp({
+    await launch({
         create: createEntryApplication,
         logger,
         // eslint-disable-next-line n-js/no-process-exit, unicorn/no-process-exit -- a failed start ends the process
         exit:   code => process.exit(code),
     });
+}
+
+if(import.meta.main) {
+    await runEntry();
 }

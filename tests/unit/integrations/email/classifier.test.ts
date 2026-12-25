@@ -368,17 +368,9 @@ describe('EmailClassifier', () => {
                 .rejects.toThrow('Classifier returned empty response');
         });
 
-        test('error message includes original error detail', async () => {
-            mockGenerateText.mockRejectedValue(new Error('ECONNREFUSED'));
-
-            const classifier = makeClassifier();
-
-            await expect(classifier.classify(makeEmail()))
-                .rejects.toThrow('ECONNREFUSED');
-        });
-
-        test('ClassifierError includes from address and subject in context', async () => {
-            mockGenerateText.mockRejectedValue(new Error('Network error'));
+        test('a failed call keeps its cause, and leaves the text of the cause, the sender and the subject out', async () => {
+            const failure = new Error('Network error');
+            mockGenerateText.mockRejectedValue(failure);
 
             const email      = makeEmail({ from: { name: 'Alice', address: 'alice@example.com' }, subject: 'Test Subject' });
             const classifier = makeClassifier();
@@ -393,8 +385,9 @@ describe('EmailClassifier', () => {
             }
 
             expect(caught).toBeInstanceOf(ClassifierError);
-            expect(caught?.context?.from).toBe('alice@example.com');
-            expect(caught?.context?.subject).toBe('Test Subject');
+            expect(caught?.message).toBe('Classification API call failed');
+            expect(caught?.context).toBeUndefined();
+            expect(caught?.cause).toBe(failure);
         });
     });
 
@@ -634,24 +627,7 @@ describe('EmailClassifier', () => {
     });
 
     describe('API error message construction', () => {
-        test('does not prefix the message with the error class name for a plain Error', async () => {
-            mockGenerateText.mockRejectedValue(new Error('Network error'));
-
-            const classifier = makeClassifier();
-
-            let caught: ClassifierError | undefined;
-            try {
-                await classifier.classify(makeEmail());
-            } catch (err) {
-                if(err instanceof ClassifierError) {
-                    caught = err;
-                }
-            }
-
-            expect(caught?.message).toBe('Classification API call failed: Network error');
-        });
-
-        test('stringifies a non-Error rejection value into the message', async () => {
+        test('keeps a rejection value that is not an Error as the cause', async () => {
             mockGenerateText.mockRejectedValue('a plain string failure');
 
             const classifier = makeClassifier();
@@ -665,7 +641,8 @@ describe('EmailClassifier', () => {
                 }
             }
 
-            expect(caught?.message).toBe('Classification API call failed: a plain string failure');
+            expect(caught?.message).toBe('Classification API call failed');
+            expect(caught?.cause).toBe('a plain string failure');
         });
     });
 
