@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { PostToolUseHookInput, UserPromptSubmitHookInput } from '@anthropic-ai/claude-agent-sdk';
-import { flushMicrotasks, waitFor } from '../../helpers/event-loop';
+import { eventLoopTurn, flushMicrotasks, waitFor } from '../../helpers/event-loop';
 import { FakeClock } from '../../helpers/fake-clock';
 import { makeHealthRegistry } from '../../helpers/fake-health-registry';
 import { FakeJournal } from '../../helpers/fake-journal';
@@ -2370,10 +2370,8 @@ describe('session lifecycle await boundaries', () => {
             h.fireIdentityChange();
             await waitFor(() => h.identityGet.mock.calls.length === 2);
             h.fireIdentityChange();
-            await new Promise<void>((resolve) => {
-                // ast-grep-ignore: no-test-set-immediate -- stable event-loop checkpoint proves the second read stays gated
-                setImmediate(resolve);
-            });
+            // Enough for the second read to start, if nothing held it back.
+            await eventLoopTurn();
 
             expect(secondStarted).toBe(false);
 
@@ -2430,10 +2428,8 @@ describe('session lifecycle await boundaries', () => {
             await waitFor(() => deliveredKind !== undefined);
 
             delivery.reject(new Error('delivery failed'));
-            await new Promise<void>((resolve) => {
-                // ast-grep-ignore: no-test-set-immediate -- stable event-loop checkpoint lets the conductor observe the rejection
-                setImmediate(resolve);
-            });
+            // The conductor observes the rejection.
+            await eventLoopTurn();
 
             expect(deliveredKind).toBe(role === 'conversation' ? 'task' : 'perch');
             expect(h.logger.error).toHaveBeenCalledWith(
