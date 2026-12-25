@@ -3936,6 +3936,137 @@ describe('createConductor', () => {
         });
     });
 
+    describe('the record of what an interrupted envelope had done (#312)', () => {
+        const FIRST_WORK = { thinking: '', text: 'half an answer', pendingToolUse: null, sessionId: undefined };
+
+        /** Submits an envelope whose first attempt wrote `half an answer` and failed, so that it waits out its backoff. */
+        async function failedFirstAttempt(options: { canStart?: () => boolean } = {}): Promise<{ h: Harness, controller: AbortController, result: Promise<TurnResult> }> {
+            const h = build({ retryPolicy: { ...FAST_RETRY_POLICY, maxAttempts: 3 } });
+            await openWith(h);
+            const controller = new AbortController();
+            const result = h.conductor.submit(discordEnvelope(), { priority: 'urgent', signal: controller.signal, ...options });
+            await flush();
+            h.instances[0].emit(frames.assistantText('half an answer'));
+            await failAttempt(h);
+            return { h, controller, result };
+        }
+
+        async function failAttempt(h: Harness): Promise<void> {
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529 }));
+            await flush();
+        }
+
+        async function interrupt(h: Harness, controller: AbortController): Promise<void> {
+            controller.abort();
+            h.instances[0].resolveInterrupt();
+            h.instances[0].emit(frames.resultInterrupted());
+            await flush();
+        }
+
+        it('comes back when the envelope is withdrawn while it waits for its retry', async () => {
+            const { controller, result } = await failedFirstAttempt();
+
+            controller.abort();
+
+            await expect(result).resolves.toMatchObject({ status: 'withdrawn', partialWork: FIRST_WORK });
+        });
+
+        it('comes back when canStart refuses the retry', async () => {
+            const canStart = jest.fn(() => true);
+            const { h, result } = await failedFirstAttempt({ canStart });
+
+            canStart.mockReturnValue(false);
+            h.clock.advance(100);
+
+            await expect(result).resolves.toMatchObject({ status: 'withdrawn', partialWork: FIRST_WORK });
+        });
+
+        it('outlives a retry that wrote nothing', async () => {
+            const { h, controller, result } = await failedFirstAttempt();
+            h.clock.advance(100);
+            await flush();
+            await failAttempt(h);
+
+            controller.abort();
+
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
+            await expect(result).resolves.toMatchObject({ status: 'withdrawn', partialWork: FIRST_WORK });
+        });
+
+        it('comes back when a retry is interrupted before its first word', async () => {
+            const { h, controller, result } = await failedFirstAttempt();
+            h.clock.advance(100);
+            await flush();
+
+            await interrupt(h, controller);
+
+            await expect(result).resolves.toMatchObject({ status: 'interrupted', partialWork: FIRST_WORK });
+        });
+
+        it('is replaced by what the retry wrote', async () => {
+            const { h, controller, result } = await failedFirstAttempt();
+            h.clock.advance(100);
+            await flush();
+            h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-1'));
+
+            await interrupt(h, controller);
+
+            await expect(result).resolves.toMatchObject({
+                status: 'interrupted', partialWork: { thinking: '', text: '', pendingToolUse: { name: 'Bash', id: 'tool-1' } },
+            });
+        });
+
+        it('comes back when the envelope is withdrawn while its crashed session is being replaced', async () => {
+            const h = build();
+            await openWith(h);
+            const controller = new AbortController();
+            const result = h.conductor.submit(discordEnvelope(), { priority: 'urgent', signal: controller.signal });
+            await flush();
+            h.instances[0].emit(frames.assistantText('half an answer'));
+            await flush();
+            h.instances[0].fail(new Error('worker crashed'));
+            await flush();
+
+            controller.abort();
+
+            await expect(result).resolves.toMatchObject({ status: 'withdrawn', partialWork: FIRST_WORK });
+        });
+
+        it('is absent when no attempt wrote anything', async () => {
+            const h = build();
+            await openWith(h);
+            const controller = new AbortController();
+            const result = h.conductor.submit(discordEnvelope(), { priority: 'urgent', signal: controller.signal });
+            await flush();
+
+            await interrupt(h, controller);
+
+            await expect(result).resolves.toMatchObject({ status: 'interrupted', partialWork: undefined });
+        });
+
+        it.each([
+            ['makes way for the waiting envelope when it wrote nothing', [''], 'discord'],
+            ['is first told to Izzy in a note when it wrote something', ['half a thought'], 'continuation'],
+            ['is first told to Izzy in a note when an empty message followed what it wrote', ['half a thought', ''], 'continuation'],
+        ] as const)('an interrupted turn that nobody submitted %s', async (_name, texts, nextTurn) => {
+            const h = build();
+            await openWith(h);
+            for(const text of texts) {
+                h.instances[0].emit(frames.assistantText(text));
+            }
+            await flush();
+            expect(h.conductor.status().turn?.kind).toBe('notification');
+            void h.conductor.submit(discordEnvelope(), { priority: 'normal' });
+
+            void h.conductor.interruptCurrent();
+            h.instances[0].resolveInterrupt();
+            h.instances[0].emit(frames.resultInterrupted());
+            await flush();
+
+            expect(h.conductor.status().turn?.kind).toBe(nextTurn);
+        });
+    });
+
     describe('submit() with an AbortSignal', () => {
         it('a signal already aborted before submit() is called resolves withdrawn immediately, without ever reaching the SDK', async () => {
             const h = build();
@@ -3967,7 +4098,7 @@ describe('createConductor', () => {
             // Withdrawn the instant the signal aborts — no need to wait out the human-wait target
             // that would otherwise (still, independently of this envelope) eventually interrupt
             // the running notification turn.
-            // No partialWork key at all: a withdrawn envelope never reached the SDK.
+            // No partialWork: this envelope never reached the SDK.
             expect(result).toEqual({
                 status: 'withdrawn', envelopeId: heldEnvelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'caller_signal',
             });
@@ -4026,7 +4157,7 @@ describe('createConductor', () => {
             const result = await resultPromise;
 
             expect(result).toEqual({
-                status: 'interrupted', envelopeId: envelope.id, response: null, partialWork: expect.any(Object), sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'caller_signal',
+                status: 'interrupted', envelopeId: envelope.id, response: null, partialWork: undefined, sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'caller_signal',
             });
         });
 
@@ -4045,7 +4176,7 @@ describe('createConductor', () => {
             const result = await firstResult;
 
             expect(result).toEqual({
-                status: 'interrupted', envelopeId: envelope.id, response: null, partialWork: expect.any(Object), sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'human_preempt',
+                status: 'interrupted', envelopeId: envelope.id, response: null, partialWork: undefined, sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'human_preempt',
             });
         });
 
@@ -6495,7 +6626,7 @@ describe('createConductor', () => {
             await flush();
             h.instances[0].emit(frames.resultInterrupted(frames.echoOf(message)));
 
-            await expect(reply).resolves.toMatchObject({ status: 'interrupted', partialWork: { text: '' } });
+            await expect(reply).resolves.toMatchObject({ status: 'interrupted', partialWork: undefined });
         });
 
         describe('what the subscribers hear while another turn runs ahead of the message', () => {
@@ -6556,7 +6687,7 @@ describe('createConductor', () => {
                 void h.conductor.interruptCurrent({ requestingChannelId: human });
                 h.instances[0].emit(initFor(message));
                 h.instances[0].emit(frames.resultInterrupted(frames.echoOf(message)));
-                await expect(reply).resolves.toMatchObject({ status: 'interrupted', partialWork: { text: '' } });
+                await expect(reply).resolves.toMatchObject({ status: 'interrupted', partialWork: undefined });
                 expect(heard).toEqual([`${envelope.id}: system`, `${envelope.id}: result`]);
             });
         });

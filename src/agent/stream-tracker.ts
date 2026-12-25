@@ -33,6 +33,7 @@ export class StreamTracker {
     private text = '';
     private pendingToolUse: ToolUseBlock | null = null;
     private sessionId:      string | undefined;
+    private lastWork:       StreamProgress | undefined;
 
     /**
      * Update the tracker with a new stream event.
@@ -95,17 +96,24 @@ export class StreamTracker {
                 this.pendingToolUse = null;
             }
         }
+
+        this.keepWork();
+    }
+
+    /** Keeps the current progress for {@link getLastWork}, unless it is empty. */
+    private keepWork(): void {
+        if(this.thinking !== '' || this.text !== '' || this.pendingToolUse !== null) {
+            this.lastWork = this.getProgress();
+        }
     }
 
     /**
-     * Check whether the stream has produced meaningful LLM output.
-     * Used to determine if an interrupted session is worth resuming.
-     * @returns true if any thinking, text, or pending tool use has been captured
+     * Get the latest progress that was not empty. Unlike {@link getProgress}, it outlives an
+     * assistant event without thinking, text or tool use.
+     * @returns The progress, or `undefined` when the stream has produced nothing
      */
-    hasMeaningfulProgress(): boolean {
-        return this.thinking !== ''
-          || this.text !== ''
-          || this.pendingToolUse !== null;
+    getLastWork(): StreamProgress | undefined {
+        return this.lastWork;
     }
 
     /**

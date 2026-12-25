@@ -664,63 +664,42 @@ describe('StreamTracker', () => {
         });
     });
 
-    describe('hasMeaningfulProgress()', () => {
-        test('should return false for a fresh tracker', () => {
-            expect(tracker.hasMeaningfulProgress()).toBe(false);
+    describe('getLastWork()', () => {
+        const NOTHING = { thinking: '', text: '', pendingToolUse: null, sessionId: undefined };
+        const TOOL_USE = { type: 'tool_use' as const, id: 'tool_123', name: 'memory_view', input: { path: '/memories/test' } };
+
+        test('should return undefined for a fresh tracker', () => {
+            expect(tracker.getLastWork()).toBeUndefined();
         });
 
-        test('should return true after receiving thinking content', () => {
-            const event: AssistantEvent = {
-                type:    'assistant',
-                message: {
-                    content: [
-                        { type: 'thinking', thinking: 'Let me think about this' },
-                    ],
-                },
-            };
-            tracker.update(event);
-            expect(tracker.hasMeaningfulProgress()).toBe(true);
+        test.each([
+            ['thinking', { type: 'thinking', thinking: 'Let me think about this' }, { ...NOTHING, thinking: 'Let me think about this' }],
+            ['text', { type: 'text', text: 'Here is my response' }, { ...NOTHING, text: 'Here is my response' }],
+            ['a tool_use block', TOOL_USE, { ...NOTHING, pendingToolUse: TOOL_USE }],
+        ] as const)('should return %s, also after an empty assistant event', (_name, block, expected) => {
+            tracker.update({ type: 'assistant', message: { content: [block] } });
+            expect(tracker.getLastWork()).toEqual(expected);
+
+            tracker.update({ type: 'assistant', message: { content: [] } });
+            expect(tracker.getProgress()).toEqual(NOTHING);
+            expect(tracker.getLastWork()).toEqual(expected);
         });
 
-        test('should return true after receiving text content', () => {
-            const event: AssistantEvent = {
-                type:    'assistant',
-                message: {
-                    content: [
-                        { type: 'text', text: 'Here is my response' },
-                    ],
-                },
-            };
-            tracker.update(event);
-            expect(tracker.hasMeaningfulProgress()).toBe(true);
+        test('should return only the newest work', () => {
+            tracker.update({ type: 'assistant', message: { content: [TOOL_USE] } });
+            tracker.update({ type: 'assistant', message: { content: [{ type: 'text', text: 'All done' }] } });
+
+            expect(tracker.getLastWork()).toEqual({ ...NOTHING, text: 'All done' });
         });
 
-        test('should return true after receiving a tool_use block', () => {
-            const event: AssistantEvent = {
-                type:    'assistant',
-                message: {
-                    content: [
-                        {
-                            type:  'tool_use',
-                            id:    'tool_123',
-                            name:  'memory_view',
-                            input: { path: '/memories/test' },
-                        },
-                    ],
-                },
-            };
-            tracker.update(event);
-            expect(tracker.hasMeaningfulProgress()).toBe(true);
-        });
-
-        test('should return false after only receiving system events (no assistant content)', () => {
+        test('should return undefined after only receiving system events (no assistant content)', () => {
             const event: SystemEvent = {
                 type:       'system',
                 subtype:    'init',
                 session_id: 'session_abc123',
             };
             tracker.update(event);
-            expect(tracker.hasMeaningfulProgress()).toBe(false);
+            expect(tracker.getLastWork()).toBeUndefined();
         });
     });
 });

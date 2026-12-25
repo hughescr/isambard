@@ -4,9 +4,8 @@
  * fetched, names resolved, the per-turn channel list, the author's own timezone for the stamp
  * and time header), submits it to the conductor with the coordinator's own `AbortSignal` (so the
  * existing debounce/withdraw/interrupt contract at message-coordinator.ts is preserved
- * unmodified), and maps the settled `TurnResult` back onto `ProcessResult` — a REAL
- * `StreamTracker`, subscribed to just this turn's frames via `conductor.subscribeTurn`, so an
- * interrupted turn's partial work is captured. It wires NO turn synopsis handler: that lives in
+ * unmodified), and maps the settled `TurnResult` back onto `ProcessResult`, with what the conductor
+ * recorded of an interrupted turn's partial work. It wires NO turn synopsis handler: that lives in
  * the session core (`src/agent/session/turn-synopsis.ts`), attached once per session by
  * `src/app/sessions.ts`, so every turn kind gets one — not only a human Discord envelope.
  * The coordinator's own continuation-context handling
@@ -28,7 +27,7 @@ import type { DiscordMessageContext } from '../types';
 import { processAttachments, toPlatformImages } from './attachment-processing';
 import type { ResolvedDiscordNames } from './discord-envelope-provider';
 import {
-    buildContinuationNote, buildDiscordEnvelope, formatTimeHeader, StreamTracker,
+    buildContinuationNote, buildDiscordEnvelope, formatTimeHeader,
     type Conductor, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type PlatformImage, type StateTopSetDelta, type TimeHeaderProvider
 } from '@/agent';
 
@@ -64,9 +63,7 @@ export interface CreateConductorProcessorParams {
 
 /** An empty `ProcessResult` for the (unreachable in production — the coordinator never calls a processor with an empty batch) empty-contexts guard. */
 function emptyResult(): ProcessResult {
-    return {
-        response: null, wasInterrupted: false, streamTracker: new StreamTracker(),
-    };
+    return { response: null, wasInterrupted: false };
 }
 
 /** `delta` itself when at least one of its three lists is non-empty, else `undefined` — the `stateChanged` param's "nothing to show" collapse, matching `newEvents`'s own empty-array-to-undefined pattern. */
@@ -156,25 +153,9 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             continuationNote,
         });
 
-        // A REAL StreamTracker, subscribed to just this turn's frames (message-coordinator.ts
-        // requires one on every ProcessResult, and reads it to capture partial work on an
-        // interrupted turn for the next submit's continuation context).
-        const streamTracker = new StreamTracker();
-        const unsubscribe = conductor.subscribeTurn((turnId, frame) => {
-            // Stryker disable next-line llm: subscribeTurn's turnId and envelope.id are both strings, for which loose and strict equality coincide (covers 30206).
-            if(turnId === envelope.id) {
-                streamTracker.update(frame);
-            }
+        const result = await conductor.submit(envelope, {
+            priority: 'urgent', requestingChannelId: input.channelId, signal: abortSignal,
         });
-
-        let result;
-        try {
-            result = await conductor.submit(envelope, {
-                priority: 'urgent', requestingChannelId: input.channelId, signal: abortSignal,
-            });
-        } finally {
-            unsubscribe();
-        }
 
         logger.info({
             envelopeId: envelope.id, contextUsagePercent: result.contextUsagePercent, status: result.status,
@@ -206,7 +187,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             // The Discord MessageProcessor contract's boolean: the turn was cut short, whether it
             // reached the SDK (interrupted) or not (withdrawn).
             wasInterrupted: result.status === 'interrupted' || result.status === 'withdrawn',
-            streamTracker,
+            partialWork:    result.partialWork,
             envelopeId:     envelope.id,
         };
     };

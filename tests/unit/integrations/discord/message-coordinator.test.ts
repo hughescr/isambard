@@ -6,7 +6,7 @@ import { logger } from '@hughescr/logger';
 import type { Message } from 'discord.js';
 import { mockLogger } from '../../../setup';
 import type { ContinuationContext } from '@/agent/continuation-prompt-builder';
-import { StreamTracker } from '@/agent/stream-tracker';
+import type { StreamProgress } from '@/agent/stream-tracker';
 import { MessageCoordinator, type ProcessResult, type MessageProcessor  } from '@/integrations/discord/message-coordinator';
 import { type DiscordMessageContext, createChannelId, createGuildId, createUserId  } from '@/integrations/discord/types';
 
@@ -18,9 +18,13 @@ function createDelayedProcessor(delayMs: number): MessageProcessor {
         return {
             response:       'Response',
             wasInterrupted: abortSignal.aborted,
-            streamTracker:  new StreamTracker(),
         };
     };
+}
+
+/** The partial work of a run that had written `text` when it was interrupted. */
+function wrote(text: string): StreamProgress {
+    return { thinking: '', text, pendingToolUse: null, sessionId: undefined };
 }
 
 describe('MessageCoordinator', () => {
@@ -66,7 +70,6 @@ describe('MessageCoordinator', () => {
             response:       'Test response',
             sessionId:      'session-123',
             wasInterrupted: false,
-            streamTracker:  new StreamTracker(),
         }));
     });
 
@@ -152,7 +155,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Slow response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -180,18 +182,8 @@ describe('MessageCoordinator', () => {
             expect(abortSignalReceived!.aborted).toBe(true);
         });
 
-        it('should capture partial work from stream tracker on interrupt', async () => {
-            // Create a tracker that will have some progress
-            const trackerWithProgress = new StreamTracker();
-            trackerWithProgress.update({
-                type:    'assistant',
-                message: {
-                    content: [
-                        { type: 'thinking', thinking: 'I am thinking...' },
-                        { type: 'text', text: 'Partial response...' }
-                    ]
-                }
-            });
+        it('should hand the partial work of an interrupted run to the next one', async () => {
+            const interruptedWork = wrote('Partial response...');
 
             let callCount = 0;
             const resumedContinuations: (ContinuationContext | null)[] = [];
@@ -205,7 +197,7 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       null,
                         wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithProgress,
+                        partialWork:    interruptedWork,
                     };
                 } else {
                     // Second call (after interrupt) - should have resume context, asserted after the run
@@ -214,7 +206,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Resumed response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -235,18 +226,14 @@ describe('MessageCoordinator', () => {
             expect(callCount).toBe(2);
             expect(resumedContinuations).toHaveLength(1);
             expect(resumedContinuations[0]).toEqual({
-                partialWork: expect.objectContaining({ thinking: 'I am thinking...', text: 'Partial response...' }),
+                partialWork: interruptedWork,
                 newMessages: [{ messageId: 'msg-002', content: 'New message' }],
             });
         });
 
         it('should NOT pass continuationContext to the resumed call when interrupted stream had zero progress', async () => {
-            // Mirrors 'should capture partial work from stream tracker on interrupt' but with a
-            // zero-progress StreamTracker on the interrupted first call. Kills the mutant that
-            // changes `if(result.streamTracker.hasMeaningfulProgress())` to `if(true)`: under the
-            // mutant, state.partialWork would be set to result.streamTracker.getProgress() (a
-            // truthy object, even with empty fields) regardless of hasMeaningfulProgress(), so the
-            // very next processWithContinuation call would receive a non-null continuationContext instead of null.
+            // Mirrors 'should hand the partial work of an interrupted run to the next one', but the
+            // interrupted first call has no partial work.
             // Capture the continuationContext and assert it after the processor settles so the failure
             // describes the public coordinator behavior rather than an asynchronous callback.
             let callCount = 0;
@@ -260,8 +247,7 @@ describe('MessageCoordinator', () => {
                     });
                     return {
                         response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(), // zero progress
+                        wasInterrupted: abortSignal.aborted, // zero progress
                     };
                 } else {
                     // Second call (immediately resumed after interrupt) - must NOT have resume context
@@ -269,7 +255,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Resumed response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -294,7 +279,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('should NOT store partialWork when interrupted with zero progress (startProcessing)', async () => {
-            // Processor that is interrupted but returns a fresh StreamTracker (zero progress)
+            // Processor that is interrupted but returns no partial work (zero progress)
             let callCount = 0;
             let continuationContextOnSecondCall: ContinuationContext | null = null;
 
@@ -304,8 +289,7 @@ describe('MessageCoordinator', () => {
                     // First call - interrupted with zero progress
                     return {
                         response:       null,
-                        wasInterrupted: true,
-                        streamTracker:  new StreamTracker(), // zero progress
+                        wasInterrupted: true, // zero progress
                     };
                 } else {
                     // Second call - should NOT receive resume context from first interrupted call
@@ -313,7 +297,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -344,7 +327,7 @@ describe('MessageCoordinator', () => {
             // Trigger the processWithContinuation path by:
             // 1. First message starts processing (slow)
             // 2. Second message triggers interrupt via debounce
-            // 3. Interrupted call returns zero-progress StreamTracker
+            // 3. Interrupted call returns no partial work
             // 4. Third message after resumed call completes should NOT receive resume context
 
             let callCount = 0;
@@ -364,15 +347,13 @@ describe('MessageCoordinator', () => {
                     });
                     return {
                         response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(), // zero progress when interrupted
+                        wasInterrupted: abortSignal.aborted, // zero progress when interrupted
                     };
                 } else {
                     // Third call - should NOT receive resume context from second interrupted call
                     return {
                         response:       'Response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -409,453 +390,6 @@ describe('MessageCoordinator', () => {
             expect(continuationContextInThirdCall).toBeNull();
         });
 
-        it('should store partialWork when processWithContinuation interrupted WITH thinking progress', async () => {
-            // Same 3-message pattern but processWithContinuation has thinking-only progress
-
-            const trackerWithThinking = new StreamTracker();
-            trackerWithThinking.update({
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'thinking', thinking: 'I am thinking deeply here...' }]
-                }
-            });
-
-            let callCount = 0;
-            let continuationContextInThirdCall: ContinuationContext | null = null;
-
-            const thinkingProgressResumeProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-
-                if(callCount === 3) {
-                    continuationContextInThirdCall = continuationContext;
-                }
-
-                if(callCount === 1) {
-                    // First call (startProcessing) - runs long enough to be interrupted
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 200);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(), // zero progress - don't carry forward
-                    };
-                } else if(callCount === 2) {
-                    // Second call (processWithContinuation) - interrupted with thinking-only progress
-                    // Must run longer than debounce (100ms) so the abort signal fires before this resolves
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 300);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithThinking, // thinking-only progress - SHOULD carry forward
-                    };
-                } else {
-                    // Third call - should receive resume context from interrupted processWithContinuation call
-                    return {
-                        response:       'Response',
-                        wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-            };
-            processorMock.mockImplementation(thinkingProgressResumeProcessor);
-
-            // First message
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-
-            // Second message interrupts first (starts debounce)
-            const msg2Context = { ...mockContext, messageId: 'msg-002' };
-            const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Wait for debounce (100ms) + first processing (200ms) + second processing to start
-            // t=0: msg1 → call1 starts; t=10: msg2 → debounce@t=110; t=110: abort call1
-            // t=200: call1 returns → call2 starts; at t=360 call2 is mid-flight (160ms of 300ms)
-            await jest.advanceTimersByTimeAsync(350);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-
-            // Third message interrupts second (processWithContinuation) (starts debounce@t=460)
-            // call2 finishes at t=500 (200ms start + 300ms wait), AFTER debounce fires at t=460
-            const msg3Context = { ...mockContext, messageId: 'msg-003' };
-            const msg3 = { ...mockMessage, id: 'msg-003' } as unknown as Message;
-            coordinator.handleMessage(msg3Context, msg3);
-
-            // Wait for second debounce (100ms) + second processing remaining (300ms total, ~140ms left) + third processing
-            await jest.advanceTimersByTimeAsync(550);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(3);
-            // continuationContext SHOULD be passed to third call because processWithContinuation had thinking progress
-            expect(continuationContextInThirdCall).not.toBeNull();
-            expect(continuationContextInThirdCall!.partialWork.thinking).toBe('I am thinking deeply here...');
-        });
-
-        it('should store partialWork when processWithContinuation interrupted WITH text progress', async () => {
-            // Trigger processWithContinuation path:
-            // 1. First message starts processing (slow, 200ms)
-            // 2. Second message triggers interrupt via debounce (100ms after msg2)
-            // 3. processWithContinuation (call 2) runs with text progress tracker, also interrupted
-            // 4. Third message triggers that interrupt
-            // 5. Third call (call 3) should receive resume context from interrupted processWithContinuation
-
-            const trackerWithText = new StreamTracker();
-            trackerWithText.update({
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'text', text: 'I started writing...' }]
-                }
-            });
-
-            let callCount = 0;
-            let continuationContextInThirdCall: ContinuationContext | null = null;
-
-            const textProgressResumeProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-
-                if(callCount === 3) {
-                    continuationContextInThirdCall = continuationContext;
-                }
-
-                if(callCount === 1) {
-                    // First call (startProcessing) - runs long enough to be interrupted
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 200);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(), // zero progress - don't carry forward
-                    };
-                } else if(callCount === 2) {
-                    // Second call (processWithContinuation) - interrupted with text progress
-                    // Must run longer than debounce (100ms) so the abort signal fires before this resolves
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 300);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithText, // text progress - SHOULD carry forward
-                    };
-                } else {
-                    // Third call - should receive resume context from interrupted processWithContinuation call
-                    return {
-                        response:       'Response',
-                        wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-            };
-            processorMock.mockImplementation(textProgressResumeProcessor);
-
-            // First message
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-
-            // Second message interrupts first (starts debounce)
-            const msg2Context = { ...mockContext, messageId: 'msg-002' };
-            const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Wait for debounce (100ms) + first processing (200ms) + second processing to start
-            // t=0: msg1 → call1 starts; t=10: msg2 → debounce@t=110; t=110: abort call1
-            // t=200: call1 returns → call2 starts; at t=360 call2 is mid-flight (160ms of 300ms)
-            await jest.advanceTimersByTimeAsync(350);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-
-            // Third message interrupts second (processWithContinuation) (starts debounce@t=460)
-            // call2 finishes at t=500 (200ms start + 300ms wait), AFTER debounce fires at t=460
-            const msg3Context = { ...mockContext, messageId: 'msg-003' };
-            const msg3 = { ...mockMessage, id: 'msg-003' } as unknown as Message;
-            coordinator.handleMessage(msg3Context, msg3);
-
-            // Wait for second debounce (100ms) + second processing remaining (300ms total, ~140ms left) + third processing
-            await jest.advanceTimersByTimeAsync(550);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(3);
-            // continuationContext SHOULD be passed to third call because processWithContinuation had text progress
-            expect(continuationContextInThirdCall).not.toBeNull();
-            expect(continuationContextInThirdCall!.partialWork.text).toBe('I started writing...');
-        });
-
-        it('should store partialWork when processWithContinuation interrupted WITH pendingToolUse progress', async () => {
-            // Same 3-message pattern but processWithContinuation has tool_use progress
-
-            const trackerWithToolUse = new StreamTracker();
-            trackerWithToolUse.update({
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }]
-                }
-            });
-
-            let callCount = 0;
-            let continuationContextInThirdCall: ContinuationContext | null = null;
-
-            const toolUseProgressResumeProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-
-                if(callCount === 3) {
-                    continuationContextInThirdCall = continuationContext;
-                }
-
-                if(callCount === 1) {
-                    // First call (startProcessing) - runs long enough to be interrupted
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 200);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(), // zero progress - don't carry forward
-                    };
-                } else if(callCount === 2) {
-                    // Second call (processWithContinuation) - interrupted with pendingToolUse progress
-                    // Must run longer than debounce (100ms) so the abort signal fires before this resolves
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 300);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithToolUse, // tool_use progress - SHOULD carry forward
-                    };
-                } else {
-                    // Third call - should receive resume context from interrupted processWithContinuation call
-                    return {
-                        response:       'Response',
-                        wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-            };
-            processorMock.mockImplementation(toolUseProgressResumeProcessor);
-
-            // First message
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-
-            // Second message interrupts first (starts debounce)
-            const msg2Context = { ...mockContext, messageId: 'msg-002' };
-            const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Wait for debounce (100ms) + first processing (200ms) + second processing to start
-            // t=0: msg1 → call1 starts; t=10: msg2 → debounce@t=110; t=110: abort call1
-            // t=200: call1 returns → call2 starts; at t=360 call2 is mid-flight (160ms of 300ms)
-            await jest.advanceTimersByTimeAsync(350);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-
-            // Third message interrupts second (processWithContinuation) (starts debounce@t=460)
-            // call2 finishes at t=500 (200ms start + 300ms wait), AFTER debounce fires at t=460
-            const msg3Context = { ...mockContext, messageId: 'msg-003' };
-            const msg3 = { ...mockMessage, id: 'msg-003' } as unknown as Message;
-            coordinator.handleMessage(msg3Context, msg3);
-
-            // Wait for second debounce (100ms) + second processing remaining (300ms total, ~140ms left) + third processing
-            await jest.advanceTimersByTimeAsync(550);
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(3);
-            // continuationContext SHOULD be passed to third call because processWithContinuation had pendingToolUse progress
-            expect(continuationContextInThirdCall).not.toBeNull();
-            expect(continuationContextInThirdCall!.partialWork.pendingToolUse?.name).toBe('Read');
-        });
-
-        it('should store partialWork when interrupted WITH thinking progress', async () => {
-            // Test via the interrupt path: first call is slow, second message triggers debounce interrupt.
-            // processWithContinuation carries the partialWork as continuationContext to the next call.
-            const trackerWithThinking = new StreamTracker();
-            trackerWithThinking.update({
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'thinking', thinking: 'I am thinking deeply...' }]
-                }
-            });
-
-            let callCount = 0;
-            let continuationContextOnSecondCall: ContinuationContext | null = null;
-
-            const thinkingProgressProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-                if(callCount === 1) {
-                    // First call - slow enough to be interrupted by debounce
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 200);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithThinking,
-                    };
-                } else {
-                    // Second call (processWithContinuation) - SHOULD receive resume context because thinking progress was meaningful
-                    continuationContextOnSecondCall = continuationContext;
-                    return {
-                        response:       'Response',
-                        wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-            };
-            processorMock.mockImplementation(thinkingProgressProcessor);
-
-            // First message - starts slow processing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-
-            // Second message - triggers debounce interrupt
-            const msg2Context = { ...mockContext, messageId: 'msg-002' };
-            const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Wait for debounce (100ms) + first processing (200ms) + second call
-            await jest.advanceTimersByTimeAsync(350);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-            // continuationContext should be passed because first interruption had thinking progress
-            expect(continuationContextOnSecondCall).not.toBeNull();
-            expect(continuationContextOnSecondCall!.partialWork.thinking).toBe('I am thinking deeply...');
-        });
-
-        it('should store partialWork when interrupted WITH text progress', async () => {
-            // Test via the interrupt path: first call is slow, second message triggers debounce interrupt.
-            const trackerWithText = new StreamTracker();
-            trackerWithText.update({
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'text', text: 'I started writing a response...' }]
-                }
-            });
-
-            let callCount = 0;
-            let continuationContextOnSecondCall: ContinuationContext | null = null;
-
-            const textProgressProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-                if(callCount === 1) {
-                    // First call - slow enough to be interrupted by debounce
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 200);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithText,
-                    };
-                } else {
-                    // Second call (processWithContinuation) - SHOULD receive resume context because text progress was meaningful
-                    continuationContextOnSecondCall = continuationContext;
-                    return {
-                        response:       'Response',
-                        wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-            };
-            processorMock.mockImplementation(textProgressProcessor);
-
-            // First message - starts slow processing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-
-            // Second message - triggers debounce interrupt
-            const msg2Context = { ...mockContext, messageId: 'msg-002' };
-            const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Wait for debounce (100ms) + first processing (200ms) + second call
-            await jest.advanceTimersByTimeAsync(350);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-            // continuationContext should be passed because first interruption had text progress
-            expect(continuationContextOnSecondCall).not.toBeNull();
-            expect(continuationContextOnSecondCall!.partialWork.text).toBe('I started writing a response...');
-        });
-
-        it('should store partialWork when interrupted WITH pendingToolUse progress', async () => {
-            // Test via the interrupt path: first call is slow, second message triggers debounce interrupt.
-            const trackerWithToolUse = new StreamTracker();
-            trackerWithToolUse.update({
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }]
-                }
-            });
-
-            let callCount = 0;
-            let continuationContextOnSecondCall: ContinuationContext | null = null;
-
-            const toolUseProgressProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-                if(callCount === 1) {
-                    // First call - slow enough to be interrupted by debounce
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 200);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithToolUse,
-                    };
-                } else {
-                    // Second call (processWithContinuation) - SHOULD receive resume context because pendingToolUse was meaningful
-                    continuationContextOnSecondCall = continuationContext;
-                    return {
-                        response:       'Response',
-                        wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
-                    };
-                }
-            };
-            processorMock.mockImplementation(toolUseProgressProcessor);
-
-            // First message - starts slow processing
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-
-            // Second message - triggers debounce interrupt
-            const msg2Context = { ...mockContext, messageId: 'msg-002' };
-            const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Wait for debounce (100ms) + first processing (200ms) + second call
-            await jest.advanceTimersByTimeAsync(350);
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-            // continuationContext should be passed because first interruption had pendingToolUse progress
-            expect(continuationContextOnSecondCall).not.toBeNull();
-            expect(continuationContextOnSecondCall!.partialWork.pendingToolUse?.name).toBe('Read');
-        });
-
         it('should process pending messages without interruption if active query finishes before debounce', async () => {
             let callCount = 0;
             let firstCallInterrupted = false;
@@ -871,7 +405,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Fast response',
                         wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
                     };
                 } else {
                     // Second call - should NOT have resume context (no interruption), asserted after the run
@@ -879,7 +412,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Second response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -922,7 +454,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowBatchProcessor);
@@ -1008,13 +539,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('should include original messages and new messages in resume context', async () => {
-            const trackerWithProgress = new StreamTracker();
-            trackerWithProgress.update({
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'text', text: 'Original response' }]
-                }
-            });
+            const interruptedWork = wrote('Original response');
 
             const continuationContextsReceived: (ContinuationContext | null)[] = [];
             const contextProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
@@ -1025,7 +550,7 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  trackerWithProgress,
+                    partialWork:    interruptedWork,
                 };
             };
             processorMock.mockImplementation(contextProcessor);
@@ -1065,7 +590,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(channelProcessor);
@@ -1123,7 +647,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Batch response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -1162,7 +685,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -1232,7 +754,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Batch response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -1340,7 +861,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       null,
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(abortTestProcessor);
@@ -1363,11 +883,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('should NOT capture partial work when wasInterrupted is false (startProcessing)', async () => {
-            const tracker = new StreamTracker();
-            tracker.update({
-                type:    'assistant',
-                message: { content: [{ type: 'text', text: 'Some text' }] }
-            });
+            const runWork = wrote('Some text');
 
             let continuationContextReceived: ContinuationContext | null = null;
             let callCount = 0;
@@ -1381,12 +897,11 @@ describe('MessageCoordinator', () => {
                         response:       'Complete response',
                         sessionId:      'session-123',
                         wasInterrupted: false,
-                        streamTracker:  tracker,
+                        partialWork:    runWork,
                     }
                     : {
                         response:       'Second response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
             };
             processorMock.mockImplementation(notInterruptedProcessor);
@@ -1411,11 +926,7 @@ describe('MessageCoordinator', () => {
         });
 
         it('should capture partial work ONLY when wasInterrupted is true (startProcessing)', async () => {
-            const trackerWithProgress = new StreamTracker();
-            trackerWithProgress.update({
-                type:    'assistant',
-                message: { content: [{ type: 'text', text: 'Partial text' }] }
-            });
+            const interruptedWork = wrote('Partial text');
 
             let continuationContextReceived: ContinuationContext | null = null;
             let callCount = 0;
@@ -1432,14 +943,13 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       null,
                         wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithProgress,
+                        partialWork:    interruptedWork,
                     };
                 } else {
                     // Second call after debounce - should have partial work
                     return {
                         response:       'Resumed response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -1473,21 +983,13 @@ describe('MessageCoordinator', () => {
         it('should NOT capture partial work when wasInterrupted is false (processWithContinuation) - Mutant #1798', async () => {
             // This test kills Mutant #1798 which changes `if(result.wasInterrupted)` to `if(true)` at line 234
             // Strategy: First call gets interrupted. Second call (resume) completes successfully (wasInterrupted: false)
-            // and should NOT capture its tracker. Third call (ALSO through processWithContinuation) should NOT receive
+            // and its work should NOT be captured. Third call (ALSO through processWithContinuation) should NOT receive
             // partialWork because second call completed successfully.
             // KEY: Message 3 must arrive DURING call 2 so call 3 goes through processWithContinuation, not startProcessing.
 
-            const firstCallTracker = new StreamTracker();
-            firstCallTracker.update({
-                type:    'assistant',
-                message: { content: [{ type: 'text', text: 'First call partial work' }] }
-            });
+            const firstCallWork = wrote('First call partial work');
 
-            const secondCallTracker = new StreamTracker();
-            secondCallTracker.update({
-                type:    'assistant',
-                message: { content: [{ type: 'text', text: 'Second call tracker that should NOT be captured' }] }
-            });
+            const secondCallWork = wrote('Second call work that should NOT be captured');
 
             let callCount = 0;
             let continuationContextInCall2: ContinuationContext | null = 'NOT_SET' as unknown as ContinuationContext | null;
@@ -1511,7 +1013,7 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       null,
                         wasInterrupted: abortSignal.aborted,  // Will be true (interrupted)
-                        streamTracker:  firstCallTracker,  // This will be captured as partialWork
+                        partialWork:    firstCallWork,  // This will be captured as partialWork
                     };
                 } else if(callCount === 2) {
                     // Second call (processWithContinuation) - takes time so message 3 can arrive during it
@@ -1521,15 +1023,14 @@ describe('MessageCoordinator', () => {
                     });
                     return {
                         response:       'Resume complete',
-                        wasInterrupted: false,  // NOT interrupted - should NOT capture tracker
-                        streamTracker:  secondCallTracker,  // Should NOT be captured at line 234
+                        wasInterrupted: false,  // NOT interrupted - its work should NOT be captured
+                        partialWork:    secondCallWork,  // Should NOT be captured at line 234
                     };
                 } else {
                     // Third call (processWithContinuation) - should NOT have partialWork
                     return {
                         response:       'Third response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -1569,19 +1070,15 @@ describe('MessageCoordinator', () => {
             expect(callCount).toBe(3);
             // Critical: Call 3 goes through processWithContinuation (because msg3 arrived during call 2)
             // If mutant changes if(result.wasInterrupted) to if(true) at line 234,
-            // state.partialWork would be set with secondCallTracker when call 2 completed,
-            // and call 3 would receive a continuationContext with that tracker's text.
+            // state.partialWork would be set to secondCallWork when call 2 completed,
+            // and call 3 would receive a continuationContext with that text.
             // Since call 2 had wasInterrupted: false, partialWork should NOT be set,
             // so call 3 should receive null (no partialWork).
             expect(continuationContextInCall3).toBeNull();
         });
 
         it('should capture partial work ONLY when wasInterrupted is true (processWithContinuation)', async () => {
-            const trackerWithProgress = new StreamTracker();
-            trackerWithProgress.update({
-                type:    'assistant',
-                message: { content: [{ type: 'text', text: 'Resume partial' }] }
-            });
+            const interruptedWork = wrote('Resume partial');
 
             let callCount = 0;
             let continuationContextInThirdCall: ContinuationContext | null = null;
@@ -1597,7 +1094,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       null,
                         wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
                     };
                 } else if(callCount === 2) {
                     // Second call (resume) - also interrupted after debounce (make it run long enough)
@@ -1607,7 +1103,7 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       null,
                         wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithProgress,
+                        partialWork:    interruptedWork,
                     };
                 } else {
                     // Third call - should have partial work from second interrupted call
@@ -1615,7 +1111,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Final response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -1665,11 +1160,7 @@ describe('MessageCoordinator', () => {
             let filterCallCount = 0;
 
             // First interrupted call needs meaningful progress so partialWork is captured and continuationContext is non-null
-            const trackerForFiltering = new StreamTracker();
-            trackerForFiltering.update({
-                type:    'assistant',
-                message: { content: [{ type: 'text', text: 'Partial response' }] }
-            });
+            const interruptedWork = wrote('Partial response');
 
             const filteringProcessor: MessageProcessor = async (contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
                 filterCallCount++;
@@ -1681,7 +1172,7 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  filterCallCount === 1 ? trackerForFiltering : new StreamTracker(),
+                    partialWork:    filterCallCount === 1 ? interruptedWork : undefined,
                 };
             };
             processorMock.mockImplementation(filteringProcessor);
@@ -1723,7 +1214,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(mapTestProcessor);
@@ -1767,7 +1257,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(emptyOriginalsProcessor);
@@ -1805,15 +1294,7 @@ describe('MessageCoordinator', () => {
             // `null`, so asserting that a completed-path call got null proves nothing at all.
             // This drives a genuine interruption so the resumed call receives a populated
             // resume context, then checks nothing session-shaped rides along with it.
-            const trackerWithProgress = new StreamTracker();
-            trackerWithProgress.update({
-                type:    'assistant',
-                message: {
-                    content: [
-                        { type: 'text', text: 'Partial response...' }
-                    ]
-                }
-            });
+            const interruptedWork = wrote('Partial response...');
 
             let callCount = 0;
             let resumedContext: ContinuationContext | null = null;
@@ -1828,7 +1309,7 @@ describe('MessageCoordinator', () => {
                         response:       null,
                         sessionId:      'session-123',
                         wasInterrupted: abortSignal.aborted,
-                        streamTracker:  trackerWithProgress,
+                        partialWork:    interruptedWork,
                     };
                 }
                 resumedContext = continuationContext;
@@ -1836,7 +1317,6 @@ describe('MessageCoordinator', () => {
                     response:       'Resumed response',
                     sessionId:      'session-123',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(interruptingProcessor);
@@ -1884,7 +1364,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response without sessionId',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             currentProcessor = noSessionIdProcessor;
@@ -1973,14 +1452,12 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       null,
                         wasInterrupted: abortSignal.aborted,
-                        streamTracker:  new StreamTracker(),
                     };
                 } else {
                     // Second call (resume) - should not crash even if newMessages[0] is accessed
                     return {
                         response:       'Resume response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             };
@@ -2142,7 +1619,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(fastProcessor);
@@ -2259,7 +1735,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -2334,7 +1809,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -2391,7 +1865,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -2426,7 +1899,6 @@ describe('MessageCoordinator', () => {
                     response:       'Response',
                     sessionId:      'session-123',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -2476,7 +1948,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Done',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -2513,7 +1984,6 @@ describe('MessageCoordinator', () => {
             processorMock.mockImplementation(async () => ({
                 response:       'Done',
                 wasInterrupted: false,
-                streamTracker:  new StreamTracker(),
             }));
             currentProcessor = processorMock;
 
@@ -2545,7 +2015,6 @@ describe('MessageCoordinator', () => {
                 processorMock.mockImplementation(async () => ({
                     response:       'Done',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 }));
                 currentProcessor = processorMock;
 
@@ -2579,7 +2048,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       `Response ${callCount}`,
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             });
             currentProcessor = processorMock;
@@ -2643,7 +2111,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response 1',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             });
             currentProcessor = processorMock;
@@ -2675,7 +2142,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response 2',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             });
 
@@ -2710,7 +2176,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             });
             currentProcessor = processorMock;
@@ -2763,7 +2228,6 @@ describe('MessageCoordinator', () => {
                     response:       'Response',
                     sessionId:      'session-123',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             });
             currentProcessor = processorMock;
@@ -2823,7 +2287,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             });
             currentProcessor = processorMock;
@@ -2880,7 +2343,6 @@ describe('MessageCoordinator', () => {
                         response:       null,
                         sessionId:      'session-123',
                         wasInterrupted: abortSignal.aborted,  // Will be true
-                        streamTracker:  new StreamTracker(),
                     };
                 } else {
                     // Second call (resume): run for 18 seconds
@@ -2891,7 +2353,6 @@ describe('MessageCoordinator', () => {
                         response:       'Complete',
                         sessionId:      'session-123',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 }
             });
@@ -2971,7 +2432,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             });
             currentProcessor = processorMock;
@@ -3016,7 +2476,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: false,
-                    streamTracker:  new StreamTracker(),
                 };
             });
             currentProcessor = processorMock;
@@ -3142,7 +2601,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 });
                 // Start processing with typing indicator
@@ -3185,7 +2643,6 @@ describe('MessageCoordinator', () => {
                     return {
                         response:       'Response',
                         wasInterrupted: false,
-                        streamTracker:  new StreamTracker(),
                     };
                 };
                 processorMock.mockImplementation(slowProcessor);
@@ -3234,7 +2691,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -3270,7 +2726,6 @@ describe('MessageCoordinator', () => {
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    streamTracker:  new StreamTracker(),
                 };
             };
             processorMock.mockImplementation(slowProcessor);
@@ -3347,7 +2802,7 @@ describe('MessageCoordinator', () => {
                 } else {
                     coordinator.handleMessage(mockContext, mockMessage);
                 }
-                finish?.({ response: null, wasInterrupted: true, streamTracker: new StreamTracker() });
+                finish?.({ response: null, wasInterrupted: true });
                 expect(activeRun()).toBeDefined();
                 let endedAtCheckpoint = false;
                 queueMicrotask(() => {
@@ -3378,7 +2833,7 @@ describe('MessageCoordinator', () => {
                         signal.addEventListener('abort', () => resolve(), { once: true });
                     });
                 }
-                return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
+                return { response: null, wasInterrupted: true };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
             currentProcessor = processor;
@@ -3396,15 +2851,14 @@ describe('MessageCoordinator', () => {
         });
 
         it('starts fresh after unqueued partial work and does not leak it into a later batch', async () => {
-            const tracker = new StreamTracker();
-            tracker.update({ type: 'assistant', message: { content: [{ type: 'text', text: 'old partial' }] } });
+            const runWork = wrote('old partial');
             const continuationContexts: (ContinuationContext | null)[] = [];
             let calls = 0;
             coordinator = new MessageCoordinator({ processor: runProcessor });
             currentProcessor = mock(async (_contexts, continuationContext): Promise<ProcessResult> => {
                 calls++;
                 continuationContexts.push(continuationContext);
-                return { response: calls === 1 ? null : 'fresh', wasInterrupted: calls === 1, streamTracker: calls === 1 ? tracker : new StreamTracker() };
+                return { response: calls === 1 ? null : 'fresh', wasInterrupted: calls === 1, partialWork: calls === 1 ? runWork : undefined };
             });
             coordinator.handleMessage(mockContext, mockMessage);
             await Promise.resolve();
@@ -3434,7 +2888,7 @@ describe('MessageCoordinator', () => {
                     coordinator.handleMessage(mockContext, mockMessage);
                 }
                 coordinator.removeChannel(mockContext.channelId);
-                finish?.({ response: 'completed late', wasInterrupted: false, streamTracker: new StreamTracker() });
+                finish?.({ response: 'completed late', wasInterrupted: false });
                 await Promise.resolve();
                 await Promise.resolve();
                 expect(mockLogger.error).not.toHaveBeenCalled();
@@ -3457,7 +2911,7 @@ describe('MessageCoordinator', () => {
             });
             const processor = mock(async (): Promise<ProcessResult> => {
                 await active;
-                return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: 'done', wasInterrupted: false };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor });
             currentProcessor = processor;
@@ -3493,7 +2947,7 @@ describe('MessageCoordinator', () => {
                 if(contexts.length === 50) {
                     throw new Error('the run failed');
                 }
-                return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: 'done', wasInterrupted: false };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor });
             currentProcessor = processor;
@@ -3562,7 +3016,6 @@ describe('MessageCoordinator', () => {
             const succeedingProcessor = mock(async (_contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, _signal: AbortSignal): Promise<ProcessResult> => ({
                 response:       'next response',
                 wasInterrupted: false,
-                streamTracker:  new StreamTracker(),
             }));
             currentProcessor = succeedingProcessor;
             const nextContext = { ...mockContext, messageId: 'msg-002', content: 'Next' };
@@ -3605,12 +3058,12 @@ describe('MessageCoordinator', () => {
                     batches.push(contexts.map(context => context.messageId));
                     if(contexts.length === 3) {
                         allTogether.resolve();
-                        return { response: 'all', wasInterrupted: false, streamTracker: new StreamTracker() };
+                        return { response: 'all', wasInterrupted: false };
                     }
                     await new Promise<void>((resolve) => {
                         signal.addEventListener('abort', () => resolve(), { once: true });
                     });
-                    return { response: null, wasInterrupted: true, streamTracker: new StreamTracker() };
+                    return { response: null, wasInterrupted: true };
                 },
             });
             for(const messageId of ['msg-001', 'msg-002', 'msg-003']) {
@@ -3632,7 +3085,7 @@ describe('MessageCoordinator', () => {
                 }
                 return new Promise<ProcessResult>((resolve) => {
                     signal.addEventListener('abort', () => {
-                        resolve({ response: null, wasInterrupted: true, streamTracker: new StreamTracker() });
+                        resolve({ response: null, wasInterrupted: true });
                     }, { once: true });
                 });
             });
@@ -3657,7 +3110,6 @@ describe('MessageCoordinator', () => {
             const succeedingProcessor = mock(async (_contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, _signal: AbortSignal): Promise<ProcessResult> => ({
                 response:       'next response',
                 wasInterrupted: false,
-                streamTracker:  new StreamTracker(),
             }));
             currentProcessor = succeedingProcessor;
             const nextContext = { ...mockContext, messageId: 'msg-003', content: 'Next' };
@@ -3676,7 +3128,7 @@ describe('MessageCoordinator', () => {
                         signal.addEventListener('abort', () => resolve(), { once: true });
                     });
                 }
-                return { response: null, wasInterrupted: signal.aborted, streamTracker: new StreamTracker() };
+                return { response: null, wasInterrupted: signal.aborted };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
             currentProcessor = processor;
@@ -3694,7 +3146,7 @@ describe('MessageCoordinator', () => {
             const onResponse = mock(async (_result: ProcessResult, _first: Message, _batch: Message[]): Promise<void> => undefined);
             const processor = mock(async (_contexts: DiscordMessageContext[]): Promise<ProcessResult> => {
                 await finish.promise;
-                return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: 'done', wasInterrupted: false };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100, onResponse });
             currentProcessor = processor;
@@ -3723,9 +3175,9 @@ describe('MessageCoordinator', () => {
             const processor = mock(async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 if(contexts.length === 1) {
                     await cleanup;
-                    return { response: null, wasInterrupted: signal.aborted, streamTracker: new StreamTracker() };
+                    return { response: null, wasInterrupted: signal.aborted };
                 }
-                return { response: 'resumed', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: 'resumed', wasInterrupted: false };
             });
             currentProcessor = processor;
 
@@ -3770,7 +3222,6 @@ describe('MessageCoordinator', () => {
             const processor = mock(async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, _signal: AbortSignal): Promise<ProcessResult> => ({
                 response:       contexts[0]?.messageId === 'msg-001' ? 'first' : 'second',
                 wasInterrupted: false,
-                streamTracker:  new StreamTracker(),
             }));
             coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100, onResponse });
             currentProcessor = processor;
@@ -3809,7 +3260,7 @@ describe('MessageCoordinator', () => {
                 if(contexts[0]?.messageId === 'msg-001') {
                     throw processorError;
                 }
-                return { response: 'second', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: 'second', wasInterrupted: false };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor, onResponse });
             currentProcessor = processor;
@@ -3853,7 +3304,7 @@ describe('MessageCoordinator', () => {
             }) };
             const processor = mock(async (): Promise<ProcessResult> => {
                 await processing;
-                return { response: 'done', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: 'done', wasInterrupted: false };
             });
             coordinator = new MessageCoordinator({ processor: runProcessor });
             currentProcessor = processor;
@@ -3901,7 +3352,7 @@ describe('MessageCoordinator', () => {
                         signal.addEventListener('abort', () => resolve(), { once: true });
                     });
                 }
-                return { response: 'Done', wasInterrupted: signal.aborted, streamTracker: new StreamTracker() };
+                return { response: 'Done', wasInterrupted: signal.aborted };
             };
             for(const burst of bursts) {
                 for(const id of burst) {
@@ -3934,7 +3385,7 @@ describe('MessageCoordinator', () => {
             coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 200 });
             currentProcessor = async (contexts) => {
                 batches.push(contexts.map(({ messageId }) => messageId));
-                return { response: 'Done', wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: 'Done', wasInterrupted: false };
             };
             send('m1');
             send('m2');
@@ -3967,7 +3418,7 @@ describe('MessageCoordinator', () => {
                 } else {
                     resumed.resolve();
                 }
-                return { response: null, wasInterrupted: signal.aborted, streamTracker: new StreamTracker() };
+                return { response: null, wasInterrupted: signal.aborted };
             });
             coordinator.handleMessage(mockContext, mockMessage);
             coordinator.handleMessage(
@@ -3991,7 +3442,7 @@ describe('MessageCoordinator', () => {
             coordinator = new MessageCoordinator({ processor: runProcessor });
             currentProcessor = mock(async (): Promise<ProcessResult> => {
                 await processingGate.promise;
-                return { response: null, wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: null, wasInterrupted: false };
             });
             coordinator.handleMessage(mockContext, mockMessage, { sendTyping });
             try {
@@ -4011,7 +3462,7 @@ describe('MessageCoordinator', () => {
             coordinator = new MessageCoordinator({ processor: runProcessor });
             currentProcessor = mock(async (contexts: DiscordMessageContext[]): Promise<ProcessResult> => {
                 processed.resolve(contexts);
-                return { response: null, wasInterrupted: false, streamTracker: new StreamTracker() };
+                return { response: null, wasInterrupted: false };
             });
             const queued = { ...mockContext, messageId: 'queued-first' };
             coordinator['getOrCreateState'](mockContext.channelId).pendingMessages.push({

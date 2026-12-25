@@ -283,13 +283,18 @@ interface TurnResultBase {
      * `submit()` resolution on an extra SDK round trip. `0` before any turn has ever completed.
      */
     contextUsagePercent: number
+    /**
+     * Of an `'interrupted'` or `'withdrawn'` envelope only: what the latest attempt that wrote
+     * anything had done. Never empty, but absent when no attempt wrote anything.
+     */
+    partialWork?:        StreamProgress
 }
 
 /** The `status`-discriminated part of a {@link TurnResult}. */
 type TurnResultArm
     = | { status: 'completed', response: string }
       | { status: 'failed', response: null, error: Error }
-      | { status: 'interrupted', response: null, partialWork: StreamProgress, cancellationSource: CancellationSource }
+      | { status: 'interrupted', response: null, cancellationSource: CancellationSource }
       | { status: 'withdrawn', response: null, cancellationSource: 'caller_signal' };
 
 /**
@@ -303,8 +308,8 @@ type TurnResultArm
  *   the session crashed after its caller had aborted it; `cancellationSource` says who asked.
  *   An interrupted turn never carries a reply.
  * - `'withdrawn'` — the envelope was held host-side when the caller's signal aborted, or its
- *   {@link SubmitOptions.canStart} refused the start, so no further attempt is sent. No partial work is returned, but an envelope held for a retry or a
- *   crash reopen had already been attempted, and that attempt may have done some.
+ *   {@link SubmitOptions.canStart} refused the start, so no further attempt is sent. An envelope
+ *   held for a retry or a crash reopen had already been attempted.
  *
  * Every arm keeps `response`, so a reader that only wants "the reply, if any" can read it
  * without switching on `status`.
@@ -600,6 +605,8 @@ interface QueuedItem {
     priority:               SubmitPriority
     requestingChannelId?:   ChannelId
     attempts:               number
+    /** What the latest ended attempt that wrote anything had done; an attempt that wrote nothing leaves it as it is. */
+    partialWork?:           StreamProgress
     deferred:               Deferred
     /** The caller's {@link SubmitOptions.canStart}, asked by `processQueue`. */
     canStart?:              () => boolean
@@ -667,6 +674,11 @@ type EnvelopeTurn = ActiveTurn & { item: QueuedItem };
 function turnOf(item: QueuedItem, tracker = new StreamTracker()): EnvelopeTurn {
     const { id, kind, channelId, authorId, origin } = item.envelope;
     return { id, item, kind, channelId, authorId, origin, tracker, escalationArmed: false };
+}
+
+/** What `turn` had done or, when it wrote nothing, an earlier attempt at its envelope. `undefined` when there is nothing to tell. */
+function partialWorkOf(turn: ActiveTurn): StreamProgress | undefined {
+    return turn.tracker.getLastWork() ?? turn.item?.partialWork;
 }
 
 /** True for the result of a notice that the SDK put into the turn after it, because two tasks ended together: an empty success without a model call. */
@@ -1181,6 +1193,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(turn?.escalationTimer !== undefined) {
             clock.clearTimer(turn.escalationTimer);
         }
+        if(turn?.item !== undefined) {
+            // For the case that the envelope goes back to wait for another attempt.
+            turn.item.partialWork = partialWorkOf(turn);
+        }
         resolveTurnEndedWaiters();
         return turn;
     }
@@ -1318,14 +1334,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /** Injects a `continuation`-kind envelope ahead of everything else queued when an interrupted background turn (a spontaneous notification, or an adopted R2 task wake) left meaningful partial work behind. */
-    function injectContinuationNoteIfInterruptedBackgroundTurn(turn: ActiveTurn, progress: StreamProgress): void {
-        if(!isBackgroundKind(turn.kind) || turn.interruptSource === undefined) {
+    function injectContinuationNoteIfInterruptedBackgroundTurn(turn: ActiveTurn, partialWork: StreamProgress | undefined): void {
+        if(!isBackgroundKind(turn.kind) || turn.interruptSource === undefined || partialWork === undefined) {
             return;
         }
-        const note = buildContinuationNote(progress);
-        if(note !== undefined) {
-            pendingQueue.unshift({ envelope: buildContinuationEnvelope(note, now()), priority: 'urgent', attempts: 1, deferred: internalDeferred() });
-        }
+        pendingQueue.unshift({ envelope: buildContinuationEnvelope(buildContinuationNote(partialWork), now()), priority: 'urgent', attempts: 1, deferred: internalDeferred() });
     }
 
     /** Retries `item` after `delayMs` on the injected clock (immediately when `delayMs` is `0`). */
@@ -1377,9 +1390,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     function settleTurn(turn: ActiveTurn, frame: ResultFrame): void {
         const { interruptSource } = turn;
-        const progress = turn.tracker.getProgress();
+        const partialWork = partialWorkOf(turn);
 
-        injectContinuationNoteIfInterruptedBackgroundTurn(turn, progress);
+        injectContinuationNoteIfInterruptedBackgroundTurn(turn, partialWork);
 
         if(turn.item === undefined) {
             return;
@@ -1409,7 +1422,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const settled = { envelopeId: item.envelope.id, sessionId: currentSessionId, contextUsagePercent };
         if(interruptSource !== undefined) {
             item.deferred.resolve({
-                ...settled, status: 'interrupted', response: null, partialWork: progress, cancellationSource: interruptSource,
+                ...settled, status: 'interrupted', response: null, partialWork, cancellationSource: interruptSource,
             });
             return;
         }
@@ -1489,7 +1502,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             response:            null,
             sessionId:           currentSessionId,
             contextUsagePercent: ledgerStore.get().context.percentage,
-            partialWork:         turn.tracker.getProgress(),
+            partialWork:         partialWorkOf(turn),
             cancellationSource,
         });
     }
@@ -2652,6 +2665,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             response:            null,
             sessionId:           currentSessionId,
             contextUsagePercent: ledgerStore.get().context.percentage,
+            partialWork:         item.partialWork,
             cancellationSource:  'caller_signal',
         };
     }

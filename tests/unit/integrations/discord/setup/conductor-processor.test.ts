@@ -6,22 +6,23 @@
  * requeue behaviour is exercised exactly as production wires it.
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Message } from 'discord.js';
 import { FakeClock } from '../../../../helpers/fake-clock';
 import { makeHealthEntry, makeHealthRegistry } from '../../../../helpers/fake-health-registry';
 import { FakeJournal } from '../../../../helpers/fake-journal';
-import { fakeQueryFn } from '../../../../helpers/fake-query';
+import { fakeQueryFn, type FakeQuery } from '../../../../helpers/fake-query';
 import { FakeResumeStore } from '../../../../helpers/fake-resume-store';
 import * as frames from '../../../../helpers/sdk-frames';
 import * as agentModule from '@/agent';
 import {
-    type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type EventsDelta, type StateTopSetDelta, type StateTopSetRead, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
+    type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type EventsDelta, type StateTopSetDelta, type StateTopSetRead, type StreamProgress, type SubmitOptions, type TurnResult, createContextBuilder, createContextPolicy, formatTimeHeader
 } from '@/agent';
 import type { Envelope } from '@/agent/session/types';
 import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema } from '@/config/schemas';
 import type { CalendarEvent } from '@/integrations/caldav';
-import { MessageCoordinator } from '@/integrations/discord/message-coordinator';
+import { MessageCoordinator, type ProcessResult } from '@/integrations/discord/message-coordinator';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from '@/integrations/discord/setup/conductor-processor';
 import type { ResolvedDiscordNames } from '@/integrations/discord/setup/discord-envelope-provider';
 import { createChannelId, createGuildId, createUserId, type DiscordMessageContext } from '@/integrations/discord/types';
@@ -31,11 +32,10 @@ import { formatEnvelopeStamp } from '@/utils';
 
 /** A hand-rolled fake `Conductor`: `submit` never resolves on its own — tests settle it explicitly
  * via `settleOldest`/`settleByEnvelopeId`, or let the caller's own `signal` abort it (mirroring
- * the real conductor's withdraw contract). `subscribeTurn` lets tests push frames by turn id. */
+ * the real conductor's withdraw contract). */
 class FakeConductor implements Conductor {
     readonly submitCalls:     { envelope: Envelope, options: SubmitOptions }[] = [];
     private readonly pending: { envelope: Envelope, resolve: (result: TurnResult) => void }[] = [];
-    private readonly subscribers = new Set<(turnId: string, frame: unknown) => void>();
 
     submit = (envelope: Envelope, options: SubmitOptions): Promise<TurnResult> => {
         this.submitCalls.push({ envelope, options });
@@ -83,19 +83,7 @@ class FakeConductor implements Conductor {
         return next.envelope;
     }
 
-    emitFrame(turnId: string, frame: unknown): void {
-        for(const handler of this.subscribers) {
-            handler(turnId, frame);
-        }
-    }
-
-    subscribeTurn = (handler: (turnId: string, frame: never) => void): (() => void) => {
-        this.subscribers.add(handler as (turnId: string, frame: unknown) => void);
-        return () => {
-            this.subscribers.delete(handler as (turnId: string, frame: unknown) => void);
-        };
-    };
-
+    subscribeTurn = (): (() => void) => { throw new Error('FakeConductor.subscribeTurn is unused by conductor-processor.ts'); };
     open = (): Promise<{ sessionId: string, resumed: boolean }> => Promise.resolve({ sessionId: 'sess-1', resumed: false });
     appendWithoutTurn = (): boolean => { throw new Error('FakeConductor.appendWithoutTurn is unused by conductor-processor.ts'); };
     requestReopen = (): void => { throw new Error('FakeConductor.requestReopen is unused by conductor-processor.ts'); };
@@ -113,6 +101,9 @@ class FakeConductor implements Conductor {
     compactionStarted = (): void => { throw new Error('FakeConductor.compactionStarted is unused by conductor-processor.ts'); };
     compactionCompleted = (): void => { throw new Error('FakeConductor.compactionCompleted is unused by conductor-processor.ts'); };
 }
+
+/** What an interrupted turn had done. */
+const PARTIAL_WORK: StreamProgress = { thinking: '', text: 'partial reply', pendingToolUse: null, sessionId: undefined };
 
 /** When {@link makeContextPolicy}'s `eventsDelta` read the events. */
 const EVENTS_READ_AT_MS = 777;
@@ -299,54 +290,205 @@ describe('createConductorProcessor', () => {
         expect(conductor.submitCalls).toHaveLength(2);
     });
 
-    it('preserves an interrupted turn\'s real stream progress for the next submit\'s continuation context', async () => {
-        coordinator.handleMessage(makeContext({ messageId: 'msg-A1' }), makeDiscordMessage('chan-1', 'msg-A1', 'first'));
+    /** Runs the processor on the real conductor, whose session is open. `instances` are the sessions of the fake SDK, oldest first. */
+    async function openRealConductor(): Promise<{ real: Conductor, clock: FakeClock, instances: FakeQuery[] }> {
+        const { queryFn, instances } = fakeQueryFn();
+        const clock = new FakeClock(0);
+        const real = agentModule.createConductor({
+            role:         'conversation',
+            queryFn,
+            buildOptions: () => ({}),
+            clock,
+            ledgerStore:  agentModule.createLedgerStore('conversation', { logger }),
+            config:       sessionConfigSchema.parse({}),
+            retryPolicy:  retryConfigSchema.parse({}).claude,
+            journal:      new FakeJournal(),
+            resumeStore:  new FakeResumeStore(),
+            logger,
+        });
+        const opened = real.open();
         await flush();
-        const firstEnvelope = conductor.submitCalls[0].envelope;
+        instances[0].emit(frames.init('sess-1'));
+        await opened;
+        processor = createConductorProcessor({ conductor: real, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
+        return { real, clock, instances };
+    }
 
-        coordinator.handleMessage(makeContext({ messageId: 'msg-A2', content: 'second' }), makeDiscordMessage('chan-1', 'msg-A2', 'second'));
+    describe('with the real conductor, what the next prompt says about an interrupted message', () => {
+        const COMPOSING = '[You were composing this response:]';
 
-        // The turn produces real partial progress before the debounce interrupts it.
-        conductor.emitFrame(firstEnvelope.id, {
-            type: 'assistant', message: { content: [{ type: 'text', text: 'partial reply' }] },
+        let clock: FakeClock;
+        let instances: FakeQuery[];
+
+        beforeEach(async () => {
+            ({ clock, instances } = await openRealConductor());
         });
 
-        jest.advanceTimersByTime(100);
-        await flush();
+        async function say(content: string, channelId = 'chan-1'): Promise<void> {
+            coordinator.handleMessage(makeContext({ channelId: createChannelId(channelId), messageId: `msg-${content}`, content }), makeDiscordMessage(channelId, `msg-${content}`, content));
+            await flush();
+        }
 
-        // message-coordinator.ts forwards partialWork into the NEXT processor call's
-        // continuationContext only when hasMeaningfulProgress() was true (its own, already-covered
-        // contract — message-coordinator.test.ts, untouched by this package); this processor's
-        // own job, asserted directly here, is turning that continuationContext into a [RESUME NOTE]
-        // block on the resubmitted envelope so the partial work actually reaches Claude.
-        expect(conductor.submitCalls).toHaveLength(2);
-        const continuedEnvelope = conductor.submitCalls[1].envelope;
-        expect(continuedEnvelope.text).toContain('[RESUME NOTE]');
-        expect(continuedEnvelope.text).toContain('partial reply');
+        /** A newer message that interrupts the one that runs or waits, once the debounce has expired. */
+        async function interruptWith(content: string): Promise<void> {
+            await say(content);
+            jest.advanceTimersByTime(100);
+            await flush();
+        }
+
+        /** Sends `frame` from the newest session; two flushes take the end of one turn as far as the next prompt. */
+        async function emit(frame: SDKMessage): Promise<void> {
+            instances.at(-1)!.emit(frame);
+            await flush();
+            await flush();
+        }
+
+        /** Ends the running attempt with an error that the conductor tries again after a wait. */
+        async function failAttempt(): Promise<void> {
+            await emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529 }));
+        }
+
+        /** The text of each prompt that the newest session was sent, without the opening one. */
+        function prompts(): string[] {
+            return instances.at(-1)!.consumedPrompts.slice(1).map(({ message }) => (message.content as { text: string }[])[0].text);
+        }
+
+        it('nothing, after an interrupt before the first word', async () => {
+            await say('first');
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+
+            expect(prompts()).toHaveLength(2);
+            expect(prompts()[1]).toContain('first\n\nsecond');
+            expect(prompts()[1]).not.toContain('[RESUME NOTE]');
+        });
+
+        it('the tool, after an interrupt that follows a tool call', async () => {
+            await say('first');
+            await emit(frames.assistantToolUse('Bash', {}, 'tool-1'));
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+
+            expect(prompts()).toHaveLength(2);
+            expect(prompts()[1]).toContain('[RESUME NOTE]\n\n[You were about to use tool "Bash"');
+            expect(prompts()[1]).not.toContain(COMPOSING);
+        });
+
+        it('the work of the first attempt, when its retry is withdrawn before it starts', async () => {
+            await say('first');
+            await emit(frames.assistantText('hello, I was'));
+            await failAttempt();
+            await interruptWith('second');
+
+            expect(prompts()).toHaveLength(2);
+            expect(prompts()[1]).toContain('first\n\nsecond');
+            expect(prompts()[1]).toContain(`${COMPOSING}\nhello, I was`);
+        });
+
+        it('the work of the first attempt, when its retry is interrupted before it wrote anything', async () => {
+            await say('first');
+            await emit(frames.assistantText('hello, I was'));
+            await failAttempt();
+            clock.advance(60_000);
+            await flush();
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+
+            expect(prompts()).toHaveLength(3);
+            expect(prompts()[2]).toContain('first\n\nsecond');
+            expect(prompts()[2]).toContain(`${COMPOSING}\nhello, I was`);
+        });
+
+        it('the work, when an empty message followed it', async () => {
+            await say('first');
+            await emit(frames.assistantText('all done'));
+            await emit(frames.assistantText(''));
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+
+            expect(prompts()).toHaveLength(2);
+            expect(prompts()[1]).toContain(`${COMPOSING}\nall done`);
+        });
+
+        it('the work of the retry and not that of the first attempt, when an empty message followed it', async () => {
+            await say('first');
+            await emit(frames.assistantToolUse('Bash', {}, 'tool-1'));
+            await failAttempt();
+            clock.advance(60_000);
+            await flush();
+            await emit(frames.assistantText('all done'));
+            await emit(frames.assistantText(''));
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+
+            expect(prompts()).toHaveLength(3);
+            expect(prompts()[2]).toContain(`${COMPOSING}\nall done`);
+            expect(prompts()[2]).not.toContain('You were about to use tool');
+        });
+
+        it('only the newest work, after two interrupts in a row', async () => {
+            await say('first');
+            await emit(frames.assistantText('answer one'));
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+            await emit(frames.assistantText('answer two'));
+            await interruptWith('third');
+            await emit(frames.resultInterrupted());
+
+            expect(prompts()).toHaveLength(3);
+            expect(prompts()[1]).toContain(`${COMPOSING}\nanswer one`);
+            expect(prompts()[2]).toContain('first\n\nsecond\n\nthird');
+            expect(prompts()[2]).toContain(`${COMPOSING}\nanswer two`);
+            expect(prompts()[2]).not.toContain('answer one');
+        });
+
+        it('the work in the lost session, when the message is withdrawn while the session is replaced', async () => {
+            await say('first');
+            await emit(frames.assistantText('hello, I was'));
+            instances[0].fail(new Error('worker crashed'));
+            await flush();
+            await interruptWith('second');
+            await emit(frames.init('sess-1'));
+
+            expect(instances).toHaveLength(2);
+            expect(prompts()).toHaveLength(1);
+            expect(prompts()[0]).toContain('first\n\nsecond');
+            expect(prompts()[0]).toContain(`${COMPOSING}\nhello, I was`);
+        });
+
+        it('the work in the lost session, when the message is interrupted on the replacement before it wrote anything', async () => {
+            await say('first');
+            await emit(frames.assistantText('hello, I was'));
+            instances[0].fail(new Error('worker crashed'));
+            await flush();
+            await emit(frames.init('sess-1'));
+            await interruptWith('second');
+            await emit(frames.resultInterrupted());
+
+            expect(instances).toHaveLength(2);
+            expect(prompts()).toHaveLength(2);
+            expect(prompts()[1]).toContain('first\n\nsecond');
+            expect(prompts()[1]).toContain(`${COMPOSING}\nhello, I was`);
+        });
+
+        it('nothing of the reply for another channel, behind which the message waited', async () => {
+            await say('other', 'chan-B');
+            await emit(frames.assistantText('private reply for B'));
+            await say('first');
+            await interruptWith('second');
+            await emit(frames.resultSuccess({ result: 'private reply for B' }));
+
+            expect(prompts()).toHaveLength(2);
+            expect(prompts()[1]).toContain('first\n\nsecond');
+            expect(prompts()[1]).not.toContain('private reply for B');
+            expect(prompts()[1]).not.toContain('[RESUME NOTE]');
+        });
     });
 
     describe('with the real conductor, when a message is interrupted behind the turn of a background task', () => {
         /** The next prompt of the channel, after a follow-up aborted the first message, whose turn had written `ownText`. */
         async function promptAfterInterrupt(announced: boolean, ownText?: string): Promise<string> {
-            const { queryFn, instances } = fakeQueryFn();
-            const real = agentModule.createConductor({
-                role:         'conversation',
-                queryFn,
-                buildOptions: () => ({}),
-                clock:        new FakeClock(0),
-                ledgerStore:  agentModule.createLedgerStore('conversation', { logger }),
-                config:       sessionConfigSchema.parse({}),
-                retryPolicy:  retryConfigSchema.parse({}).claude,
-                journal:      new FakeJournal(),
-                resumeStore:  new FakeResumeStore(),
-                logger,
-            });
-            const opened = real.open();
-            await flush();
-            const [sdk] = instances;
-            sdk.emit(frames.init('sess-1'));
-            await opened;
-            processor = createConductorProcessor({ conductor: real, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger });
+            const { real, instances: [sdk] } = await openRealConductor();
 
             coordinator.handleMessage(makeContext({ messageId: 'msg-H' }), makeDiscordMessage('chan-1', 'msg-H', 'first'));
             await flush();
@@ -400,64 +542,33 @@ describe('createConductorProcessor', () => {
         expect(conductor.submitCalls[0].envelope.text).not.toContain('[RESUME NOTE]');
     });
 
-    it('ignores a frame emitted for a different turn\'s id (subscribeTurn\'s per-turn filter)', async () => {
-        // Two independent channels run concurrently against the fake conductor (channel
-        // independence — message-coordinator.ts's own contract).
-        coordinator.handleMessage(makeContext({ channelId: createChannelId('chan-A'), messageId: 'msg-A1' }), makeDiscordMessage('chan-A', 'msg-A1', 'first'));
-        await flush();
-        const envelopeA = conductor.submitCalls[0].envelope;
-
-        coordinator.handleMessage(makeContext({ channelId: createChannelId('chan-B'), messageId: 'msg-B1' }), makeDiscordMessage('chan-B', 'msg-B1', 'other channel'));
-        await flush();
-        const envelopeB = conductor.submitCalls[1].envelope;
-
-        // A's own turn produces real progress...
-        conductor.emitFrame(envelopeA.id, {
-            type: 'assistant', message: { content: [{ type: 'text', text: 'own progress on A' }] },
-        });
-        // ...but a frame tagged with B's turn id must never reach A's StreamTracker.
-        conductor.emitFrame(envelopeB.id, {
-            type: 'assistant', message: { content: [{ type: 'text', text: 'unrelated to A' }] },
-        });
-
-        // Interrupt A via the debounce path so its captured progress surfaces in its own continuation note.
-        coordinator.handleMessage(makeContext({ channelId: createChannelId('chan-A'), messageId: 'msg-A2', content: 'second' }), makeDiscordMessage('chan-A', 'msg-A2', 'second'));
-        jest.advanceTimersByTime(100);
-        await flush();
-
-        const continuedA = conductor.submitCalls.find(call => call.envelope.text.includes('[RESUME NOTE]'));
-        expect(continuedA).toBeDefined();
-        expect(continuedA!.envelope.text).toContain('own progress on A');
-        expect(continuedA!.envelope.text).not.toContain('unrelated to A');
-    });
-
     it('processing an empty context batch directly returns a null response with no submit, and warns', async () => {
         const result = await processor([], null, new AbortController().signal);
 
-        expect(result).toEqual({ response: null, wasInterrupted: false, streamTracker: expect.any(StreamTracker) });
+        expect(result).toEqual({ response: null, wasInterrupted: false });
         expect(conductor.submitCalls).toHaveLength(0);
         expect(logger.warn).toHaveBeenCalledWith('createConductorProcessor: processor called with an empty context batch');
     });
 
-    it.each<[TurnResult['status'], (envelopeId: string) => TurnResult, boolean]>([
+    it.each<[TurnResult['status'], (envelopeId: string) => TurnResult, ProcessResult]>([
         ['completed', envelopeId => ({
             status: 'completed', envelopeId, response: 'ok', sessionId: 'sess-1', contextUsagePercent: 0,
-        }), false],
+        }), { response: 'ok', wasInterrupted: false, partialWork: undefined }],
         ['failed', envelopeId => ({
             status: 'failed', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, error: new Error('turn failed'),
-        }), false],
+        }), { response: null, wasInterrupted: false, partialWork: undefined }],
         ['interrupted', envelopeId => ({
-            status: 'interrupted', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: new StreamTracker().getProgress(), cancellationSource: 'human_preempt',
-        }), true],
+            status: 'interrupted', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: PARTIAL_WORK, cancellationSource: 'human_preempt',
+        }), { response: null, wasInterrupted: true, partialWork: PARTIAL_WORK }],
         ['withdrawn', envelopeId => ({
-            status: 'withdrawn', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, cancellationSource: 'caller_signal',
-        }), true],
-    ])('maps a %s TurnResult onto ProcessResult.wasInterrupted', async (_status, build, wasInterrupted) => {
+            status: 'withdrawn', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: PARTIAL_WORK, cancellationSource: 'caller_signal',
+        }), { response: null, wasInterrupted: true, partialWork: PARTIAL_WORK }],
+    ])('maps a %s TurnResult onto the ProcessResult', async (_status, build, expected) => {
         const resultPromise = processor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
         await flush();
-        conductor.settleOldestWith(build);
+        const envelope = conductor.settleOldestWith(build);
 
-        await expect(resultPromise).resolves.toMatchObject({ wasInterrupted, sessionId: 'sess-1' });
+        await expect(resultPromise).resolves.toEqual({ ...expected, sessionId: 'sess-1', envelopeId: envelope.id });
     });
 
     it.each<[string, (envelopeId: string) => TurnResult]>([
@@ -465,7 +576,7 @@ describe('createConductorProcessor', () => {
             status: 'failed', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, error: new Error('turn failed'),
         })],
         ['interrupted', envelopeId => ({
-            status: 'interrupted', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: new StreamTracker().getProgress(), cancellationSource: 'human_preempt',
+            status: 'interrupted', envelopeId, response: null, sessionId: 'sess-1', contextUsagePercent: 0, partialWork: PARTIAL_WORK, cancellationSource: 'human_preempt',
         })],
     ])('still marks events seen and the memory block injected for a %s turn (only a withdrawn one never reached the SDK)', async (_status, build) => {
         const resultPromise = processor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
@@ -1159,46 +1270,13 @@ describe('createConductorProcessor', () => {
         expect(buildDiscordEnvelopeSpy).toHaveBeenCalledWith(expect.objectContaining({ userMemoryBlock: undefined }));
     });
 
-    it('unsubscribes from the turn stream once submit resolves', async () => {
-        const unsubscribeSpies: ReturnType<typeof jest.fn>[] = [];
-        const originalSubscribeTurn = conductor.subscribeTurn.bind(conductor);
-        jest.spyOn(conductor, 'subscribeTurn').mockImplementation((handler) => {
-            const realUnsubscribe = originalSubscribeTurn(handler);
-            const wrapped = jest.fn(realUnsubscribe);
-            unsubscribeSpies.push(wrapped);
-            return wrapped;
-        });
-
-        coordinator.handleMessage(makeContext({ messageId: 'msg-1' }), makeDiscordMessage('chan-1', 'msg-1', 'hello'));
-        await flush();
-
-        expect(unsubscribeSpies).toHaveLength(1);
-        expect(unsubscribeSpies[0]).not.toHaveBeenCalled();
-
-        conductor.settleOldest();
-        await flush();
-
-        expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
-    });
-
-    it('unsubscribes from the turn stream even when submit rejects', async () => {
-        const unsubscribeSpies: ReturnType<typeof jest.fn>[] = [];
-        const originalSubscribeTurn = conductor.subscribeTurn.bind(conductor);
-        jest.spyOn(conductor, 'subscribeTurn').mockImplementation((handler) => {
-            const realUnsubscribe = originalSubscribeTurn(handler);
-            const wrapped = jest.fn(realUnsubscribe);
-            unsubscribeSpies.push(wrapped);
-            return wrapped;
-        });
-
+    it('rejects when submit rejects, and marks nothing as seen', async () => {
         const submitError = new Error('conductor exploded');
         jest.spyOn(conductor, 'submit').mockImplementation(() => Promise.reject(submitError));
 
         const resultPromise = processor([makeContext({ messageId: 'msg-1' })], null, new AbortController().signal);
 
-        await expect(resultPromise).rejects.toThrow('conductor exploded');
-
-        expect(unsubscribeSpies).toHaveLength(1);
-        expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
+        await expect(resultPromise).rejects.toBe(submitError);
+        expect(contextPolicy.markEventsSeen).not.toHaveBeenCalled();
     });
 });

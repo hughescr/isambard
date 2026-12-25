@@ -87,7 +87,7 @@ export { createIdentitySource, type IdentitySource } from './identity-source';
 export { LiveSignals, type Signal, type RecentTool, type RecentChannel, type LiveSignalsDeps } from './live-signals';
 
 // Stream Tracker
-export { StreamTracker, type StreamProgress } from './stream-tracker';
+export { type StreamProgress } from './stream-tracker';
 
 // Continuation Prompt Builder
 export { type ContinuationContext, buildContinuationNote } from './continuation-prompt-builder';
