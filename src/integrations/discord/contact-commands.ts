@@ -11,7 +11,7 @@ import { contactFingerprint, contactIdentifierSchema, createPersonId, type Conta
 import { encodeCustomId, parseCustomId } from '@/utils';
 
 /** Everything that can start a new line in a message. */
-const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/gu;
+const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/g;
 
 /** An identifier on one line, not yet escaped. A line break in it is shown as "↵", or its rest would look like a second identifier. */
 export function identifierLine({ platform, value }: ContactIdentifier): string {
