@@ -285,7 +285,7 @@ describe('Bot Lifecycle Integration', () => {
             expect(botOptions).not.toHaveProperty('agent');
             expect(createDiscordBotSpy).toHaveBeenCalledWith(expect.objectContaining({
                 config:           mockDiscordConfig,
-                identityContext:  expect.any(String),
+                identityContext:  expect.any(Function),
                 questionRegistry: expect.objectContaining({
                     register:            expect.any(Function),
                     resolveWithAnswer:   expect.any(Function),
@@ -301,7 +301,7 @@ describe('Bot Lifecycle Integration', () => {
 
     describe('Memory System Integration', () => {
         it('creates the memory system on the configured database', async () => {
-            const mockContextBuilder = {} as ContextBuilder;
+            const mockContextBuilder = { loadCoreIdentity: async () => 'Test identity' } as ContextBuilder;
             const mockMemoryMcp = {};
 
             spies.push(
@@ -367,7 +367,7 @@ describe('Bot Lifecycle Integration', () => {
                 expect(path).toBe(TEST_APP_DB_PATH);
                 return db;
             });
-            const mockContextBuilder = {} as ContextBuilder;
+            const mockContextBuilder = { loadCoreIdentity: async () => 'Test identity' } as ContextBuilder;
             const mockMemoryMcp = {};
 
             spies.push(

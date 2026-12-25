@@ -170,7 +170,7 @@ describe('Discord Presence Flow (Integration)', () => {
             previousStatus = undefined;
             ledger = createLedgerStore('conversation', { logger: { error: mock() } });
             presence = setupConductorPresence({
-                identityContext:   'Test Bot',
+                identityContext:   async () => 'Test Bot',
                 presenceConfig:    { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 },
                 readyClient:       mockDiscordClient,
                 ledgers:           [ledger],

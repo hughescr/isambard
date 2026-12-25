@@ -11,7 +11,8 @@ import {
     ContactNoIdentifiersError,
     DatabaseOpenRefusedError,
     TransactionRollbackFailedError,
-    ColumnDecryptionError
+    ColumnDecryptionError,
+    IdentityUnreadableError
 } from '@/errors/storage';
 import * as storageErrors from '@/errors/storage';
 
@@ -23,6 +24,7 @@ describe('storage error module surface', () => {
             'ContactNoIdentifiersError',
             'ContactNotFoundError',
             'DatabaseOpenRefusedError',
+            'IdentityUnreadableError',
             'ItemNotFoundError',
             'StorageError',
             'TransactionRollbackFailedError',
@@ -94,6 +96,30 @@ describe('TransactionRollbackFailedError', () => {
         );
         expect(error.cause).toBe(failure);
         expect(error.context).toEqual({ rollbackError: rollbackFailure });
+    });
+});
+
+describe('IdentityUnreadableError', () => {
+    test('says what follows, and keeps the failed read as its cause', () => {
+        const failure = new RangeError('PRIVATE identity text');
+        const error = new IdentityUnreadableError(failure);
+        expect(error).toBeInstanceOf(StorageError);
+        expect(error.name).toBe('IdentityUnreadableError');
+        expect(error.code).toBe(ErrorCode.STORAGE_ERROR);
+        expect(error.cause).toBe(failure);
+        expect(errorsBarrel.IdentityUnreadableError).toBe(IdentityUnreadableError);
+    });
+
+    // The message is logged as plain text, so it must hold none of the text of a foreign error.
+    test.each<[string, unknown, string]>([
+        ['name of an error without a code', new RangeError('PRIVATE identity text'), 'RangeError'],
+        ['name and text code', Object.assign(new RangeError('PRIVATE identity text'), { code: 'SQLITE_IOERR' }), 'RangeError (SQLITE_IOERR)'],
+        ['name and numeric code', Object.assign(new RangeError('PRIVATE identity text'), { code: 0 }), 'RangeError (0)'],
+        ['name alone when the code is neither text nor a number', Object.assign(new RangeError('PRIVATE identity text'), { code: ['PRIVATE'] }), 'RangeError'],
+        ['type of a thrown value that is not an error', 'PRIVATE identity text', 'string'],
+        ['type of a thrown null', null, 'object'],
+    ])('gives only the %s, never the text of the failure', (_what, failure, reason) => {
+        expect(new IdentityUnreadableError(failure).message).toBe(`Izzy's identity could not be read in two attempts, so no session can open with it: ${reason}`);
     });
 });
 

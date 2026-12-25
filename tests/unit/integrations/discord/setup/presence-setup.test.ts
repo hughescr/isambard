@@ -82,12 +82,13 @@ describe('setupConductorPresence', () => {
         return { shouldUpdate: mock(() => true), record: mock(() => undefined) };
     }
 
-    test('forwards getPreviousStatus to createIdleStatusGenerator when provided', () => {
+    test('forwards the identity reader and getPreviousStatus to createIdleStatusGenerator when provided', () => {
         const conversation = makeConversationLedger();
         const getPreviousStatus = mock((): string | undefined => 'previous status text');
+        const identityContext = async () => 'Test identity';
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext,
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -97,6 +98,7 @@ describe('setupConductorPresence', () => {
         });
 
         expect(presenceModule.createIdleStatusGenerator).toHaveBeenCalled();
+        expect(capturedIdleDeps?.identityContext).toBe(identityContext);
         expect(capturedIdleDeps?.getPreviousStatus).toBe(getPreviousStatus);
     });
 
@@ -104,7 +106,7 @@ describe('setupConductorPresence', () => {
         const setPreviousStatus = mock((_text: string) => undefined);
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [makeConversationLedger()],
@@ -120,7 +122,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -140,7 +142,7 @@ describe('setupConductorPresence', () => {
 
         test('the setup result is exactly the presence manager and the ledger unsubscribe', () => {
             const result = setupConductorPresence({
-                identityContext:  'Test identity',
+                identityContext:  async () => 'Test identity',
                 presenceConfig:   MINIMAL_PRESENCE_CONFIG,
                 readyClient:      makeMockClient(),
                 ledgers:          [makeConversationLedger()],
@@ -155,7 +157,7 @@ describe('setupConductorPresence', () => {
             const conversation = makeConversationLedger();
             const perch = createLedgerStore('perch', { logger: { error: mock() } });
             const { unsubscribeLedgers } = setupConductorPresence({
-                identityContext:  'Test identity',
+                identityContext:  async () => 'Test identity',
                 presenceConfig:   MINIMAL_PRESENCE_CONFIG,
                 readyClient:      makeMockClient(),
                 ledgers:          [conversation, perch],
@@ -176,7 +178,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -192,7 +194,7 @@ describe('setupConductorPresence', () => {
     test('applies a new view when a subscribed ledger store changes', () => {
         const conversation = makeConversationLedger();
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -214,7 +216,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
         const throttle = { shouldUpdate: mock(() => false), record: mock(() => undefined) };
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -232,7 +234,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
         const throttle = { shouldUpdate: mock(() => false), record: mock(() => undefined) };
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -252,7 +254,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -268,7 +270,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -286,7 +288,7 @@ describe('setupConductorPresence', () => {
         let paused = false;
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -310,7 +312,7 @@ describe('setupConductorPresence', () => {
         let paused = true;
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -332,7 +334,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -346,7 +348,7 @@ describe('setupConductorPresence', () => {
     test('a turn whose view the throttle holds back still ends the idle period, and an idle view does not', () => {
         const conversation = makeConversationLedger();
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -369,7 +371,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
 
         const result = setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -393,7 +395,7 @@ describe('setupConductorPresence', () => {
         const throttle = { shouldUpdate: mock(() => false), record: mock(() => undefined) };
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -457,7 +459,7 @@ describe('setupConductorPresence', () => {
         const throttle = presenceModule.createPresenceThrottle(12_000, () => now);
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -491,7 +493,7 @@ describe('setupConductorPresence', () => {
         const throttle = { shouldUpdate: mock(() => false), record: mock(() => undefined) };
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -524,7 +526,7 @@ describe('setupConductorPresence', () => {
         const throttle = { shouldUpdate: mock(() => false), record: mock(() => undefined) };
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -551,7 +553,7 @@ describe('setupConductorPresence', () => {
         const throttle = { shouldUpdate: mock(() => false), record: mock(() => undefined) };
 
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation, perch],
@@ -575,7 +577,7 @@ describe('setupConductorPresence', () => {
     test('going idle is held for IDLE_SETTLE_MS: a turn opening inside the window cancels the idle apply entirely', () => {
         const conversation = makeConversationLedger();
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -611,7 +613,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
         const throttle = { shouldUpdate: mock(() => false), record: mock(() => undefined) };
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -649,7 +651,7 @@ describe('setupConductorPresence', () => {
         const conversation = makeConversationLedger();
         const throttle = throttleAlways();
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -677,7 +679,7 @@ describe('setupConductorPresence', () => {
         spies.push(spyOn(globalThis, 'setTimeout').mockImplementation(captureTimeout));
         const conversation = makeConversationLedger();
         setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -702,7 +704,7 @@ describe('setupConductorPresence', () => {
     test('unsubscribeLedgers cancels a pending idle apply', () => {
         const conversation = makeConversationLedger();
         const result = setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],
@@ -724,7 +726,7 @@ describe('setupConductorPresence', () => {
     test('unsubscribeLedgers stops mirroring from every ledger', () => {
         const conversation = makeConversationLedger();
         const { unsubscribeLedgers } = setupConductorPresence({
-            identityContext:  'Test identity',
+            identityContext:  async () => 'Test identity',
             presenceConfig:   MINIMAL_PRESENCE_CONFIG,
             readyClient:      makeMockClient(),
             ledgers:          [conversation],

@@ -61,7 +61,7 @@ Do not message \`Izzy-main\` or \`Izzy-perch\` either — your report is the cha
 
 /** Inputs to {@link buildSubagentSystemPrompt}. */
 export interface BuildSubagentSystemPromptOptions {
-    /** The core identity text, already loaded (e.g. via `IdentityCache.get()`). */
+    /** The core identity text, already loaded (e.g. via `IdentitySource.get()`). */
     identity: string
 }
 

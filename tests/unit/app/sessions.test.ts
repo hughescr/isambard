@@ -135,7 +135,7 @@ function fakeContextBuilder(overrides: Partial<ContextBuilder> = {}): Pick<Conte
 }
 
 /**
- * The `IdentitySource` half of a fake `IdentityCache`: change listeners, a revision counter, and a
+ * A fake `IdentitySource` without its `get()`: change listeners, a revision counter, and a
  * `fireIdentityChange()` that models an identity write (bump the revision, then notify), plus a
  * `setRevision` for tests that need to move the revision from INSIDE a `get()` — the shape of a
  * second write landing mid-load.
@@ -151,9 +151,6 @@ function fakeIdentitySource(): {
     return {
         onChange: jest.fn((listener: () => void) => {
             listeners.push(listener);
-            return () => {
-                listeners.splice(listeners.indexOf(listener), 1);
-            };
         }),
         revision:           jest.fn(() => revisionValue),
         fireIdentityChange: () => {
@@ -180,13 +177,13 @@ function build(overrides: Partial<CreateConversationConductorParams> = {}) {
     const channelListProvider = jest.fn(() => Promise.resolve('#general'));
 
     const params: CreateConversationConductorParams = {
-        config:        DEFAULT_CONFIG,
+        config:         DEFAULT_CONFIG,
         queryFn,
-        mcpShared:     {} as McpSharedDeps,
-        mainModel:     'configured-main',
-        fallbackModel: 'configured-fallback',
+        mcpShared:      {} as McpSharedDeps,
+        mainModel:      'configured-main',
+        fallbackModel:  'configured-fallback',
         contextBuilder,
-        identityCache: { get: identityGet, onChange: identityOnChange, revision: identityRevision },
+        identitySource: { get: identityGet, onChange: identityOnChange, revision: identityRevision },
         taskListReader,
         journal,
         resumeStore,
@@ -1317,13 +1314,13 @@ function buildPerch(overrides: Partial<CreatePerchConductorParams> = {}) {
     const taskListReader = { buildTaskListSummary: jest.fn(() => Promise.resolve(undefined)) };
 
     const params: CreatePerchConductorParams = {
-        config:        DEFAULT_CONFIG,
+        config:         DEFAULT_CONFIG,
         queryFn,
-        mcpShared:     {} as McpSharedDeps,
-        mainModel:     'configured-main',
-        fallbackModel: 'configured-fallback',
+        mcpShared:      {} as McpSharedDeps,
+        mainModel:      'configured-main',
+        fallbackModel:  'configured-fallback',
         contextBuilder,
-        identityCache: { get: identityGet, onChange: identityOnChange, revision: identityRevision },
+        identitySource: { get: identityGet, onChange: identityOnChange, revision: identityRevision },
         taskListReader,
         journal,
         resumeStore,
@@ -1655,7 +1652,7 @@ describe('createPerchConductor', () => {
         expect(h.instances).toHaveLength(1);
     });
 
-    it('builds the perch system prompt once from IdentityCache', async () => {
+    it('builds the perch system prompt once from IdentitySource', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
 
@@ -2416,6 +2413,21 @@ describe('createSessionAmbience', () => {
 describe('session lifecycle await boundaries', () => {
     afterEach(() => {
         jest.restoreAllMocks();
+    });
+
+    it.each(['conversation', 'perch'] as const)('%s is not built when its identity cannot be read (#306)', async (role) => {
+        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+        const failure = new Error('identity unreadable');
+        const h = role === 'conversation' ? build() : buildPerch();
+        h.identityGet.mockRejectedValue(failure);
+
+        const building = role === 'conversation'
+            ? createConversationConductor(h.params as CreateConversationConductorParams)
+            : createPerchConductor(h.params);
+
+        await expect(building).rejects.toBe(failure);
+        expect(h.identityOnChange).not.toHaveBeenCalled();
+        expect(h.instances).toHaveLength(0);
     });
 
     it.each(['conversation', 'perch'] as const)('%s serializes deferred identity reloads so the latest identity wins', async (role) => {

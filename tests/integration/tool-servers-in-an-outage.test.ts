@@ -200,7 +200,7 @@ describe('the tools of a session in an outage', () => {
             mainModel:           'main',
             fallbackModel:       'fallback',
             contextBuilder:      { loadHotState: async () => '', loadRecentEventsSince: async () => [], loadStateTopSet: async () => [], buildPerchContext: async () => '', loadCalendarAgenda: async () => ({ events: [], failed: [], unread: [] }) },
-            identityCache:       { get: async () => 'I am Izzy', onChange: () => () => undefined, revision: () => 0 },
+            identitySource:      { get: async () => 'I am Izzy', onChange: () => undefined, revision: () => 0 },
             taskListReader:      { buildTaskListSummary: async () => undefined },
             channelListProvider: async () => '#general',
             journal:             new FakeJournal(),

@@ -103,6 +103,28 @@ export class TransactionRollbackFailedError extends StorageError {
     }
 }
 
+/** Names a failure by its name and code only: the text of a foreign error can hold private data. */
+function failureNameAndCode(failure: unknown): string {
+    if(!(failure instanceof Error)) {
+        return typeof failure;
+    }
+    const { code } = failure as { code?: unknown };
+    return typeof code === 'string' || typeof code === 'number' ? `${failure.name} (${code})` : failure.name;
+}
+
+/**
+ * Error thrown when Izzy's identity cannot be read, after a second attempt. No session may open
+ * then: it would not know who it is. The failure of the last read is the `cause`; the message,
+ * which is logged, gives only its name and code.
+ */
+export class IdentityUnreadableError extends StorageError {
+    constructor(cause: unknown) {
+        super(`Izzy's identity could not be read in two attempts, so no session can open with it: ${failureNameAndCode(cause)}`);
+        this.name = 'IdentityUnreadableError';
+        this.cause = cause;
+    }
+}
+
 /**
  * Error thrown when an encrypted column value does not decrypt: the key is not the one that
  * encrypted it, the value is damaged or was moved from another cell, or it is not encrypted. The
