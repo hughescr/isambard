@@ -43,7 +43,6 @@ import {
     toSynopsisSeed
 } from './envelope';
 import { InputQueue } from './input-queue';
-import { createInterruptFlag } from './interrupt-flag';
 import { finishedTaskStatus, type Ledger, type LedgerEvent, type LedgerStore, type LedgerTask } from './ledger';
 import type { SessionJournal, ResumeStore } from './ports';
 import { computeRecovery } from './recovery';
@@ -128,7 +127,7 @@ const PENDING_WAKE_TTL_MS = 5 * 60 * 1000;
 /**
  * How long a requested reopen keeps waiting after the last sign that a background task's result is
  * still on its way to the model (#97): a `task_notification` frame, a background task leaving the
- * running set for any reason other than loss, or a turn ending after either. The real SDK delivers
+ * running set, or a turn ending after either. The real SDK delivers
  * a finished task's result as a wake — the `task_notification` frame, then the
  * `<task-notification>` UserPromptSubmit hook, then `system/init`, then the woken turn's assistant
  * frames — and a task that finished mid-turn is only woken once that turn has ended. Closing the
@@ -356,8 +355,6 @@ export interface CreateConductorParams {
      */
     buildOptions:              (resume: string | undefined, cause: SessionOpenCause) => Options
     clock:                     Clock
-    /** Reads the process's current resident set size, in bytes. */
-    readRss:                   () => number
     ledgerStore:               LedgerStore
     config:                    SessionConfig
     /** `config.retry.claude` — drives `is_error` resubmission, on the injected `clock`. */
@@ -748,7 +745,7 @@ function isLaterRunOf(before: LedgerTask | undefined, after: LedgerTask): before
  */
 export function createConductor(params: CreateConductorParams): Conductor {
     const {
-        role, queryFn, buildOptions, clock, readRss, ledgerStore, config, retryPolicy,
+        role, queryFn, buildOptions, clock, ledgerStore, config, retryPolicy,
         journal, resumeStore, buildBootBundle, renderBootBundleFallback, logger, onTurnFrame, taskLaunches, onWakeTurnSettled, onSessionLost,
     } = params;
     const classifyError = params.classifyError ?? classifyClaudeError;
@@ -887,9 +884,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * Journals task lifecycle facts by diffing `previousTasks` against `ledger.tasks`. Reads the
      * causing {@link LedgerEvent} (not just the resulting snapshot) to tell WHY a task left
-     * `ledger.tasks` — an explicit `task_lost` event, or `session_opened` resetting the task list
-     * wholesale on a fallback reopen, both journal `task_lost`; anything else (normally a
-     * `task_notification` frame) journals `task_finished` carrying the terminal status the ledger
+     * `ledger.tasks` — `session_opened` resetting the task list wholesale on a reopen journals
+     * `task_lost`; anything else (normally a `task_notification` frame) journals `task_finished` carrying the terminal status the ledger
      * gave the task on its way to `ledger.finishedTasks`. A task that had ALREADY finished before
      * this event but whose finished status the event changed — a `task_notification` landing after
      * `background_tasks_changed` dropped the task as `'stopped'`, or after a loss — journals another
@@ -913,12 +909,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
             }
         }
         const isReopen = event.type === 'session_opened';
-        const explicitlyLostTaskId = event.type === 'task_lost' ? event.taskId : undefined;
         for(const [id, task] of previousTasks) {
             if(!currentTaskIds.has(id)) {
-                // Stryker disable next-line llm: both operands are string | undefined, where == and === agree (an undefined taskId is falsy against a string key either way)
-                const lost = isReopen || id === explicitlyLostTaskId;
-                journal.append(lost
+                journal.append(isReopen
                     ? { type: 'task_lost', at: now(), taskId: id, description: task.description }
                     : { type: 'task_finished', at: now(), taskId: id, description: task.description, outcome: finishedOutcomeOf(ledger, id) });
             }
@@ -942,7 +935,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      */
     function journalFinishedCorrections(ledger: Ledger): void {
         for(const after of ledger.finishedTasks) {
-            // Stryker disable next-line LlmArgument: isCorrectionOf (conductor.ts:710-712) compares id and finishedAt with === on both records, so it is symmetric and `isCorrectionOf(task, after)` returns the same value for every pair; no other LlmArgument mutant sits on this line
+            // Stryker disable next-line LlmArgument: isCorrectionOf compares id and finishedAt with === on both records, so it is symmetric and `isCorrectionOf(task, after)` returns the same value for every pair; no other LlmArgument mutant sits on this line
             const before = previousFinishedTasks.find(task => isCorrectionOf(after, task));
             if(before !== undefined && before.status !== after.status) {
                 journal.append({ type: 'task_finished', at: now(), taskId: after.id, description: after.description, outcome: finishedOutcomeOf(ledger, after.id, after.runId) });
@@ -996,9 +989,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /**
      * Feeds a held requested reopen (#97) from ledger changes; must run BEFORE
      * {@link journalTaskLifecycle}, which moves `previousTasks` on. A background task leaving the
-     * running set other than by an explicit `task_lost` (a `background_tasks_changed` drop, or its
-     * `task_notification`) starts (or restarts) the {@link REOPEN_WAKE_SETTLE_MS} window; a lost
-     * task has no result to wait for. A `task_notification` frame restarts the window too, but
+     * running set (a `background_tasks_changed` drop, or its `task_notification`) starts (or
+     * restarts) the {@link REOPEN_WAKE_SETTLE_MS} window. A `task_notification` frame restarts the window too, but
      * {@link onFrame} sees to that directly, since a ledger subscriber never hears of a notification
      * the ledger ignores. A `session_opened` reset also lands here, but {@link finishOpen} clears
      * the window straight after it.
@@ -1009,25 +1001,25 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * removes nothing needs no re-arm: it can only extend a hold, and the armed timer re-evaluates
      * at the boundary it already holds.
      */
-    function noteBackgroundWorkChange(ledger: Ledger, event: LedgerEvent): void {
+    function noteBackgroundWorkChange(ledger: Ledger): void {
         const runningIds = new Set(ledger.tasks.map(task => task.id));
         const backgroundLeft = [...previousTasks.values()].some(task => task.background && !runningIds.has(task.id));
-        if(backgroundLeft && event.type !== 'task_lost') {
-            wakeSettleFrom = clock.now();
+        if(!backgroundLeft) {
+            return;
         }
-        if(backgroundLeft && pendingReopen !== undefined && !shuttingDown) {
+        wakeSettleFrom = clock.now();
+        if(pendingReopen !== undefined && !shuttingDown) {
             armReopenRecheck(0);
         }
     }
 
     ledgerStore.subscribe((ledger, event) => {
         // Advance previousCompaction BEFORE any side effect: the store notifies synchronously and
-        // reentrantly, and both side effects below can dispatch — processQueue's beginTurn
-        // (turn_submitted) and a timeout's interrupt (interrupt_requested). A nested notification
-        // that still saw 'compacting' here would journal the same transition a second time.
+        // reentrantly, and processQueue's beginTurn below dispatches (turn_submitted). A nested
+        // notification that still saw 'compacting' here would journal the same transition twice.
         const compactionEnded = previousCompaction === 'compacting' && ledger.compaction === 'none';
         previousCompaction = ledger.compaction;
-        noteBackgroundWorkChange(ledger, event);
+        noteBackgroundWorkChange(ledger);
         journalTaskLifecycle(ledger, event);
 
         if(compactionEnded) {
@@ -1104,7 +1096,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
         } else {
             pendingQueue.push(item);
         }
-        ledgerStore.dispatch({ type: 'envelope_queued', kind: item.envelope.kind, origin: item.envelope.origin, at: now() });
     }
 
     function beginTurn(item: QueuedItem): void {
@@ -1117,7 +1108,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             id: item.envelope.id, item, kind: item.envelope.kind, channelId: item.envelope.channelId, authorId: item.envelope.authorId, origin: item.envelope.origin, tracker: new StreamTracker(), escalationArmed: false,
         };
         const meta: EnvelopeMeta = {
-            id: item.envelope.id, kind: item.envelope.kind, queuedAt: at, channelId: item.envelope.channelId, seed: item.envelope.synopsisSeed, origin: item.envelope.origin,
+            id: item.envelope.id, kind: item.envelope.kind, channelId: item.envelope.channelId, seed: item.envelope.synopsisSeed,
         };
         ledgerStore.dispatch({ type: 'turn_submitted', envelope: meta, at });
         journal.append({
@@ -1176,7 +1167,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         currentTurn.interruptSource = source;
-        ledgerStore.dispatch({ type: 'interrupt_requested', at: now() });
         logger.debug({ reason, source }, 'Conductor requesting interrupt');
         try {
             await handle.interrupt();
@@ -1355,9 +1345,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             settleTurn(turn, frame);
         }
         // Stryker restore llm
-        // Stryker disable llm: readRss is backed by process.memoryUsage().rss, a non-negative integer, so `|| 0` cannot change the dispatched value
-        ledgerStore.dispatch({ type: 'tick', rssBytes: readRss(), at: now() });
-        // Stryker restore llm
         // Between here and guard.onTurnEnd() resolving, currentTurn is null but a `/compact` turn
         // may be about to begin (submitCompact -> beginTurn, driven from inside onTurnEnd itself).
         // awaitingTurnEnd blocks onFrame's spontaneous-notification-turn branch for exactly this
@@ -1486,7 +1473,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             id: envelope.id, item, kind: 'task', channelId: envelope.channelId, authorId: envelope.authorId, tracker: new StreamTracker(), escalationArmed: false,
         };
         const meta: EnvelopeMeta = {
-            id: envelope.id, kind: envelope.kind, queuedAt: at, channelId: envelope.channelId, seed: envelope.synopsisSeed,
+            id: envelope.id, kind: envelope.kind, channelId: envelope.channelId, seed: envelope.synopsisSeed,
         };
         ledgerStore.dispatch({ type: 'turn_submitted', envelope: meta, at });
         journal.append({
@@ -1529,7 +1516,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             id: envelope.id, item, kind: 'peer', tracker: new StreamTracker(), escalationArmed: false,
         };
         ledgerStore.dispatch({
-            type: 'turn_submitted', envelope: { id: envelope.id, kind: 'peer', queuedAt: at, seed: envelope.synopsisSeed }, at,
+            type: 'turn_submitted', envelope: { id: envelope.id, kind: 'peer', seed: envelope.synopsisSeed }, at,
         });
         journal.append({ type: 'envelope_submitted', at, envelopeId: envelope.id, kind: 'peer' });
     }
@@ -1704,7 +1691,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return new Promise((resolve, reject) => {
             let settled = false;
             const queue = new InputQueue();
-            const interrupting = createInterruptFlag();
             const options = buildOptions(resumeId, cause);
             // Counted here, at the single point where a query's options are actually built, so
             // `maybeStartRequestedReopen` can tell "a query already captured the new prompt" from
@@ -1717,7 +1703,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 queryFn,
                 options,
                 queue,
-                interrupting,
                 onFrame: (frame) => {
                     if(!settled && frame.type === 'result') {
                         logger.warn({ subtype: frame.subtype }, 'Session emitted a result before system/init; not a turn result');
@@ -1960,10 +1945,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return false;
         }
         // Stryker restore llm
-        // Deliberately does NOT dispatch `envelope_queued`: that ledger event is only ever
-        // balanced by `turn_submitted` (see `enqueue`/`beginTurn`), and this seam by construction
-        // never opens a turn — dispatching it here would permanently inflate `ledger.queued.other`
-        // for the life of the process (see Q5 review finding).
         pushQuiet(currentQueue, toSdkUserMessage(envelope), onConsumed);
         return true;
     }

@@ -1178,8 +1178,9 @@ describe('createApp', () => {
             };
         }
 
-        function tickEvent(): LedgerEvent {
-            return { type: 'tick', rssBytes: 0, at: new Date() };
+        /** Any ledger event: the subscribers under test read the ledger, not the event. */
+        function anyEvent(): LedgerEvent {
+            return { type: 'compaction_failed', at: new Date() };
         }
 
         test('passes a working isPerchPaused function into createDiscordBot, initially false', async () => {
@@ -1219,8 +1220,8 @@ describe('createApp', () => {
             // (cost-ceiling.ts's own doc) — emit a $0 baseline event first, matching production
             // (the ledger starts at $0 when the ceiling subscribes at boot), then the delta that
             // actually crosses the ceiling.
-            conversationLedgerStore.emit({ ...initialLedger('conversation'), cost: { cumulativeUsd: 0, lastTurnUsd: 0 } }, tickEvent());
-            conversationLedgerStore.emit({ ...initialLedger('conversation'), cost: { cumulativeUsd: 2, lastTurnUsd: 0 } }, tickEvent());
+            conversationLedgerStore.emit({ ...initialLedger('conversation'), cost: { cumulativeUsd: 0 } }, anyEvent());
+            conversationLedgerStore.emit({ ...initialLedger('conversation'), cost: { cumulativeUsd: 2 } }, anyEvent());
 
             expect(botOptions.isPerchPaused!()).toBe(true);
         });
@@ -1243,8 +1244,8 @@ describe('createApp', () => {
             await createApp();
 
             const botOptions = createBotSpy.mock.calls[0]?.[0] as unknown as { isPerchPaused?: () => boolean };
-            perchLedgerStore.emit({ ...initialLedger('perch'), cost: { cumulativeUsd: 0, lastTurnUsd: 0 } }, tickEvent());
-            perchLedgerStore.emit({ ...initialLedger('perch'), cost: { cumulativeUsd: 2, lastTurnUsd: 0 } }, tickEvent());
+            perchLedgerStore.emit({ ...initialLedger('perch'), cost: { cumulativeUsd: 0 } }, anyEvent());
+            perchLedgerStore.emit({ ...initialLedger('perch'), cost: { cumulativeUsd: 2 } }, anyEvent());
 
             expect(botOptions.isPerchPaused!()).toBe(true);
         });
@@ -1264,7 +1265,7 @@ describe('createApp', () => {
             await createApp();
 
             const botOptions = createBotSpy.mock.calls[0]?.[0] as unknown as { isPerchPaused?: () => boolean };
-            conversationLedgerStore.emit({ ...initialLedger('conversation'), cost: { cumulativeUsd: 1000, lastTurnUsd: 0 } }, tickEvent());
+            conversationLedgerStore.emit({ ...initialLedger('conversation'), cost: { cumulativeUsd: 1000 } }, anyEvent());
 
             expect(botOptions.isPerchPaused!()).toBe(false);
         });
@@ -1324,7 +1325,7 @@ describe('createApp', () => {
                 const observedAt = new Date('2026-09-09T20:00:00.000Z');
                 return {
                     ...initialLedger(role),
-                    quota: { fiveHour: { utilization, resetsAt: RESETS_AT, source: 'headers', observedAt }, revisedAt: observedAt },
+                    quota: { fiveHour: { utilization, resetsAt: RESETS_AT, observedAt } },
                 };
             }
 
@@ -1343,10 +1344,10 @@ describe('createApp', () => {
                 await createApp();
 
                 const botOptions = createBotSpy.mock.calls[0]?.[0] as unknown as { isPerchPaused?: () => boolean };
-                conversationLedgerStore.emit(ledgerAtFiveHour('conversation', 89), tickEvent());
+                conversationLedgerStore.emit(ledgerAtFiveHour('conversation', 89), anyEvent());
                 expect(botOptions.isPerchPaused!()).toBe(false);
 
-                conversationLedgerStore.emit(ledgerAtFiveHour('conversation', 90), tickEvent());
+                conversationLedgerStore.emit(ledgerAtFiveHour('conversation', 90), anyEvent());
                 expect(botOptions.isPerchPaused!()).toBe(true);
             });
 
@@ -1368,12 +1369,12 @@ describe('createApp', () => {
                 await createApp();
 
                 const botOptions = createBotSpy.mock.calls[0]?.[0] as unknown as { isPerchPaused?: () => boolean };
-                perchLedgerStore.emit(ledgerAtFiveHour('perch', 95), tickEvent());
+                perchLedgerStore.emit(ledgerAtFiveHour('perch', 95), anyEvent());
 
                 expect(botOptions.isPerchPaused!()).toBe(true);
             });
 
-            test('configures Anthropic quota as SDK-only without sending OAuth to the provider report', async () => {
+            test('sends no credential to the provider report when no gateway token is configured', async () => {
                 wireHappyPath(spies, { timezone: 'UTC' });
                 const ambienceSpy = spyOn(staticSessionsModule, 'createSessionAmbience');
                 spies.push(ambienceSpy);
@@ -1382,9 +1383,7 @@ describe('createApp', () => {
                 await createApp();
 
                 const quota = ambienceSpy.mock.calls[0]?.[0].quota;
-                expect(quota.anthropicQuotaSource).toBe('sdk');
                 expect(quota.headers?.()).toEqual({});
-                expect(quota.fallbackHeaders).toBeUndefined();
             });
 
             test('the shared quota poller\'s recurring timer is armed by app.start() and cancelled by app.stop()', async () => {

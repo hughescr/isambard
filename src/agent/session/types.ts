@@ -54,16 +54,16 @@ export type SessionQueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>, o
 
 /**
  * The full set of envelope kinds the ledger and conductor key off of. See {@link EnvelopeOrigin}
- * for the separate "is a human waiting on this" concept the ledger's `queued.human` and the
- * conductor's same-channel pre-emption actually key on. Nothing builds a `wrapup` envelope any more
- * (#318); the kind stays because the stored session journals hold rows of it.
+ * for the separate "is a human waiting on this" concept the conductor's same-channel pre-emption
+ * actually keys on. Nothing builds a `wrapup` envelope any more (#318); the kind stays because the
+ * stored session journals hold rows of it.
  */
 export type EnvelopeKind = 'discord' | 'perch' | 'notification' | 'catchup' | 'wrapup' | 'continuation' | 'compact' | 'boot' | 'task' | 'peer';
 
 /**
- * Marks an envelope (and the turn/ledger accounting it feeds) as one a human is synchronously
- * waiting on, independent of {@link EnvelopeKind}: the ledger's `queued.human` count and the
- * conductor's same-channel pre-emption test `role === 'human'` rather than `kind === 'discord'`.
+ * Marks an envelope (and the turn it opens) as one a human is synchronously waiting on,
+ * independent of {@link EnvelopeKind}: the conductor's same-channel pre-emption tests
+ * `role === 'human'` rather than `kind === 'discord'`.
  * `platform` is a single-member union today; extend it the day a second human-facing platform
  * exists rather than overloading `role`.
  */
@@ -74,23 +74,14 @@ export interface EnvelopeOrigin {
 
 /**
  * The minimal envelope shape the ledger keys `turn_submitted` events on — distinct from
- * {@link Envelope} (the full domain type built by the P6 envelope builders): `queuedAt` is when
- * the envelope entered the queue, which the ledger subtracts from the first assistant frame's
- * timestamp to compute `latency.bySource`; `Envelope.createdAt` is not a substitute for it.
+ * {@link Envelope} (the full domain type built by the P6 envelope builders).
  */
 export interface EnvelopeMeta {
     id:         string
     kind:       EnvelopeKind
-    queuedAt:   Date
     channelId?: ChannelId
     /** The submitting {@link Envelope.synopsisSeed}, carried through to `LedgerTurn.seed` so the presence synopsis attachment can seed a generation without reaching back for the envelope. */
     seed?:      string
-    /** The submitting {@link Envelope.origin}, read by the ledger's `queued.human` accounting instead of `kind`. */
-    origin?:    EnvelopeOrigin
-    perch?: {
-        slot:   string
-        endsAt: Date
-    }
 }
 
 /**
@@ -141,7 +132,7 @@ export interface DiscordQueryEnvelope extends EnvelopeBase {
     kind:      'discord'
     channelId: ChannelId
     authorId?: UserId
-    /** The human origin the ledger and conductor key off of; projected (not forwarded verbatim) onto the SDK's `SDKUserMessage.origin` by `toSdkUserMessage`. */
+    /** The human origin the conductor keys off of; projected (not forwarded verbatim) onto the SDK's `SDKUserMessage.origin` by `toSdkUserMessage`. */
     origin:    EnvelopeOrigin
     peer?:     never
 }

@@ -3,15 +3,14 @@
  *
  * Two facts every turn of either session should carry without asking for them:
  *
- * 1. **What the other session is doing** — `Perch: slot "reflection" until 15:00, working on
- *    drafting the note, 1 workflow running`, or `Conversation: idle since 14:02`. Composed from
- *    the OTHER role's ledger: its open turn, that turn's phase, that turn's synopsis (the
- *    LLM-generated `LedgerTurn.synopsis`), its running tasks, and — for a live perch slot turn — the slot fields
- *    the perch envelope's {@link import('./types').EnvelopeMeta} put on `Ledger.perch`.
+ * 1. **What the other session is doing** — `Perch: thinking, working on drafting the note, 1
+ *    workflow running`, or `Conversation: idle since 14:02`. Composed from the OTHER role's
+ *    ledger: its open turn, that turn's phase, that turn's synopsis (the LLM-generated
+ *    `LedgerTurn.synopsis`) and its running tasks.
  * 2. **Vendor capacity** — a vendor-keyed JSON block under `Quota:`. Fresh utraque reports
- *    carry explicit lookup, observation, window, reset and balance fields. In SDK-only Anthropic
- *    mode, Anthropic instead comes solely from ledger updates whose last source is an SDK
- *    rate-limit event; a missing event is rendered explicitly as unknown. Ledger windows are
+ *    carry explicit lookup, observation, window, reset and balance fields. Anthropic quota
+ *    instead comes solely from the ledgers, which SDK `rate_limit_event` frames fill; a missing
+ *    event is rendered explicitly as unknown. Ledger windows are
  *    merged PER WINDOW across both sessions by each window's own `observedAt` stamp — see
  *    {@link freshestWindow} — and their per-window age is labelled unknown.
  *
@@ -19,7 +18,7 @@
  * envelope builder takes it, and the once-after-boot "shared with Craig's own sessions" note is a
  * caller-owned flag ({@link ComposeAmbientLinesParams.sharedQuotaNote}) rather than a module-level
  * latch — the composition root (`src/app/sessions.ts`) owns that flag per role, so each session
- * sees the note exactly once, on the first turn where a quota line actually renders.
+ * sees the note exactly once, on the first turn that carries a quota line.
  * `src/agent/time-header.ts`'s `formatTimeHeader` stays pure and ledger-unaware for the same
  * reason: {@link withAmbientLines} is what joins the two.
  *
@@ -27,9 +26,8 @@
  */
 import { DateTime } from 'luxon';
 import type { ActivityPhase } from './activity-phase';
-import type { Ledger, LedgerQuota, LedgerTask, QuotaWindow, QuotaWindowObservation, QuotaWindows } from './ledger';
+import type { Ledger, LedgerQuota, LedgerTask, QuotaWindow, QuotaWindowObservation } from './ledger';
 import type {
-    AnthropicQuotaSource,
     VendorBalance,
     VendorHistory,
     VendorQuota,
@@ -49,26 +47,24 @@ import type { SessionRole } from './types';
  */
 export type TimeHeaderProvider = (userTimezone?: string) => string;
 
-/** Every rendered quota line starts with this; the composition root keys its once-note off it. */
+/** Every rendered quota line starts with this. */
 export const QUOTA_LINE_PREFIX = 'Quota: ';
 const QUOTA_GROUP_WINDOWS: Readonly<Record<string, string>> = { session: '5h', weekly: '1w' };
 
 /** Parameters for {@link composeAmbientLines}. */
 export interface ComposeAmbientLinesParams {
     /** The ledger of the session the header is being built for. */
-    self:                  Ledger
+    self:              Ledger
     /** The other role's ledger, when this process has one (perch is optional). */
-    other?:                Ledger
+    other?:            Ledger
     /** Stamped by the caller from its own {@link import('./types').Clock}; never read here. */
-    now:                   Date
+    now:               Date
     /** IANA zone every rendered wall-clock stamp is expressed in. */
-    timezone:              string
+    timezone:          string
     /** True to append the shared-subscription note to the quota line — see the module doc. */
-    sharedQuotaNote?:      boolean
+    sharedQuotaNote?:  boolean
     /** Latest independently-fresh utraque provider report, when the report route is available. */
-    providerSnapshot?:     VendorSnapshot
-    /** Which Anthropic quota path this composition intentionally treats as authoritative. */
-    anthropicQuotaSource?: AnthropicQuotaSource
+    providerSnapshot?: VendorSnapshot
 }
 
 /** The label each role is announced under in the other-session line. */
@@ -85,7 +81,7 @@ function formatStamp(when: Date, now: Date, timezone: string): string {
     return at.hasSame(today, 'day') ? at.toFormat('HH:mm') : at.toFormat('ccc HH:mm');
 }
 
-/** One verb per {@link ActivityPhase} type, for a turn that is not a perch slot turn. */
+/** One verb per {@link ActivityPhase} type. */
 function phaseVerb(phase: ActivityPhase | null): string {
     if(phase === null) {
         return 'working';
@@ -104,12 +100,10 @@ function phaseVerb(phase: ActivityPhase | null): string {
 }
 
 /**
- * The leading clause of the other-session line: the perch slot for a live perch slot turn,
- * `compacting` for any other open turn while `ledger.compaction` says so (the single "compacting"
- * authority), the phase verb otherwise, and `idle since <stamp>` (or a bare `idle`, before this
- * process has ever closed a turn on that session) when nothing is running. `ledger.perch` is
- * sticky — it survives the turn that set it — so the slot is only rendered while a `perch`-kind
- * turn is actually open, never afterwards and never for a Discord turn on the perch session.
+ * The leading clause of the other-session line: `compacting` for an open turn while
+ * `ledger.compaction` says so (the single "compacting" authority), the phase verb for any other
+ * open turn, and `idle since <stamp>` (or a bare `idle`, before this process has ever closed a
+ * turn on that session) when nothing is running.
  */
 function describeActivity(ledger: Ledger, now: Date, timezone: string): string {
     const { turn } = ledger;
@@ -117,10 +111,6 @@ function describeActivity(ledger: Ledger, now: Date, timezone: string): string {
         return ledger.lastTurnEndedAt === undefined
             ? 'idle'
             : `idle since ${formatStamp(ledger.lastTurnEndedAt, now, timezone)}`;
-    }
-    if(turn.kind === 'perch' && ledger.perch.slot !== undefined) {
-        const until = ledger.perch.endsAt === undefined ? '' : ` until ${formatStamp(ledger.perch.endsAt, now, timezone)}`;
-        return `slot "${ledger.perch.slot}"${until}`;
     }
     if(ledger.compaction === 'compacting') {
         return 'compacting';
@@ -680,20 +670,13 @@ function providerData(provider: VendorStatus, previous: VendorStatus | undefined
     };
 }
 
-function providerUnavailable(provider: VendorStatus, reportExpired: boolean): boolean {
-    if(provider.freshness.stale || reportExpired || provider.errors.some(error => error.section === 'quota')) {
-        return true;
-    }
-    return provider.quota === undefined || provider.quota.available === false;
-}
-
+/** One of the ledger's own Anthropic windows. */
 function windowData(
     id: string,
     window: QuotaWindow,
     now: Date,
-    provider?: string,
-    history?: VendorHistory,
-    prices?: VendorReferencePrices
+    history: VendorHistory | undefined,
+    prices: VendorReferencePrices | undefined
 ): Record<string, unknown> {
     const identity = { id, window: id === 'five_hour' ? '5h' : '1w' };
     return window.resetsAt !== undefined && window.resetsAt <= now
@@ -703,23 +686,8 @@ function windowData(
             used_percent:      window.utilization,
             remaining_percent: roundedComplement(window.utilization),
             resets_at:         window.resetsAt === undefined ? undefined : iso(window.resetsAt),
-            ...provider === undefined ? {} : quotaEstimateData(provider, identity.window, window.utilization, window.resetsAt, history, prices),
+            ...quotaEstimateData('anthropic', identity.window, window.utilization, window.resetsAt, history, prices),
         };
-}
-
-function directFallbackData(windows: QuotaWindows, collectedAt: Date, now: Date): Record<string, unknown> {
-    const quotas = [
-        ...windows.fiveHour === undefined ? [] : [windowData('five_hour', windows.fiveHour, now)],
-        ...windows.sevenDay === undefined ? [] : [windowData('seven_day', windows.sevenDay, now)],
-    ];
-    if(quotas.length === 0) {
-        return { quota_lookup: { status: 'unknown', error: 'quota_api_no_reading', last_attempt_at: iso(collectedAt), source: 'direct_anthropic' } };
-    }
-    return {
-        quota_lookup: { status: 'ok', last_attempt_at: iso(collectedAt), source: 'direct_anthropic' },
-        observed_at:  iso(collectedAt),
-        quotas,
-    };
 }
 
 function quotaBlock(data: Record<string, unknown>): string {
@@ -727,7 +695,7 @@ function quotaBlock(data: Record<string, unknown>): string {
     return `${QUOTA_LINE_PREFIX}\n\`\`\`json\n${JSON.stringify(data, undefined, 2)}\n\`\`\``;
 }
 
-function sdkProviderLine(
+function providerLine(
     snapshot: VendorSnapshot,
     selfQuota: LedgerQuota | undefined,
     otherQuota: LedgerQuota | undefined,
@@ -749,72 +717,10 @@ function sdkProviderLine(
     const anthropic = snapshot.providers.find(provider => provider.provider === 'anthropic');
     const history = usableHistory(anthropic);
     const estimateContext = freshEstimateContext(anthropic, history, reportExpiredAt);
-    const ledger = sdkLedgerFallbackData(
-        selfQuota,
-        otherQuota,
-        now,
-        estimateContext.history,
-        estimateContext.prices
-    );
     data.anthropic = {
-        ...(ledger ?? { quota_values: { status: 'unknown', reason: 'no_sdk_quota_reading' } }),
+        ...ledgerQuotaData(selfQuota, otherQuota, now, estimateContext.history, estimateContext.prices),
         estimates: anthropic === undefined ? undefined : providerEstimatesData(anthropic, history, []),
     };
-    data.note = sharedNote ? 'Subscription quotas are shared; provider balances are separate.' : undefined;
-    return quotaBlock(data);
-}
-
-function providerLine(
-    snapshot: VendorSnapshot,
-    selfQuota: LedgerQuota | undefined,
-    otherQuota: LedgerQuota | undefined,
-    now: Date,
-    _timezone: string,
-    sharedNote: boolean,
-    anthropicQuotaSource: AnthropicQuotaSource
-): string {
-    if(anthropicQuotaSource === 'sdk') {
-        return sdkProviderLine(snapshot, selfQuota, otherQuota, now, sharedNote);
-    }
-    const reportExpiredAt = snapshot.expiresAt !== undefined && snapshot.expiresAt <= now ? snapshot.expiresAt : undefined;
-    const fallback = snapshot.anthropicFallback === undefined || snapshot.anthropicFallback.expiresAt <= now
-        ? undefined
-        : directFallbackData(snapshot.anthropicFallback.windows, snapshot.anthropicFallback.collectedAt, now);
-    const anthropicReport = snapshot.providers.find(provider => provider.provider === 'anthropic');
-    const anthropicHistory = usableHistory(anthropicReport);
-    const estimateContext = freshEstimateContext(anthropicReport, anthropicHistory, reportExpiredAt);
-    const sdkFallback = sdkLedgerFallbackData(
-        selfQuota,
-        otherQuota,
-        now,
-        estimateContext.history,
-        estimateContext.prices
-    );
-    const entries = snapshot.providers.map((provider) => {
-        const unavailableAnthropic = provider.provider === 'anthropic' && providerUnavailable(provider, reportExpiredAt !== undefined);
-        if(unavailableAnthropic && fallback !== undefined) {
-            return [provider.provider, fallback] as const;
-        }
-        const data = providerData(
-            provider,
-            snapshot.previous?.providers.find(previous => previous.provider === provider.provider),
-            reportExpiredAt,
-            snapshot.generatedAt,
-            now
-        );
-        return [provider.provider, unavailableAnthropic && sdkFallback !== undefined
-            ? { ...data, quota_values: sdkFallback.quota_values, quotas: sdkFallback.quotas }
-            : data] as const;
-    });
-    const data: Record<string, unknown> = Object.fromEntries(entries);
-    const anthropicFallback = fallback ?? sdkFallback;
-    if(!Object.hasOwn(data, 'anthropic') && anthropicFallback !== undefined) {
-        data.anthropic = anthropicFallback;
-    }
-    // Stryker disable next-line llm: Object.keys(...).length is never negative, so <= 0 and === 0 coincide
-    if(Object.keys(data).length === 0) {
-        data.anthropic = { quota_lookup: { status: 'unknown', error: 'quota_api_no_reading', last_attempt_at: iso(snapshot.generatedAt) } };
-    }
     data.note = sharedNote ? 'Subscription quotas are shared; provider balances are separate.' : undefined;
     return quotaBlock(data);
 }
@@ -828,9 +734,7 @@ type UnifiedWindowName = 'fiveHour' | 'sevenDay';
  *
  * The subscription is one account, so either ledger describes the same windows — but they are
  * refreshed independently: a `rate_limit_event` frame folds only into the emitting role's ledger,
- * emission is change-driven rather than per-turn, and the usage poller (the only path that writes
- * both at once) targets an endpoint whose shape is UNVERIFIED. So neither ledger is reliably the
- * fresher one, and a ledger can legitimately know a window the other does not (a frame with no
+ * and emission is change-driven rather than per-turn. So neither ledger is reliably the fresher one, and a ledger can legitimately know a window the other does not (a frame with no
  * `unifiedWindows` files only the window that tripped the emit). Per window, then: the reading
  * with the later `observedAt` wins, a ledger carrying no such window never wins, and a tie goes
  * to `self` — the session actually about to spend. Reading each window's OWN stamp (rather than a
@@ -849,121 +753,50 @@ function freshestWindow(name: UnifiedWindowName, self: LedgerQuota | undefined, 
     return theirs.observedAt.getTime() > mine.observedAt.getTime() ? theirs : mine;
 }
 
-/**
- * `quota` with every window that is NOT headers-sourced dropped, window by window — used by
- * {@link sdkLedgerFallbackData} so a ledger whose five-hour window came from `rate_limit_event`
- * still renders that window in SDK-only mode even when the SAME ledger's seven-day window came
- * from the poller, rather than nulling the whole ledger over one poll-sourced sibling. `perModel`
- * is dropped outright rather than filtered: {@link ledgerFallbackData}'s unified-window path never
- * reads it, so there is nothing to filter, and threading it through would invite a future caller
- * to assume it had been.
- */
-function headersOnly(quota: LedgerQuota | undefined): LedgerQuota | undefined {
-    if(quota === undefined) {
-        return undefined;
-    }
-    return {
-        fiveHour:  quota.fiveHour?.source === 'headers' ? quota.fiveHour : undefined,
-        sevenDay:  quota.sevenDay?.source === 'headers' ? quota.sevenDay : undefined,
-        revisedAt: quota.revisedAt,
-    };
-}
-
-function ledgerFallbackData(
+/** The Anthropic entry's quota fields, from the two sessions' ledgers; explicitly unknown when neither holds a window. */
+function ledgerQuotaData(
     self: LedgerQuota | undefined,
     other: LedgerQuota | undefined,
     now: Date,
-    provider?: string,
     history?: VendorHistory,
     prices?: VendorReferencePrices
-): Record<string, unknown> | undefined {
+): Record<string, unknown> {
     const fiveHour = freshestWindow('fiveHour', self, other);
     const sevenDay = freshestWindow('sevenDay', self, other);
     const quotas = [
-        ...fiveHour === undefined ? [] : [windowData('five_hour', fiveHour, now, provider, history, prices)],
-        ...sevenDay === undefined ? [] : [windowData('seven_day', sevenDay, now, provider, history, prices)],
+        ...fiveHour === undefined ? [] : [windowData('five_hour', fiveHour, now, history, prices)],
+        ...sevenDay === undefined ? [] : [windowData('seven_day', sevenDay, now, history, prices)],
     ];
-    if(quotas.length === 0) {
-        return undefined;
-    }
-    const sources = new Set([fiveHour?.source, sevenDay?.source]);
-    sources.delete(undefined);
-    let lastUpdateSource = 'mixed';
-    // Stryker disable next-line llm: quotas is non-empty here and every QuotaWindowObservation carries a defined source, so the set holds one or two entries and size <= 1 coincides with size === 1
-    if(sources.size === 1) {
-        lastUpdateSource = sources.has('headers') ? 'sdk_rate_limit_event' : 'quota_poller';
-    }
-    return {
-        quota_lookup: { status: 'unknown', error: 'quota_api_not_checked' },
-        quota_values: { source: 'session_ledger', last_update_source: lastUpdateSource, age: 'unknown' },
-        quotas,
-    };
-}
-
-function sdkLedgerFallbackData(
-    self: LedgerQuota | undefined,
-    other: LedgerQuota | undefined,
-    now: Date,
-    history?: VendorHistory,
-    prices?: VendorReferencePrices
-): Record<string, unknown> | undefined {
-    const fallback = ledgerFallbackData(
-        headersOnly(self),
-        headersOnly(other),
-        now,
-        'anthropic',
-        history,
-        prices
-    );
-    return fallback === undefined
-        ? undefined
+    return quotas.length === 0
+        ? { quota_values: { status: 'unknown', reason: 'no_sdk_quota_reading' } }
         : {
             quota_values: { status: 'ok', source: 'session_ledger', last_update_source: 'sdk_rate_limit_event', age: 'unknown' },
-            quotas:       fallback.quotas,
+            quotas,
         };
 }
 
-function quotaLine(
-    self: LedgerQuota | undefined,
-    other: LedgerQuota | undefined,
-    now: Date,
-    _timezone: string,
-    sharedNote: boolean,
-    anthropicQuotaSource: AnthropicQuotaSource
-): string | undefined {
-    if(anthropicQuotaSource === 'sdk') {
-        return quotaBlock({
-            anthropic: sdkLedgerFallbackData(self, other, now) ?? { quota_values: { status: 'unknown', reason: 'no_sdk_quota_reading' } },
-            note:      sharedNote ? 'Anthropic quota is shared with Craig\'s own sessions.' : undefined,
-        });
-    }
-    const fallback = ledgerFallbackData(self, other, now);
-    if(fallback === undefined) {
-        return undefined;
-    }
+function quotaLine(self: LedgerQuota | undefined, other: LedgerQuota | undefined, now: Date, sharedNote: boolean): string {
     return quotaBlock({
-        anthropic: fallback,
+        anthropic: ledgerQuotaData(self, other, now),
         note:      sharedNote ? 'Anthropic quota is shared with Craig\'s own sessions.' : undefined,
     });
 }
 
 /**
  * Composes the ambient lines for one session's next turn — at most one other-session line and
- * at most one quota line, in that order. See the module doc for the shapes and for why this is
- * pure.
+ * then the quota line. See the module doc for the shapes and for why this is pure.
  * @param params See {@link ComposeAmbientLinesParams}.
- * @returns Zero to two lines, ready for {@link withAmbientLines}.
+ * @returns One or two lines, ready for {@link withAmbientLines}.
  */
 export function composeAmbientLines(params: ComposeAmbientLinesParams): string[] {
-    const { self, other, now, timezone, sharedQuotaNote = false, providerSnapshot, anthropicQuotaSource = 'provider' } = params;
+    const { self, other, now, timezone, sharedQuotaNote = false, providerSnapshot } = params;
     // Merged per window from both ledgers rather than taken from one of them — see freshestWindow.
     const quota = providerSnapshot === undefined
-        ? quotaLine(self.quota, other?.quota, now, timezone, sharedQuotaNote, anthropicQuotaSource)
-        : providerLine(providerSnapshot, self.quota, other?.quota, now, timezone, sharedQuotaNote, anthropicQuotaSource);
+        ? quotaLine(self.quota, other?.quota, now, sharedQuotaNote)
+        : providerLine(providerSnapshot, self.quota, other?.quota, now, sharedQuotaNote);
     return [
         ...other === undefined ? [] : [otherSessionLine(other, now, timezone)],
-        // Stryker disable next-line llm: quota is a non-empty string or undefined (quotaBlock always returns the prefix), so !quota and quota === undefined coincide
-        ...quota === undefined ? [] : [quota],
+        quota,
     ];
 }
 

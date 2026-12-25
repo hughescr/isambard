@@ -5,7 +5,6 @@
 import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { InputQueue } from '../../../../src/agent/session/input-queue';
-import { createInterruptFlag } from '../../../../src/agent/session/interrupt-flag';
 import { openSession, sdkFrameToAgentStreamEvent } from '../../../../src/agent/session/session';
 import { fakeQueryFn } from '../../../helpers/fake-query';
 import { mockLogger } from '../../../setup';
@@ -166,7 +165,7 @@ describe('openSession', () => {
         const onClosed = () => undefined;
 
         openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue, interrupting: createInterruptFlag(), onFrame, onClosed,
+            role: 'conversation', queryFn, options: OPTIONS, queue, onFrame, onClosed,
         });
 
         expect(instances).toHaveLength(1);
@@ -177,7 +176,7 @@ describe('openSession', () => {
     test('the init frame sets sessionId() and moves state to open', async () => {
         const { queryFn, instances } = fakeQueryFn();
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
 
         expect(session.state()).toBe('opening');
@@ -195,14 +194,13 @@ describe('openSession', () => {
         const { queryFn, instances } = fakeQueryFn();
         const injectedLogger = { debug: mock(), info: mock(), warn: mock(), error: mock() };
         openSession({
-            role:         'perch',
+            role:     'perch',
             queryFn,
-            options:      OPTIONS,
-            queue:        stubQueue(),
-            interrupting: createInterruptFlag(),
-            logger:       injectedLogger,
-            onFrame:      () => undefined,
-            onClosed:     () => undefined,
+            options:  OPTIONS,
+            queue:    stubQueue(),
+            logger:   injectedLogger,
+            onFrame:  () => undefined,
+            onClosed: () => undefined,
         });
 
         instances[0].emit(initFrame('injected-session'));
@@ -214,7 +212,7 @@ describe('openSession', () => {
     test('session id and open state survive a later non-init frame, and "Session opened" logs only once', async () => {
         const { queryFn, instances } = fakeQueryFn();
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
 
         instances[0].emit(initFrame('sess-abc'));
@@ -232,7 +230,7 @@ describe('openSession', () => {
     test('a second init-shaped frame after the session is already open does not re-log "Session opened"', async () => {
         const { queryFn, instances } = fakeQueryFn();
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
 
         instances[0].emit(initFrame('sess-first'));
@@ -251,7 +249,7 @@ describe('openSession', () => {
         const { queryFn, instances } = fakeQueryFn();
         const received: SDKMessage[] = [];
         openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: frame => received.push(frame), onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: frame => received.push(frame), onClosed: () => undefined,
         });
 
         const first = initFrame('sess-1');
@@ -263,58 +261,34 @@ describe('openSession', () => {
         expect(received).toEqual([first, second]);
     });
 
-    test('interrupt() sets isInterrupting(), calls FakeQuery.interrupt once, and the flag clears on the first result frame observed after it resolves', async () => {
+    test('interrupt() calls FakeQuery.interrupt once and resolves only when the SDK acknowledges it', async () => {
         const { queryFn, instances } = fakeQueryFn();
-        const interrupting = createInterruptFlag();
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting, onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
         const fake = instances[0];
 
-        const interruptPromise = session.interrupt();
-        expect(session.isInterrupting()).toBe(true);
-        expect(interrupting.value).toBe(true);
-        expect(fake.interruptCalls).toBe(1);
-        expect(mockLogger.debug).toHaveBeenCalledWith(expect.objectContaining({ msg: 'Session interrupt requested' }));
-
-        // A result frame BEFORE interrupt() resolves must NOT clear the flag.
-        fake.emit(resultFrame());
+        let settled = false;
+        const interruptPromise = session.interrupt().finally(() => {
+            settled = true;
+        });
         await flush();
-        expect(session.isInterrupting()).toBe(true);
+        expect(settled).toBe(false);
+        expect(fake.interruptCalls).toBe(1);
+        expect(mockLogger.debug).toHaveBeenCalledWith({ role: 'conversation', msg: 'Session interrupt requested' });
 
         fake.resolveInterrupt();
         await interruptPromise;
 
-        fake.emit(initFrame('still-open'));
-        await flush();
-        expect(session.isInterrupting()).toBe(true);
-
-        // The first result frame AFTER interrupt() resolved clears it.
-        fake.emit(resultFrame());
-        await flush();
-        expect(session.isInterrupting()).toBe(false);
-        expect(interrupting.value).toBe(false);
-
-        // Clearing also resets the private latch. A result that arrives while a second interrupt
-        // is still awaiting acknowledgement must not be mistaken for that interrupt's result.
-        const secondInterrupt = session.interrupt();
-        fake.emit(resultFrame());
-        await flush();
-        expect(session.isInterrupting()).toBe(true);
-        fake.resolveInterrupt();
-        await secondInterrupt;
-        fake.emit(resultFrame());
-        await flush();
-        expect(session.isInterrupting()).toBe(false);
+        expect(settled).toBe(true);
+        expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
-    test('generator throw sets state failed, calls onClosed(error), clears the interrupt flag, and queryFn was still only called once', async () => {
+    test('generator throw sets state failed, calls onClosed(error), and queryFn was still only called once', async () => {
         const { queryFn, instances } = fakeQueryFn();
-        const interrupting = createInterruptFlag();
-        interrupting.value = true;
         let closedWith: unknown = 'not-called';
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting, onFrame: () => undefined, onClosed: (error) => { closedWith = error; },
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: (error) => { closedWith = error; },
         });
 
         const boom = new Error('boom');
@@ -324,14 +298,11 @@ describe('openSession', () => {
         expect(session.state()).toBe('failed');
         expect(closedWith).toBe(boom);
         expect(instances).toHaveLength(1);
-        expect(interrupting.value).toBe(false);
         expect(mockLogger.error).toHaveBeenCalledWith({ role: 'conversation', msg: 'Session failed', error: boom });
     });
 
-    test('generator end sets state closed, calls onClosed(undefined), and clears the interrupt flag', async () => {
+    test('generator end sets state closed and calls onClosed(undefined)', async () => {
         const { queryFn, instances } = fakeQueryFn();
-        const interrupting = createInterruptFlag();
-        interrupting.value = true;
         let onClosedCalls = 0;
         let onClosedArg: unknown = 'not-called';
         const session = openSession({
@@ -339,7 +310,6 @@ describe('openSession', () => {
             queryFn,
             options:  OPTIONS,
             queue:    stubQueue(),
-            interrupting,
             onFrame:  () => undefined,
             onClosed: (error) => {
                 onClosedCalls += 1;
@@ -353,34 +323,23 @@ describe('openSession', () => {
         expect(session.state()).toBe('closed');
         expect(onClosedCalls).toBe(1);
         expect(onClosedArg).toBeUndefined();
-        expect(interrupting.value).toBe(false);
         expect(mockLogger.info).toHaveBeenCalledWith({ role: 'conversation', msg: 'Session closed' });
     });
 
-    test('interrupt() rejecting clears the interrupt flag and rethrows to the caller', async () => {
+    test('interrupt() rejecting is logged and rethrown to the caller', async () => {
         const { queryFn, instances } = fakeQueryFn();
-        const interrupting = createInterruptFlag();
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting, onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
         const fake = instances[0];
 
         const interruptPromise = session.interrupt();
-        expect(interrupting.value).toBe(true);
 
         const boom = new Error('control channel down');
         fake.rejectInterrupt(boom);
 
         await expect(interruptPromise).rejects.toBe(boom);
-        expect(session.isInterrupting()).toBe(false);
-        expect(interrupting.value).toBe(false);
         expect(mockLogger.error).toHaveBeenCalledWith({ role: 'conversation', error: boom, msg: 'Session interrupt failed' });
-
-        // A later result frame must not try to clear an already-cleared flag incorrectly, and
-        // isInterrupting() should stay false.
-        fake.emit(resultFrame());
-        await flush();
-        expect(session.isInterrupting()).toBe(false);
     });
 
     test('a throwing onFrame observer is caught so it does not fail the session', async () => {
@@ -388,13 +347,12 @@ describe('openSession', () => {
         const boom = new Error('observer bug');
         let onClosedCalls = 0;
         const session = openSession({
-            role:         'conversation',
+            role:     'conversation',
             queryFn,
-            options:      OPTIONS,
-            queue:        stubQueue(),
-            interrupting: createInterruptFlag(),
-            onFrame:      () => { throw boom; },
-            onClosed:     () => { onClosedCalls += 1; },
+            options:  OPTIONS,
+            queue:    stubQueue(),
+            onFrame:  () => { throw boom; },
+            onClosed: () => { onClosedCalls += 1; },
         });
 
         instances[0].emit(initFrame('sess-abc'));
@@ -419,7 +377,7 @@ describe('openSession', () => {
             },
         } as unknown as InputQueue;
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue, interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue, onFrame: () => undefined, onClosed: () => undefined,
         });
 
         instances[0].close = () => {
@@ -433,7 +391,7 @@ describe('openSession', () => {
     test('getContextUsage() proxies the underlying query', async () => {
         const { queryFn, instances } = fakeQueryFn();
         const session = openSession({
-            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
 
         instances[0].scriptContextUsage({ percentage: 55, totalTokens: 100, maxTokens: 200 });
@@ -446,10 +404,10 @@ describe('openSession', () => {
         const b = fakeQueryFn();
 
         openSession({
-            role: 'conversation', queryFn: a.queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'conversation', queryFn: a.queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
         openSession({
-            role: 'perch', queryFn: b.queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'perch', queryFn: b.queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
 
         const assistantToolUse = {
@@ -474,7 +432,7 @@ describe('openSession', () => {
     test('every log line session.ts emits itself carries the role field', async () => {
         const { queryFn, instances } = fakeQueryFn();
         openSession({
-            role: 'perch', queryFn, options: OPTIONS, queue: stubQueue(), interrupting: createInterruptFlag(), onFrame: () => undefined, onClosed: () => undefined,
+            role: 'perch', queryFn, options: OPTIONS, queue: stubQueue(), onFrame: () => undefined, onClosed: () => undefined,
         });
 
         instances[0].emit(initFrame('sess-role'));
@@ -490,7 +448,7 @@ describe('openSession', () => {
             const received: SDKMessage[] = [];
             const acknowledged: SDKMessage[] = [];
             openSession({
-                role: 'perch', queryFn, options: OPTIONS, queue, interrupting: createInterruptFlag(), onFrame: frame => received.push(frame), onAcknowledgement: frame => acknowledged.push(frame), onClosed: () => undefined,
+                role: 'perch', queryFn, options: OPTIONS, queue, onFrame: frame => received.push(frame), onAcknowledgement: frame => acknowledged.push(frame), onClosed: () => undefined,
             });
             const init = initFrame('sess-ack');
             const other = resultFrame();
@@ -514,7 +472,7 @@ describe('openSession', () => {
             const { queue, ack } = queueWithPendingAck();
             const received: SDKMessage[] = [];
             const session = openSession({
-                role: 'conversation', queryFn, options: OPTIONS, queue, interrupting: createInterruptFlag(), onFrame: frame => received.push(frame), onClosed: () => undefined,
+                role: 'conversation', queryFn, options: OPTIONS, queue, onFrame: frame => received.push(frame), onClosed: () => undefined,
             });
 
             instances[0].emit(initFrame('sess-ack'));
@@ -531,7 +489,7 @@ describe('openSession', () => {
             const { queue, ack } = queueWithPendingAck();
             const boom = new Error('ack observer bug');
             const session = openSession({
-                role: 'conversation', queryFn, options: OPTIONS, queue, interrupting: createInterruptFlag(), onFrame: () => undefined, onAcknowledgement: () => { throw boom; }, onClosed: () => undefined,
+                role: 'conversation', queryFn, options: OPTIONS, queue, onFrame: () => undefined, onAcknowledgement: () => { throw boom; }, onClosed: () => undefined,
             });
 
             instances[0].emit(initFrame('sess-ack'));
@@ -540,29 +498,6 @@ describe('openSession', () => {
 
             expect(session.state()).toBe('open');
             expect(mockLogger.error).toHaveBeenCalledWith({ role: 'conversation', error: boom, msg: 'Frame observer threw' });
-        });
-
-        test('an acknowledgement arriving after interrupt() resolved does not clear the interrupt latch; the next real result does', async () => {
-            const { queryFn, instances } = fakeQueryFn({ drainPrompts: () => false });
-            const { queue, ack } = queueWithPendingAck();
-            const interrupting = createInterruptFlag();
-            const session = openSession({
-                role: 'conversation', queryFn, options: OPTIONS, queue, interrupting, onFrame: () => undefined, onAcknowledgement: () => undefined, onClosed: () => undefined,
-            });
-            const fake = instances[0];
-
-            const interruptPromise = session.interrupt();
-            fake.resolveInterrupt();
-            await interruptPromise;
-
-            fake.emit(ack);
-            await flush();
-            expect(session.isInterrupting()).toBe(true);
-            expect(interrupting.value).toBe(true);
-
-            fake.emit(resultFrame());
-            await flush();
-            expect(session.isInterrupting()).toBe(false);
         });
     });
 });

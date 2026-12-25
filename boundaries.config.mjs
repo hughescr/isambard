@@ -42,10 +42,7 @@ import { defineBoundaries } from '@hughescr/oxlint-config-default';
  *                 caldav may not import agent (caldav stays independent of agent)
  *    utraque    - Vendor quota/capacity wire adapter; utraque->agent is type-only (agent's
  *                 quota types flow in), utraque never imports agent's runtime values, never
- *                 app, never the anthropic integration
- *    anthropic  - Direct Anthropic usage/quota wire adapter; imports agent's runtime values
- *                 (fileQuotaWindow, hasQuotaWindow, unifiedAnthropicQuotaId), never app, never
- *                 the utraque integration
+ *                 app
  *    zotero     - Zotero Web API v3 client pinned to the shared group library, plus Crossref/arXiv/
  *                 HTML metadata (#157); reaches only utils, errors and config, never agent. One-way
  *                 like caldav: agent (the zotero MCP server) and app may import zotero
@@ -53,7 +50,7 @@ import { defineBoundaries } from '@hughescr/oxlint-config-default';
  *                 services (it implements services' OutboxFailureClassifier), never agent. Only
  *                 app and main import it
  * 7. app        - Composition root wiring (src/app/**), wires everything together; imports utraque
- *                 and anthropic directly (src/app/quota-poller.ts)
+ *                 directly (src/app/quota-poller.ts)
  * 8. main       - The process entry point (src/index.ts), a one-file module of its own; imports every
  *                 module plus app (through the `@/app` barrel)
  *
@@ -66,46 +63,44 @@ import { defineBoundaries } from '@hughescr/oxlint-config-default';
  */
 
 // What the composition root may reach: everything except itself.
-const APP_MAY_IMPORT = ['utils', 'errors', 'config', 'storage', 'services', 'agent', 'discord', 'email', 'bsky', 'caldav', 'utraque', 'anthropic', 'zotero', 'typesafe'];
+const APP_MAY_IMPORT = ['utils', 'errors', 'config', 'storage', 'services', 'agent', 'discord', 'email', 'bsky', 'caldav', 'utraque', 'zotero', 'typesafe'];
 
 export default defineBoundaries({
     root:    import.meta.dirname,
     include: ['src/**'],
     ignore:  ['src/**/*.test.ts', 'src/**/*.spec.ts'],
     modules: {
-        utils:     'src/utils',
-        errors:    'src/errors',
-        config:    'src/config',
-        storage:   'src/storage',
-        services:  'src/services',
-        agent:     'src/agent',
-        discord:   'src/integrations/discord',
-        email:     'src/integrations/email',
-        bsky:      'src/integrations/bsky',
-        caldav:    'src/integrations/caldav',
-        utraque:   'src/integrations/utraque',
-        anthropic: 'src/integrations/anthropic',
-        zotero:    'src/integrations/zotero',
-        typesafe:  'src/integrations/typesafe',
-        app:       'src/app',
-        main:      'src/index.ts',
+        utils:    'src/utils',
+        errors:   'src/errors',
+        config:   'src/config',
+        storage:  'src/storage',
+        services: 'src/services',
+        agent:    'src/agent',
+        discord:  'src/integrations/discord',
+        email:    'src/integrations/email',
+        bsky:     'src/integrations/bsky',
+        caldav:   'src/integrations/caldav',
+        utraque:  'src/integrations/utraque',
+        zotero:   'src/integrations/zotero',
+        typesafe: 'src/integrations/typesafe',
+        app:      'src/app',
+        main:     'src/index.ts',
     },
     allow: {
-        errors:    ['utils'],
-        config:    ['utils', 'errors'],
-        storage:   ['utils', 'errors', 'config'],
-        services:  ['utils', 'errors', 'config', 'storage'],
-        agent:     ['utils', 'errors', 'config', 'storage', 'services', 'bsky', 'caldav', 'zotero'],
-        email:     ['utils', 'errors', 'config', 'storage', 'services'],
-        bsky:      ['utils', 'errors', 'config', 'storage', 'services', 'agent'],
-        caldav:    ['utils', 'errors', 'config', 'storage', 'services'],
-        discord:   ['utils', 'errors', 'config', 'storage', 'services', 'agent', 'email', 'bsky', 'caldav'],
-        utraque:   ['utils', 'errors', 'config'],
-        anthropic: ['utils', 'errors', 'config', 'agent'],
-        zotero:    ['utils', 'errors', 'config'],
-        typesafe:  ['utils', 'errors', 'config', 'services'],
-        app:       APP_MAY_IMPORT,
-        main:      [...APP_MAY_IMPORT, 'app'],
+        errors:   ['utils'],
+        config:   ['utils', 'errors'],
+        storage:  ['utils', 'errors', 'config'],
+        services: ['utils', 'errors', 'config', 'storage'],
+        agent:    ['utils', 'errors', 'config', 'storage', 'services', 'bsky', 'caldav', 'zotero'],
+        email:    ['utils', 'errors', 'config', 'storage', 'services'],
+        bsky:     ['utils', 'errors', 'config', 'storage', 'services', 'agent'],
+        caldav:   ['utils', 'errors', 'config', 'storage', 'services'],
+        discord:  ['utils', 'errors', 'config', 'storage', 'services', 'agent', 'email', 'bsky', 'caldav'],
+        utraque:  ['utils', 'errors', 'config'],
+        zotero:   ['utils', 'errors', 'config'],
+        typesafe: ['utils', 'errors', 'config', 'services'],
+        app:      APP_MAY_IMPORT,
+        main:     [...APP_MAY_IMPORT, 'app'],
     },
     allowTypeOnly: {
         agent:   ['email'],

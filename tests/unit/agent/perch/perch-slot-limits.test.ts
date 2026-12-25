@@ -64,7 +64,6 @@ describe('perch slot limits on a real conductor', () => {
             queryFn,
             buildOptions: () => ({}),
             clock,
-            readRss:      () => 4096,
             ledgerStore:  createLedgerStore('perch', { logger: { error: jest.fn() } }),
             config:       sessionConfigSchema.parse({}),
             retryPolicy:  DEFAULT_RETRY_CONFIG.claude,

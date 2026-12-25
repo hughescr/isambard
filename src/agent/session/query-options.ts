@@ -293,8 +293,6 @@ export interface BuildSessionQueryOptionsParams {
     mainModel:            string
     /** Fallback model to use when the primary model is unavailable */
     fallbackModel?:       string
-    /** Returns true while the session is mid-interrupt, to classify the SDK's expected abort stderr as non-error */
-    isInterrupting:       () => boolean
     /** Whether utraque model-pinned agent definitions should be registered. */
     crossVendorRoutes?:   boolean
     /** Environment after startup has configured SDK routing; defaults to the host environment. */
@@ -308,7 +306,7 @@ export interface BuildSessionQueryOptionsParams {
  * @returns Query options object for Agent SDK, satisfying `Options`
  */
 export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams) {
-    const { role, systemPrompt, subagentSystemPrompt, mcpServers, plugins, hooks, resume, mainModel, fallbackModel, isInterrupting, crossVendorRoutes = true } = params;
+    const { role, systemPrompt, subagentSystemPrompt, mcpServers, plugins, hooks, resume, mainModel, fallbackModel, crossVendorRoutes = true } = params;
 
     return {
         model:           mainModel,
@@ -363,10 +361,7 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         stderr: (data: string) => {
             // Every branch stamps `role` so two concurrent sessions' interleaved SDK stderr can
             // be told apart in logs.
-            // SDK writes "Operation aborted" + stack trace to stderr during expected abort
-            if(isInterrupting() && data.includes('Operation aborted')) {
-                logger.debug({ role, stderr: data }, 'Agent SDK stderr (abort)');
-            } else if(data.includes('Error in hook callback') && data.includes('Stream closed')) {
+            if(data.includes('Error in hook callback') && data.includes('Stream closed')) {
                 // SDK tries to ack the hook over the control channel after the input pipe closes.
                 // The hook itself succeeded; this is a benign timing race on session stop.
                 logger.debug({ role, stderr: data }, 'Agent SDK stderr (hook-close race)');
