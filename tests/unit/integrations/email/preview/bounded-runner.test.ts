@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, spyOn } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { childEnvMarkers, ORDINARY_CHILD_ENVIRONMENT } from '../../../../helpers/sdk-environment';
 import { KILL_GRACE_MS, createBoundedRunner } from '@/integrations/email/preview/bounded-runner';
 
@@ -56,13 +57,6 @@ function track(pending: Promise<unknown>): { outcome: string | undefined } {
     return state;
 }
 
-async function flush(remaining = 10): Promise<void> {
-    if(remaining > 0) {
-        await Promise.resolve();
-        await flush(remaining - 1);
-    }
-}
-
 describe('createBoundedRunner', () => {
     beforeEach(() => {
         jest.useFakeTimers();
@@ -111,12 +105,12 @@ describe('createBoundedRunner', () => {
         const state = track(createBoundedRunner()(['/bin/tailscale', 'serve', 'status'], { timeout: TIMEOUT }));
 
         jest.advanceTimersByTime(TIMEOUT - 1);
-        await flush();
+        flushMicrotasks();
         expect(state.outcome).toBeUndefined();
         expect(proc.kills).toEqual([]);
 
         jest.advanceTimersByTime(1);
-        await flush();
+        flushMicrotasks();
         expect(state.outcome).toBe('rejected timed out after 5000 ms and was killed');
         expect(proc.kills).toEqual(['SIGTERM']);
 
@@ -133,7 +127,7 @@ describe('createBoundedRunner', () => {
         const state = track(createBoundedRunner()(['/bin/tailscale', 'serve', 'off'], { timeout: 250 }));
 
         jest.advanceTimersByTime(250);
-        await flush();
+        flushMicrotasks();
         expect(state.outcome).toBe('rejected timed out after 250 ms and was killed');
 
         jest.advanceTimersByTime(KILL_GRACE_MS);
@@ -147,7 +141,7 @@ describe('createBoundedRunner', () => {
         const state = track(createBoundedRunner()(['/bin/tailscale'], { timeout: TIMEOUT }));
 
         jest.advanceTimersByTime(TIMEOUT);
-        await flush();
+        flushMicrotasks();
         expect(state.outcome).toBe('rejected timed out after 5000 ms and was killed');
 
         jest.advanceTimersByTime(KILL_GRACE_MS);

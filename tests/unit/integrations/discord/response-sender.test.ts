@@ -9,7 +9,7 @@
  * - The outcome has the form that Conductor.deliver takes, and an unavailable send rejects
  */
 
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import type { Client, TextChannel } from 'discord.js';
 import { mockLogger } from '../../../setup';
 import { InvariantViolationError, ResponseUnavailableError } from '@/errors';
@@ -51,26 +51,12 @@ describe('sendEnvelopeResponse', () => {
     }
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
         mockResolveEnvelopeTarget = mock();
         mockResponseRouter = {
             resolveEnvelopeTarget: mockResolveEnvelopeTarget,
         } as unknown as ResponseRouter;
         mockSendText = mock<DiscordCapability['sendText']>(async () => ({ status: 'sent', messageIds: ['msg-123'], chunkCount: 1 }));
         discordCapability = { sendText: mockSendText };
-    });
-
-    // `mockLogger` is the suite-wide preload singleton shared by every test file, and
-    // `bunfig.toml` randomizes file order. The missing-well-known-channel tests below
-    // drive `logger.error`; leaving those calls recorded lets them surface in whichever
-    // file happens to run next (seen as an order-dependent failure of perch-setup's
-    // `not.toHaveBeenCalled()` sentinel test under `--seed 1072740724`).
-    afterEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
     });
 
     test('a mapped kind with an origin sends to its start channel without well-known lookup', async () => {

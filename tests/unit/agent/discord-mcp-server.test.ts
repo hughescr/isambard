@@ -109,8 +109,6 @@ describe('createDiscordMCPServer', () => {
     let mockOutboundSender: MockOutboundSender;
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
         mockSearchService = {
             searchMessages:    mock(() => Promise.resolve(createMockSearchResponse())),
             getRecentMessages: mock(() => Promise.resolve(createMockSearchResponse())),
@@ -1046,7 +1044,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
 
         test('should log an outbox-backed send with its requestingUserId, channel and status', async () => {
             const infoSpy = mockLogger.info;
-            infoSpy.mockClear();
 
             const result = await getToolHandler(createServer(), 'sendDiscordMessage')({
                 channelId:        '#general',
@@ -1068,7 +1065,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             };
             mockClient.channels.fetch = mock(async () => mockChannel);
             const infoSpy = mockLogger.info;
-            infoSpy.mockClear();
 
             const result = await getToolHandler(createServer(), 'sendDiscordMessage')({
                 channelId:        '123456789012345678',
@@ -3553,10 +3549,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
         test('should treat an empty-string requestingUserId as absent rather than throwing', async () => {
             mockClient.channels.fetch = mock(async () => mockAnsweredChannel);
             const warnSpy = mockLogger.warn;
-            // logger.warn is a shared module-level mock (see tests/setup.ts); spyOn() reuses
-            // it rather than wrapping a fresh call-history array, so an adjacent test's calls
-            // can still be sitting in it — clear before exercising this test's own behavior.
-            warnSpy.mockClear();
 
             // No allowlist configured: '' would otherwise take the fail-open fast path
             // straight into createUserId(''), which throws (UserId requires non-empty).
@@ -4020,7 +4012,6 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             ['object', { request: { headers: { authorization: 'Bot secret' } }, body: 'Dear Alice' }],
             ['string', 'Dear Alice'],
         ])('prints only the type of a reaction failure that is not an error (%s)', async (type, thrown) => {
-            mockLogger.warn.mockClear();
             const message = { id: 'message-123', react: mock().mockRejectedValue(thrown) };
             mockClient.channels.fetch = mock(async () => ({ id: '123456789012345678', messages: { fetch: async () => message }, isTextBased: () => true }));
 

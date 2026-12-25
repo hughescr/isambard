@@ -6,6 +6,7 @@
  */
 import { describe, test, expect, mock, spyOn, beforeEach, afterEach, jest } from 'bun:test';
 import type { Client } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import type { Ledger, LedgerStore } from '@/agent/session/ledger';
 import type { TaskBoardConfig } from '@/config';
 import * as managerModule from '@/integrations/discord/task-board/manager';
@@ -246,8 +247,7 @@ describe('setupTaskBoard', () => {
             expect(applied()).toEqual([[]]);
 
             deferred.resolve('fallback-1');
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(applied()).toHaveLength(2);
             expect(applied()[1].map(view => view.key)).toEqual(['fallback-1:turn-1']);
@@ -272,8 +272,7 @@ describe('setupTaskBoard', () => {
                 now:                      () => T0,
                 resolveFallbackChannelId: async () => 'fallback-1',
             });
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(applied().at(-1)?.map(view => view.key)).toEqual(['fallback-1:turn-1']);
 
@@ -295,8 +294,7 @@ describe('setupTaskBoard', () => {
                 now:                      () => T0,
                 resolveFallbackChannelId: resolver,
             });
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(resolver.mock.calls).toEqual([['conversation'], ['perch']]);
 
@@ -319,8 +317,7 @@ describe('setupTaskBoard', () => {
                 now:                      () => T0,
                 resolveFallbackChannelId: async () => undefined,
             });
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(applied()).toEqual([[]]);
             expect(logger.warn).not.toHaveBeenCalled();
@@ -341,8 +338,7 @@ describe('setupTaskBoard', () => {
                 now:                      () => T0,
                 resolveFallbackChannelId: () => Promise.reject(error),
             });
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(applied()).toEqual([[]]);
             expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -367,8 +363,7 @@ describe('setupTaskBoard', () => {
             board.stop();
 
             deferred.resolve('fallback-1');
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(applied()).toEqual([[]]);
         });
@@ -390,8 +385,7 @@ describe('setupTaskBoard', () => {
             board.stop();
 
             deferred.resolve('fallback-1');
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(applied()).toEqual([[]]);
         });

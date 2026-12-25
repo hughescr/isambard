@@ -17,7 +17,7 @@ export interface MemorySearchVectors {
 }
 
 /** The keyword read. Synchronous on purpose: the handler must run it and the vector read back to back with no `await` between them. */
-export type MemoryKeywordSearch = (options: KeywordSearchOptions) => MemoryKeywordHit[];
+type MemoryKeywordSearch = (options: KeywordSearchOptions) => MemoryKeywordHit[];
 
 /** What `search_content` reads from and writes to. Without `vectors` and `embedder` it searches by words only. */
 export interface ContentSearchDeps {

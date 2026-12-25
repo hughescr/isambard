@@ -6,7 +6,7 @@ import {
     type FtsIndexSpec,
     type MemoryFtsInspection
 } from '../memory-fts/fts-index';
-import { REVISION_CAPTURE_TRIGGERS } from '../sqlite';
+import { REVISION_CAPTURE_TRIGGERS } from '../sqlite/schema';
 
 /** The FTS5 table over `memory_revisions(path, content)`; external content, so the text is stored once. */
 export const MEMORY_REVISIONS_FTS_TABLE = 'memory_revisions_fts';

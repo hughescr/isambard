@@ -4,13 +4,13 @@ import type { LedgerTask, LedgerTaskProgress, LedgerWorkflowAgent, LedgerWorkflo
 export type BoardTaskKind = LedgerTask['kind'];
 
 /** Task lifecycle, as the ledger records it. */
-export type BoardTaskStatus = LedgerTask['status'];
+type BoardTaskStatus = LedgerTask['status'];
 
 /** A board is running until every task settles, then failed if any task failed or was stopped. */
 export type TaskBoardState = 'running' | 'done' | 'failed';
 
 /** One declared workflow phase, as announced up front on the first `task_progress`. */
-export type BoardWorkflowPhaseInput = Readonly<LedgerWorkflowPhase>;
+type BoardWorkflowPhaseInput = Readonly<LedgerWorkflowPhase>;
 
 /** One workflow agent. Unknown SDK states are normalised to `'running'` by the ledger. */
 export type BoardWorkflowAgentInput = Readonly<LedgerWorkflowAgent>;
@@ -22,7 +22,7 @@ export interface BoardWorkflowInput {
 }
 
 /** The latest `task_progress` payload for a task, when any has arrived. */
-export type BoardTaskProgressInput = Readonly<LedgerTaskProgress>;
+type BoardTaskProgressInput = Readonly<LedgerTaskProgress>;
 
 /** The subset of the ledger task the board reads, without requiring branded channel IDs. */
 export type BoardTaskInput = Readonly<Pick<LedgerTask, 'id' | 'kind' | 'description' | 'label' | 'turnId' | 'startedAt' | 'status' | 'finishedAt'>> & {

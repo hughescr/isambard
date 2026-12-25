@@ -46,7 +46,7 @@ All are optional environment variables, read at the start.
 |---|---|---|
 | `EMAIL_PREVIEW` | `auto` | `off` switches both previews off: no server, no Tailscale command, no button. |
 | `EMAIL_PREVIEW_PORT` | `8787` | The local port. It is also part of the path, `/izzy-preview-<port>`. |
-| `EMAIL_PREVIEW_ALLOWED_LOGINS` | your login | Tailscale logins that can open a preview, separated by commas (`you@example.com`). It replaces the default. |
+| `EMAIL_PREVIEW_ALLOWED_LOGINS` | Mac owner's login in auto mode; no login filter in manual mode | Tailscale logins that can open a preview, separated by commas (`you@example.com`). An unset or empty value uses the default. A nonempty list with no login prevents startup. |
 | `EMAIL_PREVIEW_TTL_HOURS` | `168` | How long the link to a draft works after the draft was saved. |
 | `EMAIL_PREVIEW_INBOUND_TTL_HOURS` | `168` | How long the link to incoming mail works after the mail server received it. |
 | `EMAIL_PREVIEW_PUBLIC_BASE_URL` | unset | Manual mode, see below. |

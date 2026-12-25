@@ -6,7 +6,7 @@ import { channelIdSchema, userIdSchema } from '@/agent/types';
 import { guildIdSchema, type GuildId  } from '@/config';
 
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- direct re-export from agent/types.ts breaks circular dep (see import above)
-export { channelIdSchema, type ChannelId, userIdSchema, type UserId, createChannelId, createUserId } from '@/agent/types';
+export { channelIdSchema, type ChannelId, type UserId, createChannelId, createUserId } from '@/agent/types';
 export { guildIdSchema, type GuildId } from '@/config';
 
 /** Fixed channel scope for direct messages, which do not have a Discord guild. */

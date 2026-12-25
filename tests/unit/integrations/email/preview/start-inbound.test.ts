@@ -1,9 +1,9 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
-import { mockLogger } from '../../../../setup';
 import { EmailFolder, type EmailPreviewConfig } from '@/config';
 import { withInboundPreviewMeta } from '@/integrations/email/inbound-preview-meta';
-import { startDraftPreview, type PreviewServeOptions, type StartDraftPreviewDeps } from '@/integrations/email/preview';
+import { startDraftPreview, type StartDraftPreviewDeps } from '@/integrations/email/preview';
 import type { CommandResult } from '@/integrations/email/preview/bounded-runner';
+import type { PreviewServeOptions } from '@/integrations/email/preview/server';
 import type { WildDuckEmailMetadata, WildDuckMessage } from '@/integrations/email/wildduck-client';
 
 const TOKEN = 'A'.repeat(43);
@@ -92,15 +92,10 @@ describe('the inbound preview in startDraftPreview', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(NOW));
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         jest.useRealTimers();
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
     });
 
     describe('inboundUrlFor', () => {

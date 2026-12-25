@@ -14,7 +14,6 @@ describe('createDiscordInboxMCPServer', () => {
     const spies: ReturnType<typeof spyOn>[] = [];
 
     beforeEach(() => {
-        mockLogger.info.mockClear();
         mockInboxManager = {
             getUnreadOverview: mock(() => ({
                 totalUnread: 0,

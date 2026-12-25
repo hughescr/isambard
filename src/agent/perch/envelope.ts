@@ -1,22 +1,10 @@
 /**
- * Thin perch-flavoured wrapper around the session core's generic envelope builder
- * (`buildPerchEnvelope`, `@/agent/session` — P6). This module owns no
- * header format of its own: it only maps perch-domain inputs (a {@link PerchSlot}, its
- * slot-table row) onto the parameters that builder already expects, so the on-wire
- * `[PERCH ...]` text stays byte-for-byte whatever P6 defines.
+ * Builds the envelope of a perch slot from the slot table. The format of the `[PERCH ...]` text
+ * belongs to `buildPerchEnvelope` (`@/agent/session`).
  *
- * Q12 perch decision (pinned, deliberate): perch turns carry the FULL context every time — the
- * complete `buildPerchContext` block (full day agenda, full service health, top-3 state), passed
- * in whole via {@link BuildPerchSlotEnvelopeParams.perchContext} and rendered verbatim — and
- * receive NONE of the Discord conductor's memory-tuning deltas (`[Calendar]`/`[State changed]`/
- * `[Service health]` sections that render only the CHANGE since a prior turn, `@/agent/session`'s
- * `ContextPolicy`, Q9/Q12). This is a structural fact, not an oversight to fix: perch has no
- * `ContextPolicy` of its own to source a delta from (`sessions.ts`'s `createPerchConductor` never
- * builds one — see its own doc comment), `buildPerchSlotEnvelope`/`buildPerchEnvelope` have no
- * `calendarAgenda`/`stateChanged`/`healthNote` parameters to plumb one through even if one
- * existed, and perch runs only a handful of turns per day (one per slot), so each turn's context
- * must be self-contained rather than relying on a previous perch turn's baseline the way a
- * same-day run of Discord conductor turns can.
+ * On purpose, every slot carries the full perch context, and never only what changed since an
+ * earlier turn (as the conversation's `ContextPolicy` does): perch turns are about an hour apart, so
+ * each one must stand alone.
  *
  * @module agent/perch/envelope
  */

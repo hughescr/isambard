@@ -8,6 +8,7 @@
 
 import { describe, test, expect, mock, spyOn, afterEach, jest } from 'bun:test';
 import type { Client, Message } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import * as channelRegistryModule from '@/integrations/discord/channel-registry/discovery';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
 import * as handlersModule from '@/integrations/discord/handlers';
@@ -74,7 +75,7 @@ function makeClientMock() {
             handler(...args);
         }
         // Flush microtasks so async safeAsyncHandler bodies complete
-        await Promise.resolve();
+        flushMicrotasks();
     };
 
     return { client, emit, emitAsync };

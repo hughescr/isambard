@@ -15,7 +15,7 @@ const userRefSchema = z.looseObject({
 });
 
 /** An item's `data`: the editable fields, whose names depend on `itemType`. */
-export const zoteroItemDataSchema = z.looseObject({
+const zoteroItemDataSchema = z.looseObject({
     key:      z.string(),
     version:  z.number(),
     itemType: z.string(),
@@ -35,14 +35,14 @@ export const zoteroItemSchema = z.looseObject({
 export const zoteroItemListSchema = z.array(zoteroItemSchema);
 
 /** A collection's `data`. `parentCollection` is `false` at the top level. */
-export const zoteroCollectionDataSchema = z.looseObject({
+const zoteroCollectionDataSchema = z.looseObject({
     key:              z.string(),
     version:          z.number(),
     name:             z.string(),
     parentCollection: z.union([z.string(), z.literal(false)]),
 });
 
-export const zoteroCollectionSchema = z.looseObject({
+const zoteroCollectionSchema = z.looseObject({
     key:     z.string(),
     version: z.number(),
     meta:    z.looseObject({

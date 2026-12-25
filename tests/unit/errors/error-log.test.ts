@@ -2,7 +2,8 @@
 import { describe, expect, mock, test } from 'bun:test';
 import { get } from 'lodash-es';
 import { mockLogger, mockSetTrustedErrorClasses } from '../../setup';
-import { caughtForLog, IsambardError, showErrorTextsOnlyOf, type ErrorLog } from '@/errors';
+import { IsambardError, showErrorTextsOnlyOf, type ErrorLog } from '@/errors';
+import { caughtForLog } from '@/errors/error-log';
 
 const REQUEST = { request: { headers: { authorization: 'Bearer secret' } }, body: 'Dear Alice' };
 
@@ -96,7 +97,7 @@ describe('showErrorTextsOnlyOf', () => {
     test('is about the logger of the process unless another is given', () => {
         const { debug, info, warn, error } = mockLogger;
         mockSetTrustedErrorClasses.mockClear();
-        warn.mockClear();
+
         try {
             showErrorTextsOnlyOf([IsambardError]);
             mockLogger.warn({ error: REQUEST });

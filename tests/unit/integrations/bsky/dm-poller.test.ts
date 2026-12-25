@@ -5,6 +5,7 @@
  * once that notification has been accepted.
  */
 import { describe, it, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../helpers/fake-operational-state-store';
@@ -20,14 +21,6 @@ import {
 import type { OperationalStateKey } from '@/storage/operational-state';
 
 const DM_KEY: OperationalStateKey = { owner: 'bsky', name: 'dm/checkpoint' };
-
-/** Flush enough microtask turns for a tick's `await`-chain (list, read, notify, read, put) to settle. */
-async function flushMicrotasks(): Promise<void> {
-    for(let i = 0; i < 12; i++) {
-        // eslint-disable-next-line no-await-in-loop -- sequential microtask flush by design
-        await Promise.resolve();
-    }
-}
 
 function makeConvo(messageId: string, sentAt = '2026-01-01T00:00:00.000Z'): BskyConversation {
     return {
@@ -53,7 +46,6 @@ describe('bsky-dm-poller', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
-        mockLogger.error.mockClear();
 
         listConversations = mock(async () => ({ conversations: [makeConvo('msg-1')] }));
         notify = mock((_params: NotifyParams) => true);
@@ -79,7 +71,7 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).not.toHaveBeenCalled();
         expect(notify).not.toHaveBeenCalled();
@@ -93,7 +85,7 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(1);
         expect(listConversations).toHaveBeenCalledWith(undefined, undefined, 'unread');
@@ -128,12 +120,12 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(appendWithoutTurn).toHaveBeenCalledTimes(1);
         expect(seenIds()).toBeUndefined();
 
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(appendWithoutTurn).toHaveBeenCalledTimes(2);
         expect(appendWithoutTurn.mock.calls[1][0].text).toContain('2 new unread Bluesky conversation(s)');
         expect(seenIds()).toEqual(['msg-newer', 'msg-older']);
@@ -149,7 +141,7 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(storedAtNotify).toEqual([undefined]);
         expect(seenIds()).toEqual(['msg-1']);
@@ -162,12 +154,12 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(notify).toHaveBeenCalledTimes(1);
         expect(store.put).not.toHaveBeenCalled();
 
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(notify.mock.calls.map(([params]) => (params as NotifyParams).key)).toEqual(['["msg-1"]', '["msg-1"]']);
         expect(seenIds()).toEqual(['msg-1']);
     });
@@ -181,12 +173,12 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(mockLogger.error.mock.calls).toEqual([[{ err: saveError, msg: 'Bluesky DM poll tick failed' }]]);
         expect(seenIds()).toBeUndefined();
 
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(notify).toHaveBeenCalledTimes(2);
         expect(seenIds()).toEqual(['msg-1']);
     });
@@ -196,9 +188,9 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(2);
         expect(notify).toHaveBeenCalledTimes(1);
@@ -212,7 +204,7 @@ describe('bsky-dm-poller', () => {
         poller.start();
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(1);
     });
@@ -222,7 +214,7 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(3000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(3);
         await poller.stop();
@@ -248,7 +240,7 @@ describe('bsky-dm-poller', () => {
         const stopping = Promise.resolve(poller.stop()).then(close);
         jest.advanceTimersByTime(1000);
         last.resolve();
-        await flushMicrotasks();
+        flushMicrotasks();
         expect(listConversations).toHaveBeenCalledTimes(2);
         expect(notify).toHaveBeenCalledTimes(1);
         expect(close).not.toHaveBeenCalled();
@@ -270,7 +262,7 @@ describe('bsky-dm-poller', () => {
         await poller.stop();
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).toHaveBeenCalledTimes(1);
         await poller.stop();
@@ -287,7 +279,7 @@ describe('bsky-dm-poller', () => {
         poller.start();
         await poller.stop();
         jest.advanceTimersByTime(5000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(listConversations).not.toHaveBeenCalled();
     });
@@ -300,7 +292,7 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(mockLogger.error).toHaveBeenCalledWith({
             err: expect.any(Error),
@@ -319,7 +311,7 @@ describe('bsky-dm-poller', () => {
 
         poller.start();
         jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
+        flushMicrotasks();
 
         expect(injectedError).toHaveBeenCalled();
         expect(mockLogger.error).not.toHaveBeenCalled();

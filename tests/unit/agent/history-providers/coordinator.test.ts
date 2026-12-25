@@ -1,7 +1,7 @@
 import { describe, test, expect, afterEach, jest, mock } from 'bun:test';
 import { PersonHistoryCoordinator, type PersonHistoryCoordinatorOptions } from '../../../../src/agent/history-providers/coordinator';
 import type { HistoryEntry, HistoryFetchParams, HistoryFetchResult, KnownPlatform, PersonHistoryOptions, PersonHistoryResult, PlatformHistoryProvider } from '../../../../src/agent/history-providers/types';
-import type { Contact, PersonId, PlatformType } from '../../../../src/storage/contacts';
+import type { Contact, PersonId, PlatformType } from '../../../../src/storage/contacts/types';
 import { mockLogger } from '../../../setup';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -387,7 +387,6 @@ describe('PersonHistoryCoordinator', () => {
                 ],
             });
 
-            mockLogger.warn.mockClear();
             const coord  = new PersonHistoryCoordinator(makeOptions({ backend: makeMockBackend(contact), providers: [failingProvider('discord'), makeProvider('email', [workingEntry])] }));
             const result = observed(await historyOf(coord, 'craig'));
 

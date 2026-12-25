@@ -1,4 +1,5 @@
 import { describe, expect, test, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import type { OutboxDrainer } from '@/services/outbox/drainer';
 import { createOutboxDrainListener } from '@/services/outbox/health-listener';
 import type { ServiceHealthChange, ServiceName } from '@/services/types';
@@ -16,8 +17,7 @@ describe('createOutboxDrainListener', () => {
         const error = mock(() => undefined);
 
         createOutboxDrainListener({ drain } as unknown as OutboxDrainer, { error })(change('discord', 'online'));
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(error.mock.calls as unknown[][]).toEqual([[{ error: failure }, 'Outbox drain after Discord came online failed']]);
     });

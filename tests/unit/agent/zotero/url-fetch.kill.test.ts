@@ -9,6 +9,7 @@ import type http from 'node:http';
 import type https from 'node:https';
 import { fetchUnderHostPolicy, type UrlFetchOptions } from '../../../../src/agent/zotero/url-fetch';
 import { readerText, ZoteroFileError, type ZoteroUrlFetchError } from '../../../../src/errors';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 
 interface FakeReply {
     status:     number
@@ -124,15 +125,10 @@ function controlledBody(): {
     return { response, reads };
 }
 
-/** A bounded microtask budget: a stalled fake must not turn a failed assertion into a test timeout. */
+/** A lookup that stalls must fail an assertion, not reach the time limit of the test. */
 async function deadlineResult(pending: Promise<unknown>): Promise<unknown> {
-    return Promise.race([pending, (async () => {
-        for(let tick = 0; tick < 30; tick++) {
-            // eslint-disable-next-line no-await-in-loop -- let the promise continuations drain in order
-            await Promise.resolve();
-        }
-        return 'no timeout reported';
-    })()]);
+    flushMicrotasks();
+    return Promise.race([pending, 'no timeout reported']);
 }
 
 const PDF = '%PDF-1.7 body';

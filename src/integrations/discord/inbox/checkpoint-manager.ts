@@ -84,35 +84,12 @@ function handledAfterRead(existing: DiscordChannelCheckpoint | undefined, read: 
 }
 
 /**
- * Manages Discord channel checkpoints for tracking last-seen messages.
- * Persists them in the operational-state store (src/storage/operational-state), not as memories.
- *
- * Checkpoints are keyed `{ owner: 'discord', name: 'channels/{channelId}/checkpoint' }`.
- * Each checkpoint tracks:
- * - Last seen timestamp (when the bot last processed messages)
- * - Last seen message ID (optional - the most recent message processed)
- * - Channel and guild identifiers
+ * Stores the checkpoint of each Discord channel (see {@link discordChannelCheckpointSchema}) in the
+ * operational-state store, not as a memory.
  *
  * Each write reads the row, changes it and stores it without an `await` in between, so that no
  * other write can come in and the writes of a channel take effect in call order. The methods are
  * `async` only so that a failure of the store rejects instead of throwing at the call.
- *
- * @example
- * ```ts
- * const manager = new CheckpointManager({ store });
- *
- * // Initialize checkpoint for a new channel
- * const checkpoint = await manager.initializeIfMissing(channelId, guildId, startedAt.toISOString());
- *
- * // Update after processing messages
- * await manager.updateLastSeen(channelId, guildId, new Date().toISOString(), lastMessageId);
- *
- * // Load checkpoint to check for new messages
- * const checkpoint = await manager.load(channelId);
- * if (checkpoint) {
- *   console.log(`Last seen: ${checkpoint.lastSeenAt}`);
- * }
- * ```
  */
 export class CheckpointManager {
     private readonly store: OperationalStateStore;
@@ -167,40 +144,14 @@ export class CheckpointManager {
         this.store.put(this.checkpointKey(checkpoint.channelId), checkpoint);
     }
 
-    /**
-     * Loads the checkpoint for a channel.
-     *
-     * @param channelId - Discord channel ID to load checkpoint for
-     * @returns The checkpoint data, or undefined if not found
-     *
-     * @example
-     * ```ts
-     * const checkpoint = await manager.load(channelId);
-     * if (checkpoint) {
-     *   const lastSeen = new Date(checkpoint.lastSeenAt);
-     *   console.log(`Last seen: ${lastSeen.toLocaleString()}`);
-     * }
-     * ```
-     */
+    /** The checkpoint of a channel; undefined for an absent or corrupt row. */
     async load(channelId: ChannelId): Promise<DiscordChannelCheckpoint | undefined> {
         return this.stored(channelId);
     }
 
     /**
-     * Initializes a checkpoint if one doesn't exist.
-     * Sets lastSeenAt to `missingSince`, so that the next search begins there.
-     *
-     * @param channelId - Discord channel ID
-     * @param guildId - channel scope where the channel exists
-     * @param missingSince - ISO 8601 time since when messages can be missing
-     * @returns The existing or newly created checkpoint
-     *
-     * @example
-     * ```ts
-     * // On bot startup, initialize checkpoints for all channels
-     * const checkpoint = await manager.initializeIfMissing(channelId, guildId, startedAt.toISOString());
-     * console.log(`Checkpoint initialized: ${checkpoint.lastSeenAt}`);
-     * ```
+     * The checkpoint of a channel, made now if there is none. A new one has `missingSince` (ISO 8601,
+     * since when messages can be missing) as its last-seen time, so that the next search begins there.
      */
     async initializeIfMissing(
         channelId: ChannelId,
@@ -286,37 +237,15 @@ export class CheckpointManager {
     }
 
     /**
-     * Updates the lastSeenAt and optionally lastSeenMessageId for a channel.
-     * Creates the checkpoint if it doesn't exist.
+     * Moves the last-seen position of a channel, and makes the checkpoint if there is none.
      *
-     * Read-modify-write: reads the existing checkpoint first so an in-flight `handled` watermark
-     * (see {@link updateHandled}) is preserved across a receipt-time lastSeen update rather than
-     * being clobbered by a checkpoint object that doesn't carry it.
+     * It never moves back from one message to an older one: receipts can be recorded out of order,
+     * and the newer message must still count as received. When the row or the call has no message ID
+     * there is nothing to compare, and the call's time is stored even if it is earlier.
      *
-     * Does not move back from one message to an older one: when two receipts are recorded out of
-     * order it returns the existing checkpoint unchanged, so the newer message still counts as
-     * received. When the row or the call has no message ID there is nothing to compare, and the
-     * call's time is stored even if it is earlier.
-     *
-     * @param channelId - Discord channel ID
-     * @param guildId - channel scope where the channel exists
-     * @param lastSeenAt - ISO 8601 timestamp of last seen time
-     * @param lastSeenMessageId - Optional message ID of last seen message
      * @param receipt - Given for a live message. A channel without a HANDLED watermark then gets one
      * just before the message, and what the message would hide is kept as `unrecovered` stretches
      * @returns The updated (or, for an older message, existing) checkpoint
-     *
-     * @example
-     * ```ts
-     * // After processing messages in a channel
-     * const latestMessage = messages[messages.length - 1];
-     * await manager.updateLastSeen(
-     *   channelId,
-     *   guildId,
-     *   latestMessage.timestamp,
-     *   latestMessage.id
-     * );
-     * ```
      */
     async updateLastSeen(
         channelId: ChannelId,
@@ -339,33 +268,22 @@ export class CheckpointManager {
      * read. A channel without a watermark stays without one, and neither position moves back from
      * one message to an older one.
      *
-     * @param channelId - Discord channel ID
-     * @param guildId - channel scope where the channel exists
-     * @param messageId - Discord message ID (snowflake) of the newest message that was read
+     * @param messageId - The newest message that was read
      * @param at - ISO 8601 creation time of that message
-     * @returns The updated (or, for a message older than the last-seen one, existing) checkpoint
      */
     async recordRead(channelId: ChannelId, guildId: ChannelScope, messageId: string, at: string): Promise<DiscordChannelCheckpoint> {
         return this.moveLastSeen(channelId, guildId, { messageId, at }, existing => ({ handled: handledAfterRead(existing, { messageId, at }), unrecovered: existing?.unrecovered }));
     }
 
     /**
-     * Advances the per-channel HANDLED watermark: the newest message whose batch has finished
-     * being handled (sent, `@@NO_RESPONSE@@` skip, or outbox-queued).
-     * Read-modify-write, preserving lastSeenAt/lastSeenMessageId/guildId from the existing checkpoint.
+     * Moves the HANDLED watermark of a channel (`handled` in {@link discordChannelCheckpointSchema})
+     * up to a message. It never moves back, because an older batch can finish after a newer one.
      *
-     * No-ops (returns the existing checkpoint unchanged) when the existing watermark's messageId
-     * is already >= the new one (compared numerically as Discord snowflakes, not lexically), so
-     * an older batch that finishes handling later cannot regress a newer watermark.
-     *
-     * Throws {@link InvariantViolationError} when no checkpoint exists for the channel —
-     * receipt (updateLastSeen/initializeIfMissing) always initialises it first, so a missing
-     * checkpoint here indicates a logic error in the caller — or when the stored one is corrupt.
-     *
-     * @param channelId - Discord channel ID
-     * @param messageId - Discord message ID (snowflake) of the newest message in the handled batch
+     * @param messageId - The newest message in the handled batch
      * @param at - ISO 8601 creation time of that message
-     * @returns The updated (or, on no-op, existing) checkpoint
+     * @returns The updated (or, when the watermark already covers the message, existing) checkpoint
+     * @throws {InvariantViolationError} If the stored checkpoint is corrupt, or there is none: the
+     * receipt of a message always makes one first
      */
     async updateHandled(channelId: ChannelId, messageId: string, at: string): Promise<DiscordChannelCheckpoint> {
         const read = this.readCheckpoint(channelId);
@@ -397,8 +315,6 @@ export class CheckpointManager {
      * takes them out of the unrecovered stretches, and moves the HANDLED watermark as
      * {@link updateHandled} does.
      *
-     * @param channelId - Discord channel ID
-     * @param messageId - Discord message ID (snowflake) of the newest replayed message
      * @param at - ISO 8601 creation time of that message
      */
     async recordReplayed(channelId: ChannelId, messageId: string, at: string): Promise<void> {
@@ -422,19 +338,8 @@ export class CheckpointManager {
     }
 
     /**
-     * Lists all channel checkpoints in the `discord` operational-state partition. The partition
-     * holds only checkpoints, and the store skips (and logs) any row that fails to decode.
-     *
-     * @returns Array of all stored checkpoints
-     *
-     * @example
-     * ```ts
-     * const allCheckpoints = await manager.listAll();
-     * console.log(`Tracking ${allCheckpoints.length} channels`);
-     * for (const checkpoint of allCheckpoints) {
-     *   console.log(`${checkpoint.channelId}: ${checkpoint.lastSeenAt}`);
-     * }
-     * ```
+     * All stored checkpoints. The store skips, and logs, a row that it cannot decode. Nothing but
+     * checkpoints may be stored under the owner `discord`.
      */
     async listAll(): Promise<DiscordChannelCheckpoint[]> {
         return this.store.listByOwner('discord', discordChannelCheckpointSchema);

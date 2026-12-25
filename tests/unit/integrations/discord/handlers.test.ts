@@ -1,15 +1,10 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { describe, expect, it } from 'bun:test';
 import type { Client, Message } from 'discord.js';
 import { mockLogger } from '../../../setup';
 import { createErrorHandler, createReadyHandler, extractAttachmentMetadata } from '@/integrations/discord/handlers';
 
 /** Handlers of a message are in handlers-message.test.ts, and the content types in content-type.test.ts. */
 describe('Discord event handlers', () => {
-    beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-    });
-
     it.each([
         ['the name of the bot', { tag: 'Izzy#1234' }, 'Discord bot ready: Logged in as Izzy#1234'],
         ['that the bot has no user yet', null, 'Discord bot ready: Logged in (user not available)'],

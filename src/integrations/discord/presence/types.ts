@@ -1,13 +1,4 @@
-/**
- * Domain types for Discord presence management
- *
- * Presence is modelled as a `PresenceView` composed from the conversation and perch session
- * ledgers (`presence-view.ts`: `composePresence`, rendered by `renderPresenceText`) and applied
- * to Discord by `PresenceManager.applyView`. This module owns the value types that model
- * shares: the `PresencePhase` state union, the tool status map, and the presence
- * config. (The turn synopsis's `SynopsisContext` and tool descriptions live in the session core,
- * `src/agent/session/synopsis-generator.ts`.)
- */
+/** What the parts of the Discord status share: the phase, the labels of tools, and the configuration. */
 
 import type { ActivityPhase } from '@/agent';
 
@@ -15,20 +6,7 @@ import type { ActivityPhase } from '@/agent';
 // Presence Phase - State Machine
 // ============================================================================
 
-/**
- * Discriminated union representing the current presence phase of the bot.
- * Extends ActivityPhase with an additional 'idle' state for Discord presence.
- *
- * ActivityPhase represents active processing states (thinking, using_tool, responding).
- * PresencePhase adds the 'idle' state to represent when the bot is not actively processing.
- *
- * @example
- * ```typescript
- * const idlePhase: PresencePhase = { type: 'idle', since: new Date() };
- * const thinkingPhase: PresencePhase = { type: 'thinking', startedAt: new Date() };
- * const toolPhase: PresencePhase = { type: 'using_tool', toolName: 'memory_tool', startedAt: new Date() };
- * ```
- */
+/** The phase of the turn that the status shows, or `idle` when no session has a turn. */
 export type PresencePhase
     = | ActivityPhase
       | { type: 'idle', since: Date };
@@ -54,4 +32,4 @@ export const ToolStatusMap: Record<string, string> = {
 // Configuration
 // ============================================================================
 
-export { PresenceConfigSchema, type PresenceConfig } from '@/config';
+export type { PresenceConfig } from '@/config';

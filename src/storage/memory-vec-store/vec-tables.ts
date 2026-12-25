@@ -1,7 +1,8 @@
 import type { Database } from 'bun:sqlite';
 import { load } from 'sqlite-vec';
 import type { DeleteMemoryVector } from '../memory-tool/backend';
-import { immediateTransaction, type DeleteMemoryVectors } from '../sqlite';
+import type { DeleteMemoryVectors } from '../sqlite/expiry-job';
+import { immediateTransaction } from '../sqlite/transaction';
 import { VectorIndexError } from '@/errors';
 
 const loaded = Symbol('sqlite-vec loaded');

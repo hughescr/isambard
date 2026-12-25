@@ -1,6 +1,7 @@
 import { afterEach, describe, test, expect, beforeEach, jest, mock } from 'bun:test';
 import { MessageFlags, type ButtonInteraction } from 'discord.js';
 import { inspectCardEditGate } from '../../../../helpers/card-edit-gate';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import { ApprovalCardEditGate, approvalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
 import { ApprovedActionEscalationHandler } from '@/integrations/discord/approvals/escalation-interaction-handler';
@@ -83,10 +84,7 @@ async function expectWaitsForPrivateReply(h: Harness, fake: FakeInteraction): Pr
         settled = true;
         return undefined;
     });
-    for(let turn = 0; turn < 10; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- drain the click's microtask hops up to the pending reply.
-        await Promise.resolve();
-    }
+    flushMicrotasks();
     expect(fake.reply).toHaveBeenCalledTimes(1);
     expect(settled).toBe(false);
     replyDone.resolve({});
@@ -101,8 +99,6 @@ describe('ApprovedActionEscalationHandler', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date('2026-09-26T10:59:59.999Z'));
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
     });
 
     afterEach(() => {
@@ -321,7 +317,7 @@ describe('ApprovedActionEscalationHandler', () => {
         const fake = click(RESEND);
 
         const handled = h.handler.handleButton(fake.interaction);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(inspectCardEditGate(h.cardEdits).pendingEdit('card-msg')).toBeDefined();
 
         read.resolve(ESCALATED);
@@ -335,10 +331,7 @@ describe('ApprovedActionEscalationHandler', () => {
         const fake = click(RESEND);
 
         const handled = h.handler.handleButton(fake.interaction);
-        for(let turn = 0; turn < 10; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- drain the click's microtask hops up to the held card.
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(h.get).not.toHaveBeenCalled();
         expect(fake.update).not.toHaveBeenCalled();
 
@@ -357,7 +350,7 @@ describe('ApprovedActionEscalationHandler', () => {
         });
 
         const handled = handler.handleButton(click(RESEND).interaction);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(inspectCardEditGate(approvalCardEditGate).pendingEdit('card-msg')).toBeDefined();
 
         read.resolve(undefined);

@@ -5,6 +5,7 @@
  */
 import { describe, test, expect, mock, spyOn, jest, afterEach } from 'bun:test';
 import type { Logger } from '@hughescr/logger';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { FakeClock } from '../../helpers/fake-clock';
 import * as agentModule from '@/agent';
 import type { BootRecoveryAdapter, BootRecoveryRuntime, JournalEntry, SessionOpenOutcome } from '@/agent';
@@ -36,13 +37,6 @@ function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reje
         rejectFn = reject;
     });
     return { promise, resolve: resolveFn, reject: rejectFn };
-}
-
-async function flush(count = 20): Promise<void> {
-    for(let i = 0; i < count; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain, not a real async loop
-        await Promise.resolve();
-    }
 }
 
 function makeJournal(entries: JournalEntry[] = []) {
@@ -115,7 +109,7 @@ describe('shutdown producer join', () => {
         const close = mock(() => undefined);
         const stopping = draining.then(close);
         clock.advance(1233);
-        await flush();
+        flushMicrotasks();
         expect(close).not.toHaveBeenCalled();
         gate.resolve();
         await stopping;
@@ -133,10 +127,10 @@ describe('shutdown producer join', () => {
         clock.advance(1000);
         const stopping = finish();
         clock.advance(233);
-        await flush();
+        flushMicrotasks();
         expect(logger.warn).not.toHaveBeenCalled();
         clock.advance(1);
-        await flush();
+        flushMicrotasks();
         expect(logger.warn).toHaveBeenCalledTimes(1);
         await stopping;
         expect(logger.warn).toHaveBeenCalledWith({ error: new DeadlineExceededError('the producers did not finish in time'), deadlineMs: 1234, msg: 'Shutdown could not wait for all producers; abandoning them' });
@@ -162,7 +156,7 @@ describe('shutdown producer join', () => {
         const { finish } = createProducerJoin(() => [never()], 1234, clock, logger);
         const stopping = finish();
         clock.advance(1233);
-        await flush();
+        flushMicrotasks();
         expect(logger.warn).not.toHaveBeenCalled();
         clock.advance(1);
         await stopping;
@@ -177,7 +171,7 @@ describe('shutdown producer join', () => {
         const close = mock(() => undefined);
         begin(gate.promise);
         const stopping = finish().then(close);
-        await flush();
+        flushMicrotasks();
         expect(close).not.toHaveBeenCalled();
         gate.resolve();
         await stopping;
@@ -193,7 +187,7 @@ describe('createSessionSupervisor.openSessions: cancellation', () => {
         const replayNotices = mock(() => undefined);
         const { supervisor } = build({ replayNotices, conversation: { conductor: makeConductor(() => ready.promise), journal: makeJournal() } });
         const opening = supervisor.openSessions(controller.signal);
-        await flush();
+        flushMicrotasks();
         controller.abort();
         ready.resolve({ sessionId: 'conversation', resumed: true, lostTasks: [] });
         expect(await opening).toEqual({ conversation: 'open', perch: 'absent' });
@@ -249,7 +243,7 @@ describe('createSessionSupervisor.openSessions: conversation failure', () => {
         const { supervisor, clock, exit } = build({ conversation });
 
         const opening = supervisor.openSessions();
-        await flush();
+        flushMicrotasks();
         expect(clock.pending()).toBe(0);
 
         ready.resolve({ sessionId: 'sess', resumed: false, lostTasks: [] });
@@ -265,7 +259,7 @@ describe('createSessionSupervisor.sessionLost (#282)', () => {
         const { supervisor, clock, logger, exit, stopIngress, tellOwner } = build({ stopApp });
 
         supervisor.sessionLost('conversation');
-        await flush();
+        flushMicrotasks();
 
         expect(logger.error.mock.calls).toEqual([[{ msg: 'Conversation session lost and could not be reopened — shutting down; start Izzy again by hand' }]] as never);
         expect(tellOwner.mock.calls).toEqual([["Izzy's conversation session ended at <t:1000000:f> and could not be reopened, so Izzy shut down. They answer nothing until someone starts them again by hand. The log has the error."]]);
@@ -275,7 +269,7 @@ describe('createSessionSupervisor.sessionLost (#282)', () => {
         expect(exit).not.toHaveBeenCalled();
 
         stopped.resolve(undefined);
-        await flush();
+        flushMicrotasks();
         expect(exit.mock.calls).toEqual([[1]]);
         expect(clock.pending()).toBe(0);
     });
@@ -285,11 +279,11 @@ describe('createSessionSupervisor.sessionLost (#282)', () => {
 
         supervisor.sessionLost('conversation');
         clock.advance(18_999);
-        await flush();
+        flushMicrotasks();
         expect(exit).not.toHaveBeenCalled();
 
         clock.advance(1);
-        await flush();
+        flushMicrotasks();
         expect(exit.mock.calls).toEqual([[1]]);
         expect(logger.error).toHaveBeenCalledWith({ reason: 'conversation session lost', deadlineMs: 9000, msg: 'Shutdown exceeded its deadline; forcing exit' });
     });
@@ -298,7 +292,7 @@ describe('createSessionSupervisor.sessionLost (#282)', () => {
         const { supervisor, clock, logger, exit, stopIngress, stopApp, tellOwner } = build();
 
         supervisor.sessionLost('perch');
-        await flush();
+        flushMicrotasks();
 
         expect(logger.error.mock.calls).toEqual([[{ msg: 'Perch session lost and could not be reopened — perch disabled for this process, no restart' }]] as never);
         expect(tellOwner.mock.calls).toEqual([["Izzy's perch session ended at <t:1000000:f> and could not be reopened. Perch time is off until the next restart; everything else keeps running. The log has the error."]]);
@@ -315,7 +309,7 @@ describe('createSessionSupervisor.openSessions: success and perch failure', () =
         const replayNotices = mock(() => undefined);
         const h = build({ replayNotices, conversation: { conductor: makeConductor(() => ready.promise), journal: makeJournal() } });
         const opening = h.supervisor.openSessions();
-        await flush();
+        flushMicrotasks();
         expect(replayNotices).not.toHaveBeenCalled();
         ready.resolve({ sessionId: 'conversation', resumed: true, lostTasks: [] });
         await opening;
@@ -381,7 +375,7 @@ describe('createSessionSupervisor.openSessions: success and perch failure', () =
         const { supervisor, perch } = build({ conversation });
 
         const opening = supervisor.openSessions();
-        await flush();
+        flushMicrotasks();
         expect(conversation.conductor.open).toHaveBeenCalledTimes(1);
         expect(perch.conductor.open).not.toHaveBeenCalled();
 
@@ -451,7 +445,7 @@ describe('createSessionSupervisor.shutdown', () => {
         const stopping = supervisor.shutdown!.run();
 
         try {
-            await flush();
+            flushMicrotasks();
             expect(stopIngress).toHaveBeenCalledTimes(1);
             expect(conversation.conductor.shutdown).not.toHaveBeenCalled();
             expect(perch.conductor.shutdown).not.toHaveBeenCalled();
@@ -471,7 +465,7 @@ describe('createSessionSupervisor.shutdown', () => {
         const stopping = supervisor.shutdown!.run().finally(() => {
             settled = true;
         });
-        await flush();
+        flushMicrotasks();
         expect(conversation.conductor.shutdown).toHaveBeenCalledTimes(1);
         expect(perch.conductor.shutdown).toHaveBeenCalledTimes(1);
         expect(settled).toBe(false);
@@ -533,7 +527,7 @@ describe('createSessionSupervisor.shutdown', () => {
         await supervisor.openSessions();
 
         const running = supervisor.shutdown!.run();
-        await flush();
+        flushMicrotasks();
         clock.advance(9000);
 
         await expect(running).resolves.toEqual({ forced: true });
@@ -670,7 +664,7 @@ describe('createSessionSupervisor.runRecovery', () => {
             settled = true;
             return undefined;
         });
-        await flush();
+        flushMicrotasks();
         expect(settled).toBe(false);
 
         recovered.resolve(undefined);
@@ -754,7 +748,7 @@ describe('startSessions', () => {
         await chain.stop();
         await starting;
         ready.resolve(undefined);
-        await flush();
+        flushMicrotasks();
         expect(supervisor.openSessions).not.toHaveBeenCalled();
         expect(host.attachSessions).not.toHaveBeenCalled();
         expect(supervisor.runRecovery).not.toHaveBeenCalled();
@@ -788,7 +782,7 @@ describe('startSessions', () => {
             completed = true;
             return undefined;
         });
-        await flush();
+        flushMicrotasks();
         expect(completed).toBe(true);
         await starting;
         expect(supervisor.openSessions).not.toHaveBeenCalled();
@@ -801,12 +795,12 @@ describe('startSessions', () => {
         const host = { stop: mock(() => hostWait.promise) };
         const { supervisor, shutdown } = makeSupervisor([]);
         const stopping = stopSessions({ startup, host, supervisor });
-        await flush();
+        flushMicrotasks();
         expect(startup.stop).toHaveBeenCalledTimes(1);
         expect(host.stop).not.toHaveBeenCalled();
         expect(shutdown.run).not.toHaveBeenCalled();
         startupWait.resolve(undefined);
-        await flush();
+        flushMicrotasks();
         expect(host.stop).toHaveBeenCalledTimes(1);
         expect(shutdown.run).not.toHaveBeenCalled();
         hostWait.resolve(undefined);
@@ -843,7 +837,7 @@ describe('startSessions', () => {
             completed = true;
             return error;
         });
-        await flush();
+        flushMicrotasks();
         expect(shutdown.run).toHaveBeenCalledTimes(1);
         expect(completed).toBe(false);
         shutdownWait.resolve(undefined);
@@ -875,9 +869,9 @@ describe('startSessions', () => {
             await supervisor.shutdown?.run();
         });
         const starting = chain();
-        await flush();
+        flushMicrotasks();
         const stopping = chain.stop();
-        await flush();
+        flushMicrotasks();
         expect(conversation.conductor.shutdown).not.toHaveBeenCalled();
         expect(perch.conductor.shutdown).not.toHaveBeenCalled();
         opening.resolve({ sessionId: 'opened', resumed: false, lostTasks: [] });
@@ -904,10 +898,10 @@ describe('startSessions', () => {
             await supervisor.shutdown.run();
         });
         void chain();
-        await flush();
+        flushMicrotasks();
         expect(host.attachSessions).toHaveBeenCalledTimes(1);
         const stopping = chain.stop();
-        await flush();
+        flushMicrotasks();
         expect(shutdown.run).not.toHaveBeenCalled();
         attaching.resolve(undefined);
         await stopping;
@@ -924,10 +918,10 @@ describe('startSessions', () => {
             await supervisor.shutdown.run();
         });
         void chain();
-        await flush();
+        flushMicrotasks();
         expect(supervisor.runRecovery).toHaveBeenCalledTimes(1);
         const stopping = chain.stop();
-        await flush();
+        flushMicrotasks();
         expect(shutdown.run).not.toHaveBeenCalled();
         recovering.resolve(undefined);
         await stopping;
@@ -941,7 +935,7 @@ describe('startSessions', () => {
         const logger = makeLogger();
 
         const starting = startSessions({ host, supervisor, logger });
-        await flush();
+        flushMicrotasks();
         expect(supervisor.openSessions).not.toHaveBeenCalled();
 
         ready.resolve(undefined);

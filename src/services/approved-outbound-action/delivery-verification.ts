@@ -36,7 +36,7 @@ export const MAX_VERIFY_INTERVAL_MS = 60 * 60_000;
 export const IDENTICAL_CONTENT_MARGIN_MS = 15 * 60_000;
 
 /** What one verification pass resolved. */
-export interface DeliveryVerificationResult {
+interface DeliveryVerificationResult {
     /** Rows found at their destination, now `executed`. */
     delivered: ApprovedOutboundAction[]
     /** Rows definitely absent from their destination, now `approved`, to send again. */

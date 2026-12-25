@@ -28,16 +28,13 @@ interface SetupPerchDriverParams {
 }
 
 /**
- * Wraps `conductor` for the perch driver, so that a settled slot turn with a response is delivered
- * to the well-known `perch-time` channel — via `conductor.deliver` (the same idempotent,
- * journal-backed path `coordinator-setup.ts`/`handlers.ts` use for conversation turns), never a
- * raw send, so a crash between the turn settling and the send landing is recovered on the next
- * boot instead of silently lost or double-sent. Only the driver submits through this wrapper: a
- * live perch-channel message goes through `handlers.ts`'s own `submitPerchChannelMessage`, which
- * delivers its reply to the ORIGINATING channel.
- *
- * `perch` classifies as a well-known delivery target in the router; the sender
- * resolves the channel and turns a missing channel into an intentional skip.
+ * Wraps `conductor` for the perch driver, so that the response of a slot turn goes to the well-known
+ * `perch-time` channel, or nowhere when there is none. It goes through `conductor.deliver` and never
+ * by a raw send, so that the journal records the delivery and a shutdown waits for it. A crash before
+ * the send loses the reply: recovery leaves out the kind `perch`, so the next boot neither sends nor
+ * reports it.
+ * Only the driver uses this wrapper. A live message in the perch channel is handled by `runPerchTurn`
+ * and `settlePerchTurn` in `handlers.ts`, and its reply goes to the channel it came from.
  */
 function wrapConductorWithDelivery(
     conductor: Pick<Conductor, 'submit' | 'deliver'>,
@@ -73,13 +70,8 @@ function wrapConductorWithDelivery(
 }
 
 /**
- * Perch setup: builds a {@link createPerchDriver} bound to a {@link wrapConductorWithDelivery}-
- * wrapped perch conductor and a {@link createPerchScheduler} that calls `driver.runSlot()` on every
- * trigger — the driver alone decides whether a slot may run (see `perch-driver.ts`'s own doc).
- * Returns the driver so the caller (`bot.ts`) can `stop()` it during shutdown. There is no presence wiring
- * here — the perch conductor's own ledger feeds presence (see `bot.ts`'s presence composition).
- * @param params See {@link SetupPerchDriverParams}.
- * @returns The built driver and scheduler; the scheduler has already been started.
+ * Creates the perch driver, and the scheduler that calls it. The scheduler is already started. The
+ * driver alone decides whether a slot may run, and the caller must stop both at shutdown.
  */
 export function setupPerchDriverAndScheduler(params: SetupPerchDriverParams): {
     driver:    PerchDriver

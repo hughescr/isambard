@@ -4,6 +4,7 @@
  * same limiter as larger batches without calling the removed per-message API.
  */
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockGenerateText, originalGenerateText } from '../../../../setup';
 import { createMessageSummarizer } from '@/integrations/discord/message-history/summarizer';
 import type { DiscordSearchResult } from '@/integrations/discord/message-history/types';
@@ -37,16 +38,6 @@ function createMockSearchResult(overrides: Partial<{
         embeds:      [],
         reactions:   [],
     };
-}
-
-function waitForMicrotaskCondition(predicate: () => boolean, description: string, remainingTurns = 20): Promise<void> {
-    if(predicate()) {
-        return Promise.resolve();
-    }
-    if(remainingTurns === 0) {
-        return Promise.reject(new Error(`Timed out waiting for ${description}`));
-    }
-    return Promise.resolve().then(() => waitForMicrotaskCondition(predicate, description, remainingTurns - 1));
 }
 
 describe('createMessageSummarizer', () => {
@@ -86,7 +77,7 @@ describe('createMessageSummarizer', () => {
 
             const resultPromise = summarizer.summarizeMessageBatch(messages, 1);
 
-            await waitForMicrotaskCondition(() => deferreds.length === 10, 'all default p-limit slots to start');
+            flushMicrotasks();
 
             expect(maxConcurrent).toBe(10);
 
@@ -95,8 +86,7 @@ describe('createMessageSummarizer', () => {
                 expect(resolver).toBeDefined();
                 resolver!('Summary');
                 if(resolved < messages.length - 1) {
-                    // eslint-disable-next-line no-await-in-loop -- preserve resolver order while yielding until a pending deferred is available
-                    await waitForMicrotaskCondition(() => deferreds.length > 0, 'p-limit to schedule the next default worker');
+                    flushMicrotasks();
                 }
             }
 
@@ -392,7 +382,7 @@ describe('createMessageSummarizer', () => {
 
             const resultPromise = summarizer.summarizeMessageBatch(messages, 10);
 
-            await waitForMicrotaskCondition(() => deferreds.length === 2, 'all batch p-limit slots to start');
+            flushMicrotasks();
 
             expect(maxConcurrent).toBe(2);
 
@@ -401,8 +391,7 @@ describe('createMessageSummarizer', () => {
                 expect(resolver).toBeDefined();
                 resolver!('Summary');
                 if(resolved < 2) {
-                    // eslint-disable-next-line no-await-in-loop -- preserve resolver order while yielding until a pending deferred is available
-                    await waitForMicrotaskCondition(() => deferreds.length > 0, 'p-limit to schedule the next batch');
+                    flushMicrotasks();
                 }
             }
 

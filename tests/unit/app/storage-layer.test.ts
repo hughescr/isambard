@@ -52,9 +52,6 @@ describe('createStorageLayer', () => {
             strictEqual(path, dbPath);
             return db;
         });
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(async () => {
@@ -62,9 +59,6 @@ describe('createStorageLayer', () => {
         jest.restoreAllMocks();
         jest.useRealTimers();
         db.close();
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     test('selects the library before opening the configured database and exposes its stores', async () => {

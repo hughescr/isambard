@@ -43,16 +43,16 @@ export type DeleteExpiredApprovedActions = (nowSeconds: EpochSeconds) => number;
 export type DeleteMemoryVectors = (db: Database, memoryIds: readonly number[]) => undefined;
 
 /** Called after each completed pass. */
-export type AfterExpiryPass = () => void;
+type AfterExpiryPass = () => void;
 
-export interface ExpiryJobHooks {
+interface ExpiryJobHooks {
     readonly deleteExpiredOutbox:           DeleteExpiredOutbox
     readonly deleteExpiredApprovedActions?: DeleteExpiredApprovedActions
     readonly deleteMemoryVectors?:          DeleteMemoryVectors
     readonly afterPass?:                    AfterExpiryPass
 }
 
-export interface ExpiryJobLogger {
+interface ExpiryJobLogger {
     info:  (obj: Record<string, unknown>) => void
     error: (obj: Record<string, unknown>) => void
 }
@@ -66,7 +66,7 @@ export interface ExpiryJobOptions {
 }
 
 /** What one pass did: rows deleted per table that succeeded, and the tables whose delete failed. */
-export interface ExpiryPassResult {
+interface ExpiryPassResult {
     readonly deleted: Partial<Record<ExpiringTable, number>>
     readonly failed:  readonly ExpiringTable[]
 }

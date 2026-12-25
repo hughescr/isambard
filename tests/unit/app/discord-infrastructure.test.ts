@@ -5,6 +5,7 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 import type { Client } from 'discord.js';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
 import * as discordInfrastructureModule from '@/app/discord-infrastructure';
@@ -47,10 +48,6 @@ describe('createDiscordInfrastructure', () => {
     beforeEach(() => {
         db = createTestDatabase();
         spies = [];
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
     });
 
     afterEach(() => {
@@ -353,7 +350,7 @@ describe('createDiscordInfrastructure', () => {
             db,
             operationalStateStore: mockOperationalStateStore,
         })).toThrow(testError);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(destroy).toHaveBeenCalledTimes(1);
     });
 
@@ -373,7 +370,7 @@ describe('createDiscordInfrastructure', () => {
             db,
             operationalStateStore: mockOperationalStateStore,
         })).toThrow(testError);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(destroy).toHaveBeenCalledTimes(1);
     });
 
@@ -413,7 +410,7 @@ describe('createDiscordInfrastructure', () => {
                 throw registrationError;
             },
         })).toThrow(registrationError);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(destroy).toHaveBeenCalledTimes(1);
     });
 

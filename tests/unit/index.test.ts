@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock, jest } from 'bun:test';
 import type { Message, TextChannel } from 'discord.js';
+import { flushMicrotasks } from '../helpers/event-loop';
 import { printedCalls } from '../helpers/printed-log';
 import { createTestDatabase, mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger } from '../setup';
@@ -64,11 +65,11 @@ import type { ZoteroDeps } from '@/integrations/zotero';
 import type { HealthChangeListener } from '@/services';
 import * as staticServicesModule from '@/services';
 import * as staticStorageModule from '@/storage';
-import * as staticMemoryToolModule from '@/storage/memory-tool';
+import * as staticMemoryToolModule from '@/storage/memory-tool/backend';
 import { createMemoryPath } from '@/storage/memory-tool/types';
 import type { OperationalStateStore } from '@/storage/operational-state';
 import * as staticOperationalStateModule from '@/storage/operational-state';
-import * as staticSessionResumeModule from '@/storage/session-resume';
+import * as staticSessionResumeModule from '@/storage/session-resume/backend';
 
 // Captured as a plain variable (not a live ES-module binding) at file-load time, before any
 // spyOn() call ever runs — mirrors tests/setup.ts's "capture functions as local variables
@@ -152,8 +153,13 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     dmPollerStart:      ReturnType<typeof mock>
     dmPollerStop:       ReturnType<typeof mock>
     jevClassifierSpy:   ReturnType<typeof spyOn>
+    resumeStoreSpy:     ReturnType<typeof spyOn>
 } {
     const recordMemoryAccess = mock(async () => {});
+    // @ts-expect-error - Mocking constructor
+    const resumeStoreSpy = spyOn(staticSessionResumeModule, 'SessionResumeBackend').mockImplementation(() => ({
+        load: mock(() => undefined), save: mock(() => undefined),
+    } as unknown as InstanceType<typeof staticSessionResumeModule.SessionResumeBackend>));
     const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
         start: mock(async () => undefined), stop: mock(async () => undefined), ...pendingSessionHost(),
     });
@@ -222,10 +228,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
         spyOn(staticCheckpointModule, 'CheckpointManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.CheckpointManager>)),
         // @ts-expect-error - Mocking constructor
         spyOn(staticCheckpointModule, 'InboxManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.InboxManager>)),
-        // @ts-expect-error - Mocking constructor
-        spyOn(staticSessionResumeModule, 'SessionResumeBackend').mockImplementation(() => ({
-            load: mock(() => undefined), save: mock(() => undefined),
-        } as unknown as InstanceType<typeof staticSessionResumeModule.SessionResumeBackend>)),
+        resumeStoreSpy,
         // @ts-expect-error - Mocking constructor
         spyOn(staticChannelRegistryModule, 'ChannelRegistryBackend').mockImplementation(() => ({} as unknown as InstanceType<typeof staticChannelRegistryModule.ChannelRegistryBackend>)),
         // @ts-expect-error - Mocking constructor
@@ -286,7 +289,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     );
 
     return {
-        createBotSpy, recordMemoryAccess, emailSetupSpy, emailListenerStart, emailListenerWake, emailListenerStop, bskySetupSpy, dmPollerStart, dmPollerStop, jevClassifierSpy,
+        createBotSpy, recordMemoryAccess, emailSetupSpy, emailListenerStart, emailListenerWake, emailListenerStop, bskySetupSpy, dmPollerStart, dmPollerStop, jevClassifierSpy, resumeStoreSpy,
     };
 }
 
@@ -322,18 +325,14 @@ describe('createApp', () => {
         originalDbPath = process.env.ISAMBARD_DB_PATH;
         process.env.ISAMBARD_DB_PATH = TEST_APP_DB_PATH;
         openAppDatabase = mockAppDatabase();
-        spies = [openAppDatabase];
-        mockLogger.warn.mockClear();
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
         // Calls through to the real createApp, recording each app so afterEach can stop it.
         // Stop each app to close its database and cancel process-global work before the next test.
-        spies.push(spyOn(staticIndexModule, 'createApp').mockImplementation(async () => {
+        const createApp = spyOn(staticIndexModule, 'createApp').mockImplementation(async () => {
             const app = await realCreateApp();
             builtApps.push(app);
             return app;
-        }));
+        });
+        spies = [openAppDatabase, createApp];
     });
 
     afterEach(async () => {
@@ -451,10 +450,7 @@ describe('createApp', () => {
         spies.push(close);
         const stopping = app.stop();
         try {
-            for(let turn = 0; turn < 100; turn++) {
-                // eslint-disable-next-line no-await-in-loop -- let the failed host stop reach the no-session fallback
-                await Promise.resolve();
-            }
+            flushMicrotasks();
             expect(stopSends).toHaveBeenCalledTimes(1);
             expect(close).not.toHaveBeenCalled();
         } finally {
@@ -530,7 +526,6 @@ describe('createApp', () => {
             // @ts-expect-error - Test replaces the constructor with a client whose login fails
             spyOn(staticBskyModule, 'BlueskyClient').mockImplementation(() => ({ login }))
         );
-        mockLogger.error.mockClear();
 
         await staticIndexModule.createApp();
 
@@ -582,10 +577,7 @@ describe('createApp', () => {
         const app = await staticIndexModule.createApp();
         mockLogger.error.mockClear();
         const stopping = app.stop();
-        for(let turn = 0; turn < 200; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- lets the stop run until it waits for the preview
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(cleanUp).toHaveBeenCalledTimes(1);
         const host = createBotSpy.mock.results[0].value as staticDiscordModule.DiscordBot;
         expect(host.stop).toHaveBeenCalledBefore(cleanUp);
@@ -637,7 +629,7 @@ describe('createApp', () => {
         const app = await staticIndexModule.createApp();
         await retryStarted;
         const stop = app.stop();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(shutdown).not.toHaveBeenCalled();
         resolveRetry?.();
         await stop;
@@ -682,7 +674,7 @@ describe('createApp', () => {
         void building.finally(() => {
             settled = true;
         }).catch(() => undefined);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
         expect(shutdown).not.toHaveBeenCalled();
         rejectRetry?.(new Error('retry mailbox creation failed'));
@@ -719,7 +711,7 @@ describe('createApp', () => {
         void building.finally(() => {
             settled = true;
         }).catch(() => undefined);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
         finishDestroy?.();
         await expect(building).rejects.toBe(constructionError);
@@ -872,8 +864,7 @@ describe('createApp', () => {
 
             const { onIdentityWrite } = (staticMemoryToolModule.MemoryToolBackend as unknown as ReturnType<typeof mock>).mock.calls[0][1] as { onIdentityWrite: () => void };
             onIdentityWrite();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(readsAtStart).toBe(2);
             expect(loadCoreIdentity).toHaveBeenCalledTimes(4);
@@ -1105,7 +1096,7 @@ describe('createApp', () => {
         });
 
         test('passes a role-keyed journal/resume store distinct from the conversation conductor\'s own', async () => {
-            wireHappyPath(spies);
+            const { resumeStoreSpy } = wireHappyPath(spies);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, setWakeTurnDelivery: mock(() => undefined), ...journalAndTimeHeader,
             });
@@ -1122,6 +1113,13 @@ describe('createApp', () => {
             expect(conversationJournalArg).toBeDefined();
             expect(perchJournalArg).toBeDefined();
             expect(perchJournalArg).not.toBe(conversationJournalArg);
+
+            // One store serves both roles, and it is the stub, not the real backend.
+            expect(resumeStoreSpy).toHaveBeenCalledTimes(1);
+            const resumeStore = resumeStoreSpy.mock.results[0]?.value;
+            expect(resumeStore).toBeDefined();
+            expect(createConversationConductorSpy.mock.calls[0]?.[0].resumeStore).toBe(resumeStore);
+            expect(createPerchConductorSpy.mock.calls[0]?.[0].resumeStore).toBe(resumeStore);
         });
     });
 
@@ -1583,8 +1581,7 @@ describe('createApp', () => {
 
             const capability = createMcpSharedDepsSpy.mock.calls[0]?.[0].discord.capability as unknown as { deps: { onQueued: () => void } };
             capability.deps.onQueued();
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(drain).toHaveBeenCalledTimes(1);
             expect(drain).toHaveBeenCalledWith('discord');
@@ -1797,14 +1794,9 @@ describe('createApp', () => {
                 await stopHost();
             });
             const stopping = app.stop();
-            async function settle(): Promise<void> {
-                for(let turn = 0; turn < 100; turn++) {
-                    // eslint-disable-next-line no-await-in-loop -- advance the shutdown chain to its next blocked join
-                    await Promise.resolve();
-                }
-            }
+
             try {
-                await settle();
+                flushMicrotasks();
                 expect(dmPollerStop).toHaveBeenCalledTimes(1);
                 expect(options.producerDrain).toBeDefined();
                 expect(options.producerDrain?.finish).toBe(supervisor.mock.calls[0][0].joinProducers);
@@ -1813,7 +1805,7 @@ describe('createApp', () => {
                 expect(close).not.toHaveBeenCalled();
                 interaction.resolve();
                 send.resolve();
-                await settle();
+                flushMicrotasks();
                 expect(close).not.toHaveBeenCalled();
             } finally {
                 interaction.resolve();

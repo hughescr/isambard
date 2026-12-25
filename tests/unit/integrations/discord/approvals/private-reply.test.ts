@@ -1,13 +1,9 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import { MessageFlags, type ButtonInteraction } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import { CLICK_FAILED, replyPrivately } from '@/integrations/discord/approvals/private-reply';
 
 describe('replyPrivately()', () => {
-    beforeEach(() => {
-        mockLogger.warn.mockClear();
-    });
-
     test('sends the text in a message only the clicker sees', async () => {
         const followUp = mock(async () => ({}));
 

@@ -17,20 +17,14 @@
  */
 
 import { describe, expect, test, mock, beforeEach } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
-import type { MCPMessageSearchService, ChannelId, HistoryFetchParams } from '@/agent';
+import type { MCPMessageSearchService, HistoryFetchParams } from '@/agent';
 import { DiscordError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import { DiscordHistoryProvider } from '@/integrations/discord/history-provider';
 import { createMessageSearchService } from '@/integrations/discord/message-history/search';
-import { createChannelId, createGuildId, DM_SCOPE, type ChannelScope } from '@/integrations/discord/types';
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
+import { createChannelId, createGuildId, DM_SCOPE, type ChannelId, type ChannelScope } from '@/integrations/discord/types';
 
 // ---------------------------------------------------------------------------
 // Test constants
@@ -117,7 +111,6 @@ describe('DiscordHistoryProvider', () => {
         searchService   = createMockSearchService();
         channelRegistry = createMockChannelRegistry();
         provider        = new DiscordHistoryProvider(searchService, channelRegistry, () => BOT_USER_ID);
-        mockLogger.warn.mockReset();
     });
 
     test('has platform = "discord"', () => {
@@ -457,7 +450,7 @@ describe('DiscordHistoryProvider', () => {
             });
 
             const historyPromise = provider.fetchHistory({ identifier: 'Alice' });
-            await drainMicrotasks();
+            flushMicrotasks();
             const admittedSearches = searchService.searchMessages.mock.calls.length;
 
             // Resolve in reverse order; the channel-1 copy must still win the duplicate ID.

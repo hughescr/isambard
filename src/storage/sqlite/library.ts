@@ -23,18 +23,18 @@ export const HOMEBREW_SQLITE_PATHS: readonly string[] = [
 export const MACOS_SYSTEM_SQLITE_PATH = '/usr/lib/libsqlite3.dylib';
 
 /** Homebrew's library was selected. */
-export interface HomebrewSqliteSelection {
+interface HomebrewSqliteSelection {
     readonly outcome: 'homebrew'
     readonly path:    string
 }
 
 /** No Homebrew library exists, so the selector was not called: Bun's bundled SQLite. */
-export interface DefaultSqliteSelection {
+interface DefaultSqliteSelection {
     readonly outcome: 'default'
 }
 
 /** Selecting Homebrew's library failed, so the macOS system library was selected. */
-export interface SystemFallbackSqliteSelection {
+interface SystemFallbackSqliteSelection {
     readonly outcome:       'system-fallback'
     readonly attemptedPath: string
     readonly error:         unknown

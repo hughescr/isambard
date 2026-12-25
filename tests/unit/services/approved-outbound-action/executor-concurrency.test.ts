@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
 import { BskyAuthError } from '@/errors';
 import {
@@ -42,13 +43,6 @@ const ROW: ApprovedOutboundAction = {
     createdAt:    FROZEN_AT,
     updatedAt:    FROZEN_AT,
 };
-
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 50; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the passes' promise chains.
-        await Promise.resolve();
-    }
-}
 
 interface SettleFault {
     error:   Error
@@ -182,7 +176,7 @@ describe('approved outbound action executor across processes', () => {
         const [first, second] = loggers.map(logger => botProcess(store, { executors, logger }));
 
         const passes = Promise.all([first.executeOnce(), second.executeOnce()]);
-        await flush();
+        flushMicrotasks();
         // Both processes (two lanes each) listed before either claimed: both saw the row approved.
         expect(store.backend.listOpen).toHaveBeenCalledTimes(4);
         gate.resolve(undefined);
@@ -237,7 +231,7 @@ describe('approved outbound action executor across processes', () => {
         const [first, second] = loggers.map(logger => botProcess(store, { executors, logger, verifiers: makeVerifiers({ verdict: 'not-delivered' }) }));
 
         const passes = Promise.all([first.executeOnce(), second.executeOnce()]);
-        await flush();
+        flushMicrotasks();
         gate.resolve(undefined);
         const results = await passes;
 
@@ -273,13 +267,13 @@ describe('approved outbound action executor across processes', () => {
         const executor = botProcess(store, { executors, sendTimeoutMs: 1000, claimLeaseMs: 1001 });
         store.failNextSettle({ error: new Error('socket hang up'), applied: true });
         const firstPass = executor.executeOnce();
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
         await expect(firstPass).rejects.toThrow('socket hang up');
         expect(store.current()).toMatchObject({ state: 'unverified', outcomeReportPending: true });
 
         send.resolve(undefined);
-        await flush();
+        flushMicrotasks();
         expect(store.current()).toMatchObject({ state: 'unverified', outcomeReportPending: true });
 
         expect(await executor.executeOnce()).toEqual({ executed: 0, failed: 0, unverified: 0 });
@@ -309,7 +303,7 @@ describe('approved outbound action executor across processes', () => {
             registry:  makeHealthRegistry({ available: { bsky: true } }),
             now:       () => Date.parse(FROZEN_AT) + MIN_RETRY_DELAY_MS,
         }).executeOnce();
-        await flush();
+        flushMicrotasks();
         const claimB = store.current();
         expect(claimB).toMatchObject({ state: 'sending', updatedAt: FROZEN_AT });
 

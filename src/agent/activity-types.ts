@@ -9,7 +9,7 @@ export type ActivityType
       | 'perch-start' | 'perch-end'
       | 'catchup-start' | 'catchup-complete';
 
-export type AppActivityLogger = StorageActivityLogger<ActivityType>;
+type AppActivityLogger = StorageActivityLogger<ActivityType>;
 /** Existing agent consumers use the concrete alias, not storage's open generic. */
 export { type AppActivityLogger as ActivityLogger };
 export const createActivityLogger = createStorageActivityLogger<ActivityType>;

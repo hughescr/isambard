@@ -155,7 +155,6 @@ describe('updateItems boundaries (#157)', () => {
             item(s);
             s.override = () => status(400, 'bad read');
         });
-        mockLogger.warn.mockClear();
 
         const result = await callTool(mcp, 'updateItems', { updates: [{ key: 'ITEM2345', version: 4, fields: { title: 'x' } }] });
 
@@ -256,7 +255,6 @@ describe('writeNotes boundaries (#157)', () => {
         const { mcp } = setup((s) => {
             s.override = () => status(400, 'bad read');
         });
-        mockLogger.warn.mockClear();
 
         const result = await callTool(mcp, 'writeNotes', { create: [{ text: 'A' }] });
 
@@ -395,7 +393,6 @@ describe('manageCollections boundaries (#157)', () => {
         const { mcp } = setup((s) => {
             s.override = () => status(400, 'bad read');
         });
-        mockLogger.warn.mockClear();
 
         const result = await callTool(mcp, 'manageCollections', { create: [{ name: 'New' }] });
 
@@ -449,7 +446,6 @@ describe('trashOrRestore boundaries (#157)', () => {
             s.addItem({ key: 'ITEM2345' });
             s.override = () => status(400, 'bad read');
         });
-        mockLogger.warn.mockClear();
 
         const result = await callTool(mcp, 'trashOrRestore', { action: 'trash', itemKeys: ['ITEM2345'] });
 

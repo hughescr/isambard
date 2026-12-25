@@ -7,6 +7,7 @@
  * otherwise.
  */
 import { afterEach, describe, expect, it, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { type DeliverableEnvelope, type TurnResult, type SendOutcome  } from '@/agent';
 import { createChannelId } from '@/agent/types';
 import { ResponseUnavailableError } from '@/errors';
@@ -279,9 +280,7 @@ describe('createWakeTurnDelivery', () => {
         // No amount of microtask flushing settles `observer` while the send is genuinely pending —
         // this is what distinguishes a real await chain from a fire-and-forget call (which would
         // settle it almost immediately, without ever observing sendEnvelopeResponse's own result).
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
 
         resolveSend({ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] });
@@ -324,9 +323,7 @@ describe('createWakeTurnDelivery', () => {
             return undefined;
         });
 
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
 
         resolveRouting({ targetChannelId: 'fallback-channel-id', shouldSend: true, content: 'x', isFallback: true });

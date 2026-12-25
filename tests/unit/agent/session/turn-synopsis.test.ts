@@ -10,20 +10,13 @@
  */
 import { afterEach, describe, expect, it, jest, mock } from 'bun:test';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import * as frames from '../../../helpers/sdk-frames';
 import { createLedgerStore, type LedgerStore } from '@/agent/session/ledger';
 import type { SynopsisContext, SynopsisGenerator } from '@/agent/session/synopsis-generator';
 import { attachTurnSynopsis } from '@/agent/session/turn-synopsis';
 import type { EnvelopeMeta } from '@/agent/session/types';
-
-/** Drains the `await`-chain of a synopsis: the generator's answer, and the dispatch. */
-const flushPromises = async (): Promise<void> => {
-    for(let i = 0; i < 6; i++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn must land one microtask tick later than the last (a chain, not a parallel batch)
-        await Promise.resolve();
-    }
-};
 
 const T1 = new Date('2026-09-09T12:00:00Z');
 const T2 = new Date('2026-09-09T12:00:01Z');
@@ -84,7 +77,7 @@ describe('attachTurnSynopsis', () => {
         const h = harness({ text: 'Pondering' });
 
         h.submit({ seed: 'what should I cook' });
-        await flushPromises();
+        flushMicrotasks();
 
         expect(h.ledgerStore.get().turn?.synopsis).toBe('Pondering');
         expect(h.calls.map(call => call.context)).toEqual([{ phase: 'thinking', userMessage: 'what should I cook' }]);
@@ -97,7 +90,7 @@ describe('attachTurnSynopsis', () => {
         expect(h.calls).toHaveLength(0);
 
         h.frame(frames.assistantToolUse('Bash', { command: 'ls' }, 'toolu_1'));
-        await flushPromises();
+        flushMicrotasks();
         expect(h.calls.map(call => call.context)).toEqual([expect.objectContaining({ phase: 'using_tool', toolName: 'Bash', userMessage: '' })]);
         expect(h.ledgerStore.get().turn?.synopsis).toBe('Searching');
     });
@@ -110,7 +103,7 @@ describe('attachTurnSynopsis', () => {
 
         h.submit({ seed: 'fix the bug' });
         h.frame(frame);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(h.calls).toHaveLength(1);
         expect(h.ledgerStore.get().turn?.synopsis).toBe('Chasing the bug');
@@ -124,7 +117,7 @@ describe('attachTurnSynopsis', () => {
 
         h.ledgerStore.dispatch({ type: 'spontaneous_turn_opened', turnId: 'notification-1000', at: T1 });
         h.frame(frames.assistantText('unbidden'), 'none');
-        await flushPromises();
+        flushMicrotasks();
 
         expect(h.ledgerStore.get().turn).toMatchObject({ id: 'notification-1000', synopsis: 'catching up on mail' });
     });
@@ -140,7 +133,7 @@ describe('attachTurnSynopsis', () => {
 
         h.submit({ id: 'env-b' });
         h.calls[0].answer('stale synopsis');
-        await flushPromises();
+        flushMicrotasks();
         expect(h.ledgerStore.get().turn?.id).toBe('env-b');
         expect(h.ledgerStore.get().turn?.synopsis).toBeUndefined();
     });
@@ -158,12 +151,12 @@ describe('attachTurnSynopsis', () => {
     it('starts at most one call in 12 s across the turns of a session, and shows the next one the last synopsis', async () => {
         const h = harness({ text: 'Sorting apples' });
         h.submit({ id: 'env-a', seed: 'sort the apples' });
-        await flushPromises();
+        flushMicrotasks();
         h.frame(frames.resultSuccess());
 
         h.clock.advance(INTERVAL_MS - 1);
         h.submit({ id: 'env-b', seed: 'mend the lawnmower' });
-        await flushPromises();
+        flushMicrotasks();
         expect(h.calls).toHaveLength(1);
         expect(h.ledgerStore.get().turn?.synopsis).toBeUndefined();
 
@@ -199,7 +192,7 @@ describe('attachTurnSynopsis', () => {
         const h = harness({ text:         'adopted synopsis', beforeAttach: (store) => {
             store.dispatch({ type: 'turn_submitted', envelope: { id: 'env-inflight', kind: 'discord', seed: 'already running' }, at: T1 });
         } });
-        await flushPromises();
+        flushMicrotasks();
         expect(h.ledgerStore.get().turn?.synopsis).toBe('adopted synopsis');
 
         h.clock.advance(INTERVAL_MS);

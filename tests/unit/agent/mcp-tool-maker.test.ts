@@ -28,7 +28,6 @@ async function run(maker: ReturnType<typeof createToolMaker>): Promise<CallToolR
 
 describe('createToolMaker', () => {
     beforeEach(() => {
-        mockLogger.warn.mockClear();
         triggerNow.mockClear();
         handler.mockReset().mockResolvedValue(OK);
     });
@@ -120,7 +119,6 @@ describe('createToolMaker', () => {
 });
 
 test('toolFailingWith answers a failure with its own words and the error\'s fullest text, and logs nothing', async () => {
-    mockLogger.warn.mockClear();
     handler.mockReset().mockRejectedValueOnce(withReaderText(new Error('short'), 'disk full')).mockRejectedValueOnce('plain').mockResolvedValueOnce(OK);
     const maker = toolFailingWith('Error viewing memory');
 

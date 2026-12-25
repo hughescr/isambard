@@ -9,6 +9,7 @@ import type { ServiceHealthRegistry } from '../../../../src/services/health-regi
 import { OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxBackend, type OutboxItem } from '../../../../src/services/outbox';
 import { outboxItemSchema } from '../../../../src/services/outbox/types';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, maxContentLengthForDeliveryCode } from '../../../../src/utils/delivery-code';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 
 afterEach(() => {
@@ -1027,10 +1028,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
         const { cap } = makeTextCapability({ ready: true, channel, outbox, onQueued });
 
         const sending = cap.sendText(createChannelId('ch-1'), 'Hello');
-        for(let tick = 0; tick < 10; tick++) {
-            // eslint-disable-next-line no-await-in-loop -- flush the send's microtasks up to the pending outbox write
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(outbox.enqueue).toHaveBeenCalledTimes(1);
         expect(onQueued).not.toHaveBeenCalled();
         written.resolve(undefined);

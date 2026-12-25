@@ -17,17 +17,8 @@ export const APPROVAL_PENDING = 0x58_65_F2;
 /**
  * Base class for the Discord adapters that turn admin button/modal interactions on outbound
  * approval cards into calls on a platform's plain approval operations (for example
- * `EmailOutboundApprovals`, `BskyOutboundApprovals`). The Discord interaction protocol —
- * acknowledgement, reject modal, result embeds — lives here, never in the platform folders.
- *
- * Subclasses provide:
- * - `isKnownButtonPrefix(prefix)` — whether this prefix belongs to this handler
- * - `isRejectButtonPrefix(prefix)` — whether this button prefix triggers a reject modal
- * - `isKnownModalPrefix(prefix)` — whether this modal prefix belongs to this handler
- * - `parseId(raw)` — parse/validate the ID from a customId (returns null to short-circuit)
- * - `dispatchApprovedButton(prefix, interaction, id)` — dispatch non-reject button actions
- * - `performRejection(prefix, embed, reason, interaction, id)` — persist rejection + update Discord
- * - `handleMissingEmbed(interaction, id)` — what to do when a modal submit has no embed
+ * `EmailOutboundApprovals`). The Discord interaction protocol (acknowledgement, reject modal, result
+ * embeds) lives here, never in the platform folders.
  */
 export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
     /** @param cardEdits orders the pending-card edit before the outcome edit; the process-wide gate by default. */
@@ -200,17 +191,14 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
     }
 
     /**
-     * Record the approval durably, THEN replace the card with the pending embed. Recording first
-     * means a crash can never leave a card whose controls are gone with no row to execute or
-     * report: before the row exists the card is untouched and the admin can click again; after it, the executor sends and the outcome
-     * reporter writes the result over the card. The card is held exclusively on the
-     * {@link ApprovalCardEditGate} (after any other holder of it) for the whole record + edit, so
-     * a fast outcome waits for this pending edit and is never overwritten by it, and a repaint of
-     * the card never interleaves with the decision. A failed record throws (nothing recorded, the
-     * caller tells the admin privately and the card keeps its controls); a record that refused (returned false, having told the admin
-     * why) shows no pending card; a failed pending edit is only logged — the approval stands, so
-     * offering a retry would invite a duplicate send, and the outcome will replace the card
-     * anyway. Resolves whether the approval was recorded.
+     * Record the approval, THEN show the pending card, both under the card's hold
+     * ({@link ApprovalCardEditGate}). In the other order a crash could leave a card without controls
+     * and no row to execute or report.
+     *
+     * A failed record throws and leaves the card as it is; the caller must tell the admin. `record`
+     * returns false when it refused, and must then have told the admin why itself. A failed pending
+     * edit is only logged: the approval stands, so a second try could send twice, and the outcome
+     * replaces the card anyway. Resolves whether the approval was recorded.
      */
     protected async recordApprovalThenShowPending(
         interaction:  ButtonInteraction | StringSelectMenuInteraction,

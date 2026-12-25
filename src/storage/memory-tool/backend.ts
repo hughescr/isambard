@@ -15,7 +15,8 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '@hughescr/logger';
 import { getRevision } from '../memory-revisions/get-revision';
 import type { MemoryRevision } from '../memory-revisions/types';
-import { contentHash, immediateTransaction } from '../sqlite';
+import { contentHash } from '../sqlite/content-hash';
+import { immediateTransaction } from '../sqlite/transaction';
 import {
     getStateItemsScored,
     listByLayer,

@@ -6,7 +6,7 @@
  */
 
 export { IsambardError, InvariantViolationError, ShutdownError } from './base';
-export { caughtForLog, showErrorTextsOnlyOf, type ErrorLog } from './error-log';
+export { showErrorTextsOnlyOf, type ErrorLog } from './error-log';
 export { readerString, readerText, withCause, withReaderText } from './reader-text';
 export { ConfigValidationError } from './config';
 export { SessionError } from './session';
@@ -81,7 +81,6 @@ export {
     ZoteroUrlFetchError,
     ZoteroMetadataError
 } from './zotero';
-export type { ZoteroFileErrorReason } from './zotero';
 
 export {
     MemoryVecError,

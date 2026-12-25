@@ -1,35 +1,20 @@
 // App composition root - factory functions for createApp() decomposition
 
-export { createQuotaPoller, DEFAULT_QUOTA_POLL_INTERVAL_MS, DEFAULT_QUOTA_RESULT_DEBOUNCE_MS, DEFAULT_QUOTA_REQUEST_TIMEOUT_MS, type CreateQuotaPollerParams, type QuotaPoller } from './quota-poller';
 export { PendingNotices } from './pending-notices';
 export { createStorageLayer } from './storage-layer';
-export { createApprovedActionHandlers, type ApprovedActionClients, type ApprovedActionHandlers } from './approved-action-handlers';
-export { createBrowserIntegration, type BrowserIntegration } from './browser-integration';
-export { createCalendarIntegration, type CalendarIntegration } from './calendar-integration';
+export { createApprovedActionHandlers } from './approved-action-handlers';
+export { createBrowserIntegration } from './browser-integration';
+export { createCalendarIntegration } from './calendar-integration';
 export { withholdDatabaseKey } from './database-key';
 export { createDiscordInfrastructure } from './discord-infrastructure';
-export { createMcpSharedDeps, createMcpServerInstances } from './mcp-servers';
-export type { McpSharedDeps, CreateMcpServerInstancesOptions } from './mcp-servers';
-export {
-    createConversationConductor, type CreateConversationConductorParams,
-    createPerchConductor, type CreatePerchConductorParams,
-    createSessionAmbience, type CreateSessionAmbienceParams, type SessionAmbience
-} from './sessions';
+export { createMcpSharedDeps } from './mcp-servers';
+export { createConversationConductor, createPerchConductor, createSessionAmbience } from './sessions';
 export {
     createSessionSupervisor,
     createProducerJoin,
     startSessions,
-    stopSessions,
-    type CreateSessionSupervisorParams,
-    type SessionSupervisor,
-    type SupervisedSession,
-    type SessionHost,
-    type StartSessionsParams
+    stopSessions
 } from './runtime';
-export {
-    registerSignalHandlers,
-    launchApp,
-    type RegisterSignalHandlersParams
-} from './lifecycle';
+export { registerSignalHandlers, launchApp } from './lifecycle';
 export { logOnlyOwnErrorTexts } from './own-errors';
 export { createStartupChain, type StartupChain } from './startup-chain';

@@ -3,21 +3,14 @@
  * end: it refuses a slot while perch is paused, folds an overlapping trigger into a single pending
  * flag, submits the slot envelope, and limits how long the slot may take.
  *
- * `Conductor.submit` with `priority: 'normal'` only ENQUEUES behind whatever is already running (a
- * perch-channel Discord turn submitted by `handlers.ts`, say), so a slot can wait a long time
- * before its turn starts. Two things in the submission cover that wait:
+ * A submitted slot can wait a long time behind another turn. Two things cover that wait:
  *
- * - `canStart` — the conductor asks it at the moment it would start the turn, so a slot does not
- *   start while perch is paused, once its window (`endsAt`) has closed, or after `stop()`, which
- *   disarms the time limit.
- * - `signal` — each slot has its own, aborted `interruptGraceMinutes` after `endsAt`. The conductor
- *   then withdraws a slot that still waits, or interrupts the slot's own running turn. It never
- *   touches another turn.
- *
- * Every timing decision goes through the injected {@link Clock} — this module never reads
- * a real timer. `runSlot` is synchronous; the submission, including building the perch context,
- * happens in a tracked async continuation. The limit is armed before that continuation starts, so
- * a slow context build does not extend the slot.
+ * - `canStart`: the conductor asks it when it would start the turn, so a slot does not start while
+ *   perch is paused, once its window (`endsAt`) has closed, or after `stop()`, which disarms the
+ *   time limit.
+ * - `signal`: aborted `interruptGraceMinutes` after `endsAt`. The conductor then withdraws a slot
+ *   that still waits, or interrupts the slot's own running turn, and never another turn. The limit
+ *   is armed before the perch context is built, so a slow build does not extend the slot.
  *
  * @module agent/perch/perch-driver
  */
@@ -34,21 +27,12 @@ import type { Clock, Conductor, TimeHeaderProvider } from '@/agent/session';
 const DEFAULT_INTERRUPT_GRACE_MINUTES = 2;
 
 /**
- * Slot-boundary callbacks the host can hang policy off.
+ * Called at both ends of a slot that was submitted, not of a trigger that was refused or deferred.
+ * Every start gets exactly one end, also when the slot was withdrawn, interrupted or rejected.
  *
- * `onSlotStart` fires when a slot is actually submitted — not when a trigger is refused by a pause
- * or folded into the driver's single pending flag — and `onSlotEnd` when that same submission
- * settles, including when the slot was withdrawn before its turn started, interrupted at its limit,
- * or rejected outright. Every start is therefore matched by exactly one end.
- *
- * The one consumer today is the perch system-prompt refresh (`src/app/sessions.ts`): a controlled
- * reopen for an identity change waits for `onSlotEnd` rather than tearing down the session
- * mid-slot. `onSlotEnd` runs while the conductor is still inside its own turn-end window, so a
- * `requestReopen` made from it is recorded and deferred, and the next slot's envelope — queued
- * synchronously by this driver's own pending-trigger path — waits behind the reopen rather than
- * racing it. That wait includes the reopen's own bounded wait for the old session's background
- * work (#97, up to `session.reopenTaskWaitMs`), so a slot that left a background task running
- * can delay the next slot by that much.
+ * The perch session (`src/app/sessions.ts`) reopens for a changed identity from `onSlotEnd`, never
+ * in the middle of a slot. The next slot then waits behind that reopen, which itself waits up to
+ * `session.reopenTaskWaitMs` for background work of the old session (#97).
  */
 export interface PerchSlotHooks {
     /** Called synchronously as a slot is submitted. */
@@ -85,7 +69,7 @@ export interface PerchDriverDeps {
 /** What {@link PerchDriver.runSlot} returns: `'started'` when a fresh slot was submitted,
  * `'deferred'` when a slot was already submitted and this trigger was folded into the single
  * pending flag instead, `'refused'` when perch is paused or the driver has stopped. */
-export type RunSlotOutcome = 'started' | 'deferred' | 'refused';
+type RunSlotOutcome = 'started' | 'deferred' | 'refused';
 
 /** The perch driver returned by {@link createPerchDriver}. */
 export interface PerchDriver {

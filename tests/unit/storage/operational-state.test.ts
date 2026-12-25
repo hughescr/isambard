@@ -68,7 +68,6 @@ describe('OperationalStateBackend', () => {
     beforeEach(() => {
         db = createTestDatabase();
         backend = new OperationalStateBackend(db, () => NOW);
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {

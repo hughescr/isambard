@@ -1,9 +1,10 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { EmailFolder } from '@/config';
 import { EmailProcessingError } from '@/errors';
 import type { EmailClassifier } from '@/integrations/email/classifier';
-import { EmailProcessor } from '@/integrations/email/email-processor';
+import { EmailProcessor, type EmailStep } from '@/integrations/email/email-processor';
 import type { EmailMetadata, ClassifierVerdict } from '@/integrations/email/types';
 import type { WildDuckClient } from '@/integrations/email/wildduck-client';
 import type { PersonAllowlist } from '@/storage';
@@ -17,14 +18,6 @@ async function rejection(processing: Promise<unknown>): Promise<EmailProcessingE
     const error = await processing.catch((err: unknown) => err);
     expect(error).toBeInstanceOf(EmailProcessingError);
     return error as EmailProcessingError;
-}
-
-/** Lets promise callbacks that are already due run. */
-async function flush(remaining = 20): Promise<void> {
-    await Promise.resolve();
-    if(remaining > 1) {
-        await flush(remaining - 1);
-    }
 }
 
 function makeEmail(overrides: Partial<EmailMetadata> = {}): EmailMetadata {
@@ -100,12 +93,6 @@ function makeImap(): { conn: WildDuckClient, moveMessage: ReturnType<typeof mock
 // ---------------------------------------------------------------------------
 
 describe('EmailProcessor', () => {
-    beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-        mockLogger.warn.mockClear();
-    });
-
     describe('allowlist bypass path', () => {
         test('sender on allowlist + SPF pass → CleanInbox, no classifier', async () => {
             const email      = makeEmail();
@@ -307,7 +294,6 @@ describe('EmailProcessor', () => {
         });
 
         test('a failing onAuthFailed is logged, and the review callback of the moved email still runs', async () => {
-            mockLogger.error.mockClear();
             const err = new Error('no notice');
             const onReview = mock(async (_email: EmailMetadata) => undefined);
             const moveMessage = mock(async () => 42);
@@ -329,7 +315,7 @@ describe('EmailProcessor', () => {
                 { onAuthFailed: async () => notice.promise }
             ).processEmail(makeEmail({ verificationResults: { spf: false, dkim: false } })).catch(() => events.push('thrown'));
 
-            await flush();
+            flushMicrotasks();
             events.push('notice finished');
             notice.resolve(undefined);
             await settled;
@@ -768,6 +754,46 @@ describe('EmailProcessor', () => {
 
             expect(result.destinationFolder).toBe(EmailFolder.Quarantine);
             expect(moveMessage).toHaveBeenCalledWith(EmailFolder.Inbox, 42, EmailFolder.Quarantine);
+        });
+    });
+
+    describe('onStep', () => {
+        const movable = async (): Promise<number> => 5;
+        const immovable = async (): Promise<never> => {
+            throw new Error('move failed');
+        };
+
+        /** The steps told for one email, which may fail. */
+        async function stepsOf(bypasses: boolean, verdict: ClassifierVerdict | Error, moveMessage: () => Promise<number>, onSafe?: () => Promise<void>): Promise<EmailStep[]> {
+            const steps: EmailStep[] = [];
+            const processor = new EmailProcessor(
+                { allowlist: makeAllowlist(bypasses), classifier: makeClassifier(verdict), wildDuckClient: { moveMessage } as unknown as WildDuckClient },
+                { onSafe }
+            );
+            await Promise.allSettled([processor.processEmail(makeEmail(), (step) => {
+                steps.push(step);
+            })]);
+            return steps;
+        }
+
+        test('is told each step that a classified email reaches, up to the one that fails', async () => {
+            expect(await stepsOf(false, new Error('no model'), movable)).toEqual(['check']);
+            expect(await stepsOf(false, makeVerdict('safe'), immovable)).toEqual(['check', 'move']);
+            expect(await stepsOf(false, makeVerdict('safe'), movable)).toEqual(['check', 'move', 'other']);
+        });
+
+        test('is told that the move is over before the card, so that a card that fails is not a failed move', async () => {
+            const cardFails = mock(async (): Promise<void> => {
+                throw new Error('no channel');
+            });
+
+            expect(await stepsOf(false, makeVerdict('safe'), movable, cardFails)).toEqual(['check', 'move', 'other']);
+            expect(cardFails).toHaveBeenCalledTimes(1);
+        });
+
+        test('is told of no check for an email that bypasses the classifier', async () => {
+            expect(await stepsOf(true, makeVerdict('safe'), immovable)).toEqual(['move']);
+            expect(await stepsOf(true, makeVerdict('safe'), movable)).toEqual(['move', 'other']);
         });
     });
 

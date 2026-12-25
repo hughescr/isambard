@@ -46,9 +46,6 @@ function makeClassifier(): EmailClassifier {
 
 describe('EmailClassifier', () => {
     beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
         mockGenerateText.mockReset();
         mockGenerateText.mockResolvedValue(
             makeVerdictJson({ verdict: 'safe', confidence: 0.9, reason: 'Default safe response' })
@@ -284,7 +281,6 @@ describe('EmailClassifier', () => {
             ['when the closing brace precedes the opening brace', '} plain text {'],
         ] as const)('does not attempt extraction or log a warning %s', async (_desc, response) => {
             mockGenerateText.mockResolvedValue(response);
-            mockLogger.warn.mockClear();
 
             const result = await makeClassifier().classify(makeEmail());
 
@@ -306,7 +302,6 @@ describe('EmailClassifier', () => {
             const first = '{"verdict":"safe","confidence":0.9,"reason":"first"}';
             const second = '{not valid}';
             mockGenerateText.mockResolvedValue(`prefix ${first} middle ${second} suffix`);
-            mockLogger.warn.mockClear();
 
             const result = await makeClassifier().classify(makeEmail());
 
@@ -320,7 +315,6 @@ describe('EmailClassifier', () => {
         test('limits an invalid extracted JSON snippet in warning logs to 200 characters', async () => {
             const candidate = `{${'x'.repeat(250)}}`;
             mockGenerateText.mockResolvedValue(`prefix ${candidate} suffix`);
-            mockLogger.warn.mockClear();
 
             await makeClassifier().classify(makeEmail());
 
@@ -336,8 +330,6 @@ describe('EmailClassifier', () => {
             mockGenerateText.mockResolvedValue(
                 'Analysis: {not: valid, json: here}'
             );
-
-            mockLogger.warn.mockClear();
 
             const classifier = makeClassifier();
             await classifier.classify(makeEmail());

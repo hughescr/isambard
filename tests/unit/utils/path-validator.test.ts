@@ -2,7 +2,8 @@ import { describe, test, expect, beforeAll, afterAll, afterEach, spyOn, jest } f
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { mockFsPromises, resetMockFs } from '../../setup';
-import { validateFilePath, validateFilePaths, PathSecurityError } from '@/utils/path-validator';
+import { PathSecurityError } from '@/errors';
+import { validateFilePath, validateFilePaths } from '@/utils/path-validator';
 
 // Setup test fixtures in a temp directory inside CWD
 const testDir = path.join(process.cwd(), 'test-fixtures-path-validator');

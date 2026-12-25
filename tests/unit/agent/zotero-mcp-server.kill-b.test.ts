@@ -19,7 +19,7 @@ import { createZoteroMCPServer, type ZoteroMCPServerDeps } from '../../../src/ag
 import { callSdkTool, getToolHandler, listSdkTools } from '../../helpers/sdk-mcp-client';
 import { clientFor, FakeZoteroServer } from '../../helpers/zotero-fake';
 import { mockLogger } from '../../setup';
-import type { SearchItemsParams, ZoteroClient } from '@/integrations/zotero';
+import type { SearchItemsParams, ZoteroClient } from '@/integrations/zotero/client';
 
 const ZOTERO_KEY_DESCRIPTION = 'A Zotero item or collection key (8 characters)';
 const ZOTERO_KEY_SCHEMA = { type: 'string', pattern: '^[2-9A-NP-Z]{8}$', description: ZOTERO_KEY_DESCRIPTION };

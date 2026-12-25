@@ -9,11 +9,11 @@ export const questionOptionSchema = z.object({
 
 export type QuestionOption = z.infer<typeof questionOptionSchema>;
 
-export const questionStateSchema = z.enum(['waiting', 'answered', 'timed_out', 'cancelled']);
+const questionStateSchema = z.enum(['waiting', 'answered', 'timed_out', 'cancelled']);
 type QuestionState = z.infer<typeof questionStateSchema>;
 type TerminalQuestionState = Exclude<QuestionState, 'waiting'>;
 
-export interface ConversationLocation {
+interface ConversationLocation {
     channelId: ChannelId
     threadId?: string
 }

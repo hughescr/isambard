@@ -14,6 +14,7 @@ import type { MappedItem } from '../../../../src/integrations/zotero';
 import journalTemplate from '../../../fixtures/zotero/template-journalArticle.json';
 import preprintTemplate from '../../../fixtures/zotero/template-preprint.json';
 import webpageTemplate from '../../../fixtures/zotero/template-webpage.json';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeZoteroServer, clientFor, type RecordedCall } from '../../../helpers/zotero-fake';
 
 const PDF = new TextEncoder().encode('%PDF-1.7 paper');
@@ -120,14 +121,6 @@ function creates(server: FakeZoteroServer): { itemType?: string, title?: string,
     return server.calls.filter(call => call.method === 'POST' && pathOf(call) === '/items').map(call => JSON.parse(call.bodyText!) as { itemType?: string, title?: string, filename?: string }[]);
 }
 
-/** Flushes microtasks (no real timers) until `check` passes or `max` turns run out. */
-async function flushUntil(check: () => boolean, max = 300): Promise<void> {
-    for(let i = 0; i < max && !check(); i++) {
-        // eslint-disable-next-line no-await-in-loop -- polling microtasks by design, no real delay
-        await Promise.resolve();
-    }
-}
-
 describe('addPapers mutant kills (add-papers group)', () => {
     describe('routeDoi anchoring', () => {
         test('does not route a DOI that merely contains an arXiv-minted DOI as a substring to arXiv', async () => {
@@ -179,11 +172,11 @@ describe('addPapers mutant kills (add-papers group)', () => {
             const urls = ['https://x.test/1', 'https://x.test/2', 'https://x.test/3', 'https://x.test/4'];
 
             const resultPromise = addPapers(deps, urls.map(url => ({ url })), NO_PDF);
-            await flushUntil(() => started.length >= 3);
+            flushMicrotasks();
             expect(started).toEqual(urls.slice(0, 3));
 
             gates[0]();
-            await flushUntil(() => started.length >= 4);
+            flushMicrotasks();
             expect(started).toEqual(urls);
 
             for(const gate of gates) {
@@ -296,11 +289,11 @@ describe('addPapers mutant kills (add-papers group)', () => {
             const papers: PaperInput[] = [{ doi: '10.1000/a' }, { doi: '10.1000/b' }, { doi: '10.1000/c' }, { doi: '10.1000/d' }];
 
             const resultPromise = addPapers(deps, papers, { attachPdf: true });
-            await flushUntil(() => started.length >= 3);
+            flushMicrotasks();
             expect(started).toEqual(['https://pdf.test/a.pdf', 'https://pdf.test/b.pdf', 'https://pdf.test/c.pdf']);
 
             gates[0]();
-            await flushUntil(() => started.length >= 4);
+            flushMicrotasks();
             expect(started).toEqual(['https://pdf.test/a.pdf', 'https://pdf.test/b.pdf', 'https://pdf.test/c.pdf', 'https://pdf.test/d.pdf']);
 
             for(const gate of gates) {

@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
 import { mockLogger } from '../../../../setup';
 import { attachmentContentDisposition, createDraftPreviewHandler, type DraftPreviewHandlerDeps } from '@/integrations/email/preview/handler';
 import { renderPreviewPage } from '@/integrations/email/preview/render';
@@ -98,11 +98,6 @@ async function headerOf(pending: Promise<Response>, name: string): Promise<strin
 }
 
 describe('createDraftPreviewHandler', () => {
-    beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-    });
-
     describe('method and access checks', () => {
         test.each(['POST', 'HEAD', 'PUT', 'DELETE'])('refuses %s with 405', async (method) => {
             const h = harness();

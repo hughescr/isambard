@@ -2,26 +2,11 @@ import { Client, GatewayIntentBits, Partials } from 'discord.js';
 import type { DiscordConfig } from '@/config';
 
 /**
- * Creates a Discord client with the required intents for message processing.
+ * Creates the Discord client. It is NOT logged in; the caller does that.
  *
- * The client is configured but NOT logged in. The caller is responsible for
- * calling client.login(config.botToken) when ready to connect.
- *
- * Required intents:
- * - Guilds: Access to guild information
- * - GuildMessages: Receive message events in guilds
- * - MessageContent: Access to message content (privileged intent)
- * - DirectMessages: Receive message events in DMs
- * - GuildMessageReactions: Receive reaction events in guilds
- * - DirectMessageReactions: Receive reaction events in DMs
- * - GuildPresences: Access to user presence information (privileged intent)
- *
- * Required partials:
- * - Channel: Required for DM events in discord.js v14, since DM channels
- *   are not cached by default and would otherwise be unavailable
- *
- * @param _config - Discord configuration including bot token and monitored channels
- * @returns Configured Discord Client (not logged in)
+ * `MessageContent` and `GuildPresences` are privileged intents, which must also be switched on for
+ * the bot in Discord's developer portal. Without the `Channel` partial, `discord.js` drops the events
+ * of direct messages, because it does not cache those channels by itself.
  */
 export function createDiscordClient(_config: DiscordConfig): Client {
     return new Client({

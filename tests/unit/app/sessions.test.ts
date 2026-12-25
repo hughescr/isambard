@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { PostToolUseHookInput, UserPromptSubmitHookInput } from '@anthropic-ai/claude-agent-sdk';
+import { flushMicrotasks, waitFor } from '../../helpers/event-loop';
 import { FakeClock } from '../../helpers/fake-clock';
 import { makeHealthRegistry } from '../../helpers/fake-health-registry';
 import { FakeJournal } from '../../helpers/fake-journal';
@@ -22,7 +23,7 @@ import * as mcpServersModule from '@/app/mcp-servers';
 import type { McpSharedDeps } from '@/app/mcp-servers';
 import { createConversationConductor, createPerchConductor, createSessionAmbience, type CreateConversationConductorParams, type CreatePerchConductorParams, type SessionAmbience } from '@/app/sessions';
 import { sessionConfigSchema, type SessionConfig } from '@/config/schemas';
-import type { QuotaFetch, QuotaFetchResponse } from '@/utils';
+import type { QuotaFetch, QuotaFetchResponse } from '@/utils/http-fetch';
 
 type MCPServers = ReturnType<typeof mcpServersModule.createMcpServerInstances>;
 
@@ -37,17 +38,6 @@ beforeEach(() => {
 afterEach(() => {
     jest.restoreAllMocks();
 });
-
-/**
- * Flushes enough microtask ticks for promise chains to settle — including a fresh boot bundle's
- * concurrent context reads, which `open()` now awaits before creating its query (#98).
- */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 40; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
-        await Promise.resolve();
-    }
-}
 
 /**
  * The system prompt text a fake query was opened with. Sessions pass it in the SDK's custom-object form
@@ -72,17 +62,6 @@ function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reje
     return { promise, resolve: resolveDeferred, reject: rejectDeferred };
 }
 
-async function waitUntil(predicate: () => boolean, description: string): Promise<void> {
-    for(let attempt = 0; attempt < 100; attempt += 1) {
-        if(predicate()) {
-            return;
-        }
-        // eslint-disable-next-line no-await-in-loop -- bounded condition wait; assertions never depend on a particular tick count
-        await Promise.resolve();
-    }
-    throw new Error(`Timed out waiting for ${description}`);
-}
-
 /**
  * The text of the `[BOOT]` handshake `instance` consumed first — where the fresh and
  * restart-resume boot bundles now travel (#98), since the real SDK never fires the SessionStart
@@ -95,7 +74,7 @@ function handshakeOf(instance: FakeQuery): string {
 
 /** Waits until query `index` exists and has consumed its opening handshake, however many ticks its bundle build took. */
 async function waitForHandshake(instances: FakeQuery[], index: number): Promise<void> {
-    await waitUntil(() => (instances[index]?.consumedPrompts.length ?? 0) > 0, `query ${index}'s handshake`);
+    await waitFor(() => (instances[index]?.consumedPrompts.length ?? 0) > 0);
 }
 
 /**
@@ -225,13 +204,13 @@ describe('createConversationConductor', () => {
         const { conductor } = await createConversationConductor(h.params);
         const { inNotificationTurn } = createInstancesSpy.mock.calls[0][1] as { inNotificationTurn: () => boolean };
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
         expect(inNotificationTurn()).toBe(false);
 
         const notificationResult = conductor.submit({ id: 'env-n', mode: 'query', kind: 'notification', text: 'dropped', createdAt: new Date(0) }, { priority: 'normal' });
-        await flush();
+        flushMicrotasks();
         expect(inNotificationTurn()).toBe(true);
         h.instances[0].emit(frames.resultSuccess());
         await notificationResult;
@@ -242,7 +221,7 @@ describe('createConversationConductor', () => {
             },
             { priority: 'urgent', requestingChannelId: createChannelId('chan-1') }
         );
-        await flush();
+        flushMicrotasks();
         expect(inNotificationTurn()).toBe(false);
         h.instances[0].emit(frames.resultSuccess());
         await discordResult;
@@ -256,7 +235,7 @@ describe('createConversationConductor', () => {
         expect(h.identityGet).toHaveBeenCalledTimes(1);
 
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -272,15 +251,14 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         h.identityGet.mockResolvedValue('I am Izzy, revised');
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(2);
         expect(systemPromptOf(h.instances[1])).toContain('I am Izzy, revised');
@@ -295,15 +273,14 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         h.identityGet.mockResolvedValue('I am Izzy, revised');
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances[1].receivedParams?.options.agents?.high.prompt).toContain('I am Izzy, revised');
     });
@@ -314,15 +291,14 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         // Not every identity-layer write changes what loadCoreIdentity renders.
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(1);
     });
@@ -333,15 +309,14 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         h.identityGet.mockRejectedValue(new Error('database throttled'));
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(1);
         expect(h.logger.error).toHaveBeenCalledWith(
@@ -355,20 +330,18 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         h.identityGet.mockResolvedValue('identity one');
         h.fireIdentityChange();
         h.identityGet.mockResolvedValue('identity two');
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
         h.instances[1].emit(frames.init('sess-1'));
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(systemPromptOf(h.instances.at(-1))).toContain('identity two');
     });
@@ -379,10 +352,10 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         // The revision moves DURING the get(), exactly as a second write landing mid-load would:
         // this value is already superseded, and the newer change queues its own refresh.
@@ -391,8 +364,7 @@ describe('createConversationConductor', () => {
             return Promise.resolve('stale identity');
         });
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(1);
     });
@@ -409,10 +381,10 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         expect(h.identityGet.mock.calls.length).toBeGreaterThan(1);
     });
@@ -423,7 +395,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -442,7 +414,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-stored'));
         await openPromise;
 
@@ -489,7 +461,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -499,7 +471,7 @@ describe('createConversationConductor', () => {
             },
             { priority: 'urgent', requestingChannelId: createChannelId('chan-1') }
         );
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.resultSuccess());
         await submitPromise;
 
@@ -534,9 +506,9 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.clock.advance(9999);
-        await flush();
+        flushMicrotasks();
         expect(h.instances).toHaveLength(0);
         h.clock.advance(1);
         await waitForHandshake(h.instances, 0);
@@ -552,7 +524,7 @@ describe('createConversationConductor', () => {
 
         const { conductor, ledgerStore, contextPolicy } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
         const compactionEvents: unknown[] = [];
@@ -598,7 +570,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await expect(openPromise).resolves.toEqual({ sessionId: 'sess-1', resumed: true, lostTasks: ['Summarize last week'] });
 
@@ -622,7 +594,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -639,7 +611,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
         // The fresh bundle built at open() reads events over config.bootEventsWindowMs (also 24h),
@@ -668,7 +640,7 @@ describe('createConversationConductor', () => {
         });
         const markEventsSeenSpy = jest.spyOn(contextPolicy, 'markEventsSeen');
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -688,7 +660,7 @@ describe('createConversationConductor', () => {
 
         const { conductor, contextPolicy } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
         // Gated only now: the fresh bundle built at open() reads events too (#98).
@@ -736,7 +708,7 @@ describe('createConversationConductor', () => {
             loadHotState.mockImplementation(() => Promise.resolve(`plan ${world.version}`));
             const { conductor, contextPolicy } = await createConversationConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
             const postCompact = async () => {
@@ -805,7 +777,7 @@ describe('createConversationConductor', () => {
         // this mark instead of rendering none at all.
         contextPolicy.markEventsSeenAt(5000);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -820,7 +792,7 @@ describe('createConversationConductor', () => {
         const { conductor, contextPolicy } = await createConversationConductor(h.params);
         contextPolicy.markEventsSeenAt(5000);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -834,7 +806,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -848,10 +820,10 @@ describe('createConversationConductor', () => {
             await h.resumeStore.save('conversation', 'sess-1');
             const result = await createConversationConductor(h.params);
             const openPromise = result.conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
-            await flush();
+            flushMicrotasks();
             result.ledgerStore.dispatch({
                 type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-1', description: 'Refactor the widget', is_backgrounded: true }), at: new Date(0),
             });
@@ -868,7 +840,7 @@ describe('createConversationConductor', () => {
             });
 
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -882,10 +854,10 @@ describe('createConversationConductor', () => {
             await openResumedWithTask(h);
             h.identityGet.mockResolvedValue('I am Izzy, revised');
             h.fireIdentityChange();
-            await flush();
+            flushMicrotasks();
             // #97: the reopen first waits out reopenTaskWaitMs for the still-running task.
             h.clock.advance(DEFAULT_CONFIG.reopenTaskWaitMs);
-            await flush();
+            flushMicrotasks();
             expect(h.instances).toHaveLength(2);
 
             const handshake = handshakeOf(h.instances[1]);
@@ -898,7 +870,7 @@ describe('createConversationConductor', () => {
             await openResumedWithTask(h);
 
             h.instances[0].fail(new Error('worker crashed'));
-            await flush();
+            flushMicrotasks();
             expect(h.instances).toHaveLength(2);
 
             expect(handshakeOf(h.instances[1])).not.toContain('[BOOT BUNDLE');
@@ -909,12 +881,11 @@ describe('createConversationConductor', () => {
             const { ledgerStore, contextPolicy } = await openResumedWithTask(h);
             h.identityGet.mockResolvedValue('I am Izzy, revised');
             h.fireIdentityChange();
-            await flush();
-            await flush();
+            flushMicrotasks();
             h.clock.advance(DEFAULT_CONFIG.reopenTaskWaitMs);
-            await flush();
+            flushMicrotasks();
             h.instances[1].emit(frames.init('sess-1'));
-            await flush();
+            flushMicrotasks();
 
             ledgerStore.dispatch({
                 type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-2', description: 'Fresh work', is_backgrounded: true }), at: new Date(0),
@@ -933,9 +904,9 @@ describe('createConversationConductor', () => {
             const { ledgerStore } = await openResumedWithTask(h);
             h.identityGet.mockResolvedValue('I am Izzy, revised');
             h.fireIdentityChange();
-            await flush();
+            flushMicrotasks();
             h.clock.advance(DEFAULT_CONFIG.reopenTaskWaitMs);
-            await flush();
+            flushMicrotasks();
             h.instances[1].fail(new Error('resume rejected by CLI'));
             await waitForHandshake(h.instances, 2);
 
@@ -987,7 +958,7 @@ describe('createConversationConductor', () => {
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1007,7 +978,7 @@ describe('createConversationConductor', () => {
         });
 
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1020,7 +991,7 @@ describe('createConversationConductor', () => {
             jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
             const { conductor } = await createConversationConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -1033,7 +1004,7 @@ describe('createConversationConductor', () => {
                     },
                     { priority: 'urgent', requestingChannelId: createChannelId('chan-1') }
                 );
-                await flush();
+                flushMicrotasks();
                 h.instances[0].emit(frames.resultSuccess());
                 await submitPromise;
             }
@@ -1046,7 +1017,7 @@ describe('createConversationConductor', () => {
                     },
                     { priority: 'normal' }
                 );
-                await flush();
+                flushMicrotasks();
                 h.instances[0].emit(frames.resultSuccess());
                 await submitPromise;
             }
@@ -1054,7 +1025,7 @@ describe('createConversationConductor', () => {
             /** Crashes instance 0, fails the resume, and returns the fresh fallback's bundle paragraph. */
             async function freshFallbackBundle(): Promise<string> {
                 h.instances[0].fail(new Error('worker crashed'));
-                await flush();
+                flushMicrotasks();
                 h.instances[1].fail(new Error('resume rejected by CLI'));
                 await waitForHandshake(h.instances, 2);
                 const [, bundle] = handshakeOf(h.instances[2]).split('Host handshake — no reply expected.\n\n');
@@ -1113,12 +1084,10 @@ describe('createConversationConductor', () => {
     it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
 
         const { conductor } = await createConversationConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1156,7 +1125,7 @@ describe('createConversationConductor', () => {
 
             const { conductor } = await createConversationConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -1167,13 +1136,13 @@ describe('createConversationConductor', () => {
             expect(userPromptSubmitHook).toBeDefined();
 
             const discordResult = conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-C') });
-            await flush();
+            flushMicrotasks();
 
             await postToolUseHook?.(postToolUseInput(), undefined, { signal: new AbortController().signal });
 
             h.instances[0].emit(frames.resultSuccess({ result: 'LAUNCHED' }));
             await discordResult;
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('task_launched')).toEqual([
                 expect.objectContaining({ taskId: 'agent-X', toolUseId: 'tool-T', channelId: createChannelId('chan-C'), authorId: createUserId('user-U') }),
@@ -1181,12 +1150,12 @@ describe('createConversationConductor', () => {
 
             await userPromptSubmitHook?.(userPromptSubmitInput(), undefined, { signal: new AbortController().signal });
             h.instances[0].emit(frames.assistantText('done here'));
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('envelope_submitted').at(-1)).toMatchObject({ kind: 'task', channelId: createChannelId('chan-C') });
 
             h.instances[0].emit(frames.resultSuccess({ result: 'done here' }));
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('turn_completed').at(-1)).toMatchObject({ kind: 'task', responseText: 'done here' });
             expect(h.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ envelopeId: expect.any(String) }), 'wake turn settled before delivery was attached');
@@ -1201,13 +1170,13 @@ describe('createConversationConductor', () => {
 
             const { conductor } = await createConversationConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
             conductor.adoptWakeTurn({ taskId: 'seed-task', toolUseId: 'seed-tool', summary: 'seeded summary' });
             h.instances[0].emit(frames.assistantText('seeded summary'));
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('envelope_submitted').at(-1)).toMatchObject({ kind: 'task', channelId: createChannelId('seeded-chan') });
         });
@@ -1218,7 +1187,7 @@ describe('createConversationConductor', () => {
 
             const { conductor, setWakeTurnDelivery } = await createConversationConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -1227,9 +1196,9 @@ describe('createConversationConductor', () => {
 
             conductor.adoptWakeTurn({ taskId: 'task-1', toolUseId: 'tool-1', summary: 'summary text' });
             h.instances[0].emit(frames.assistantText('summary text'));
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.resultSuccess({ result: 'summary text' }));
-            await flush();
+            flushMicrotasks();
 
             expect(delivery).toHaveBeenCalledWith(expect.objectContaining({ kind: 'task', text: 'summary text' }), expect.objectContaining({ response: 'summary text' }));
             expect(h.logger.warn).not.toHaveBeenCalledWith(expect.anything(), 'wake turn settled before delivery was attached');
@@ -1245,7 +1214,7 @@ describe('createConversationConductor', () => {
 
             const { conductor } = await createConversationConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -1257,12 +1226,12 @@ describe('createConversationConductor', () => {
                 session_id: 'sess-1', transcript_path: '/tmp/transcript', cwd: '/tmp', hook_event_name: 'UserPromptSubmit', prompt: PEER_PROMPT,
             }, undefined, { signal: new AbortController().signal });
             h.instances[0].emit(frames.assistantText('going well'));
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('envelope_submitted').at(-1)).toMatchObject({ kind: 'peer' });
 
             h.instances[0].emit(frames.resultSuccess({ result: 'going well' }));
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('turn_completed').at(-1)).toMatchObject({ kind: 'peer', responseText: 'going well' });
         });
@@ -1339,7 +1308,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor({ ...h.params, emailServerFactory });
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1356,7 +1325,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1372,22 +1341,21 @@ describe('createPerchConductor', () => {
 
         const { conductor, slotHooks } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         slotHooks.onSlotStart();
         h.identityGet.mockResolvedValue('I am Izzy, revised');
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         // Mid-slot: the perch is thinking out loud on a clock, and a reopen would cut it off.
         expect(h.instances).toHaveLength(1);
 
         slotHooks.onSlotEnd();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(2);
         expect(systemPromptOf(h.instances[1])).toContain('I am Izzy, revised');
@@ -1399,15 +1367,14 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         h.identityGet.mockResolvedValue('I am Izzy, revised');
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(2);
         expect(h.journal.byKind('session_reopen_requested').at(-1)).toMatchObject({ reason: 'an identity change' });
@@ -1419,18 +1386,17 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         // The identity blob is arbitrary memory text, so whitespace it carries belongs to the
         // prompt: the rebuild must pass the composer's own output through unmodified.
         const revised = 'I am Izzy, revised\n';
         h.identityGet.mockResolvedValue(revised);
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(2);
         expect(systemPromptOf(h.instances[1]).endsWith(revised)).toBe(true);
@@ -1442,15 +1408,14 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         // Not every identity-layer write changes what loadCoreIdentity renders.
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(1);
     });
@@ -1461,15 +1426,14 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         h.identityGet.mockRejectedValue(new Error('database throttled'));
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(1);
         expect(h.journal.byKind('session_reopen_requested')).toHaveLength(0);
@@ -1480,7 +1444,7 @@ describe('createPerchConductor', () => {
         // The half-finished rebuild must not have left a torn prompt behind: whatever opens next
         // (here a crash reopen) still carries the identity the failed reload never replaced.
         h.instances[0].fail(new Error('worker crashed'));
-        await flush();
+        flushMicrotasks();
 
         expect(systemPromptOf(h.instances[1])).toContain('I am Izzy');
     });
@@ -1491,10 +1455,10 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         // The revision moves DURING the get(), exactly as a second write landing mid-load would:
         // this value is already superseded, and the newer change queues its own refresh.
@@ -1503,8 +1467,7 @@ describe('createPerchConductor', () => {
             return Promise.resolve('stale identity');
         });
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(1);
     });
@@ -1521,10 +1484,10 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         expect(h.identityGet.mock.calls.length).toBeGreaterThan(1);
     });
@@ -1535,22 +1498,21 @@ describe('createPerchConductor', () => {
 
         const { conductor, slotHooks } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         slotHooks.onSlotStart();
         h.identityGet.mockResolvedValue('identity one');
         h.fireIdentityChange();
-        await flush();
+        flushMicrotasks();
         h.identityGet.mockResolvedValue('identity two');
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         slotHooks.onSlotEnd();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(2);
         expect(systemPromptOf(h.instances[1])).toContain('identity two');
@@ -1559,7 +1521,7 @@ describe('createPerchConductor', () => {
         // identity change must not fire a redundant second reopen.
         slotHooks.onSlotStart();
         slotHooks.onSlotEnd();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(2);
     });
@@ -1570,30 +1532,28 @@ describe('createPerchConductor', () => {
 
         const { conductor, slotHooks } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         slotHooks.onSlotStart();
         h.identityGet.mockResolvedValue('I am Izzy, revised');
         h.fireIdentityChange();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         slotHooks.onSlotEnd();
-        await flush();
+        flushMicrotasks();
         expect(h.journal.byKind('session_reopen_requested')).toHaveLength(1);
 
         // Let the replacement finish opening. Until it does, the conductor swallows any further
         // request as "already reopening", which would hide a pending flag that was never cleared.
         h.instances[1].emit(frames.init('sess-2'));
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         slotHooks.onSlotStart();
         slotHooks.onSlotEnd();
-        await flush();
+        flushMicrotasks();
 
         // Nothing new has changed identity, so the second slot must ask for no reopen at all —
         // a still-set pending flag would journal a second request and churn the session.
@@ -1607,15 +1567,14 @@ describe('createPerchConductor', () => {
 
         const { conductor, slotHooks } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
-        await flush();
+        flushMicrotasks();
 
         slotHooks.onSlotStart();
         slotHooks.onSlotEnd();
-        await flush();
-        await flush();
+        flushMicrotasks();
 
         expect(h.instances).toHaveLength(1);
     });
@@ -1628,7 +1587,7 @@ describe('createPerchConductor', () => {
         expect(h.identityGet).toHaveBeenCalledTimes(1);
 
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1644,7 +1603,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1661,7 +1620,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-stored-perch'));
         await openPromise;
 
@@ -1684,7 +1643,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1713,7 +1672,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.clock.advance(10_000);
         await waitForHandshake(h.instances, 0);
         h.instances[0].emit(frames.init('sess-1'));
@@ -1735,7 +1694,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1751,7 +1710,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1773,7 +1732,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1792,7 +1751,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1809,7 +1768,7 @@ describe('createPerchConductor', () => {
 
         const { conductor, ledgerStore } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1836,7 +1795,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1857,7 +1816,7 @@ describe('createPerchConductor', () => {
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await expect(openPromise).resolves.toBeDefined();
 
@@ -1882,10 +1841,10 @@ describe('createPerchConductor', () => {
             }
             const result = await createPerchConductor(h.params);
             const openPromise = result.conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
-            await flush();
+            flushMicrotasks();
             // Leaves out the reads that construction and open() make.
             const readSinceSpy = jest.spyOn(h.journal, 'readSince');
             return { ...result, readSinceSpy };
@@ -1894,8 +1853,7 @@ describe('createPerchConductor', () => {
         async function reopenForIdentity(h: ReturnType<typeof buildPerch>): Promise<void> {
             h.identityGet.mockResolvedValue('I am Izzy, revised');
             h.fireIdentityChange();
-            await flush();
-            await flush();
+            flushMicrotasks();
         }
 
         it('a boot resume renders restart_resume with the conductor\'s recovery in its handshake; a reopen\'s resume pushes only the #62 text and reads no journal', async () => {
@@ -1925,7 +1883,7 @@ describe('createPerchConductor', () => {
             });
 
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -1957,7 +1915,7 @@ describe('createPerchConductor', () => {
             const { readSinceSpy } = await openPerchWithOrphan(h, false);
             await reopenForIdentity(h);
             h.instances[1].emit(frames.init('sess-1'));
-            await flush();
+            flushMicrotasks();
 
             const compactContext = await bootContextOf(h.instances[1], 'compact');
 
@@ -1973,7 +1931,7 @@ describe('createPerchConductor', () => {
 
         const { conductor, ledgerStore } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -1999,12 +1957,10 @@ describe('createPerchConductor', () => {
     it('classifies the SDK\'s "Operation aborted" stderr as an error, never debug', async () => {
         const h = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        mockLogger.error.mockClear();
-        mockLogger.debug.mockClear();
 
         const { conductor } = await createPerchConductor(h.params);
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -2036,7 +1992,7 @@ describe('createPerchConductor', () => {
 
             const { conductor } = await createPerchConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -2050,13 +2006,13 @@ describe('createPerchConductor', () => {
                 id: 'perch-1', mode: 'query', kind: 'perch', text: 'perch turn', createdAt: new Date(0),
             };
             const perchResultPromise = conductor.submit(perchEnvelope, { priority: 'normal' });
-            await flush();
+            flushMicrotasks();
 
             await postToolUseHook?.(perchPostToolUseInput(), undefined, { signal: new AbortController().signal });
 
             h.instances[0].emit(frames.resultSuccess({ result: 'LAUNCHED' }));
             await perchResultPromise;
-            await flush();
+            flushMicrotasks();
 
             // taskLaunchConductor.status() only sees this launching turn's envelopeId/kind when
             // its call actually reaches the real, already-assigned conductor — the module doc's
@@ -2067,14 +2023,14 @@ describe('createPerchConductor', () => {
 
             await userPromptSubmitHook?.(perchUserPromptSubmitInput(), undefined, { signal: new AbortController().signal });
             h.instances[0].emit(frames.assistantText('done here'));
-            await flush();
+            flushMicrotasks();
 
             // taskLaunchConductor.adoptWakeTurn() likewise reached the real conductor: the wake
             // opened a genuine task turn, not a no-op.
             expect(h.journal.byKind('envelope_submitted').at(-1)).toMatchObject({ kind: 'task' });
 
             h.instances[0].emit(frames.resultSuccess({ result: 'done here' }));
-            await flush();
+            flushMicrotasks();
         });
 
         it('seeds the task-launch registry from task_launched rows read at boot, merges createTaskLaunchHooks, and rewrites the settled envelope\'s kind to \'perch\' before calling the attached delivery function', async () => {
@@ -2088,7 +2044,7 @@ describe('createPerchConductor', () => {
 
             const { conductor, setWakeTurnDelivery } = await createPerchConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -2101,9 +2057,9 @@ describe('createPerchConductor', () => {
 
             conductor.adoptWakeTurn({ taskId: 'seed-task', toolUseId: 'seed-tool', summary: 'perch task done' });
             h.instances[0].emit(frames.assistantText('perch task done'));
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.resultSuccess({ result: 'perch task done' }));
-            await flush();
+            flushMicrotasks();
 
             // The seeded author proves the lookup happened; only the delivery projection drops
             // the seeded launch channel so an origin-first router still sends to perch-time.
@@ -2123,15 +2079,15 @@ describe('createPerchConductor', () => {
 
             const { conductor } = await createPerchConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
             conductor.adoptWakeTurn({ taskId: 'task-1', toolUseId: 'tool-1', summary: 'summary text' });
             h.instances[0].emit(frames.assistantText('summary text'));
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.resultSuccess({ result: 'summary text' }));
-            await flush();
+            flushMicrotasks();
 
             expect(h.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ envelopeId: expect.any(String) }), 'wake turn settled before delivery was attached');
             expect(h.logger.error).not.toHaveBeenCalled();
@@ -2147,7 +2103,7 @@ describe('createPerchConductor', () => {
 
             const { conductor } = await createPerchConductor(h.params);
             const openPromise = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -2159,12 +2115,12 @@ describe('createPerchConductor', () => {
                 session_id: 'sess-1', transcript_path: '/tmp/transcript', cwd: '/tmp', hook_event_name: 'UserPromptSubmit', prompt: PEER_PROMPT,
             }, undefined, { signal: new AbortController().signal });
             h.instances[0].emit(frames.assistantText('nothing yet'));
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('envelope_submitted').at(-1)).toMatchObject({ kind: 'peer' });
 
             h.instances[0].emit(frames.resultSuccess({ result: 'nothing yet' }));
-            await flush();
+            flushMicrotasks();
 
             expect(h.journal.byKind('turn_completed').at(-1)).toMatchObject({ kind: 'peer', responseText: 'nothing yet' });
         });
@@ -2231,7 +2187,7 @@ describe('createSessionAmbience', () => {
 
         h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord' }, at: new Date(0) });
         h.conversation.dispatch({ type: 'sdk_frame', frame: frames.resultSuccess({ total_cost_usd: 0.01 }), at: new Date(0) });
-        await flush();
+        flushMicrotasks();
 
         expect(h.fetch).toHaveBeenCalledTimes(2);
     });
@@ -2245,7 +2201,7 @@ describe('createSessionAmbience', () => {
 
         h.conversation.dispatch({ type: 'turn_submitted', envelope: { id: 'e1', kind: 'discord' }, at: new Date(0) });
         h.conversation.dispatch({ type: 'sdk_frame', frame: frames.assistantText('hello'), at: new Date(0) });
-        await flush();
+        flushMicrotasks();
 
         expect(h.fetch).toHaveBeenCalledTimes(1);
     });
@@ -2400,7 +2356,7 @@ describe('session lifecycle await boundaries', () => {
                 : await createPerchConductor(h.params);
             conductor = created.conductor;
             const openPromise = conductor.open();
-            await waitUntil(() => h.instances.length === 1, `${role} initial query`);
+            await waitFor(() => h.instances.length === 1);
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -2412,7 +2368,7 @@ describe('session lifecycle await boundaries', () => {
                 });
 
             h.fireIdentityChange();
-            await waitUntil(() => h.identityGet.mock.calls.length === 2, `${role} first identity reload`);
+            await waitFor(() => h.identityGet.mock.calls.length === 2);
             h.fireIdentityChange();
             await new Promise<void>((resolve) => {
                 // ast-grep-ignore: no-test-set-immediate -- stable event-loop checkpoint proves the second read stays gated
@@ -2422,9 +2378,9 @@ describe('session lifecycle await boundaries', () => {
             expect(secondStarted).toBe(false);
 
             first.resolve('identity one');
-            await waitUntil(() => secondStarted, `${role} second identity reload`);
+            await waitFor(() => secondStarted);
             second.resolve('identity two');
-            await waitUntil(() => h.instances.length === 2, `${role} identity reopen`);
+            await waitFor(() => h.instances.length === 2);
 
             expect(systemPromptOf(h.instances[1])).toContain('identity two');
         } finally {
@@ -2435,7 +2391,7 @@ describe('session lifecycle await boundaries', () => {
                 const replacement = h.instances.at(1);
                 if(replacement !== undefined) {
                     replacement.emit(frames.init('sess-2'));
-                    await waitUntil(() => conductor?.status().sessionId === 'sess-2', `${role} replacement query cleanup`);
+                    await waitFor(() => conductor?.status().sessionId === 'sess-2');
                 }
             } finally {
                 await conductor?.shutdown({ turnWaitMs: 0, deadlineMs: 1000 });
@@ -2458,7 +2414,7 @@ describe('session lifecycle await boundaries', () => {
                 : await createPerchConductor(h.params);
             conductor = created.conductor;
             const openPromise = conductor.open();
-            await waitUntil(() => h.instances.length === 1, `${role} initial query`);
+            await waitFor(() => h.instances.length === 1);
             h.instances[0].emit(frames.init('sess-1'));
             await openPromise;
 
@@ -2471,7 +2427,7 @@ describe('session lifecycle await boundaries', () => {
             conductor.adoptWakeTurn({ taskId: 'task-1', toolUseId: 'tool-1', summary: 'background result' });
             h.instances[0].emit(frames.assistantText('background result'));
             h.instances[0].emit(frames.resultSuccess({ result: 'background result' }));
-            await waitUntil(() => deliveredKind !== undefined, `${role} adopted-wake delivery`);
+            await waitFor(() => deliveredKind !== undefined);
 
             delivery.reject(new Error('delivery failed'));
             await new Promise<void>((resolve) => {
@@ -2519,7 +2475,7 @@ describe('ambient-line wiring on the conductors', () => {
 
         // The peer hook asks the provider for a fresh header per message, in the session's own timezone.
         const openPromise = result.conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -2563,7 +2519,7 @@ describe('ambient-line wiring on the conductors', () => {
     /** Opens the conductor fresh and returns the boot bundle its `[BOOT]` handshake carried (#98). */
     async function bootBundleText(conductor: { open: () => Promise<unknown> }, instances: FakeQuery[]): Promise<string> {
         const openPromise = conductor.open();
-        await flush();
+        flushMicrotasks();
         instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
@@ -2621,14 +2577,14 @@ describe('#282: each conductor factory passes on that its session is lost', () =
         const h = role === 'perch' ? buildPerch({ onSessionLost }) : build({ onSessionLost });
         const { conductor } = role === 'perch' ? await createPerchConductor(h.params) : await createConversationConductor(h.params as CreateConversationConductorParams);
         const opening = conductor.open();
-        await flush();
+        flushMicrotasks();
         h.instances[0].emit(frames.init('sess-1'));
         await opening;
         for(const attempt of [0, 1, 2]) {
             expect(onSessionLost).not.toHaveBeenCalled();
             h.instances[attempt].fail(new Error('the CLI does not start'));
-            // eslint-disable-next-line no-await-in-loop -- each attempt starts only after the one before it has failed
-            await flush();
+
+            flushMicrotasks();
         }
 
         expect(onSessionLost).toHaveBeenCalledTimes(1);
@@ -2714,7 +2670,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
         for(const { ledgerStore } of sessions) {
             ledgerStore.dispatch({ type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', seed: 'find the bug' }, at: new Date(0) });
         }
-        await flush();
+        flushMicrotasks();
 
         expect(sessions.map(({ ledgerStore }) => ledgerStore.get().turn?.synopsis)).toEqual(['Chasing the thread', 'Tidying notes']);
     });
@@ -2729,11 +2685,11 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
             const h = role === 'perch' ? buildPerch() : build();
             const { conductor, ledgerStore } = role === 'perch' ? await createPerchConductor(h.params) : await createConversationConductor(h.params as CreateConversationConductorParams);
             const opening = conductor.open();
-            await flush();
+            flushMicrotasks();
             h.instances[0].emit(frames.init('sess-1'));
             await opening;
             const turn = conductor.submit({ id: 'env-1', mode: 'query', kind: 'notification', text: 'look', synopsisSeed: 'find the bug', createdAt: new Date(0) }, { priority: 'normal' });
-            await flush();
+            flushMicrotasks();
             const signal = mockGenerateTextWithSystemPrompt.mock.calls[0]?.[2]?.abortController?.signal;
             return { ...h, conductor, ledgerStore, answer, turn, signal };
         }
@@ -2743,7 +2699,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
             const send = jest.fn(async () => ({ kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['msg-1'] }));
             const delivery = (async () => {
                 const { envelopeId } = await turn;
-                await flush();
+                flushMicrotasks();
                 return conductor.deliver(envelopeId, send);
             })();
 
@@ -2755,7 +2711,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
             expect(await delivery).toEqual({ outcome: 'committed', disposition: 'sent' });
             expect(signal?.aborted).toBe(true);
             answer.resolve('Chasing the thread');
-            await flush();
+            flushMicrotasks();
             expect(ledgerStore.get().turn).toBeNull();
         });
 
@@ -2764,7 +2720,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
 
             const stopping = conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
             clock.advance(4999);
-            await flush();
+            flushMicrotasks();
             expect(signal?.aborted).toBe(false);
             clock.advance(1);
             await stopping;
@@ -2772,7 +2728,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
             expect(await turn).toMatchObject({ status: 'interrupted', cancellationSource: 'shutdown' });
 
             answer.resolve('Chasing the thread');
-            await flush();
+            flushMicrotasks();
             // The ledger still has the turn, so only the stopped call keeps the line away from it.
             expect(ledgerStore.get().turn?.id).toBe('env-1');
             expect(ledgerStore.get().turn?.synopsis).toBeUndefined();

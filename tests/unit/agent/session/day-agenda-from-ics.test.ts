@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { DAVCalendarObject } from 'tsdav';
-import { mockLogger } from '../../../setup';
 import { createContextPolicy } from '@/agent/session/context-policy';
 import type { CalendarServerEntry } from '@/integrations/caldav';
 import { CalDAVClient, type CalDAVClientDependencies } from '@/integrations/caldav/client';
@@ -70,10 +69,6 @@ function setup(reads: Read[]) {
 
 /** The agenda of 2026-01-14 with these lines. */
 const today = (...lines: string[]) => ['## Calendar', '### Today (Wed Jan 14)', ...lines].join('\n');
-
-afterEach(() => {
-    mockLogger.warn.mockClear();
-});
 
 describe('calendarAgenda over real ICS text', () => {
     test('lists a nightly event that spans midnight under the day on which each night starts', async () => {

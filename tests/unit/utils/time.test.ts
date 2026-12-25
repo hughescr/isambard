@@ -226,9 +226,6 @@ describe('getCurrentTimeContext', () => {
 
 describe('resolveTimezone', () => {
     test('should warn when invalid timezone is provided and fallback to server timezone', () => {
-        // Clear previous mock calls
-        mockLogger.warn.mockClear();
-
         const result = resolveTimezone('Invalid/Timezone');
 
         // Should have logged a warning about invalid timezone
@@ -244,8 +241,6 @@ describe('resolveTimezone', () => {
     });
 
     test('should return valid timezone without warning when timezone is valid', () => {
-        mockLogger.warn.mockClear();
-
         const result = resolveTimezone('America/New_York');
 
         // Should NOT have logged a warning
@@ -256,8 +251,6 @@ describe('resolveTimezone', () => {
     });
 
     test('should return server timezone when no timezone provided', () => {
-        mockLogger.warn.mockClear();
-
         const result = resolveTimezone();
 
         // Should NOT have logged a warning

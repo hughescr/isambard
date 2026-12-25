@@ -32,7 +32,7 @@ export interface TailscaleDeps {
     timeoutMs:  number
 }
 
-export interface TailnetSelf {
+interface TailnetSelf {
     /** The Mac's MagicDNS name, without the trailing dot. */
     dnsName: string
     /** The Mac owner's Tailscale login, lower-cased, when Tailscale lists one. */

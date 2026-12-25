@@ -1,12 +1,4 @@
-/**
- * Channel Registry Module
- *
- * Provides dynamic channel management for Discord bot:
- * - Channel discovery and tracking
- * - Custom muting system
- * - Name resolution (#channel-name format)
- * - Response routing by session type
- */
+/** The Discord channels that Izzy knows: their settings, names and roles, and where a response goes. */
 
 // Errors
 export {
@@ -23,8 +15,7 @@ export { ChannelRegistryManager } from './manager';
 export { DMTracker } from './dm-tracker';
 
 // Response router
-export { ResponseRouter, type EnvelopeDeliveryTarget } from './response-router';
-export type { EnvelopeRoutingResult, RoutingResult } from './response-router';
+export { ResponseRouter } from './response-router';
 
 // Discovery
 export { discoverAllChannels, setupChannelEventHandlers } from './discovery';

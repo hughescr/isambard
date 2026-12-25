@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:t
 import type { Message, TextChannel } from 'discord.js';
 import { createVerifiedSender, type VerifiedSender } from '../../../../src/integrations/discord/direct-send';
 import { appendDeliveryCode } from '../../../../src/utils/delivery-code';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 
 const BOT_ID = 'bot-user-1';
@@ -28,14 +29,6 @@ function failing(error: unknown): ReturnType<typeof mock<() => Promise<Message>>
     });
 }
 
-/** Lets every promise that is already able to settle do so. */
-async function flush(): Promise<void> {
-    for(let i = 0; i < 20; i++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn of the microtask queue may enable the next
-        await Promise.resolve();
-    }
-}
-
 /** Runs the next `operation` handed to withDiscordRetry with the real retry policy, minus its waits. */
 function useRealRetryOnce(): void {
     mockWithDiscordRetry.mockImplementationOnce(async <T>(operation: () => Promise<T>): Promise<T> => originalWithDiscordRetry(operation, { deps: { sleep: async () => undefined } }));
@@ -59,7 +52,6 @@ let sender: VerifiedSender;
 beforeEach(() => {
     sender = createVerifiedSender();
     jest.useFakeTimers();
-    mockLogger.warn.mockClear();
 });
 
 afterEach(() => {
@@ -118,20 +110,20 @@ describe('sendMessage', () => {
         const { channel, fetch } = makeChannel(async () => historyOf(historyMessage('copy', TOKEN, 'someone-else')));
         const outcome = observe(sender.sendMessage(channel, TOKEN, failing(LOST_RESPONSE)));
 
-        await flush();
+        flushMicrotasks();
         expect(fetch).toHaveBeenCalledTimes(1);
         jest.advanceTimersByTime(999);
-        await flush();
+        flushMicrotasks();
         expect(fetch).toHaveBeenCalledTimes(1);
         jest.advanceTimersByTime(1);
-        await flush();
+        flushMicrotasks();
         expect(fetch).toHaveBeenCalledTimes(2);
         jest.advanceTimersByTime(2999);
-        await flush();
+        flushMicrotasks();
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(outcome).toEqual({});
         jest.advanceTimersByTime(1);
-        await flush();
+        flushMicrotasks();
 
         expect(fetch).toHaveBeenCalledTimes(3);
         expect(outcome.error).toBe(LOST_RESPONSE);
@@ -148,10 +140,10 @@ describe('sendMessage', () => {
         });
         const outcome = observe(sender.sendMessage(channel, TOKEN, failing(LOST_RESPONSE)));
 
-        await flush();
+        flushMicrotasks();
         expect(mockLogger.warn.mock.calls).toEqual([[{ err: unreadable, msg: 'Could not look for an unconfirmed Discord send' }]]);
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.value).toBe(posted);
     });
@@ -161,11 +153,11 @@ describe('sendMessage', () => {
         const { channel } = makeChannel(async () => historyOf(anonymous), null);
         const outcome = observe(sender.sendMessage(channel, TOKEN, failing(LOST_RESPONSE)));
 
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(3000);
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.error).toBe(LOST_RESPONSE);
     });
@@ -176,12 +168,12 @@ describe('sendMessage', () => {
         fetch.mockImplementationOnce(async () => historyOf()).mockImplementationOnce(async () => historyOf());
         const outcome = observe(sender.sendMessage(channel, TOKEN, failing(LOST_RESPONSE)));
 
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
         expect(outcome).toEqual({});
         jest.advanceTimersByTime(3000);
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.value).toBe(posted);
         expect(fetch).toHaveBeenCalledTimes(3);
@@ -200,17 +192,17 @@ describe('sendMessage', () => {
         });
         const outcome = observe(sender.sendMessage(channel, TOKEN, failing(LOST_RESPONSE)));
 
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(9999);
-        await flush();
+        flushMicrotasks();
         expect(outcome).toEqual({});
         jest.advanceTimersByTime(1);
-        await flush();
+        flushMicrotasks();
         expect(outcome.error).toBe(LOST_RESPONSE);
         expect(jest.getTimerCount()).toBe(0);
 
         gate.resolve();
-        await flush();
+        flushMicrotasks();
         expect(jest.getTimerCount()).toBe(0);
         expect(fetch).toHaveBeenCalledTimes(1);
     });
@@ -232,18 +224,18 @@ describe('sendMessage', () => {
             return promise;
         });
         const outcome = observe(sender.sendMessage(channel, TOKEN, failing(LOST_RESPONSE)));
-        await flush();
+        flushMicrotasks();
         if(reads === 2) {
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
         }
         jest.advanceTimersByTime(slowReadMs);
-        await flush();
+        flushMicrotasks();
         expect(outcome).toEqual({});
 
         jest.advanceTimersByTime(reads === 2 ? 2500 : 500);
         expect(jest.getTimerCount()).toBe(0);
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.error).toBe(LOST_RESPONSE);
         expect(fetch).toHaveBeenCalledTimes(reads);
@@ -296,11 +288,11 @@ describe('startThread', () => {
         }, async () => null);
         const outcome = observe(sender.startThread(message, 'Plans'));
 
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(1000);
-        await flush();
+        flushMicrotasks();
         jest.advanceTimersByTime(3000);
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.error).toBe(LOST_RESPONSE);
         expect(fetchThread).toHaveBeenCalledTimes(3);
@@ -339,10 +331,10 @@ describe('stop', () => {
         const answer = Promise.withResolvers<Message>();
         const { channel, fetch } = makeChannel(async () => historyOf());
         const outcome = observe(sender.sendMessage(channel, TOKEN, () => answer.promise));
-        await flush();
+        flushMicrotasks();
         sender.stop();
         answer.resolve({ id: 'sent' } as Message);
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.error).toMatchObject(STOPPED);
         expect(fetch).not.toHaveBeenCalled();
@@ -352,10 +344,10 @@ describe('stop', () => {
         const answer = Promise.withResolvers<Message>();
         const { channel, fetch } = makeChannel(async () => historyOf());
         const outcome = observe(sender.sendMessage(channel, TOKEN, () => answer.promise));
-        await flush();
+        flushMicrotasks();
         sender.stop();
         answer.reject(LOST_RESPONSE);
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.error).toBe(LOST_RESPONSE);
         expect(fetch).not.toHaveBeenCalled();
@@ -368,10 +360,10 @@ describe('stop', () => {
     ])('ends a running look at once %s, with the send\'s own error', async (_label, read) => {
         const { channel, fetch } = makeChannel(read);
         const outcome = observe(sender.sendMessage(channel, TOKEN, failing(LOST_RESPONSE)));
-        await flush();
+        flushMicrotasks();
         expect(outcome).toEqual({});
         sender.stop();
-        await flush();
+        flushMicrotasks();
 
         expect(outcome.error).toBe(LOST_RESPONSE);
         expect(fetch).toHaveBeenCalledTimes(1);

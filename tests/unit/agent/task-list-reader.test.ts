@@ -8,6 +8,7 @@ import { describe, test, expect, beforeEach, afterEach, mock, setSystemTime } fr
 import type { Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import nodePath from 'node:path';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { mockLogger } from '../../setup';
 import { createTaskListReader, getTaskDirectoryPath } from '@/agent/task-list-reader';
 
@@ -36,8 +37,6 @@ describe('createTaskListReader', () => {
         mockReaddir = mock(() => Promise.resolve([]));
         mockReadFile = mock(() => Promise.resolve('{}'));
         mockGetCurrentSessionId = mock(() => 'test-session-id');
-
-        mockLogger.debug.mockClear();
     });
 
     afterEach(() => {
@@ -703,11 +702,7 @@ describe('createTaskListReader', () => {
         // Give p-limit's microtask chain room to dispatch every initially-admitted read.
         // With concurrency capped below 8, only that many calls would ever appear here,
         // since none of the reads below are resolved yet to free up a queue slot.
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(mockReadFile).toHaveBeenCalledTimes(fileCount);
 

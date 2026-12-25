@@ -25,8 +25,10 @@ import {
     findingsSummary,
     newInboundPreviewMeta,
     withInboundPreviewMeta,
+    type EmailStep,
     type ProcessEmailCallbacks,
-    type WildDuckListener
+    type WildDuckListener,
+    type WildDuckListenerDeps
 } from '@/integrations/email';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionBackend, type ApprovedOutboundActionWriter, type ReconnectionLoop, type ServiceHealthRegistry } from '@/services';
 import type { PersonAllowlist } from '@/storage';
@@ -157,14 +159,10 @@ async function triedOrLogged<T>(deps: PrepareInboundCardDeps, folder: EmailFolde
 }
 
 /**
- * What the review and unsafe cards show about the message now in `folder` at `uid`, two independent
- * steps each tried 3 times:
- * - the findings line: the message as Izzy's tool reads it, analysed and summarised; "could not be
- *   computed" when that fails (never "No findings");
- * - the preview link, only when `inboundPreviewUrlFor` is set: a fresh token written into the
- *   message's metaData, and the URL carrying the token that write stored; no link when the write
- *   fails or no URL is published.
- * One step failing never stops the other, and this never throws: the card is always posted.
+ * What the review and unsafe cards show about the message now in `folder` at `uid`: the findings, and
+ * a preview link when `inboundPreviewUrlFor` is set. The link carries a new token, stored in the
+ * message's metaData. Each of the two is tried 3 times, one can fail without the other, and this never
+ * throws, so the card is always posted. Findings that cannot be computed are never shown as "No findings".
  */
 export async function prepareInboundCard(deps: PrepareInboundCardDeps, folder: EmailFolder, uid: number): Promise<InboundCardExtras> {
     const { wildDuckClient, inboundPreviewUrlFor } = deps;
@@ -197,23 +195,18 @@ export async function prepareInboundCard(deps: PrepareInboundCardDeps, folder: E
 }
 
 /**
- * Builds the four `EmailProcessor` Discord admin-channel callbacks (`onSafe`/`onReview`/
- * `onUnsafe`/`onAuthFailed`), each paired with a `notify()` call to the shared notification
- * bridge (Q7, plan amendment B2) alongside the existing admin-channel embed/content payload.
- * `onSafe`/`onReview`/`onAuthFailed` accumulate (`wake:false`); `onUnsafe` wakes (`wake:true`) —
- * matching the design's "admin approval outcomes" wake row. Mail that was not judged safe is
- * described to Izzy by a fixed sentence and its reference, with none of the sender's own text;
- * the admin sees the subject on the card. Every notify `key` is keyed on the
- * email's `uid`, which is stable while that message stays in its folder; the `onAuthFailed` key
- * also names the folder, so an email that stayed in the Inbox because it could not be classified
- * or moved is noted once there and once more, with its new reference, when a retry moves it. Extracted from `setupEmail` (and
- * exported directly) so mutation coverage on `wake`/`key` is real rather than absorbed by
- * `setupEmail`'s integration-wiring Stryker-disable block below.
- * @param deps - admin channel id, Discord capability facade, and the shared notify function
- * @returns The `ProcessEmailCallbacks` passed to `EmailProcessor`
+ * What happens after an email was judged: a message to the admin channel, and a note to Izzy, which
+ * wakes them only for unsafe mail. A note about mail that was not judged safe holds a fixed sentence
+ * and the reference, and none of the sender's own text; the admin sees the subject on the card.
+ *
+ * A note's `key` holds the `uid`, which is stable while the message stays in its folder. The key of
+ * `onAuthFailed` names the folder too: an email that stayed in the Inbox, because it could not be
+ * classified or moved, is noted once there, and once more with its new reference when a retry moves it.
  */
 export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksDeps): ProcessEmailCallbacks {
     const { adminDiscordChannelId, discordCapability, notify } = deps;
+    /** The mails whose auth failure card was sent: mail that cannot leave the Inbox fails the check at every attempt. */
+    const authFailureCards = new Set<string>();
 
     return {
         onSafe: async (email, _verdict) => {
@@ -224,7 +217,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 'Failed to send safe-but-not-allowlisted notification to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   false,
@@ -242,7 +235,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 'Failed to send email review embed to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   false,
@@ -260,7 +253,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 'Failed to send unsafe alert to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   true,
@@ -269,21 +262,59 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
             });
         },
         onAuthFailed: async (email, folder) => {
-            await sendToAdminChannel(
+            const reference = `${folder}:${email.uid}`;
+            if(!authFailureCards.has(reference) && await sendToAdminChannel(
                 discordCapability,
                 adminDiscordChannelId,
                 { content: `Allowlisted sender **${email.from.address}** failed SPF/DKIM auth check.\nSubject: ${email.subject}\nEmail was sent to classifier instead of auto-approved.` },
                 'Failed to send auth-failure notification to admin channel'
-            );
+            )) {
+                authFailureCards.add(reference);
+            }
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   false,
-                key:    `auth-failed:${folder}:${email.uid}`,
-                text:   `An email that claims to be from an allowlisted sender failed the SPF/DKIM check, so it goes through the safety classifier instead of straight to CleanInbox. Reference: ${folder}:${email.uid}.`,
+                key:    `auth-failed:${reference}`,
+                text:   `An email that claims to be from an allowlisted sender failed the SPF/DKIM check, so it goes through the safety classifier instead of straight to CleanInbox. Reference: ${reference}.`,
             });
         },
+    };
+}
+
+const FAILING_STEP: Record<EmailStep, string> = {
+    read:  'the download from the mail server',
+    check: 'the safety check by the model',
+    move:  'the move out of the Inbox',
+    other: 'processing',
+};
+
+/**
+ * Tells the admin channel, and Izzy without waking them, about mail that stays in the Inbox because
+ * it fails again and again. The notices name each mail by its reference only. While the admin channel
+ * cannot take the notice, it resolves false and Izzy is not told either: the listener asks again, and
+ * so each of them hears of it once.
+ */
+export function buildStuckMailReport(deps: Pick<BuildEmailProcessorCallbacksDeps, 'adminDiscordChannelId' | 'discordCapability' | 'notify'>): WildDuckListenerDeps['onStuck'] {
+    return async (step, uids) => {
+        const references = uids.map(uid => formatMailboxMessageRef({ folder: EmailFolder.Inbox, uid })).join(', ');
+        const text = `Email keeps failing at ${FAILING_STEP[step]}: ${references}. It stays unread in the Inbox and is tried again, with pauses of up to an hour; newer email does not wait for it. If other email fails at this step too, there is no further notice until the step works again.`;
+        const delivered = await sendToAdminChannel(
+            deps.discordCapability,
+            deps.adminDiscordChannelId,
+            { content: `${text}\nYou need to do nothing now. To end the attempts, mark the email as read in your mail program.` },
+            'Failed to send the notice about failing email to admin channel'
+        );
+        if(delivered) {
+            deps.notify({
+                source: 'email',
+                wake:   false,
+                key:    `stuck:${references}`,
+                text:   `${text} You cannot read it while it is in the Inbox. The admin channel gets this notice too, so you need to do nothing.`,
+            });
+        }
+        return delivered;
     };
 }
 
@@ -292,18 +323,8 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
 // ---------------------------------------------------------------------------
 
 /**
- * Initialize all email integration components.
- *
- * Creates:
- * - WildDuck client, classifier, allowlist
- * - EmailProcessor with Discord DM callbacks for uncertain/unsafe verdicts
- * - WildDuckListener (NOT started — caller starts it after Discord client ready)
- * - EmailReviewHandler for inbound review button interactions
- * - EmailOutboundApprovals + EmailApprovalInteractionAdapter for outbound approval interactions
- * - Email MCP server for Claude agent
- *
- * @param options - Email setup options
- * @returns Email components for lifecycle management
+ * Creates the parts of the email integration. The listener is NOT started: the caller starts it when
+ * the Discord client is ready.
  */
 export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetupResult> {
     const { emailConfig, adminDiscordChannelId, discordCapability } = options;
@@ -332,11 +353,6 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
         logger.info('WildDuck client initialized');
     }
 
-    // Create processor with Discord admin channel callbacks. Callback bodies themselves live in
-    // buildEmailProcessorCallbacks (exported, directly unit-tested) — these disables cover only
-    // the remaining EmailProcessor construction wiring. (Both mutants are also neutralised by
-    // the TypeScript checker today, but the comments are kept anchored to the lines that
-    // actually carry the mutants rather than the `new EmailProcessor(` call line above them.)
     const processor = new EmailProcessor(
         { allowlist, classifier, wildDuckClient },
         buildEmailProcessorCallbacks({
@@ -356,7 +372,12 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
     const rateLimiter = new TokenBucketRateLimiter({ capacity: emailConfig.sendReservoirCapacity, refillRatePerHour: emailConfig.sendReservoirRefillRatePerHour });
 
     // Create listener (not started yet — started in clientReady handler)
-    const listener = createWildDuckListener({ wildDuckClient, processor, healthRegistry: options.healthRegistry });
+    const listener = createWildDuckListener({
+        wildDuckClient,
+        processor,
+        onStuck:        buildStuckMailReport({ adminDiscordChannelId, discordCapability, notify: options.notify }),
+        healthRegistry: options.healthRegistry,
+    });
 
     // The outbound approval operations — the only writer of an existing draft's metaData, under
     // `email-draft:<uid>` keys on the process-wide card gate — and their Discord adapter (handles
@@ -450,24 +471,26 @@ export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransport
 
 /**
  * Send a message payload to the admin Discord channel, or queue it in the outbox.
- * Errors are non-fatal — logs the provided error message and returns, also when the payload was
- * neither sent nor queued.
+ * Errors are non-fatal — logs the provided error message and resolves false, also when the payload
+ * was neither sent nor queued.
  */
 async function sendToAdminChannel(
     discordCapability: Pick<DiscordCapability, 'sendToChannel'>,
     channelId:         ChannelId,
     payload:           ChannelContent,
     errorMsg:          string
-): Promise<void> {
+): Promise<boolean> {
     try {
         const { status } = await discordCapability.sendToChannel(channelId, payload, { type: 'email_notification' });
         if(status === 'unavailable') {
             throw new ChannelNotAccessibleError(channelId);
         }
+        return true;
     } catch (err) {
         logger.error({
             error: err,
             msg:   errorMsg,
         });
+        return false;
     }
 }

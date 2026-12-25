@@ -37,27 +37,8 @@ interface ActiveStatusGeneratorDeps {
 }
 
 /**
- * Creates an active status generator.
- *
- * The generator maps presence phases to Discord status text using a simple switch statement.
- * For tool usage, it looks up the tool name in ToolStatusMap and falls back to "Working..."
- * for unknown tools. The result is a static label: `PresenceManager.applyView` renders it after
- * the composed presence prefix via `renderPresenceText` whenever the winning turn has no
- * synopsis yet (a turn synopsis, when present, replaces it).
- *
- * @param deps - Dependencies including logger and activity type
- * @returns ActiveStatusGenerator instance
- *
- * @example
- * ```typescript
- * const generator = createActiveStatusGenerator({
- *   logger: myLogger,
- *   activityType: ActivityType.Custom
- * });
- *
- * const activity = generator.generate({ type: 'thinking', startedAt: new Date() });
- * // Returns: { name: 'Thinking...', type: ActivityType.Custom }
- * ```
+ * Creates the generator of the fixed label for a phase, which the status shows until the turn has a
+ * synopsis. Do not call it for the idle phase.
  */
 export function createActiveStatusGenerator(
     deps: ActiveStatusGeneratorDeps

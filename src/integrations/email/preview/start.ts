@@ -11,13 +11,13 @@ import { EmailPreviewError } from '@/errors';
 const HOUR_MS = 3_600_000;
 
 /** A draft's preview URL, or undefined while the preview is not published. */
-export type PreviewUrlFor = (uid: number, token: string) => string | undefined;
+type PreviewUrlFor = (uid: number, token: string) => string | undefined;
 
 /**
  * An inbound message's preview URL, or undefined while the preview is not published and for any
  * mailbox other than Review and Quarantine.
  */
-export type InboundPreviewUrlFor = (folder: EmailFolder, uid: number, token: string) => string | undefined;
+type InboundPreviewUrlFor = (folder: EmailFolder, uid: number, token: string) => string | undefined;
 
 export interface DraftPreview {
     urlFor:        PreviewUrlFor
@@ -170,6 +170,11 @@ function startAuto(config: EmailPreviewConfig, deps: StartDraftPreviewDeps): Dra
 export function startDraftPreview(config: EmailPreviewConfig | undefined, deps: StartDraftPreviewDeps): DraftPreview | undefined {
     if(config === undefined || config.mode === 'off') {
         return undefined;
+    }
+    if(config.allowedLogins === undefined) {
+        logger.info({ msg: 'Email preview uses the default login policy' });
+    } else {
+        logger.info({ msg: 'Email preview uses an explicit login allowlist', allowedLoginCount: config.allowedLogins.length });
     }
     if(config.publicBaseUrl !== undefined) {
         return startManual(config, config.publicBaseUrl, deps);

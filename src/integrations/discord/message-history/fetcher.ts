@@ -127,37 +127,6 @@ function transformMessage(message: Message, botUserId: string | undefined): Disc
 }
 
 /**
- * Creates a message fetcher for retrieving messages from Discord channels.
- *
- * The fetcher handles pagination automatically and transforms discord.js Message
- * objects to our DiscordSearchResult format. It supports time range filtering
- * using Discord's snowflake ID system.
- *
- * @param client - The discord.js Client instance (must be logged in)
- * @returns MessageFetcher with fetchMessages and fetchById methods
- *
- * @example
- * ```typescript
- * const fetcher = createMessageFetcher(client);
- *
- * // Fetch recent messages
- * const { messages, limitReached } = await fetcher.fetchMessages({
- *   channelId: '123456789012345678',
- *   limit: 50
- * });
- *
- * // Fetch messages in a time range
- * const { messages } = await fetcher.fetchMessages({
- *   channelId: '123456789012345678',
- *   startTime: new Date('2025-01-01'),
- *   endTime: new Date('2025-01-15'),
- * });
- *
- * // Fetch a single message
- * const message = await fetcher.fetchById('123456789012345678', '987654321098765432');
- * ```
- */
-/**
  * Processes a batch of messages, filtering by startTime snowflake.
  * @returns Object containing processed messages, limitReached flag, and whether to stop pagination
  */
@@ -225,6 +194,7 @@ function toFetchFailure(channelId: string, error: unknown): Error {
     return failure;
 }
 
+/** Creates the reader of the message history of Discord channels. The client must be logged in before a fetch. */
 export function createMessageFetcher(client: Client): MessageFetcher {
     /**
      * Gets a text-based channel from the client, or throws what {@link toFetchFailure} says.
@@ -353,5 +323,3 @@ export function createMessageFetcher(client: Client): MessageFetcher {
         fetchByIds,
     };
 }
-
-export { ChannelNotAccessibleError, MessageFetchError } from '@/errors';

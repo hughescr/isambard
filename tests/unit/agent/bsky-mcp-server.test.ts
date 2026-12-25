@@ -74,7 +74,6 @@ describe('createBskyMCPServer', () => {
     let mockClient: BlueskyClient;
 
     beforeEach(() => {
-        mockLogger.warn.mockClear();
         mockClient = {
             getFeed:                   mock(async (): Promise<{ items: BskyFeedItem[], cursor?: string }> => ({ items: [mockFeedItem()], cursor: 'cursor-abc' })),
             getNotifications:          mock(async (): Promise<{ notifications: BskyNotification[], cursor?: string }> => ({ notifications: [mockNotification()], cursor: 'notif-cursor' })),

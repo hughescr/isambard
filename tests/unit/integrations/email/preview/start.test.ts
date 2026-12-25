@@ -1,9 +1,11 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
 import type { EmailPreviewConfig } from '@/config';
 import { EmailPreviewError } from '@/errors';
-import { startDraftPreview, type PreviewServeOptions, type StartDraftPreviewDeps } from '@/integrations/email/preview';
+import { startDraftPreview, type StartDraftPreviewDeps } from '@/integrations/email/preview';
 import type { CommandResult } from '@/integrations/email/preview/bounded-runner';
+import type { PreviewServeOptions } from '@/integrations/email/preview/server';
 import type { WildDuckMessage } from '@/integrations/email/wildduck-client';
 
 const TOKEN = 'A'.repeat(43);
@@ -125,27 +127,14 @@ async function statusVia(h: Harness, path: string, login?: string): Promise<numb
     return response.status;
 }
 
-/** Drains a bounded number of microtask turns, so a still-pending promise reads as pending. */
-async function flush(count = 20): Promise<void> {
-    for(let i = 0; i < count; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- deterministic microtask drain, not a real async loop
-        await Promise.resolve();
-    }
-}
-
 describe('startDraftPreview', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(NOW));
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         jest.useRealTimers();
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
     });
 
     describe('off', () => {
@@ -160,6 +149,18 @@ describe('startDraftPreview', () => {
             expect(h.events).toEqual([]);
             expect(h.cleanups).toEqual([]);
         });
+    });
+
+    test.each<[string, EmailPreviewConfig, { msg: string, allowedLoginCount?: number }]>([
+        ['auto default', AUTO, { msg: 'Email preview uses the default login policy' }],
+        ['manual default', MANUAL, { msg: 'Email preview uses the default login policy' }],
+        ['explicit list', { ...MANUAL, allowedLogins: ['one@example.com', 'two@example.com'] }, { msg: 'Email preview uses an explicit login allowlist', allowedLoginCount: 2 }],
+    ])('logs the startup login policy without names: %s', async (_label, config, expected) => {
+        const h = harness();
+        const preview = startDraftPreview(config, h.deps);
+
+        expect(mockLogger.info.mock.calls[0]).toEqual([expected]);
+        expect(await preview?.ready).toBe(true);
     });
 
     describe('manual (EMAIL_PREVIEW_PUBLIC_BASE_URL set)', () => {
@@ -284,7 +285,7 @@ describe('startDraftPreview', () => {
                 return undefined;
             });
 
-            await flush();
+            flushMicrotasks();
             expect(settled).toBe(false);
 
             stopGate.resolve();
@@ -463,8 +464,8 @@ describe('startDraftPreview', () => {
                     return ready;
                 });
 
-                // The failed serve's mount check runs first, taking more microtask turns than the default drain.
-                await flush(200);
+                // The failed serve's mount check runs first.
+                flushMicrotasks();
                 expect(settled).toBe(false);
                 expect(mockLogger.warn).not.toHaveBeenCalled();
 

@@ -1,13 +1,9 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import { mockLogger } from '../../setup';
 import { createIdentitySource } from '@/agent/identity-source';
 import { IdentityUnreadableError } from '@/errors';
 
 describe('createIdentitySource', () => {
-    // The logger is shared by every test file.
-    beforeEach(() => mockLogger.warn.mockClear());
-    afterEach(() => mockLogger.warn.mockClear());
-
     describe('get()', () => {
         test('reads the identity again on every call', async () => {
             const read = mock(async () => 'first').mockResolvedValueOnce('first').mockResolvedValueOnce('second');

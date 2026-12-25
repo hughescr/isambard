@@ -16,10 +16,10 @@ export type { SingleFlightLoop } from './single-flight-loop';
 export { createSingleFlightLoop } from './single-flight-loop';
 
 // Outbox
-export type { OutboxItem, OutboxItemType, OutboxService, OutboxDiscardReason, DrainerDiscardReason, ReportedDiscardReason, OutboxDiscardReporter, OutboxCompletion } from './outbox';
-export { serializedDiscordPayloadSchema, outboxServiceSchema, OutboxBackend } from './outbox';
-export type { OutboxDeliverFn, OutboxDrainer, DrainResult, OutboxFailure, OutboxFailureClassification, OutboxFailureClassifier } from './outbox';
-export { createOutboxDrainer, createOutboxDrainListener, OutboxVerificationPendingError, OutboxDiscardRequestedError, OutboxSendRefusedError, OUTBOX_DEFERRED_RETRY_DELAY_MS, OUTBOX_FAILURE_FALLBACK } from './outbox';
+export type { OutboxItem, OutboxItemType, ReportedDiscardReason, OutboxDiscardReporter, OutboxCompletion } from './outbox';
+export { serializedDiscordPayloadSchema, OutboxBackend } from './outbox';
+export type { OutboxDeliverFn, OutboxDrainer, OutboxFailure, OutboxFailureClassification, OutboxFailureClassifier } from './outbox';
+export { createOutboxDrainer, createOutboxDrainListener, OutboxVerificationPendingError, OutboxDiscardRequestedError, OutboxSendRefusedError, OUTBOX_FAILURE_FALLBACK } from './outbox';
 
 // Approved outbound actions
 export type {
@@ -29,15 +29,11 @@ export type {
     ApprovedActionOutcomeReporter,
     ApprovedActionOutcomeTone,
     ApprovedOutboundAction,
-    ApprovedOutboundActionState,
-    ApprovedOutboundActionType,
     ApprovedOutboundActionWriter,
     ApprovedOutboundActionExecutor,
     ApprovedRequestWriter,
     DeliveryCheck,
     DeliveryCheckInput,
-    DeliveryVerifier,
-    FailureKind,
     SendAttempt
 } from './approved-outbound-action';
 export {
@@ -53,12 +49,11 @@ export {
 } from './approved-outbound-action';
 
 // Allowlist saga
-export type { SagaStepResult, SagaInteractionResult } from './allowlist-saga';
+export type { SagaInteractionResult } from './allowlist-saga';
 export { AllowlistSagaBackend, AllowlistSagaExecutor } from './allowlist-saga';
 
 // Rate limiters
 export { TokenBucketRateLimiter } from './rate-limiters';
 
 // Error boundaries
-export type { ErrorBoundaryLogger, ErrorBoundaryRegistration } from './error-boundary';
 export { registerErrorBoundaries } from './error-boundary';

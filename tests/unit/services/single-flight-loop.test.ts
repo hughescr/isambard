@@ -1,17 +1,10 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { createSingleFlightLoop, type SingleFlightLoop } from '@/services/single-flight-loop';
 import type { ServiceLogger } from '@/services/types';
 
 const BASE = 1000;
 const MAX = 8000;
-
-/** Enough microtask turns for a settled pass to reach its `.finally(settle)`. */
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 10; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the pass's promise chain.
-        await Promise.resolve();
-    }
-}
 
 describe('createSingleFlightLoop', () => {
     let passes: PromiseWithResolvers<number>[];
@@ -22,7 +15,7 @@ describe('createSingleFlightLoop', () => {
     /** Resolve the pass at `index` with `value` (0 = no progress) and let it settle. */
     async function finish(index: number, value = 0): Promise<void> {
         passes[index].resolve(value);
-        await flush();
+        flushMicrotasks();
     }
 
     beforeEach(() => {
@@ -54,7 +47,7 @@ describe('createSingleFlightLoop', () => {
             pass.resolve(0);
         }
         await stopping;
-        await flush();
+        flushMicrotasks();
         jest.restoreAllMocks();
         jest.useRealTimers();
     });
@@ -62,7 +55,7 @@ describe('createSingleFlightLoop', () => {
     test('wake() before start() arms no timer and runs nothing', async () => {
         loop.wake();
         await jest.advanceTimersByTimeAsync(BASE * 10);
-        await flush();
+        flushMicrotasks();
 
         expect(jest.getTimerCount()).toBe(0);
         expect(run).not.toHaveBeenCalled();
@@ -71,11 +64,11 @@ describe('createSingleFlightLoop', () => {
     test('start() runs the first pass at the base interval, not before', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE - 1);
-        await flush();
+        flushMicrotasks();
         expect(run).not.toHaveBeenCalled();
 
         await jest.advanceTimersByTimeAsync(1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
     });
 
@@ -91,7 +84,7 @@ describe('createSingleFlightLoop', () => {
         await jest.advanceTimersByTimeAsync(BASE / 2);
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE / 2);
-        await flush();
+        flushMicrotasks();
 
         expect(run).toHaveBeenCalledTimes(1);
     });
@@ -99,17 +92,17 @@ describe('createSingleFlightLoop', () => {
     test('wake() during a manual runOnce() keeps the pending poll timer and arms no immediate one', async () => {
         loop.start();
         void loop.runOnce();
-        await flush();
+        flushMicrotasks();
 
         loop.wake();
         await jest.advanceTimersByTimeAsync(1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
         expect(jest.getTimerCount()).toBe(1);
 
         await finish(0);
         await jest.advanceTimersByTimeAsync(1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
     });
 
@@ -117,7 +110,7 @@ describe('createSingleFlightLoop', () => {
         loop.start();
         loop.wake();
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
 
         expect(run).toHaveBeenCalledTimes(1);
     });
@@ -132,20 +125,20 @@ describe('createSingleFlightLoop', () => {
     test('wake() during an in-flight pass never starts a concurrent pass and coalesces into one rerun', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
 
         loop.wake();
         loop.wake();
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
         expect(jest.getTimerCount()).toBe(0);
 
         await finish(0);
         expect(jest.getTimerCount()).toBe(1);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
         expect(jest.getTimerCount()).toBe(0);
     });
@@ -153,24 +146,24 @@ describe('createSingleFlightLoop', () => {
     test('coalesced rerun is followed by the backoff interval, not another immediate pass', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         loop.wake();
         await finish(0);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
 
         await finish(1);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
         // wake() reset the interval to base; each of the two empty passes doubled it. (The
         // immediate timer is clamped to 1ms, so the boundaries are checked a step either side.)
         await jest.advanceTimersByTimeAsync(BASE * 3);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(3);
     });
 
@@ -190,10 +183,10 @@ describe('createSingleFlightLoop', () => {
         expect(run).toHaveBeenCalledTimes(3);
 
         await jest.advanceTimersByTimeAsync(BASE * 1.5);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(3);
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(4);
     });
 
@@ -208,10 +201,10 @@ describe('createSingleFlightLoop', () => {
     test('runOnce() during an in-flight timer pass returns the same pass without running again', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
 
         const joined = loop.runOnce();
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
 
         passes[0].resolve(7);
@@ -221,12 +214,12 @@ describe('createSingleFlightLoop', () => {
     test('runOnce() during an in-flight pass asks for a rerun once that pass settles', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
 
         void loop.runOnce();
         await finish(0);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
 
         expect(run).toHaveBeenCalledTimes(2);
     });
@@ -234,11 +227,11 @@ describe('createSingleFlightLoop', () => {
     test('a timer firing during a manual runOnce() reruns once the manual pass resolves', async () => {
         loop.start();
         const manual = loop.runOnce();
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
 
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
         expect(jest.getTimerCount()).toBe(0);
 
@@ -246,35 +239,35 @@ describe('createSingleFlightLoop', () => {
         expect(await manual).toBe(0);
         expect(jest.getTimerCount()).toBe(1);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
     });
 
     test('a timer firing during a manual runOnce() reruns once the manual pass rejects', async () => {
         loop.start();
         const manual = loop.runOnce();
-        await flush();
+        flushMicrotasks();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
 
         passes[0].reject(new Error('list failed'));
         await expect(manual).rejects.toThrow('list failed');
-        await flush();
+        flushMicrotasks();
         expect(jest.getTimerCount()).toBe(1);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
     });
 
     test('wake() during a manual runOnce() reruns after it settles', async () => {
         loop.start();
         void loop.runOnce();
-        await flush();
+        flushMicrotasks();
 
         loop.wake();
         await finish(0);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
 
         expect(run).toHaveBeenCalledTimes(2);
     });
@@ -282,21 +275,21 @@ describe('createSingleFlightLoop', () => {
     test('a manual runOnce() on an idle started loop keeps the single pending poll timer', async () => {
         loop.start();
         void loop.runOnce();
-        await flush();
+        flushMicrotasks();
         await finish(0);
 
         expect(jest.getTimerCount()).toBe(1);
         await jest.advanceTimersByTimeAsync(BASE - 1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
         await jest.advanceTimersByTimeAsync(1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
     });
 
     test('runOnce() on a loop that was never started arms no timer after it settles', async () => {
         const result = loop.runOnce();
-        await flush();
+        flushMicrotasks();
         await finish(0, 3);
 
         expect(await result).toBe(3);
@@ -306,7 +299,7 @@ describe('createSingleFlightLoop', () => {
     test('stop() during a pass leaves no timer after it settles, even with a rerun requested', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         loop.wake();
         void loop.stop();
 
@@ -318,13 +311,13 @@ describe('createSingleFlightLoop', () => {
     test('stop() resolves only once the pass in flight has settled', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         let stopped = false;
         const stopping = loop.stop().then(() => {
             stopped = true;
             return undefined;
         });
-        await flush();
+        flushMicrotasks();
         expect(stopped).toBe(false);
 
         passes[0].resolve(0);
@@ -335,7 +328,7 @@ describe('createSingleFlightLoop', () => {
     test('stop() resolves, without rejecting, once a failing pass in flight has failed', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         const stopping = loop.stop();
 
         passes[0].reject(new Error('list failed'));
@@ -353,7 +346,7 @@ describe('createSingleFlightLoop', () => {
     test('stop() aborts the signal of the pass in flight, and a later pass gets a fresh one', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         const [firstSignal] = run.mock.calls[0];
         expect(firstSignal.aborted).toBe(false);
 
@@ -363,7 +356,7 @@ describe('createSingleFlightLoop', () => {
         await stopping;
 
         void loop.runOnce();
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
         expect(run.mock.calls[1][0].aborted).toBe(false);
     });
@@ -371,13 +364,13 @@ describe('createSingleFlightLoop', () => {
     test('timer firing during a pass left over from stop/start defers to a rerun instead of overlapping', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE); // pass 1 in flight
-        await flush();
+        flushMicrotasks();
         void loop.stop();
         loop.start();
         expect(jest.getTimerCount()).toBe(1);
 
         await jest.advanceTimersByTimeAsync(BASE); // the new timer finds pass 1 still in flight
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
         void loop.stop();
         loop.start();
@@ -386,7 +379,7 @@ describe('createSingleFlightLoop', () => {
         await finish(0); // pass 1 settles and replaces the armed timer with the rerun
         expect(jest.getTimerCount()).toBe(1);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
         expect(jest.getTimerCount()).toBe(0);
 
@@ -406,7 +399,7 @@ describe('createSingleFlightLoop', () => {
         expect(logger.debug).toHaveBeenCalledTimes(1);
         expect(logger.debug).toHaveBeenCalledWith({ intervalMs: BASE }, 'Test loop poll interval reset to base');
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(3);
     });
 
@@ -445,22 +438,22 @@ describe('createSingleFlightLoop', () => {
     test('a rejected timer pass is logged and polling continues at the same interval', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         passes[0].reject(new Error('boom'));
-        await flush();
+        flushMicrotasks();
 
         expect(logger.debug).toHaveBeenCalledWith({ error: new Error('boom') }, 'Test loop poll tick threw unexpectedly; rescheduling');
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
     });
 
     test('a rejected timer pass with a non-Error value logs that value', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         passes[0].reject('plain failure');
-        await flush();
+        flushMicrotasks();
 
         expect(logger.debug).toHaveBeenCalledWith({ error: 'plain failure' }, 'Test loop poll tick threw unexpectedly; rescheduling');
     });
@@ -471,12 +464,12 @@ describe('createSingleFlightLoop', () => {
         });
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
 
         expect(logger.debug).toHaveBeenCalledWith({ error: new Error('sync boom') }, 'Test loop poll tick threw unexpectedly; rescheduling');
         expect(jest.getTimerCount()).toBe(1);
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
     });
 
@@ -493,23 +486,23 @@ describe('createSingleFlightLoop', () => {
         // The first pass doubled the interval to 2x base, the restart reset it, and the second
         // empty pass doubled it again to 2x base (not 4x).
         await jest.advanceTimersByTimeAsync(BASE * 2 - 1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
         await jest.advanceTimersByTimeAsync(1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(3);
     });
 
     test('runOnce() during a pass keeps a rerun that a wake() already requested', async () => {
         loop.start();
         await jest.advanceTimersByTimeAsync(BASE);
-        await flush();
+        flushMicrotasks();
 
         loop.wake();
         void loop.runOnce();
         await finish(0);
         await jest.advanceTimersByTimeAsync(0);
-        await flush();
+        flushMicrotasks();
 
         expect(run).toHaveBeenCalledTimes(2);
     });
@@ -522,10 +515,10 @@ describe('createSingleFlightLoop', () => {
         loop.start();
 
         await jest.advanceTimersByTimeAsync(BASE - 1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(1);
         await jest.advanceTimersByTimeAsync(1);
-        await flush();
+        flushMicrotasks();
         expect(run).toHaveBeenCalledTimes(2);
     });
 });

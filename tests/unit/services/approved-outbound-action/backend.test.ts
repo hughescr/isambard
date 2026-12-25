@@ -190,14 +190,12 @@ describe('ApprovedOutboundActionBackend', () => {
         jest.setSystemTime(new Date(NOW));
         db = createTestDatabase();
         backend = new ApprovedOutboundActionBackend(db);
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
         db.close();
         jest.restoreAllMocks();
         jest.useRealTimers();
-        mockLogger.warn.mockClear();
     });
 
     describe('create', () => {
@@ -396,7 +394,7 @@ describe('ApprovedOutboundActionBackend', () => {
             expect((thrown as ZodError).message).toContain('received null');
         });
 
-        test('does not filter out an expired row (design 4.5: only memories filter on read)', async () => {
+        test('does not filter out an expired row (only memories filter on read)', async () => {
             insertRaw(rowFor({ expires_at: 1 }));
 
             expect(await backend.get(ACTION_UUID)).toStrictEqual(BASE_ACTION);

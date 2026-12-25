@@ -30,21 +30,8 @@ export interface ConductorPresenceSetupResult {
 }
 
 /**
- * Sets up Discord presence for the long-lived conversation conductor: composes presence from
- * the session ledgers (design doc section 8) instead of bridging a state machine: no
- * `subscribe`, no display-mode transition call, and no explicit idle bootstrap — the very first
- * synchronous compose (before any ledger has emitted an event) already renders `💤`, because every
- * ledger starts with no open turn.
- *
- * The composition/throttle DECISION lives entirely in `presence-view.ts`'s pure
- * `composePresence`/`planPresenceUpdate` (already measured at 100% mutation coverage on their
- * own); this function's own body is just the plumbing that calls them and applies the result.
- *
- * It renders the turn synopsis (`PresenceView.synopsis`) but never produces one: the producer is
- * the session core's `attachTurnSynopsis`, wired per session by `src/app/sessions.ts`.
- * @param params Construction inputs (status generators, identity reader, live-signals/task-context
- * callbacks), plus the ledgers to compose from and the display `PresenceThrottle` instance.
- * @returns See {@link ConductorPresenceSetupResult}.
+ * Draws the bot's Discord status now, and again on every event of the session ledgers. It shows the
+ * synopsis of a turn but does not make it: `attachTurnSynopsis` of the session core does.
  */
 export function setupConductorPresence(params: {
     /** Reads Izzy's identity afresh for each idle status. */
@@ -52,7 +39,7 @@ export function setupConductorPresence(params: {
     presenceConfig:          NonNullable<DiscordConfig['presence']>
     readyClient:             Client
     /**
-     * The session ledgers to compose from — conventionally `[conversation, perch]` (P12: perch's
+     * The session ledgers to compose from — conventionally `[conversation, perch]` (perch's
      * own real conductor ledger, when present; design doc section 8: conversation wins when both
      * are live).
      */
@@ -113,7 +100,7 @@ export function setupConductorPresence(params: {
         idleStatusGenerator,
         setPreviousStatus,
         logger,
-        // Q3/B4: recompose fresh on every idle refresh tick (the periodic timer, not only a
+        // Recompose fresh on every idle refresh tick (the periodic timer, not only a
         // ledger-driven applyView) so the `⏸ perch` marker clears when either pause cause resets:
         // the daily cost ceiling at local midnight or the quota window at its own rollover. These
         // wall-clock events have no ledger notification, so the very next tick must replace the
@@ -126,29 +113,14 @@ export function setupConductorPresence(params: {
 
     presenceManager.start();
 
-    // P11 fix, keyed on the turn since #39: the session core's turn synopsis producer dispatches
-    // `turn_synopsis` once a Haiku generation resolves (design doc section 8) — an LLM call, so it
-    // can never resolve within the same synchronous tick as the sdk_frame that started it. Left to
-    // `planPresenceUpdate` alone, whichever tick happens to apply first (the synopsis-less static
-    // label, or an earlier phase still holding the window) consumes the whole 12s window, and the
-    // synopsis — once it finally resolves — is then either a whole window late or dropped outright
-    // for a turn shorter than the window (see the P11 review finding this fixes).
-    // `lastSeenSignature`/`lastSeenSynopsis` remember the (role, turnId) and synopsis text of the
-    // most recently COMPOSED non-idle view — whether or not it was actually applied — reset at
-    // every idle view. A tick where the SAME winning turn's synopsis CHANGES (absent -> present, or
-    // one synopsis -> a fresher one) is a REFINEMENT of whatever is already on screen for it (or
-    // would have been, throttle permitting), not a new presence-worthy event: apply it directly,
-    // bypassing the throttle, so the window a placeholder already spent (or is still holding)
-    // doesn't also swallow the synopsis it was generated for. A synopsis lives on the turn, so a
-    // phase flip never changes it and always takes the ordinary throttled path; a synopsis from
-    // the session that is NOT winning never reaches the view at all.
+    // A synopsis comes from a model call, so always after the first view of its turn, whose fixed
+    // label then already uses the throttle window. If the synopsis had to wait for that window, it
+    // would show late, or never in a short turn. So a changed synopsis of the SAME winning turn goes
+    // past the throttle, the one exception to one non-idle update per window. The two variables hold
+    // the turn and the synopsis of the last COMPOSED non-idle view, applied or not.
     //
-    // The bypass is therefore the one deliberate exception to "at most one non-idle update per
-    // throttle window". Its bound comes from the producer: at most one model
-    // call per session STARTS in 12 s (`SYNOPSIS_INTERVAL_MS`), and a start stops any
-    // call still in flight, so one session's synopses ARRIVE at most twice in
-    // any 12 s span (two consecutive arrivals can sit close together; the third is ≥ 12 s after
-    // the first). A bypass also records the throttle, so the ordinary path stays held after it.
+    // The producer limits these updates: a session starts at most one call in 12 s
+    // (`SYNOPSIS_INTERVAL_MS`), and a start stops a call in flight, so at most two arrive in 12 s.
     let lastSeenSignature: string | null = null;
     let lastSeenSynopsis: string | undefined;
 

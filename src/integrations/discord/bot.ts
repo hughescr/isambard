@@ -1,9 +1,7 @@
 /**
- * The Discord adapter: the Discord client, its event and interaction routing, readiness, and the
- * Discord-side wiring that runs once the sessions are open (presence, task board, perch driver,
- * message processing, the boot replay/ingress-gate recovery adapter). Opening, failure, shutdown
- * and crash-recovery policy for the sessions belongs to the session supervisor in
- * `src/app/runtime.ts`, not here.
+ * The Discord adapter: the client, its event and interaction routing, readiness, and the wiring that
+ * runs once the sessions are open. When the sessions open, fail, shut down and recover is decided by
+ * the session supervisor in `src/app/runtime.ts`, not here.
  *
  * @module integrations/discord/bot
  */
@@ -235,13 +233,9 @@ export interface DiscordBotOptions {
     getLastThinkingContent?: () => string | undefined
 
     /**
-     * R2: the shared notification bridge (see `agent/session/notification-bridge.ts`), threaded in
-     * from `src/index.ts` so `clientReady` can call `attachReplyDelivery` once it has built a
-     * Discord-backed wake-turn delivery function for the conversation session (the same one that
-     * the session's `setWakeTurnDelivery` gets) — a host-notification reply then routes to the
-     * fallback channel instead of being silently discarded. Optional: `bot.test.ts` covers it
-     * absent, in which case a wake `notify()`'s reply is simply never delivered (unchanged from
-     * before this package).
+     * The shared notification bridge. On `clientReady` it gets the delivery of the conversation's
+     * wake turns, so that a reply to a host notification goes to the fallback channel. Without the
+     * bridge, such a reply is lost.
      */
     notificationBridge?: Pick<NotificationBridge, 'attachReplyDelivery'>
 
@@ -327,13 +321,10 @@ function registerRoutes<T>(map: Map<string, T>, prefixes: readonly string[], han
 }
 
 /**
- * Build the button/modal dispatch tables keyed on the EXACT parsed customId prefix (see
- * `@/utils`'s `parseCustomId`) — once per bot instance, not per interaction, so ordering never
- * matters and a prefix that merely starts like an owned one (e.g. 'email-approve:...' vs. the
- * registered 'email-allow') can no longer mis-route. Each feature registers only the prefixes it
- * owns, and only when its setup/handler is present — an owned-looking prefix with no setup falls
- * through to the generic question-button handler (or, for modals, is silently ignored) exactly
- * as it did before, when the equivalent startsWith chain was simply unreached for that feature.
+ * Builds the routes of the buttons and modals that decide something for the admin. They are keyed on
+ * the exact prefix, so one that only starts like a known one is not routed by mistake. A feature
+ * registers its prefixes only when it is set up; without it, its button goes to the handler for
+ * question buttons, and its modal is ignored.
  */
 function buildInteractionRoutes(deps: {
     bskySetup?:                       BskySetupResult
@@ -370,40 +361,12 @@ function buildInteractionRoutes(deps: {
 }
 
 /**
- * Creates the Discord adapter: the Discord client, its event routing, readiness, and the
- * Discord-side wiring that runs once the sessions are open.
+ * Creates the Discord bot and registers the client's handlers; `start()` logs in.
  *
- * The bot does NOT open, shut down or recover the conductors — that policy belongs to the session
- * supervisor in `src/app/runtime.ts`, which the composition root sequences through
- * `startSessions`: wait for {@link DiscordBot.ready}, open the sessions, hand the outcome to
- * {@link DiscordBot.attachSessions}, then run boot recovery through
- * {@link DiscordBot.recoveryAdapter}. The bot's part:
- * 1. Registers the error, rate-limit, health and interaction handlers of the Discord client
- * 2. On the first `clientReady`, builds the response router, binds the wake-turn delivery, mutes
- *    the admin review channel, starts the channel registry and the message processing (whose
- *    ingress gate holds the messages back), then resolves `ready`
- * 3. `attachSessions` wires presence, the task board, perch, the message coordinator and channel
- *    cleanup for whichever sessions opened
- * 4. `stop()` stops its own components and runs the supervisor's shutdown at the same point in
- *    the sequence it always has
- *
- * Error handling:
- * - Login errors propagate to the caller (let caller handle authentication failures)
- * - Message processing errors are logged but don't crash the bot
- * - Client errors are logged via the error handler
- *
- * @param options - Bot configuration and message callback
- * @returns The Discord bot (see {@link DiscordBot})
- *
- * @example
- * ```typescript
- * const bot = createDiscordBot({ config, client, questionRegistry, discordCapability, channelRegistry, conversation, perch });
- * const supervisor = createSessionSupervisor({ conversation, perch, stopIngress: () => bot.stopIngress(), ... });
- * void startSessions({ host: bot, supervisor, logger });
- * await bot.start();
- * // ...
- * await bot.stop(supervisor.shutdown);
- * ```
+ * `startSessions` calls the parts in this order: it waits for {@link DiscordBot.ready}, opens the
+ * sessions, passes the outcome to {@link DiscordBot.attachSessions}, and runs the boot recovery
+ * through {@link DiscordBot.recoveryAdapter}. Messages are received from the first `clientReady`, and
+ * the ingress gate holds them back until the recovery opens it (#281).
  */
 export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, conversation, perch, bootEventsWindowMs, clock: providedClock, notificationBridge } = options;
@@ -512,13 +475,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         questionRegistry,
     });
 
-    // Route tables keyed on the EXACT parsed customId prefix (see `@/utils`'s parseCustomId) —
-    // built once here, not per interaction, so ordering never matters and a prefix that merely
-    // starts like an owned one (e.g. 'email-approve:...' vs. the registered 'email-allow') can no
-    // longer mis-route. Each feature registers only the prefixes it owns, and only when its
-    // setup/handler is present — an owned-looking prefix with no setup falls through to the
-    // generic question-button handler (or, for modals, is silently ignored) exactly as it did
-    // before, when the equivalent startsWith chain was simply unreached for that feature.
     const { buttonRoutes, modalRoutes } = buildInteractionRoutes({ bskySetup, emailSetup, contactApprovalHandler, allowlistInteractionHandler, approvedActionEscalationHandler: options.approvedActionEscalationHandler });
 
     // Register interaction handler for button clicks and slash commands
@@ -704,14 +660,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             }
             startReconnectCatchUp();
 
-            // R2: build the Discord-backed wake-turn delivery function(s) now that
-            // responseRouter exists, and late-bind them into the
-            // session(s) — see `BuiltSession.setWakeTurnDelivery`'s own
-            // doc for why this cannot happen when a session is built. The conversation
-            // session's own delivery function doubles as the notification bridge's reply
-            // delivery (both a settled `task`-kind wake turn and a settled `notification`-kind
-            // bridge reply are delivered identically once each has an origin channel or falls back
-            // — see `wake-delivery.ts`'s own module doc).
+            // The delivery of wake turns needs the response router, so a session gets it only now (see
+            // `BuiltSession.setWakeTurnDelivery`). The notification bridge delivers its replies in the
+            // same way, so it shares the one of the conversation.
             const conversationWakeDelivery = createWakeTurnDelivery({
                 conductor: conversation.conductor, responseRouter, discordCapability, logger,
             });

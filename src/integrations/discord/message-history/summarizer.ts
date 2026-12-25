@@ -39,24 +39,6 @@ Messages:
 {messages}`;
 
 /**
- * Creates a message summarizer that uses Claude Haiku to generate synopses.
- *
- * The summarizer processes batches in parallel with configurable concurrency.
- *
- * @param options Summarizer configuration
- * @returns MessageSummarizer instance
- *
- * @example
- * ```typescript
- * const summarizer = createMessageSummarizer({
- *   maxConcurrent: 5,
- * });
- *
- * const summaries = await summarizer.summarizeMessageBatch(overflowMessages);
- * // Returns: [{ startTimestamp, endTimestamp, messageCount, authors, synopsis }, ...]
- * ```
- */
-/**
  * Format messages for batch prompt.
  */
 function formatMessagesForBatch(messages: DiscordSearchResult[]): string {
@@ -84,6 +66,7 @@ async function summarizeBatch(messages: DiscordSearchResult[]): Promise<BatchOve
     };
 }
 
+/** Creates the summarizer. It calls Haiku for several batches at a time, at most `maxConcurrent`. */
 export function createMessageSummarizer(options: SummarizerOptions): MessageSummarizer {
     const { maxConcurrent = 10 } = options;
 

@@ -7,19 +7,11 @@ import type { PerchSlot } from './types';
 import { SLOT_CONFIGS, type PerchSlotConfig } from '@/config';
 
 /**
- * Get the perch slot for a given hour (0-23).
- * Returns 'unscheduled' if no slot matches.
+ * The slot of the given hour, or 'unscheduled'. A slot's end hour is not part of it, and the
+ * late-night slot spans midnight.
  *
  * @param hour - Hour in 24-hour format (0-23)
- * @returns The matching PerchSlot
- *
- * @example
- * ```typescript
- * getSlotForHour(6);  // 'pre-dawn'
- * getSlotForHour(23); // 'late-night'
- * getSlotForHour(1);  // 'late-night'
- * getSlotForHour(2);  // 'unscheduled'
- * ```
+ * @throws RangeError if hour is outside [0, 23]
  */
 export function getSlotForHour(hour: number): PerchSlot {
     validateHour(hour);
@@ -32,28 +24,11 @@ function hoursFrom(from: number, to: number): number {
 }
 
 /**
- * Get the next perch slot after the given hour. Walks SLOT_CONFIGS forward
- * with wraparound.
- *
- * The order of slots when wrapping is: the SLOT_CONFIGS order, i.e.
- * pre-dawn → mid-morning → wikipedia → afternoon → evening → late-night → pre-dawn.
- *
- * Late-night spans hours 23, 0, 1. When currently in late-night the "next"
- * slot is pre-dawn (startHour 5). When currently between slots or at the end
- * of a slot, the next upcoming slot's startHour is used for the comparison.
+ * The slot that starts next after the given hour, never the one that is under way. Past the last
+ * start of the day it is the first slot of the table.
  *
  * @param currentHour - Hour in 24-hour format (0-23)
- * @returns The next PerchSlot after the given hour
  * @throws RangeError if hour is outside [0, 23]
- *
- * @example
- * ```typescript
- * getNextSlot(6);   // 'mid-morning'  (currently pre-dawn → next is mid-morning)
- * getNextSlot(23);  // 'pre-dawn'     (currently late-night → wraps to pre-dawn)
- * getNextSlot(0);   // 'pre-dawn'     (currently late-night → wraps to pre-dawn)
- * getNextSlot(3);   // 'pre-dawn'     (between slots → next upcoming is pre-dawn)
- * getNextSlot(22);  // 'late-night'   (between slots → next is late-night)
- * ```
  */
 export function getNextSlot(currentHour: number): PerchSlot {
     validateHour(currentHour);
@@ -81,22 +56,7 @@ function nextUpcomingSlot(currentHour: number): PerchSlot {
     return SLOT_CONFIGS.find(c => c.startHour > currentHour)?.slot ?? 'pre-dawn';
 }
 
-/**
- * Get the configuration for a specific slot.
- * Returns undefined for 'unscheduled'.
- *
- * @param slot - The slot to get config for
- * @returns PerchSlotConfig or undefined
- *
- * @example
- * ```typescript
- * const config = getSlotConfig('pre-dawn');
- * console.log(config?.hint); // "Craig wakes around 7am..."
- *
- * const none = getSlotConfig('unscheduled');
- * console.log(none); // undefined
- * ```
- */
+/** The slot's row in the table; undefined for 'unscheduled'. */
 export function getSlotConfig(slot: PerchSlot): PerchSlotConfig | undefined {
     return SLOT_CONFIGS.find(config => config.slot === slot);
 }

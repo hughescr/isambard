@@ -7,6 +7,7 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { ChannelType, Client, Status, type Message } from 'discord.js';
 import { writeChannel } from '../../../../helpers/channel-rows';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
 import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
@@ -33,8 +34,6 @@ describe('channel discovery', () => {
         db = createTestDatabase();
         client = new Client({ intents: [] });
         manager = new ChannelRegistryManager({ backend: new ChannelRegistryBackend(db), homeGuildId: HOME, client });
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
     });
 
     afterEach(async () => {
@@ -273,7 +272,7 @@ describe('channel discovery', () => {
                 throw error;
             });
             receive(packet, { ...channel(id), guild_id: HOME });
-            await Promise.resolve();
+            flushMicrotasks();
             expect(mockLogger.error.mock.calls).toEqual([[`${event} handler`, { error }]]);
         });
     });

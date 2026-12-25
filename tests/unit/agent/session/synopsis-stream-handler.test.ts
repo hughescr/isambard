@@ -5,19 +5,11 @@
  * Imports nothing from Discord.
  */
 import { describe, it, expect, mock, beforeEach } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import type { SynopsisContext, SynopsisGenerator } from '@/agent/session/synopsis-generator';
 import { createSynopsisStreamHandler, SYNOPSIS_INTERVAL_MS, type CreateSynopsisStreamHandlerDeps, type SynopsisHistory, type SynopsisStreamHandler } from '@/agent/session/synopsis-stream-handler';
 import type { AgentStreamEvent } from '@/agent/types';
-
-// Helper to wait for async promises to settle.
-// Three rounds drain the full async chain of a synopsis dispatch:
-// outer synopsis IIFE → await generateSynopsis continuation → ledger sink dispatch.
-const flushPromises = async (): Promise<void> => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-};
 
 /** When a turn opens, and when the last call of an earlier turn started. */
 const CLOCK_START = 1_757_000_000_000;
@@ -72,7 +64,7 @@ describe('createSynopsisStreamHandler', () => {
             type:    'assistant',
             message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(sink.dispatch.mock.calls).toEqual([[{ type: 'turn_synopsis', turnId: 'turn-1', text: 'Generated synopsis', at: AT }]]);
         expect(Object.keys(sink.dispatch.mock.calls[0]?.[0] as object)).toEqual(['type', 'turnId', 'text', 'at']);
@@ -87,9 +79,9 @@ describe('createSynopsisStreamHandler', () => {
         } as unknown as AgentStreamEvent;
 
         onStreamEvent(toolEvent);
-        await flushPromises();
+        flushMicrotasks();
         onStreamEvent(toolEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         const toolGenerations = (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mock.calls
             .filter(call => (call[0] as { phase: string }).phase === 'using_tool');
@@ -104,7 +96,7 @@ describe('createSynopsisStreamHandler', () => {
         } as unknown as AgentStreamEvent;
 
         onStreamEvent(toolEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent(toolEvent);
@@ -122,9 +114,9 @@ describe('createSynopsisStreamHandler', () => {
             message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
         } as unknown as AgentStreamEvent;
         onStreamEvent(toolEvent);
-        await flushPromises();
+        flushMicrotasks();
         onStreamEvent({ type: 'assistant', delta: { text: 'intermediate answer' } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent(toolEvent);
@@ -163,7 +155,7 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'assistant', delta: { text: 'Hello' } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(sink.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'turn_synopsis', text: 'Generated synopsis' }));
     });
@@ -172,11 +164,11 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'assistant' } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({ type: 'assistant', delta: { text: 'Hello' } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({
             accumulatedText: 'Hello', phase: 'responding',
@@ -192,7 +184,7 @@ describe('createSynopsisStreamHandler', () => {
         } as unknown as AgentStreamEvent);
         onStreamEvent({ type: 'assistant', delta: { text: 'Hello' } } as unknown as AgentStreamEvent);
         onStreamEvent({ type: 'result' } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(sink.dispatch.mock.calls.length).toBeGreaterThan(0);
         for(const call of sink.dispatch.mock.calls) {
@@ -205,7 +197,7 @@ describe('createSynopsisStreamHandler', () => {
 
         // No delta.text and no prior thinking content/tool history: newPhase 'thinking', nothing to regenerate from.
         onStreamEvent({ type: 'assistant' } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(history.lastStartAt).toBe(CLOCK_START);
         expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
@@ -215,13 +207,13 @@ describe('createSynopsisStreamHandler', () => {
     it('dispatches a turn_synopsis for a task_progress event with a summary, generated for the current (responding) phase', async () => {
         const { onStreamEvent } = openHandler(baseDeps);
         onStreamEvent({ type: 'assistant', delta: { text: 'Hello' } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         sink.dispatch.mockClear();
 
         onStreamEvent({
             type: 'system', subtype: 'task_progress', task_id: 'task-1', summary: 'still working',
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'responding', subagentSummary: 'still working' }), expect.any(AbortController));
         expect(sink.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'turn_synopsis', text: 'Generated synopsis' }));
@@ -232,14 +224,14 @@ describe('createSynopsisStreamHandler', () => {
         onStreamEvent({
             type: 'system', subtype: 'task_progress', task_id: 'task-1', summary: 'same summary',
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         sink.dispatch.mockClear();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({
             type: 'system', subtype: 'task_progress', task_id: 'task-1', summary: 'same summary',
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
         expect(sink.dispatch).not.toHaveBeenCalled();
@@ -249,7 +241,7 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'result' } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(sink.dispatch).not.toHaveBeenCalled();
     });
@@ -266,7 +258,7 @@ describe('createSynopsisStreamHandler', () => {
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: `id-${toolName}`, name: toolName, input: {} }] },
             } as unknown as AgentStreamEvent);
         }
-        await flushPromises();
+        flushMicrotasks();
 
         const lastCallArgs = (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mock.calls.at(-1)?.[0] as { recentToolCalls?: string[] };
         expect(lastCallArgs.recentToolCalls).toEqual(['Tool4', 'Tool3', 'Tool2']);
@@ -278,13 +270,13 @@ describe('createSynopsisStreamHandler', () => {
         onStreamEvent({
             type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         sink.dispatch.mockClear();
 
         // No delta text, no accumulated thinking content — but tool history now exists, so this
         // must take the regeneration branch.
         onStreamEvent({ type: 'assistant', message: { content: [] } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({
             phase: 'thinking', recentToolCalls: ['Read'], thinkingContent: undefined,
@@ -296,7 +288,7 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'weighing options' }] } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith({
             phase: 'thinking', userMessage: 'Test message', thinkingContent: 'weighing options', recentToolCalls: [], subagentSummary: undefined,
@@ -308,7 +300,7 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking }] } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(history.lastStartAt).toBe(CLOCK_START);
         expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
@@ -319,7 +311,7 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: ' \n x \t' }] } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith({
             phase: 'thinking', userMessage: 'Test message', thinkingContent: ' \n x \t', recentToolCalls: [], subagentSummary: undefined,
@@ -341,12 +333,12 @@ describe('createSynopsisStreamHandler', () => {
             const { onStreamEvent } = openHandler(baseDeps);
 
             onStreamEvent(thinkingFrame('  '));
-            await flushPromises();
+            flushMicrotasks();
             expect(history.lastStartAt).toBe(CLOCK_START);
             expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
 
             onStreamEvent(thinkingFrame('weighing options'));
-            await flushPromises();
+            flushMicrotasks();
 
             // The blank frame's whitespace is part of the accumulated thinking text, passed through verbatim.
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
@@ -361,12 +353,12 @@ describe('createSynopsisStreamHandler', () => {
 
             onStreamEvent(thinkingFrame(' '));
             onStreamEvent(thinkingFrame('\n'));
-            await flushPromises();
+            flushMicrotasks();
             expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
             expect(history.lastStartAt).toBe(CLOCK_START);
 
             onStreamEvent(thinkingFrame('x'));
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ phase: 'thinking', thinkingContent: ' \nx' }), expect.any(AbortController));
@@ -378,7 +370,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent(thinkingFrame('first thought'));
             onStreamEvent(thinkingFrame('second thought'));
             onStreamEvent(thinkingFrame('   '));
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ thinkingContent: 'first thought' }), expect.any(AbortController));
@@ -399,7 +391,7 @@ describe('createSynopsisStreamHandler', () => {
 
             onStreamEvent(thinkingFrame('real thought'));
             onStreamEvent(textFrame('Here is the answer'));
-            await flushPromises();
+            flushMicrotasks();
 
             expect(generationsOf('thinking')).toHaveLength(1);
             expect(generationsOf('responding')).toHaveLength(1);
@@ -410,10 +402,10 @@ describe('createSynopsisStreamHandler', () => {
 
             onStreamEvent(thinkingFrame('  '));
             onStreamEvent(textFrame('Here is the answer'));
-            await flushPromises();
+            flushMicrotasks();
             // A new thinking phase after the reply starts blank, with no thinking text of its own.
             onStreamEvent(thinkingFrame('\t'));
-            await flushPromises();
+            flushMicrotasks();
 
             expect(generationsOf('thinking')).toHaveLength(0);
             expect(generationsOf('responding')).toHaveLength(1);
@@ -424,7 +416,7 @@ describe('createSynopsisStreamHandler', () => {
 
             onStreamEvent(thinkingFrame(' '));
             onStreamEvent(toolFrame('Read'));
-            await flushPromises();
+            flushMicrotasks();
 
             expect(generationsOf('thinking')).toHaveLength(0);
             expect(generationsOf('using_tool')).toHaveLength(1);
@@ -433,7 +425,7 @@ describe('createSynopsisStreamHandler', () => {
             // the later real-text frame in the same phase does not generate again.
             onStreamEvent(thinkingFrame('\t'));
             onStreamEvent(thinkingFrame('after the tool'));
-            await flushPromises();
+            flushMicrotasks();
 
             expect(generationsOf('thinking')).toHaveLength(1);
             expect(generationsOf('thinking')[0]?.[0]).toEqual({
@@ -448,11 +440,11 @@ describe('createSynopsisStreamHandler', () => {
         onStreamEvent({
             type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '  ' }] } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ phase: 'thinking', recentToolCalls: ['Read'] }), expect.any(AbortController));
@@ -466,11 +458,11 @@ describe('createSynopsisStreamHandler', () => {
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: `id-${toolName}`, name: toolName, input: {} }] },
             } as unknown as AgentStreamEvent);
         }
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({ type: 'assistant', message: { content: [] } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ phase: 'thinking', recentToolCalls: ['Bash', 'Read'] }), expect.any(AbortController));
     });
@@ -525,7 +517,7 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'tool_progress' } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'unknown' }), expect.any(AbortController));
         expect(sink.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'turn_synopsis', text: 'Generated synopsis' }));
@@ -538,14 +530,14 @@ describe('createSynopsisStreamHandler', () => {
         } as unknown as AgentStreamEvent;
 
         onStreamEvent(progress);
-        await flushPromises();
+        flushMicrotasks();
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
 
         // Without the result case's `lastSummaryByTask.clear()`, the identical summary below
         // dedupes against the first one and never regenerates.
         onStreamEvent({ type: 'result' } as unknown as AgentStreamEvent);
         onStreamEvent(progress);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(2);
     });
@@ -556,14 +548,14 @@ describe('createSynopsisStreamHandler', () => {
         onStreamEvent({
             type: 'system', subtype: 'task_progress', task_id: 't1', summary: 'sub-agent said this',
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({ type: 'result' } as unknown as AgentStreamEvent);
         onStreamEvent({
             type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ subagentSummary: undefined }), expect.any(AbortController));
     });
@@ -572,13 +564,13 @@ describe('createSynopsisStreamHandler', () => {
         const { onStreamEvent } = openHandler(baseDeps);
 
         onStreamEvent({ type: 'assistant', delta: { text: 'part one ' } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({
             type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ accumulatedText: 'part one ' }), expect.any(AbortController));
     });
@@ -586,7 +578,7 @@ describe('createSynopsisStreamHandler', () => {
     it('does not generate another responding synopsis for a second frame in the same phase', async () => {
         const { onStreamEvent } = openHandler(baseDeps);
         onStreamEvent({ type: 'assistant', delta: { text: 'part one ' } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({ type: 'assistant', delta: { text: 'part two' } } as unknown as AgentStreamEvent);
@@ -610,9 +602,9 @@ describe('createSynopsisStreamHandler', () => {
                 { type: 'tool_use', id: 'tool1', name: 'Read', input: {} },
             ] },
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         onStreamEvent({ type: 'assistant', message: { content: [] } } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
         onStreamEvent({
@@ -635,7 +627,7 @@ describe('createSynopsisStreamHandler', () => {
         onStreamEvent({
             type: 'system', subtype: 'task_progress', summary: 'no task id here',
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
         sink.dispatch.mockClear();
         (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
@@ -645,7 +637,7 @@ describe('createSynopsisStreamHandler', () => {
         onStreamEvent({
             type: 'system', subtype: 'task_progress', task_id: '', summary: 'no task id here',
         } as unknown as AgentStreamEvent);
-        await flushPromises();
+        flushMicrotasks();
 
         expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
         expect(sink.dispatch).not.toHaveBeenCalled();
@@ -665,7 +657,7 @@ describe('createSynopsisStreamHandler', () => {
             history.lastStartAt = Number.NEGATIVE_INFINITY;
 
             createSynopsisStreamHandler(baseDeps);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledTimes(1);
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith({ phase: 'thinking', userMessage: 'Test message' }, expect.any(AbortController));
@@ -677,7 +669,7 @@ describe('createSynopsisStreamHandler', () => {
             history.lastStartAt = Number.NEGATIVE_INFINITY;
 
             const { onStreamEvent } = createSynopsisStreamHandler({ ...baseDeps, userMessage: '' });
-            await flushPromises();
+            flushMicrotasks();
             expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
 
             onStreamEvent(respond);
@@ -708,7 +700,7 @@ describe('createSynopsisStreamHandler', () => {
 
             calls[1].answer('second');
             calls[0].answer('first');
-            await flushPromises();
+            flushMicrotasks();
             expect(sink.dispatch.mock.calls).toEqual([[expect.objectContaining({ text: 'second' })]]);
             expect(history.previousStatus).toBe('second');
         });
@@ -721,7 +713,7 @@ describe('createSynopsisStreamHandler', () => {
             complete();
             expect(calls[0].signal.aborted).toBe(true);
             calls[0].answer('Too late');
-            await flushPromises();
+            flushMicrotasks();
 
             expect(sink.dispatch).not.toHaveBeenCalled();
             expect(history.previousStatus).toBeUndefined();
@@ -740,10 +732,10 @@ describe('createSynopsisStreamHandler', () => {
 
             onStreamEvent(respond);
             calls[0].answer('first');
-            await flushPromises();
+            flushMicrotasks();
             onStreamEvent(useTool);
             calls[1].answer(null);
-            await flushPromises();
+            flushMicrotasks();
             onStreamEvent(respond);
 
             expect((mockGenerator.generateSynopsis as ReturnType<typeof mock>).mock.calls.map(([context]) => (context as SynopsisContext).previousStatus))
@@ -762,7 +754,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'text', text: 'Here is the answer' }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({
                 phase:           'responding',
@@ -779,7 +771,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'text', text: 'Here is the answer' }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             const args = (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mock.calls.at(-1)?.[0] as Record<string, unknown>;
             expect(args).not.toHaveProperty('responseFragment');
@@ -794,7 +786,7 @@ describe('createSynopsisStreamHandler', () => {
                 delta:   { text: '' },
                 message: { content: [{ type: 'text', text: 'Real answer' }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({
                 phase:           'responding',
@@ -814,7 +806,7 @@ describe('createSynopsisStreamHandler', () => {
                     ],
                 },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({
                 phase:           'responding',
@@ -836,7 +828,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             const args = (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mock.calls.at(-1)?.[0] as { accumulatedText?: string };
             expect(args.accumulatedText).toBe('a'.repeat(100) + 'b'.repeat(100));
@@ -856,7 +848,7 @@ describe('createSynopsisStreamHandler', () => {
                     ],
                 },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({
                 phase: 'responding', accumulatedText: 'Real answer',
@@ -871,7 +863,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'text', text: 'Hello' }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({
                 phase: 'responding', accumulatedText: 'Hello',
@@ -884,12 +876,12 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'text', text: '' }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(mockGenerator.generateSynopsis).not.toHaveBeenCalled();
             // …and it WAS a thinking transition: a following responding frame is a phase change.
             onStreamEvent({ type: 'assistant', delta: { text: 'Hi' } } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
             expect(mockGenerator.generateSynopsis).toHaveBeenCalledWith(expect.objectContaining({ phase: 'responding' }), expect.any(AbortController));
         });
     });
@@ -913,7 +905,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'system', subtype: 'task_progress', task_id: 't1', summary: 'sub-agent said this',
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
             (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
             onStreamEvent({
@@ -931,7 +923,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'system', subtype: 'task_progress', task_id: 't1', summary: 'sub-agent said this',
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
             (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
             onStreamEvent({ type: 'assistant', delta: { text: 'Hello' } } as unknown as AgentStreamEvent);
@@ -947,7 +939,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
             (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
             onStreamEvent({ type: 'assistant', message: { content: [] } } as unknown as AgentStreamEvent);
@@ -956,7 +948,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool2', name: 'Bash', input: {} }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(thinkingCallArgs.recentToolCalls).toEqual(['Read']);
         });
@@ -967,11 +959,11 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'system', subtype: 'task_progress', task_id: 't1', summary: 'sub-agent said this',
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
             (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
             onStreamEvent({ type: 'assistant', message: { content: [] } } as unknown as AgentStreamEvent);
@@ -1031,7 +1023,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool1', name: 'Read', input: {} }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
             (mockGenerator.generateSynopsis as ReturnType<typeof mock>).mockClear();
 
             onStreamEvent({
@@ -1042,7 +1034,7 @@ describe('createSynopsisStreamHandler', () => {
             onStreamEvent({
                 type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool2', name: 'Bash', input: {} }] },
             } as unknown as AgentStreamEvent);
-            await flushPromises();
+            flushMicrotasks();
 
             expect(taskProgressArgs.recentToolCalls).toEqual(['Read']);
         });

@@ -1,9 +1,10 @@
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { printedError } from '../../../helpers/printed-log';
 import { stalledResponse } from '../../../helpers/stalled-response';
 import { mockLogger } from '../../../setup';
-import { readerText } from '@/errors';
-import { FIND_BY_MESSAGE_ID_MAX_PAGES, WildDuckClient, WildDuckError, WildDuckAuthError, isWildDuckAttachmentId, type WildDuckSearchParams } from '@/integrations/email/wildduck-client';
+import { readerText, WildDuckAuthError, WildDuckError } from '@/errors';
+import { FIND_BY_MESSAGE_ID_MAX_PAGES, WildDuckClient, isWildDuckAttachmentId, type WildDuckSearchParams } from '@/integrations/email/wildduck-client';
 
 // ---------------------------------------------------------------------------
 // Mock global fetch
@@ -11,13 +12,6 @@ import { FIND_BY_MESSAGE_ID_MAX_PAGES, WildDuckClient, WildDuckError, WildDuckAu
 const mockFetch = mock<(url: string, options?: RequestInit) => Promise<Response>>();
 
 const originalFetch = globalThis.fetch;
-
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Test constants
@@ -109,7 +103,7 @@ describe('WildDuckClient', () => {
         mockFetch.mockReset().mockImplementation(async () => {
             throw new Error('Fetch not mocked for this test');
         });
-        mockLogger.warn.mockClear();
+
         globalThis.fetch = mockFetch as unknown as typeof fetch;
     });
 
@@ -143,7 +137,7 @@ describe('WildDuckClient', () => {
             });
             try {
                 await reloadStarted.promise;
-                await drainMicrotasks();
+                flushMicrotasks();
                 expect(completed).toBe(false);
             } finally {
                 reloadResponse.resolve(makeJsonResponse(MAILBOX_RESPONSE));
@@ -1097,10 +1091,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce({ ...makeJsonResponse({}), json: async () => body.promise });
 
             const completion = client.searchPage({ limit: 20 });
-            for(let tick = 0; tick < 5; tick++) {
-                // eslint-disable-next-line no-await-in-loop -- deliberate sequential microtask draining so the request reaches the body read
-                await Promise.resolve();
-            }
+            flushMicrotasks();
             expect(jest.getTimerCount()).toBe(1);
 
             body.resolve({ success: true, results: [] });
@@ -1140,7 +1131,7 @@ describe('WildDuckClient', () => {
             const fetchCall = hangNextFetch();
 
             const completion = call(client);
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(29_999);
             expect(fetchCall.aborted()).toBe(false);
             jest.advanceTimersByTime(1);
@@ -1155,13 +1146,13 @@ describe('WildDuckClient', () => {
             const caller = new AbortController();
             const timedOut = hangNextFetch();
             const timing = call(client, caller.signal);
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(30_000);
             await expect(timing).rejects.toMatchObject({ name: 'TimeoutError' });
 
             const cancelled = hangNextFetch();
             const cancelling = call(client, caller.signal);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(cancelled.aborted()).toBe(false);
             caller.abort(new Error('caller gave up'));
 
@@ -1177,7 +1168,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce({ ...makeJsonResponse({}), arrayBuffer: async () => body.promise });
 
             const completion = client.getAttachment('Drafts', 42, 'ATT1');
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(jest.getTimerCount()).toBe(1);
             body.resolve(new TextEncoder().encode('bytes').buffer);
 
@@ -1192,7 +1183,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce({ ...makeJsonResponse({}), json: async () => body.promise });
 
             const completion = client.getMessage('Drafts', 42);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(jest.getTimerCount()).toBe(1);
             body.resolve({ id: 42 });
 
@@ -1246,7 +1237,7 @@ describe('WildDuckClient', () => {
             const fetchCall = hangNextFetch();
 
             const completion = call(client, caller.signal);
-            await drainMicrotasks();
+            flushMicrotasks();
             caller.abort(new Error('budget spent'));
 
             expect(fetchCall.aborted()).toBe(true);
@@ -1277,7 +1268,7 @@ describe('WildDuckClient', () => {
 
             const abandoned = client.getMessage('Drafts', 1, caller.signal);
             const patient = client.getMessage('Drafts', 2);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(server.authCalls()).toBe(1);
             caller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
 
@@ -1309,7 +1300,7 @@ describe('WildDuckClient', () => {
             const caller = new AbortController();
 
             const request = client.getMessage('Drafts', 1, caller.signal);
-            await drainMicrotasks();
+            flushMicrotasks();
             auth.resolve(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
 
             expect(await request).toEqual({ id: 42 });
@@ -1354,7 +1345,7 @@ describe('WildDuckClient', () => {
 
             const abandoned = client.getMessage('Drafts', 1, caller.signal);
             const patient = client.getMessage('Drafts', 2);
-            await drainMicrotasks();
+            flushMicrotasks();
             caller.abort(new Error('gave up'));
             await expect(abandoned).rejects.toThrow('gave up');
             auth.resolve(makeJsonResponse({ success: true }));
@@ -1639,7 +1630,7 @@ describe('WildDuckClient', () => {
             });
 
             const submitting = client.submitMessage('Drafts', 99, controller.signal);
-            await Promise.resolve();
+            flushMicrotasks();
             controller.abort();
 
             expect(observedSignal?.aborted).toBe(true);
@@ -1992,7 +1983,7 @@ describe('WildDuckClient', () => {
 
             const requests = Array.from({ length: 8 }, (_, index) => client.getMessage('Sent Mail', index + 1));
             await allExpiredRequests.promise;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(authCalls).toBe(1);
             authResponse.resolve(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
             const messages = await Promise.all(requests);
@@ -2061,7 +2052,7 @@ describe('WildDuckClient', () => {
 
             const requests = Array.from({ length: 8 }, (_, index) => client.getMessage('Sent Mail', index + 1));
             await allExpiredRequests.promise;
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(authCalls).toBe(1);
             firstAuthResponse.resolve(makeJsonResponse({ success: true }));
             const results = await Promise.allSettled(requests);
@@ -2885,6 +2876,26 @@ describe('WildDuckClient', () => {
 
             await expect(client.listMessages('NonExistentFolder')).rejects.toThrow(WildDuckError);
         });
+
+        test('lists one page after a cursor, and gives the cursor for the page after it', async () => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...LIST_RESPONSE, nextCursor: 'cursor 3' }));
+
+            const page = await client.listMessagesPage('CleanInbox', { limit: 250, next: 'cursor 2' });
+
+            expect(page).toEqual({ results: LIST_RESPONSE.results, nextCursor: 'cursor 3' });
+            expect(mockFetch.mock.calls[0]?.[0]).toBe('https://wildduck-api.example.com/users/me/mailboxes/mbx-clean/messages?unseen=true&limit=250&order=asc&next=cursor+2');
+        });
+
+        test.each([['false', { nextCursor: false }], ['absent', {}]])('the last page, whose cursor is %s, has no next cursor', async (_label, last) => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...LIST_RESPONSE, ...last }));
+
+            const page = await client.listMessagesPage('CleanInbox', { next: undefined });
+
+            expect(page.nextCursor).toBeUndefined();
+            expect(mockFetch.mock.calls[0]?.[0]).toBe('https://wildduck-api.example.com/users/me/mailboxes/mbx-clean/messages?unseen=true&limit=20&order=asc');
+        });
     });
 
     // -----------------------------------------------------------------------
@@ -3448,7 +3459,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce(response);
 
             const pending = client.openAttachmentStream('Drafts', 42, 'ATT00009');
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(cancel).toHaveBeenCalledTimes(1);
             expect(Bun.peek.status(pending)).toBe('pending');
             released.resolve(undefined);
@@ -3520,7 +3531,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce(response);
 
             const pending = client.openAttachmentStream('Drafts', 42, 'ATT00001').catch((error: unknown) => error);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(cancel).toHaveBeenCalledTimes(1);
             expect(Bun.peek.status(pending)).toBe('pending');
             released.resolve(undefined);
@@ -3579,7 +3590,7 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse({}, 401));
 
             const pending = client.openAttachmentStream('Drafts', 42, 'ATT00001').catch((error: unknown) => error);
-            await drainMicrotasks();
+            flushMicrotasks();
             expect(cancel).toHaveBeenCalledTimes(1);
             expect(mockFetch).toHaveBeenCalledTimes(1);
             released.resolve(undefined);
@@ -3626,7 +3637,7 @@ describe('WildDuckClient', () => {
             }));
 
             const pending = client.openAttachmentStream('Drafts', 42, 'ATT00001').catch((error: unknown) => error);
-            await drainMicrotasks();
+            flushMicrotasks();
             jest.advanceTimersByTime(29_999);
             expect(seen?.aborted).toBe(false);
             jest.advanceTimersByTime(1);

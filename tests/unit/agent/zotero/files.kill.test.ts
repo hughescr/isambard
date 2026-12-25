@@ -23,6 +23,7 @@ import {
 import type { UrlFetchResult } from '../../../../src/agent/zotero/url-fetch';
 import { ZoteroFileError } from '../../../../src/errors';
 import * as zoteroUtils from '../../../../src/utils';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeZoteroServer, STORAGE, clientFor, json, status, type RecordedCall } from '../../../helpers/zotero-fake';
 
 // Taken at load, before any spy: a spy on the barrel also rebinds the module's own export.
@@ -97,14 +98,6 @@ function withRewrittenItem(server: FakeZoteroServer, key: string, patch: (entry:
             { headers: { 'Total-Results': response.headers.get('Total-Results')!, 'Last-Modified-Version': '1' } }
         ));
     };
-}
-
-/** Runs `fn` until `condition` holds or the microtask budget runs out, without any real timer. */
-async function pumpUntil(condition: () => boolean, maxTicks = 50): Promise<void> {
-    for(let i = 0; i < maxTicks && !condition(); i++) {
-        // eslint-disable-next-line no-await-in-loop -- each iteration must observe the previous microtask's effect before deciding whether to pump again
-        await Promise.resolve();
-    }
 }
 
 /** Frees every currently-queued deferred task and clears the queue. */
@@ -226,11 +219,11 @@ describe('storePdfs via a stub client', () => {
         const pdfs = Array.from({ length: 4 }, (_, i) => ({ parentKey: PARENT, title: 'T', filename: `${i}.pdf`, bytes: PDF }));
         const promise = storePdfs(client, pdfs, () => 0);
 
-        await pumpUntil(() => releases.length >= 2);
+        flushMicrotasks();
         expect(releases).toHaveLength(2);
         releaseAll(releases);
 
-        await pumpUntil(() => releases.length >= 2);
+        flushMicrotasks();
         expect(releases).toHaveLength(2);
         releaseAll(releases);
 
@@ -264,7 +257,7 @@ describe('storePdfs via a stub client', () => {
             settled = true;
             return results;
         });
-        await pumpUntil(() => settled);
+        flushMicrotasks();
 
         expect(settled).toBe(false);
         expect(releases).toHaveLength(1);
@@ -390,11 +383,11 @@ describe('attachPdfs', () => {
 
         const promise = attachPdfs(deps, inputs);
 
-        await pumpUntil(() => releases.length >= 3);
+        flushMicrotasks();
         expect(releases).toHaveLength(3);
         releaseAll(releases);
 
-        await pumpUntil(() => releases.length >= 2);
+        flushMicrotasks();
         expect(releases).toHaveLength(2);
         releaseAll(releases);
 
@@ -547,11 +540,11 @@ describe('downloadAttachments: concurrency and ordering', () => {
 
         const promise = downloadAttachments(deps, keys);
 
-        await pumpUntil(() => releases.length >= 2);
+        flushMicrotasks();
         expect(releases).toHaveLength(2);
         releaseAll(releases);
 
-        await pumpUntil(() => releases.length >= 2);
+        flushMicrotasks();
         expect(releases).toHaveLength(2);
         releaseAll(releases);
 

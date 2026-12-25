@@ -2,7 +2,7 @@ import { describe, expect, it, mock } from 'bun:test';
 import { AnswerClassifier } from '@/agent/answer-classifier/classifier';
 import type { ClassificationResult, MessageToClassify } from '@/agent/answer-classifier/types';
 import type { PendingQuestion } from '@/agent/question-registry/types';
-import { userIdSchema, channelIdSchema } from '@/integrations/discord/types';
+import { userIdSchema, channelIdSchema } from '@/config';
 
 describe('AnswerClassifier', () => {
     const baseQuestion: PendingQuestion = {

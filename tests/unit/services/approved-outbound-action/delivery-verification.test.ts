@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import type { ApprovedOutboundActionBackend } from '@/services/approved-outbound-action/backend';
 import {
     DEFAULT_VERIFY_DELAY_MS,
@@ -220,8 +221,7 @@ describe('createDeliveryVerification', () => {
             const first = Promise.withResolvers<DeliveryCheck>();
             checks.bsky_dm.mockImplementationOnce(async () => first.promise);
             const pass = build().verify([unverified(), unverified({ id: ROW_ID_2, type: 'bsky_reply' })]);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(checks.bsky_reply).not.toHaveBeenCalled();
             first.resolve({ verdict: 'delivered' });
@@ -237,8 +237,7 @@ describe('createDeliveryVerification', () => {
             checks.bsky_dm.mockImplementationOnce(async () => first.promise);
             const verification = build();
             const pass = verification.verify([unverified(), unverified({ id: ROW_ID_2, type: 'bsky_reply' })], stop.signal);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             stop.abort();
             first.resolve({ verdict: 'delivered' });
@@ -375,8 +374,7 @@ describe('createDeliveryVerification', () => {
                 return Promise.withResolvers<DeliveryCheck>().promise;
             });
             const pass = build().verify([unverified()]);
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
 
             jest.advanceTimersByTime(TIMEOUT_MS - 1);
             expect(signal?.aborted).toBe(false);

@@ -174,18 +174,12 @@ function toHistoryEntry(msg: RawDiscordMessage): HistoryEntry {
 }
 
 /**
- * Discord-specific history provider.
+ * Finds the newest Discord messages with a person: those of both participants in the existing DM
+ * channel with them, and the person's own in up to {@link MAX_CHANNELS} unmuted server channels. The
+ * DMs of other people are never searched.
  *
- * Fetches the newest messages from:
- * - The existing DM channel with that person: messages from both participants, by Discord ID.
- * - Up to 3 unmuted server channels: messages from the person only, by ID when known or exact
- *   username otherwise. When more channels are unmuted, the unsearched ones mark the result
- *   truncated. Other people's DMs are never searched.
- *
- * Results are deduplicated by message ID before returning. Each failed DM lookup,
- * channel listing or channel search is reported as a failure without discarding the
- * other sources; coverage is partial when some sources were read and unavailable
- * when none were.
+ * A source that fails is reported as a failure, and the others still count: the coverage is partial
+ * when some sources were read, and unavailable when none were.
  */
 export class DiscordHistoryProvider implements PlatformHistoryProvider {
     readonly platform = 'discord';

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { stalledResponse } from '../../helpers/stalled-response';
 import { clearDeadlineWhenBodySettles, createDeadline, discardBody } from '@/utils/deadline';
 
@@ -187,7 +188,6 @@ describe('discardBody', () => {
         expect(discardBody(locked)).toBeUndefined();
         expect(discardBody(throwing)).toBeUndefined();
         // the swallowed rejections must not escape as unhandled rejections
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
     });
 });

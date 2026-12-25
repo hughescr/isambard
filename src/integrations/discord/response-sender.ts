@@ -66,21 +66,16 @@ interface SendEnvelopeResponseConfig {
 }
 
 /**
- * Sends the response to a conductor envelope, in the form that `Conductor.deliver` takes from its
- * `send` callback. The caller already knows the envelope's `kind`, and there is no discord.js
- * `Message` to reply to or thread through: the response goes directly to the resolved channel, as
- * one ordered text send backed by the outbox.
+ * Sends the response to a conductor envelope to its channel, in the form that `Conductor.deliver`
+ * takes from its `send` callback. An origin channel wins over the well-known channel of the kind.
  *
- * A `discord`/`notification` kind with no `channelId` is a programming error (there is no origin
- * to route to) and throws {@link InvariantViolationError} rather than silently dropping the
- * response. An origin wins even for mapped kinds; a missing well-known channel for
- * `catchup`/`perch`/`wrapup` has no channel to fall back to, so
- * it resolves to `skipped`; `@@NO_RESPONSE@@` also resolves to `skipped` with reason `no-response`.
- *
- * @param config - See {@link SendEnvelopeResponseConfig}.
- * @returns A committed outcome with the message ids (sent) or the one outbox id (queued), or a skip.
+ * @returns A committed outcome with the message ids (sent) or the one outbox id (queued). A skip when
+ *   the text is `@@NO_RESPONSE@@`, or when nobody has set the well-known channel that it needs.
+ * @throws InvariantViolationError for a `discord` or `notification` response without a `channelId`:
+ *   dropping it silently would hide the caller's mistake.
  * @throws ResponseUnavailableError when the response reached neither Discord nor the outbox. The
- *   conductor then records nothing, so a later boot replays it.
+ *   conductor then records nothing. The next boot sends it again only for a `discord`, `catchup` or
+ *   `task` envelope of the conversation session, never for a perch slot.
  */
 export async function sendEnvelopeResponse(config: SendEnvelopeResponseConfig): Promise<SendOutcome> {
     const { envelopeId, kind, channelId, text, responseRouter, discordCapability } = config;

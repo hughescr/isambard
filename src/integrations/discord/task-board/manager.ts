@@ -1,45 +1,27 @@
 /**
- * Task board manager: the one stateful piece of the package.
+ * Shows each task board as one Discord message, and edits it as its tasks go on. A throttle keeps a
+ * fast turn from using up the rate limit for edits.
  *
- * It owns the mapping from board key (`${channelId}:${turnId}`) to the Discord message showing
- * that board, and the throttle that keeps a fast-moving turn from spending its whole rate-limit
- * budget on embed edits. Everything it renders comes from the pure `renderTaskBoardEmbed`, so
- * "has anything changed?" is a plain comparison of two rendered objects.
+ * The life of one board key (`${channelId}:${turnId}`):
+ * - A changed view is edited in at once when the last edit is `editIntervalMs` old. Before that, one
+ *   timer waits for the rest of the time and then shows the LATEST view.
+ * - A terminal view (`done`/`failed`) is edited in at once. After that the board ignores terminal
+ *   views, but a `running` view (a second sub-agent of the same turn) continues on the SAME message,
+ *   and a late repeat of the old terminal view cannot overwrite it.
+ * - A failed final edit gets one retry after `editIntervalMs`, with the latest view. The timer for it is here, because the
+ *   refresh interval in `setup.ts` stops when nothing runs, so nothing else would come back.
+ * - A failed post gets one retry, on the next view, or at once when a newer view came during the post.
+ *   After that the key is abandoned, and kept so that the board is never posted again. Every try carries the same nonce, and after a try that may have
+ *   worked, the retry repeats that same message: for a few minutes Discord then answers with the
+ *   message it already posted. An abandoned board may still be on screen after such a try; its embed
+ *   holds nothing that identifies it, so only the warning says so.
+ * - Edits of one board wait for each other, retries included, so that a delayed edit of a running
+ *   board cannot land after the final one.
+ * - A key that is no longer in the views is forgotten without a last edit.
  *
- * Lifecycle of one key:
- * - first sight → fetch the channel, send the embed, remember the `Message` and what was rendered;
- * - later views → render; identical to what is on screen → nothing; otherwise a **trailing-edge**
- *   throttle: edit now if the last edit is at least `editIntervalMs` old, else arm one timer for
- *   the remainder and edit with whatever the LATEST view is when it fires;
- * - terminal (`done`/`failed`) → one final edit that bypasses the throttle and cancels any pending
- *   timer. Once that edit lands the board is *finalised*: further terminal views are ignored, so a
- *   board whose finished tasks linger in the ledger is never re-edited. It is frozen, not closed —
- *   a later `running` view for the same key (a second sub-agent launched in the same turn) thaws
- *   the phase and resumes ordinary throttled edits on the SAME message. A repeated old terminal
- *   view after that launch cannot overwrite the newer running view;
- * - a final edit that fails → one retry an `editIntervalMs` later, rendering whatever the latest
- *   view is by then; a second failure warns and gives up, leaving the entry for the next view.
- *   The retry has to be the manager's own timer: the setup layer's refresh interval stops as soon
- *   as nothing is running, so nothing else would come back to a settled board;
- * - a send failure → retried once on the next apply, or at once when a newer view arrived while the
- *   send was in flight, then the key is abandoned with a warn (the entry is kept so the board is
- *   never re-sent). Every try to post one board carries the same
- *   nonce, and when a try may have worked although its response was lost, the retry repeats that
- *   same message before the newest view is edited in: for a few minutes Discord then answers with
- *   the message it already posted. A board abandoned after such a try may still be on screen, and
- *   its embed holds nothing that would identify it, so only the warning says so;
- * - an edit failure on a running board → warn only; the next change is edited normally;
- * - two edits of one board → the later one waits until the earlier one has ended, retries included,
- *   so a delayed edit of a running board cannot land after the final one;
- * - a key that vanishes from `applyViews` (a ledger reset at boot, or the board ageing out) →
- *   forgotten, with its pending timer cancelled and no final edit, so a genuinely new board with
- *   the same key posts fresh.
- *
- * `applyViews` is synchronous and never throws: every Discord call is fire-and-forget with its
- * own catch, because the caller is a ledger subscriber that must not be broken by Discord. Those
- * fire-and-forget completions can land after their board was forgotten (or the manager stopped,
- * which forgets every key), so each one re-checks that its entry is still the live one for its key
- * before touching Discord or arming a timer again.
+ * `applyViews` is synchronous and never throws, because a ledger subscriber calls it and Discord must
+ * not break that. So a Discord call can end after its board was forgotten: each one checks that its
+ * entry is still the live one before it touches Discord or starts a timer.
  *
  * @module integrations/discord/task-board/manager
  */
@@ -97,20 +79,11 @@ type SendingPhase = Extract<BoardPhase, { kind: 'sending' }>;
 
 type AssertNever<T extends never> = T;
 /**
- * Compile-time-only exhaustiveness check for the phase-kind handling in
- * `TaskBoardManager.applyView` below. `applyView` branches explicitly on `retry_pending` and
- * `finalized` (each returning early or falling through as needed); `abandoned`, `sending`, `live`,
- * `edit_pending`, and `finalizing` intentionally have no branch there and fall straight through to
- * the shared apply-to-posted logic that follows — `applyToPosted` ignores any phase other than
- * `live`/`edit_pending`/`finalizing`, so for `abandoned` and `sending` that fallthrough is a no-op;
- * an abandoned board's `latest` is inert (it is never read again), and a sending board's `latest`
- * is applied once by `onSent` when the send lands, not by this fallthrough (a `switch` with a case
- * for every kind trips `@typescript-eslint/switch-exhaustiveness-check` without a `default`, and a
- * `default` clause would just be the same unkillable no-op mutant as an explicit no-op case for
- * these five kinds, so this is an `if`-chain instead). This list must still name every
- * `BoardPhase['kind']`: if a new kind is added to `BoardPhase` without updating this list — and
- * either giving it a branch or adding it to the intentional-fallthrough set above — `Exclude` stops
- * resolving to `never` and this alias fails to compile.
+ * Fails to compile when `BoardPhase` gets a kind that is not in this list. Before you add one here,
+ * decide whether `TaskBoardManager.applyView` needs a branch for it. That method is an `if` chain: a
+ * `switch` would need a `default` or cases that do nothing, and no test can kill such a mutant. The
+ * kinds without a branch go on to `applyToPosted`, which does nothing for `sending` (`onSent` applies
+ * the newest view) and for `abandoned`.
  */
 type _BoardPhaseKindsHandled = AssertNever<Exclude<BoardPhase['kind'],
     'sending' | 'retry_pending' | 'finalized' | 'live' | 'edit_pending' | 'finalizing' | 'abandoned'>>;
@@ -236,16 +209,7 @@ export class TaskBoardManager {
             return;
         }
 
-        // No `switch`: a case for every `BoardPhase` kind here would trip
-        // `@typescript-eslint/switch-exhaustiveness-check` without a `default`, and a `default`
-        // clause would be exactly the unkillable no-op mutant this shape avoids. Exhaustiveness is
-        // enforced at compile time by `_BoardPhaseKindsHandled` above instead. `abandoned`,
-        // `sending`, `live`, `edit_pending`, and `finalizing` intentionally have no branch below:
-        // they fall straight through to the `entry.latest = view` and `applyToPosted` below, which
-        // ignores any phase other than `live`/`edit_pending`/`finalizing`, so for `abandoned` and
-        // `sending` the fallthrough is a no-op — an abandoned board's `latest` is inert (it is never
-        // read again), and a sending board's `onSent` applies the newest `latest` itself once the
-        // send lands.
+        // No `switch`, and no branch for the other kinds: see `_BoardPhaseKindsHandled`.
         if(entry.phase.kind === 'retry_pending') {
             const sending: SendingPhase = { kind: 'sending', attempt: 2 };
             entry.latest = view;

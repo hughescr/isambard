@@ -34,14 +34,8 @@ interface SetupCoordinatorParams extends Pick<ConversationSession, 'conductor' |
 }
 
 /**
- * Groups `batch` by Discord channel id and picks, per channel, the message with the highest
- * snowflake id — the "newest message of the batch" {@link InboxManager.recordHandled} advances
- * the channel's HANDLED watermark to (P10). A batch normally spans one channel, but this groups
- * defensively so a hypothetical multi-channel batch still advances every channel's watermark
- * exactly once.
- *
- * This pure helper has direct behavioral coverage for its snowflake comparison and `!existing`
- * guard, while its caller exercises the delivery and watermark data flow.
+ * The message with the highest ID per channel: the one to which the HANDLED watermark of the channel
+ * advances. A batch normally has one channel.
  */
 function newestMessagePerChannel(batch: Message[]): Map<string, Message> {
     const newest = new Map<string, Message>();
@@ -56,25 +50,13 @@ function newestMessagePerChannel(batch: Message[]): Map<string, Message> {
 }
 
 /**
- * Sets up the message coordinator integration with the long-lived conversation conductor: the
- * processor is always `createConductorProcessor(...)`, and `onResponse` delivers exactly once
- * through `conductor.deliver` — keyed on
- * `result.envelopeId`, the CONDUCTOR's own envelope id (`conductor-processor.ts` passes it
- * through on every `ProcessResult`), not the triggering Discord message id: a merged
- * multi-message batch has one envelope id and potentially several Discord message ids.
+ * Creates the message coordinator of the conversation session. A response is delivered under the ID of
+ * its envelope, not of a Discord message, because one batch can hold several messages.
  *
- * The actual send goes through {@link sendEnvelopeResponse} (no triggering
- * `Message` to reply to/thread through), and an outbox-queued send
- * counts as delivered too — the outbox now owns retrying it, so `deliver`'s journal write must
- * still happen or a later boot's crash recovery would treat it as undelivered and resend a
- * second copy. Only the `@@NO_RESPONSE@@` sentinel or a missing well-known channel
- * skips the journal write. On every one of those three outcomes — sent,
- * no-response skip, or outbox-queued — `inboxManager`'s per-channel HANDLED watermark advances
- * (`recordHandled`, once per channel via {@link newestMessagePerChannel}): the outbox owns
- * retrying a queued send, so the message is not "still unhandled" from the replay watermark's
- * point of view.
- * @param params - Configuration for coordinator setup
- * @returns Configured message coordinator
+ * A response that the outbox holds counts as delivered: the outbox sends it later, and without the
+ * record in the journal the next boot would send a second copy. The HANDLED watermarks advance after
+ * every response, also one that was queued, skipped (`@@NO_RESPONSE@@`) or not delivered: the message
+ * was answered and must not be replayed.
  */
 export function setupCoordinatorIntegration(params: SetupCoordinatorParams): MessageCoordinator {
     const {

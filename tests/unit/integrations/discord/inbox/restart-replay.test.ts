@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { logger } from '@hughescr/logger';
 import type { Client, Message } from 'discord.js';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
 import { mockLogger } from '../../../../setup';
 import { createContextPolicy, formatTimeHeader, systemClock, type Conductor } from '@/agent';
@@ -91,7 +92,6 @@ describe('messages found again after a restart', () => {
         muted = new Set();
         registered = [general];
         channelRequests = [];
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
@@ -177,13 +177,6 @@ describe('messages found again after a restart', () => {
     async function replayedIds(inbox: InboxManager = start()): Promise<string[]> {
         const replayed = await inbox.replayUnhandled();
         return replayed.map(message => message.id);
-    }
-
-    async function settle(): Promise<void> {
-        for(let i = 0; i < 50; i++) {
-            // eslint-disable-next-line no-await-in-loop -- sequential: each turn of the queue can start the next step
-            await Promise.resolve();
-        }
     }
 
     test('the newest received message is found in a channel with history', async () => {
@@ -327,6 +320,21 @@ describe('messages found again after a restart', () => {
         expect(await replayedIds()).toEqual([interrupted.id]);
     });
 
+    test.each([
+        ['is not named when Discord does not know it any more', { code: 10_003 }, []],
+        ['is not named when the bot cannot see it any more', { code: 50_001 }, []],
+        ['is named when the network fails', { code: 'ECONNRESET' }, [`name-of-${general} (${general})`]],
+    ])('a channel that a start cannot search %s', async (_label, code, named) => {
+        await receive(start(), post(0));
+        messageErrors.set(general, Object.assign(new Error('refused'), code));
+        const inbox = start();
+
+        await inbox.loadUnread();
+        await inbox.replayUnhandled();
+
+        expect(inbox.listUnsearched()).toEqual(named);
+    });
+
     test('a channel whose search gets no answer is skipped after 15 seconds, and stays unhandled', async () => {
         const [stuck, interrupted] = [post(0), post(0, { channelId: other })];
         await receive(start(), stuck, interrupted);
@@ -337,9 +345,9 @@ describe('messages found again after a restart', () => {
             return undefined;
         });
 
-        await settle();
+        flushMicrotasks();
         jest.advanceTimersByTime(14_999);
-        await settle();
+        flushMicrotasks();
         expect(result).toBeUndefined();
         expect(mockLogger.warn).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
@@ -531,7 +539,7 @@ describe('messages found again after a restart', () => {
             hanging.add(general);
             const inbox = start();
             const replay = replayedIds(inbox);
-            await settle();
+            flushMicrotasks();
             jest.advanceTimersByTime(15_000);
             expect(await replay).toEqual([]);
             await receiveLive(inbox, live);
@@ -584,12 +592,21 @@ describe('messages found again after a restart', () => {
         });
     });
 
-    test('a network failure ends the replay and is not taken for a channel without access', async () => {
-        await receive(start(), post(0), post(0, { channelId: other }));
+    test('a channel whose search fails is skipped, is not taken for one without access, and stays unhandled', async () => {
+        const [missed, interrupted] = [post(0), post(0, { channelId: other })];
+        await receive(start(), missed, interrupted);
         const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
         messageErrors.set(general, reset);
 
-        await expect(start().replayUnhandled()).rejects.toMatchObject({ name: 'MessageFetchError', cause: reset });
+        expect(await replayedIds()).toEqual([interrupted.id]);
+        expect(mockLogger.warn.mock.calls).toEqual([[{
+            channelId: general,
+            error:     expect.objectContaining({ name: 'MessageFetchError', cause: reset }),
+            msg:       'Cannot replay unanswered messages: the search failed',
+        }]]);
+
+        messageErrors.clear();
+        expect(await replayedIds()).toEqual([missed.id, interrupted.id]);
     });
 
     describe('older than the 7 days of maxCatchUpAgeDays', () => {

@@ -85,11 +85,9 @@ describe('MemoryToolBackend.restoreRevision', () => {
         onIdentityWrite = mock(() => undefined);
         wakeEmbeddingWorker = mock(() => undefined);
         backend = new MemoryToolBackend(db, { now: () => clock, onIdentityWrite, wakeEmbeddingWorker });
-        mockLogger.warn.mockClear();
     });
 
     afterEach(() => {
-        mockLogger.warn.mockClear();
         db.close();
     });
 

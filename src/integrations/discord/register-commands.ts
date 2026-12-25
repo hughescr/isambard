@@ -2,17 +2,11 @@ import { logger } from '@hughescr/logger';
 import { type Client, type SlashCommandBuilder } from 'discord.js';
 
 /**
- * Bulk-register all application slash commands with Discord.
+ * Registers the slash commands with Discord. This replaces ALL global commands: one that is not in
+ * `builders` is removed. It also fills `client.application.commands.cache`, from which command
+ * mentions (`</contact show:ID>`) take their IDs. A failure is logged and never thrown.
  *
- * Uses `ApplicationCommandManager.set()` which replaces the entire global
- * command set — commands not included in `builders` will be removed from Discord.
- *
- * **Side-effect:** populates `client.application.commands.cache` with the
- * registered commands (including their IDs), enabling command mention formatting
- * (e.g. `</contact show:ID>`) without additional API calls.
- *
- * @param client - Discord.js Client (must be ready — `application` must be non-null)
- * @param builders - Array of builder functions; each returns a SlashCommandBuilder
+ * @param client - Must be ready: before that, `application` is null
  */
 export async function registerAllCommands(
     client:   Client,

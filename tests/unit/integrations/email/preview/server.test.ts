@@ -1,6 +1,7 @@
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, mock } from 'bun:test';
+import { flushMicrotasks } from '../../../../helpers/event-loop';
 import { mockLogger } from '../../../../setup';
-import { startDraftPreviewServer, type PreviewServe, type PreviewServeOptions } from '@/integrations/email/preview';
+import { startDraftPreviewServer, type PreviewServe, type PreviewServeOptions } from '@/integrations/email/preview/server';
 
 function fakeServe(): { serve: ReturnType<typeof mock<PreviewServe>>, stop: ReturnType<typeof mock<(close?: boolean) => Promise<void>>> } {
     const stop = mock(async (_close?: boolean): Promise<void> => {});
@@ -13,11 +14,6 @@ function optionsOf(serve: ReturnType<typeof mock<PreviewServe>>): PreviewServeOp
 }
 
 describe('startDraftPreviewServer', () => {
-    beforeEach(() => {
-        mockLogger.info.mockClear();
-        mockLogger.error.mockClear();
-    });
-
     test('binds the handler to 127.0.0.1 only, on the configured port, with a 60 s idle timeout', async () => {
         const { serve } = fakeServe();
         const handler = mock(async (_request: Request) => new Response('ok'));
@@ -59,8 +55,7 @@ describe('startDraftPreviewServer', () => {
         stop.mockImplementation(async () => closed.promise);
 
         const stopping = startDraftPreviewServer(8791, async () => new Response('ok'), serve)?.stop();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(stop).toHaveBeenCalledTimes(1);
         expect(Bun.peek.status(stopping!)).toBe('pending');

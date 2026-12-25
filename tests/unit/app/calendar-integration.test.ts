@@ -21,7 +21,6 @@ describe('createCalendarIntegration', () => {
         db = createTestDatabase();
         sendEvent = mock(() => undefined);
         healthRegistry = { sendEvent } as unknown as ServiceHealthRegistry;
-        mockLogger.error.mockClear();
     });
 
     afterEach(() => {

@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { z } from 'zod';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { ApprovedDraftChangedError, BskyAuthError, BskyError, BskyRateLimitError, BskyValidationError, InvariantViolationError, WildDuckAuthError, WildDuckError, withReaderText } from '@/errors';
 import { submitApprovedDraft } from '@/integrations/email/approved-send';
 import {
@@ -44,14 +45,6 @@ const STALE_CLAIMED_AT = '2026-03-30T09:00:00.000Z';
 /** A send that never settles: a hung Bluesky or WildDuck call. */
 async function hang(): Promise<void> {
     return Promise.withResolvers<undefined>().promise;
-}
-
-/** Enough microtask turns for a lane pass to reach its trailing reschedule. */
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 50; turn++) {
-        // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the pass's promise chain.
-        await Promise.resolve();
-    }
 }
 
 function makeAction(overrides: Partial<ApprovedOutboundAction> = {}): ApprovedOutboundAction {
@@ -445,12 +438,12 @@ describe('createApprovedOutboundActionExecutor', () => {
             const send = Promise.withResolvers<undefined>();
             executors.bsky_reply.mockImplementation(async () => send.promise);
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await pass;
 
             send.reject('  late padded  ');
-            await flush();
+            flushMicrotasks();
 
             expect(logger.warn).toHaveBeenCalledWith(
                 { actionId: BSKY_ID, type: 'bsky_reply', lateOutcome: 'failed', error: '  late padded  ' },
@@ -572,7 +565,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             });
 
             expect(await build().executeOnce()).toEqual({ executed: 1, failed: 0, unverified: 0 });
-            await Promise.resolve();
+            flushMicrotasks();
 
             expect(logger.warn).toHaveBeenCalledWith(
                 { actionId: BSKY_ID, type: 'bsky_reply', error: new Error('activity down') },
@@ -710,13 +703,13 @@ describe('createApprovedOutboundActionExecutor', () => {
             }).mockImplementationOnce(async () => retryUnverified);
             const executor = build({ sendTimeoutMs: 1000 });
             const firstPass = executor.executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await expect(firstPass).rejects.toThrow('state write failed');
 
             expect(await executor.executeOnce()).toEqual({ executed: 0, failed: 0, unverified: 1 });
             send.resolve(undefined);
-            await flush();
+            flushMicrotasks();
 
             expect(resolveUnverified).toHaveBeenCalledWith(retryUnverified, 'executed');
             expect(activityLog).toHaveBeenCalledWith({ type: 'bsky-post-sent', summary: 'Bluesky reply posted' });
@@ -831,14 +824,14 @@ describe('createApprovedOutboundActionExecutor', () => {
             listed = [BSKY];
             executors.bsky_reply.mockImplementation(hang);
             const pass = build().executeOnce();
-            await flush();
+            flushMicrotasks();
 
             jest.advanceTimersByTime(119_999);
-            await flush();
+            flushMicrotasks();
             expect(settleClaim).not.toHaveBeenCalled();
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: sendTimedOutError(120_000) }]]);
             expect(await pass).toEqual({ executed: 0, failed: 0, unverified: 1 });
             expect(DEFAULT_SEND_TIMEOUT_MS).toBe(120_000);
@@ -848,10 +841,10 @@ describe('createApprovedOutboundActionExecutor', () => {
             listed = [BSKY];
             executors.bsky_reply.mockImplementation(hang);
             const pass = build({ sendTimeoutMs: 5000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
 
             jest.advanceTimersByTime(5000);
-            await flush();
+            flushMicrotasks();
             expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: sendTimedOutError(5000) }]]);
             expect(await pass).toEqual({ executed: 0, failed: 0, unverified: 1 });
         });
@@ -864,12 +857,12 @@ describe('createApprovedOutboundActionExecutor', () => {
                 return Promise.withResolvers<void>().promise;
             });
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
 
             const signal = await capturedSignal.promise;
             expect(signal.aborted).toBe(false);
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
 
             expect(signal.aborted).toBe(true);
             expect(settleClaim.mock.calls).toEqual([[claimedOf(BSKY), { state: 'unverified', lastError: sendTimedOutError(1000) }]]);
@@ -883,12 +876,12 @@ describe('createApprovedOutboundActionExecutor', () => {
             settleClaim.mockImplementation(async () => unverified);
             executors.bsky_reply.mockImplementation(async () => send.promise);
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await pass;
 
             send.resolve(undefined);
-            await flush();
+            flushMicrotasks();
 
             expect(resolveUnverified).toHaveBeenCalledWith(unverified, 'executed');
             expect(activityLog).toHaveBeenCalledWith({ type: 'bsky-post-sent', summary: 'Bluesky reply posted' });
@@ -909,12 +902,12 @@ describe('createApprovedOutboundActionExecutor', () => {
             resolveUnverified.mockImplementation(async (action, to) => ({ ...action, id: BSKY_ID_2, state: to }));
             executors.bsky_reply.mockImplementation(async () => send.promise);
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await pass;
 
             send.resolve(undefined);
-            await flush();
+            flushMicrotasks();
 
             expect(logger.info).toHaveBeenCalledWith({ actionId: BSKY_ID_2, type: 'bsky_reply' }, 'Approved outbound action executed successfully');
             expect(logger.info).not.toHaveBeenCalledWith({ actionId: BSKY_ID, type: 'bsky_reply' }, 'Approved outbound action executed successfully');
@@ -930,14 +923,14 @@ describe('createApprovedOutboundActionExecutor', () => {
             resolveUnverified.mockImplementation(async (action, to) => (action.id === BSKY_ID ? firstResolution.promise : { ...action, state: to }));
             const executor = build({ sendTimeoutMs: 1000 });
             const pass = executor.executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await pass;
             sends[0].resolve(undefined);
             sends[1].resolve(undefined);
-            await flush();
+            flushMicrotasks();
             expect(resolveUnverified).toHaveBeenCalledTimes(2);
 
             let stopped = false;
@@ -945,7 +938,7 @@ describe('createApprovedOutboundActionExecutor', () => {
                 await executor.stop();
                 stopped = true;
             })();
-            await flush();
+            flushMicrotasks();
             expect(stopped).toBe(false);
 
             firstResolution.resolve({ ...unverifiedOf(BSKY), state: 'executed' });
@@ -958,12 +951,12 @@ describe('createApprovedOutboundActionExecutor', () => {
             const send = Promise.withResolvers<undefined>();
             executors.bsky_reply.mockImplementation(async () => send.promise);
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await pass;
 
             send.reject(new Error('late failure'));
-            await flush();
+            flushMicrotasks();
 
             expect(logger.warn).toHaveBeenCalledWith(
                 { actionId: BSKY_ID, type: 'bsky_reply', lateOutcome: 'failed', error: new Error('late failure') },
@@ -985,12 +978,12 @@ describe('createApprovedOutboundActionExecutor', () => {
             });
             executors.bsky_reply.mockImplementation(async () => send.promise);
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
             jest.advanceTimersByTime(1000);
             await pass;
 
             send.resolve(undefined);
-            await flush();
+            flushMicrotasks();
 
             expect(resolveUnverified.mock.calls).toEqual([[unverified, 'executed']]);
             expect(logger.error).toHaveBeenCalledTimes(1);
@@ -1006,11 +999,11 @@ describe('createApprovedOutboundActionExecutor', () => {
             listed = [BSKY, BSKY_2];
             executors.bsky_reply.mockImplementationOnce(hang);
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
             expect(claim.mock.calls).toEqual([[BSKY]]);
 
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
             expect(claim.mock.calls).toEqual([[BSKY], [BSKY_2]]);
             expect(executors.bsky_reply.mock.calls.at(-1)?.[0]).toEqual({ text: 'second' });
             expect(executors.bsky_reply.mock.calls.at(-1)?.[1]).toBeInstanceOf(AbortSignal);
@@ -1153,7 +1146,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             jest.setSystemTime(new Date(CHECK_DUE_AT));
             checks.bsky_reply.mockImplementation(async () => Promise.withResolvers<DeliveryCheck>().promise);
             const pass = build({ sendTimeoutMs: 1000 }).executeOnce();
-            await flush();
+            flushMicrotasks();
 
             jest.advanceTimersByTime(1000);
             expect(await pass).toEqual({ executed: 0, failed: 0, unverified: 0 });
@@ -1171,13 +1164,13 @@ describe('createApprovedOutboundActionExecutor', () => {
             const executor = build();
             executor.start();
             jest.advanceTimersByTime(30_000);
-            await flush();
+            flushMicrotasks();
             expect(executors.bsky_reply).toHaveBeenCalledTimes(1);
 
             listed = [...listed, EMAIL];
             executor.wake();
             jest.advanceTimersByTime(0);
-            await flush();
+            flushMicrotasks();
 
             expect(executors.email_send.mock.calls[0]?.[0]).toEqual(EMAIL_PARAMS);
             expect(executors.email_send.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
@@ -1193,11 +1186,11 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(30_000);
-            await flush();
+            flushMicrotasks();
 
             expect(settleClaim.mock.calls).toEqual([[claimedOf(EMAIL), { state: 'executed' }]]);
             jest.advanceTimersByTime(DEFAULT_SEND_TIMEOUT_MS);
-            await flush();
+            flushMicrotasks();
             expect(settleClaim).toHaveBeenLastCalledWith(claimedOf(BSKY), { state: 'unverified', lastError: sendTimedOutError(DEFAULT_SEND_TIMEOUT_MS) });
             void executor.stop();
         });
@@ -1209,7 +1202,7 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             executor.wake();
             jest.advanceTimersByTime(30_000);
-            await flush();
+            flushMicrotasks();
 
             expect(jest.getTimerCount()).toBe(0);
             expect(listOpen).not.toHaveBeenCalled();
@@ -1222,7 +1215,7 @@ describe('createApprovedOutboundActionExecutor', () => {
 
             executor.wake();
             jest.advanceTimersByTime(0);
-            await flush();
+            flushMicrotasks();
 
             expect(claim.mock.calls.map(([action]) => action.id)).toEqual([BSKY_ID, EMAIL_ID]);
             void executor.stop();
@@ -1236,20 +1229,20 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
             executor.wake();
             jest.advanceTimersByTime(0);
-            await flush();
+            flushMicrotasks();
             expect(executors.email_send).toHaveBeenCalledTimes(1);
             // The idle Bluesky lane ran on the wake; the email lane only asked for a rerun.
             expect(listOpen).toHaveBeenCalledTimes(3);
 
             send.resolve(undefined);
-            await flush();
+            flushMicrotasks();
             expect(settleClaim.mock.calls).toEqual([[claimedOf(EMAIL), { state: 'executed' }]]);
 
             jest.advanceTimersByTime(0);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
             expect(executors.email_send.mock.calls[0]?.[0]).toEqual(EMAIL_PARAMS);
             expect(executors.email_send.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
@@ -1286,7 +1279,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
 
             expect(listOpen).toHaveBeenCalledTimes(2);
             void executor.stop();
@@ -1298,7 +1291,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             void executor.stop();
 
             jest.advanceTimersByTime(5000);
-            await flush();
+            flushMicrotasks();
 
             expect(listOpen).not.toHaveBeenCalled();
             expect(jest.getTimerCount()).toBe(0);
@@ -1321,11 +1314,11 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(29_999);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).not.toHaveBeenCalled();
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(2);
             void executor.stop();
         });
@@ -1335,11 +1328,11 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(4999);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).not.toHaveBeenCalled();
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(2);
             void executor.stop();
         });
@@ -1352,23 +1345,23 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(base);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(2);
 
             jest.advanceTimersByTime(299_999);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(2);
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
 
             jest.advanceTimersByTime(299_999);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(6);
             expect((logger.debug as ReturnType<typeof mock>).mock.calls).toEqual([
                 [{ intervalMs: 300_000 }, 'Approved outbound action bsky lane poll interval extended'],
@@ -1382,20 +1375,20 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
 
             listed = [BSKY, EMAIL];
             jest.advanceTimersByTime(2000);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
             expect(logger.debug).toHaveBeenCalledWith({ intervalMs: 1000 }, 'Approved outbound action bsky lane poll interval reset to base');
 
             jest.advanceTimersByTime(999);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(6);
             void executor.stop();
         });
@@ -1406,7 +1399,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
 
             expect(logger.debug).not.toHaveBeenCalled();
             void executor.stop();
@@ -1425,18 +1418,18 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
             listed = [BSKY, EMAIL];
             jest.advanceTimersByTime(2000);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
 
             jest.advanceTimersByTime(999);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(6);
             void executor.stop();
         });
@@ -1454,7 +1447,7 @@ describe('createApprovedOutboundActionExecutor', () => {
             executor.start();
 
             jest.advanceTimersByTime(1000);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(2);
             expect(logger.debug).toHaveBeenCalledWith(
                 { error: new Error('database unavailable') },
@@ -1462,11 +1455,11 @@ describe('createApprovedOutboundActionExecutor', () => {
             );
 
             jest.advanceTimersByTime(999);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(2);
 
             jest.advanceTimersByTime(1);
-            await flush();
+            flushMicrotasks();
             expect(listOpen).toHaveBeenCalledTimes(4);
             void executor.stop();
         });

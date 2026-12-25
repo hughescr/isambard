@@ -8,6 +8,7 @@
 import { describe, test, expect, afterEach, spyOn, jest, mock } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
 import { DateTime } from 'luxon';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { LiveSignals, type LiveSignalsDepsInternal, type RecentTool, type RecentChannel } from '@/agent/live-signals';
 import { createChannelId } from '@/agent/types';
 import type { BskyFeedItem, BskyNotification, BlueskyClient } from '@/integrations/bsky';
@@ -49,11 +50,7 @@ async function settlesWithoutWaitingForRefresh(pending: Promise<unknown>): Promi
         settled = true;
         return undefined;
     });
-    let drain = Promise.resolve();
-    for(let step = 0; step < 20; step++) {
-        drain = drain.then(() => undefined);
-    }
-    await drain;
+    flushMicrotasks();
     return settled;
 }
 
@@ -664,8 +661,7 @@ describe('LiveSignals.snapshot()', () => {
             nowMs += ttlMs;
             await ls.snapshot();
             // Flush any microtasks — a stale path would kick a background refresh
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             // Still fresh: no second fetch triggered (elapsed === ttlMs, NOT > ttlMs)
             expect(callCount).toBe(1);
         });
@@ -697,8 +693,7 @@ describe('LiveSignals.snapshot()', () => {
             expect(discover).toHaveLength(1);
             expect(discover[0].label).toBe('bsky-discover');
             // Background refresh should eventually complete (await it)
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(callCount).toBe(2);
         });
 
@@ -807,7 +802,7 @@ describe('LiveSignals.snapshot()', () => {
 
         test('missing bskyClient: the Bluesky signals are skipped without errors', async () => {
             const debugSpy = spyOn(loggerModule.logger, 'debug');
-            debugSpy.mockClear(); // the logger mock is shared, so it can hold calls from earlier tests
+
             const ls = new LiveSignals(makeDefaultDeps({
                 idleSignalsConfig: FULL_CONFIG,
             }));
@@ -1380,8 +1375,7 @@ describe('LiveSignals.snapshot()', () => {
             // Returns stale cached items immediately
             expect(signals.filter(s => s.kind === 'activity').length).toBeGreaterThanOrEqual(1);
             // Background refresh eventually fires
-            await Promise.resolve();
-            await Promise.resolve();
+            flushMicrotasks();
             expect(callCount).toBe(2);
         });
 

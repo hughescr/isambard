@@ -182,7 +182,7 @@ describe('resolveTimezone', () => {
 
     test('should return server TZ and log warning when invalid timezone passed', () => {
         const expectedServerTz = new Intl.DateTimeFormat().resolvedOptions().timeZone;
-        mockLogger.warn.mockClear();
+
         const timezone = resolveTimezone('Invalid/Timezone');
         expect(timezone).toBe(expectedServerTz);
         expect(mockLogger.warn).toHaveBeenCalledWith(

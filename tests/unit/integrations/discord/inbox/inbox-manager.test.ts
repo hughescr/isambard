@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { mockLogger } from '../../../../setup';
+import { ChannelNotAccessibleError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import type { ChannelMetadata } from '@/integrations/discord/channel-registry/types';
 import type { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
@@ -98,9 +99,6 @@ describe('InboxManager', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date(nowIso));
-        mockLogger.info.mockClear();
-        mockLogger.warn.mockClear();
-        mockLogger.debug.mockClear();
     });
 
     afterEach(() => {
@@ -276,7 +274,43 @@ describe('InboxManager', () => {
             expect(mockLogger.warn).toHaveBeenCalledTimes(2);
             expect(mockLogger.warn).toHaveBeenCalledWith({ channelId: thirdId, msg: 'Checkpoint missing after initialization' });
             expect(searchMessages.mock.calls.map(([params]) => params.channelId)).toEqual([channelId, secondId]);
+            expect(inbox.listUnsearched()).toEqual([`name-of-${secondId} (${secondId})`, `name-of-${thirdId} (${thirdId})`]);
         });
+    });
+
+    test('names the channels that could not be searched since the last load began, each once', async () => {
+        const handled = { messageId: '100', at: '2025-01-25T10:00:00.000Z' };
+        const { inbox, searchMessages, registry } = buildInbox({ registered: [channelId, secondId], stored: [channelId, secondId].map(id => checkpointOf({ channelId: id, handled })) });
+        registry.channelName.mockImplementation(id => (id === secondId ? undefined : `name-of-${id}`));
+        expect(inbox.listUnsearched()).toEqual([]);
+
+        searchMessages.mockRejectedValueOnce(failure);
+        await inbox.loadUnread();
+        expect(inbox.listUnsearched()).toEqual([`name-of-${channelId} (${channelId})`]);
+
+        searchMessages.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+        await inbox.replayUnhandled();
+        expect(inbox.listUnsearched()).toEqual([`name-of-${channelId} (${channelId})`, `Unknown (${secondId})`]);
+
+        // A replay that can search says nothing about the search for unread mail.
+        await inbox.replayUnhandled();
+        expect(inbox.listUnsearched()).toHaveLength(2);
+        await inbox.loadUnread();
+        expect(inbox.listUnsearched()).toEqual([]);
+    });
+
+    test('does not name a channel that is deleted or that the bot cannot see, whichever search finds that out', async () => {
+        const handled = { messageId: '100', at: '2025-01-25T10:00:00.000Z' };
+        const { inbox, searchMessages } = buildInbox({ registered: [channelId, secondId], stored: [channelId, secondId].map(id => checkpointOf({ channelId: id, handled })) });
+
+        searchMessages.mockRejectedValueOnce(new ChannelNotAccessibleError(channelId)).mockRejectedValueOnce(failure);
+        await inbox.loadUnread();
+        expect(inbox.listUnsearched()).toEqual([`name-of-${secondId} (${secondId})`]);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ channelId, error: new ChannelNotAccessibleError(channelId), msg: 'Failed to load unread messages for channel' });
+
+        searchMessages.mockRejectedValueOnce(new ChannelNotAccessibleError(channelId)).mockRejectedValueOnce(new ChannelNotAccessibleError(secondId));
+        await inbox.replayUnhandled();
+        expect(inbox.listUnsearched()).toEqual([]);
     });
 
     describe('getUnreadOverview', () => {
@@ -631,12 +665,22 @@ describe('InboxManager', () => {
             expect(idsOf(await inbox.replayUnhandled())).toEqual(['150', '301', '1000', '200']);
         });
 
-        test('rejects when a search fails, and does not search the later channels', async () => {
-            const { inbox, searchMessages } = buildInbox({ stored: unanswered(channelId, secondId) });
-            searchMessages.mockRejectedValue(failure);
+        test('replays the other channels when the search of one fails, and records nothing for that one', async () => {
+            const { inbox, checkpoints, searchMessages } = buildInbox({ stored: unanswered(channelId, secondId), found: [message('200'), message('300', { channelId: secondId })] });
+            searchMessages.mockRejectedValueOnce(failure);
+
+            expect(idsOf(await inbox.replayUnhandled())).toEqual(['300']);
+
+            expect(mockLogger.warn.mock.calls).toEqual([[{ channelId, error: failure, msg: 'Cannot replay unanswered messages: the search failed' }]]);
+            expect(checkpoints.updateHandled).not.toHaveBeenCalled();
+            expect(checkpoints.recordReplayed).not.toHaveBeenCalled();
+        });
+
+        test('rejects when the checkpoints cannot be read', async () => {
+            const { inbox, checkpoints } = buildInbox();
+            checkpoints.listAll.mockRejectedValue(failure);
 
             await expect(inbox.replayUnhandled()).rejects.toBe(failure);
-            expect(searchMessages.mock.calls.map(([params]) => params.channelId)).toEqual([channelId]);
         });
 
         test('replays every channel when the registry does not know one, and shows the ID of that one', async () => {

@@ -53,7 +53,7 @@ function md5Hex(bytes: Uint8Array): string {
     return createHash('md5').update(bytes).digest('hex');
 }
 
-export function isPdf(bytes: Uint8Array): boolean {
+function isPdf(bytes: Uint8Array): boolean {
     return new TextDecoder().decode(bytes.subarray(0, PDF_MAGIC.length)) === PDF_MAGIC;
 }
 

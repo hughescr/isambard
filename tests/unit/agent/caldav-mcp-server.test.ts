@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -68,10 +68,6 @@ describe('createCaldavMCPServer', () => {
             removeSharedServer:   mock(async () => false),
             removeSharedCalendar: mock(async () => false),
         } as unknown as CalendarRegistryBackend;
-    });
-
-    afterEach(() => {
-        mockLogger.warn.mockClear();
     });
 
     describe('createCaldavMCPServer function', () => {

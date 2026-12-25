@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { createContactsMCPServer } from '../../../src/agent/contacts-mcp-server';
-import type { Contact, ContactChangeRequest, ContactIdentifier, PersonId } from '../../../src/storage/contacts';
+import type { Contact, ContactChangeRequest, ContactIdentifier, PersonId } from '../../../src/storage/contacts/types';
 import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { textContent } from '../../setup';
 

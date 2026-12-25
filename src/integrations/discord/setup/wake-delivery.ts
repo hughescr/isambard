@@ -25,15 +25,16 @@ export interface CreateWakeTurnDeliveryParams {
     /** Forwarded to every `sendEnvelopeResponse` call unchanged. */
     discordCapability: DiscordCapability
     logger:            Pick<Logger, 'warn' | 'error'>
-    /** Overrides the route-3 fallback text prefix; defaults to {@link defaultFallbackPrefix}. */
+    /** Overrides the prefix of a reply in the fallback channel; defaults to {@link defaultFallbackPrefix}. */
     fallbackPrefix?:   (envelope: DeliverableEnvelope) => string
 }
 
 /**
  * Builds the delivery callback wired to `setWakeTurnDelivery` of a session and
- * `NotificationBridge.attachReplyDelivery`. See the module doc for the three routing cases.
- * @param params See {@link CreateWakeTurnDeliveryParams}.
- * @returns A {@link WakeTurnDelivery}.
+ * `NotificationBridge.attachReplyDelivery`. A reply goes to the channel that the envelope names, or
+ * else to the well-known channel of its kind. Only a kind that has no well-known channel in the
+ * router goes to the fallback channel, with a prefix that explains it. When the kind has one but
+ * nobody has set it, the reply is skipped, even if there is a fallback channel.
  */
 export function createWakeTurnDelivery(params: CreateWakeTurnDeliveryParams): WakeTurnDelivery {
     const { conductor, responseRouter, discordCapability, logger, fallbackPrefix } = params;

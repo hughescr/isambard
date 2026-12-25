@@ -3,6 +3,7 @@
  * once, idempotent on a repeated signal, bounded by a deadline+grace hard-exit timer).
  */
 import { describe, test, expect, mock, jest, beforeEach, afterEach } from 'bun:test';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { FakeClock } from '../../helpers/fake-clock';
 import { registerSignalHandlers, launchApp } from '@/app/lifecycle';
 
@@ -63,9 +64,7 @@ describe('registerSignalHandlers', () => {
         registerSignalHandlers({ proc, stop, deadlineMs: 120_000, clock, logger, exit });
 
         proc.emit('SIGINT');
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(stop).toHaveBeenCalledTimes(1);
         expect(exit).toHaveBeenCalledWith(0);
@@ -85,9 +84,7 @@ describe('registerSignalHandlers', () => {
         registerSignalHandlers({ proc, stop, deadlineMs: 120_000, clock, logger, exit });
 
         proc.emit('SIGTERM');
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(stop).toHaveBeenCalledTimes(1);
         expect(exit).toHaveBeenCalledWith(0);
@@ -110,9 +107,9 @@ describe('registerSignalHandlers', () => {
         registerSignalHandlers({ proc, stop, deadlineMs: 120_000, clock, logger, exit });
 
         proc.emit('SIGINT');
-        await Promise.resolve();
+        flushMicrotasks();
         proc.emit('SIGTERM');
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(stop).toHaveBeenCalledTimes(1);
         expect(exit).not.toHaveBeenCalled();
@@ -122,9 +119,7 @@ describe('registerSignalHandlers', () => {
         });
 
         resolveStop?.();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(exit).toHaveBeenCalledTimes(1);
         expect(exit).toHaveBeenCalledWith(0);
@@ -144,17 +139,16 @@ describe('registerSignalHandlers', () => {
         registerSignalHandlers({ proc, stop, deadlineMs: 5000, clock, logger, exit });
 
         proc.emit('SIGINT');
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(setTimer).toHaveBeenCalledWith(expect.any(Function), 15_000);
 
         clock.advance(14_999);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(exit).not.toHaveBeenCalled();
 
         clock.advance(1);
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(exit).toHaveBeenCalledWith(1);
         expect(logger.error).toHaveBeenCalledWith({
@@ -174,10 +168,7 @@ describe('registerSignalHandlers', () => {
         registerSignalHandlers({ proc, stop, deadlineMs: 120_000, clock, logger, exit });
 
         proc.emit('SIGINT');
-        for(let i = 0; i < 10; i += 1) {
-            // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain, not a real async loop
-            await Promise.resolve();
-        }
+        flushMicrotasks();
 
         expect(exit).toHaveBeenCalledWith(1);
         expect(clock.pending()).toBe(0);
@@ -216,9 +207,7 @@ describe('registerSignalHandlers', () => {
         registerSignalHandlers({ proc, stop, deadlineMs: 120_000, clock, logger, exit });
 
         proc.emit('SIGINT');
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
 
         expect(exit).toHaveBeenCalledWith(0);
         expect(clock.pending()).toBe(0);
@@ -273,10 +262,7 @@ describe('launchApp', () => {
         app.stop.mockImplementationOnce(() => stopping.promise);
 
         const launching = launchApp({ create: async () => app, logger, exit });
-        for(let turn = 0; turn < 20; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- lets the launch run until it waits for the stop
-            await Promise.resolve();
-        }
+        flushMicrotasks();
         expect(app.stop).toHaveBeenCalledTimes(1);
         expect(order).toEqual([]);
 

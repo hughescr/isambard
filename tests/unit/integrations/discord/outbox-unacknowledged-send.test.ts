@@ -6,13 +6,15 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import type { Message, MessageCreateOptions, TextChannel } from 'discord.js';
+import { flushMicrotasks } from '../../../helpers/event-loop';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import { createChannelId } from '@/agent/types';
 import { describeDiscardedMessage } from '@/integrations/discord/outbox-discard-notice';
 import { createOutboxReplayDeliverFn, deliveryTokenFor, maxPartTextLengthFor, type OutboxReplayDeps } from '@/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
-import { createOutboxDrainer, OutboxBackend, OUTBOX_DEFERRED_RETRY_DELAY_MS, type OutboxDrainer, type OutboxItem } from '@/services/outbox';
+import { createOutboxDrainer, OutboxBackend, type OutboxDrainer, type OutboxItem } from '@/services/outbox';
+import { OUTBOX_DEFERRED_RETRY_DELAY_MS } from '@/services/outbox/drainer';
 import { outboxItemSchema } from '@/services/outbox/types';
 import { createEpochSeconds } from '@/storage';
 import { decodeDeliveryCode } from '@/utils';
@@ -162,10 +164,7 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
         jest.advanceTimersByTime(1);
         await ended.promise;
         // The drain arms any recovery only once its batch has ended, a few turns later.
-        for(let turn = 0; turn < 10; turn++) {
-            // eslint-disable-next-line no-await-in-loop -- each turn drains one microtask hop of the drain's promise chain.
-            await Promise.resolve();
-        }
+        flushMicrotasks();
     }
 
     beforeEach(() => {
