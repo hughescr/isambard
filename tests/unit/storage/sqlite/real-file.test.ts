@@ -232,7 +232,7 @@ describe('SQLite on a real file', () => {
         expect(strayFiles(dir)).toEqual([]);
     }, REAL_FILE_TIMEOUT_MS);
 
-    test('a populated version 1 file, keyword index and all, migrates to version 3 in place, leaving no copy of the old file', () => {
+    test('a populated version 1 file, keyword index and all, migrates to version 4 in place, leaving no copy of the old file', () => {
         const file = path.join(dir, 'isambard.sqlite');
         const raw = track(new Database(file));
         raw.run(SCHEMA_V1_SQL);
@@ -244,7 +244,7 @@ describe('SQLite on a real file', () => {
         chmodSync(file, 0o600);
 
         const db = track(openExistingDatabase(file));
-        expect(readUserVersion(db)).toBe(3);
+        expect(readUserVersion(db)).toBe(4);
         expect(db.query('SELECT path, content FROM memories').all()).toEqual([{ path: '/state/old', content: 'glacier trip' }]);
         expect(db.query('SELECT tag FROM memory_tags').all()).toEqual([{ tag: 'keep' }]);
         expect(inspectMemoryFts(db).missing).toEqual([]);
@@ -284,7 +284,7 @@ describe('SQLite on a real file', () => {
         const file = path.join(dir, 'existing.sqlite');
         writeFileSync(file, '', { mode: 0o600 });
         const db = track(openExistingDatabase(file));
-        expect(readUserVersion(db)).toBe(3);
+        expect(readUserVersion(db)).toBe(4);
         expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
         expect(db.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
         expect(() => db.query('SELECT $x AS x').get({})).toThrow('Missing parameter "x"');
@@ -355,7 +355,7 @@ describe('SQLite on a real file', () => {
         rewriteDatabaseFile(db);
         expect(remains()).toEqual([]);
         expect(statSync(`${file}-wal`).size).toBe(0);
-        expect(readUserVersion(db)).toBe(3);
+        expect(readUserVersion(db)).toBe(4);
     }, REAL_FILE_TIMEOUT_MS);
 
     test('a read-only open never creates a missing file, and cannot write an existing one', () => {

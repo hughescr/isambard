@@ -1,338 +1,123 @@
 import { describe, test, expect } from 'bun:test';
-import type { APIButtonComponentWithCustomId } from 'discord.js';
-import { createAtUri, createCid } from '@/integrations/bsky';
-import {
-    buildBskyApprovalEmbed,
-    type BskyDmApprovalEmbedParams,
-    type BskyReplyApprovalEmbedParams
-} from '@/integrations/discord/approvals/bsky-embeds';
+import { ButtonStyle, ComponentType, type APIEmbed } from 'discord.js';
+import { createAtUri, createCid, type BskyApprovalRequest } from '@/integrations/bsky';
+import { buildBskyApprovalEmbed } from '@/integrations/discord/approvals/bsky-embeds';
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
+const ID = 'a1b2c3d4-e5f6-4890-abcd-ef1234567890';
+const parent = { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz456'), cid: createCid('bafyreiabc123') };
+const root = { uri: createAtUri('at://did:plc:root/app.bsky.feed.post/root123'), cid: createCid('bafyreroot123') };
+const REPLY: BskyApprovalRequest = { type: 'reply', text: 'Great post!', targetHandle: 'user.bsky.social', reply: { parent } };
+const DM: BskyApprovalRequest = { type: 'dm', text: 'Hello, want to collaborate?', recipientHandles: ['alice.bsky.social', 'bob.bsky.social'], convoId: 'convo-abc123' };
 
-function makeParams(overrides: Partial<BskyReplyApprovalEmbedParams> = {}): BskyReplyApprovalEmbedParams {
-    return {
-        type:         'reply',
-        text:         'Hello @user.bsky.social, great post!',
-        targetHandle: 'user.bsky.social',
-        reply:        { parent: { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz456'), cid: createCid('bafyreiabc123') } },
-        ...overrides,
-    };
+function card(request: BskyApprovalRequest, parentText?: string): APIEmbed {
+    return buildBskyApprovalEmbed(ID, request, parentText).embed.toJSON();
 }
 
-function makeDMParams(overrides: Partial<BskyDmApprovalEmbedParams> = {}): BskyDmApprovalEmbedParams {
-    return {
-        type:             'dm',
-        text:             'Hello, want to collaborate?',
-        recipientHandles: ['alice.bsky.social'],
-        convoId:          'convo-abc123',
-        ...overrides,
-    };
+function parentPostOf(parentText: string): string | undefined {
+    return card(REPLY, parentText).fields?.find(field => field.name === 'Parent Post')?.value;
 }
-
-// ---------------------------------------------------------------------------
-// buildBskyApprovalEmbed — reply type
-// ---------------------------------------------------------------------------
 
 describe('buildBskyApprovalEmbed', () => {
-    describe('type: reply', () => {
-        test('embed has correct title', () => {
-            const result = buildBskyApprovalEmbed(makeParams());
-            expect(result.embed.toJSON().title).toBe('Bluesky Post Approval Required');
-        });
+    const replyFields = [
+        { name: 'Replying to', value: 'user.bsky.social', inline: true },
+        { name: 'Parent URI', value: parent.uri, inline: true },
+        { name: 'Parent CID', value: parent.cid, inline: true },
+    ];
 
-        test('embed has Bluesky blue color (0x0085FF)', () => {
-            const result = buildBskyApprovalEmbed(makeParams());
-            expect(result.embed.toJSON().color).toBe(0x00_85_FF);
-        });
+    test('shows a reply, whom it answers and which post', () => {
+        expect(card(REPLY)).toEqual({ title: 'Bluesky Post Approval Required', color: 0x00_85_FF, description: 'Great post!', fields: replyFields });
+    });
 
-        test('embed description contains post text', () => {
-            const params = makeParams({ text: 'My reply text here' });
-            const result = buildBskyApprovalEmbed(params);
-            expect(result.embed.toJSON().description).toBe('My reply text here');
-        });
+    test('shows the thread root and the text of the parent post when there are any', () => {
+        expect(card({ ...REPLY, reply: { parent, root } }, 'Original post content here').fields).toEqual([
+            ...replyFields,
+            { name: 'Root URI', value: root.uri, inline: true },
+            { name: 'Root CID', value: root.cid, inline: true },
+            { name: 'Parent Post', value: 'Original post content here', inline: false },
+        ]);
+    });
 
-        test('embed does not truncate long post text (Bluesky max 300 graphemes fits in Discord)', () => {
-            const longText = 'A'.repeat(400);
-            const result   = buildBskyApprovalEmbed(makeParams({ text: longText }));
-            expect(result.embed.toJSON().description).toBe(longText);
-        });
-
-        test('embed does not truncate short post text', () => {
-            const shortText = 'Short reply.';
-            const result    = buildBskyApprovalEmbed(makeParams({ text: shortText }));
-            expect(result.embed.toJSON().description).toBe(shortText);
-        });
-
-        test('embed includes Replying to field', () => {
-            const params = makeParams({ targetHandle: 'someone.bsky.social' });
-            const result = buildBskyApprovalEmbed(params);
-            const field  = result.embed.toJSON().fields?.find(f => f.name === 'Replying to');
-            expect(field?.value).toBe('someone.bsky.social');
-            expect(field?.inline).toBe(true);
-        });
-
-        test('embed includes Parent URI field', () => {
-            const params = makeParams({ reply: { parent: { uri: createAtUri('at://did:plc:test/app.bsky.feed.post/111'), cid: createCid('bafyreiabc123') } } });
-            const result = buildBskyApprovalEmbed(params);
-            const field  = result.embed.toJSON().fields?.find(f => f.name === 'Parent URI');
-            expect(field?.value).toBe('at://did:plc:test/app.bsky.feed.post/111');
-            expect(field?.inline).toBe(true);
-        });
-
-        test('embed includes Parent CID field', () => {
-            const params = makeParams({ reply: { parent: { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz456'), cid: createCid('bafyreidxyz') } } });
-            const result = buildBskyApprovalEmbed(params);
-            const field  = result.embed.toJSON().fields?.find(f => f.name === 'Parent CID');
-            expect(field?.value).toBe('bafyreidxyz');
-            expect(field?.inline).toBe(true);
-        });
-
-        describe('without root', () => {
-            test('omits Root URI field when root is not provided', () => {
-                const result = buildBskyApprovalEmbed(makeParams());
-                const field  = result.embed.toJSON().fields?.find(f => f.name === 'Root URI');
-                expect(field).toBeUndefined();
-            });
-
-            test('omits Root CID field when root is not provided', () => {
-                const result = buildBskyApprovalEmbed(makeParams());
-                const field  = result.embed.toJSON().fields?.find(f => f.name === 'Root CID');
-                expect(field).toBeUndefined();
-            });
-        });
-
-        describe('with root', () => {
-            test('includes Root URI field when root is provided', () => {
-                const params = makeParams({
-                    reply: {
-                        parent: { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz456'), cid: createCid('bafyreiabc123') },
-                        root:   { uri: createAtUri('at://did:plc:root/app.bsky.feed.post/root123'), cid: createCid('bafyreroot123') },
-                    },
-                });
-                const result = buildBskyApprovalEmbed(params);
-                const field  = result.embed.toJSON().fields?.find(f => f.name === 'Root URI');
-                expect(field?.value).toBe('at://did:plc:root/app.bsky.feed.post/root123');
-                expect(field?.inline).toBe(true);
-            });
-
-            test('includes Root CID field when root is provided', () => {
-                const params = makeParams({
-                    reply: {
-                        parent: { uri: createAtUri('at://did:plc:abc123/app.bsky.feed.post/xyz456'), cid: createCid('bafyreiabc123') },
-                        root:   { uri: createAtUri('at://did:plc:root/app.bsky.feed.post/root123'), cid: createCid('bafyreroot123') },
-                    },
-                });
-                const result = buildBskyApprovalEmbed(params);
-                const field  = result.embed.toJSON().fields?.find(f => f.name === 'Root CID');
-                expect(field?.value).toBe('bafyreroot123');
-                expect(field?.inline).toBe(true);
-            });
-        });
-
-        describe('with parentText', () => {
-            test('includes Parent Post field when parentText is provided', () => {
-                const params = makeParams({ parentText: 'Original post content here' });
-                const result = buildBskyApprovalEmbed(params);
-                const field  = result.embed.toJSON().fields?.find(f => f.name === 'Parent Post');
-                expect(field?.value).toBe('Original post content here');
-                expect(field?.inline).toBe(false);
-            });
-
-            test('truncates long parentText to 280 chars', () => {
-                const longText = 'B'.repeat(400);
-                const params   = makeParams({ parentText: longText });
-                const result   = buildBskyApprovalEmbed(params);
-                const field    = result.embed.toJSON().fields?.find(f => f.name === 'Parent Post');
-                expect(field?.value.length).toBe(280);
-                expect(field?.value).toEndWith('…');
-            });
-
-            test('cuts parentText by UTF-16 units, so long emoji sequences cannot overflow the field', () => {
-                // 120 graphemes, but 1320 units: over Discord's 1024-unit field limit.
-                const embed = buildBskyApprovalEmbed(makeParams({ parentText: '👨‍👩‍👧‍👦'.repeat(120) })).embed.toJSON();
-                const value = embed.fields?.find(f => f.name === 'Parent Post')?.value;
-
-                expect(value).toBe(`${'👨‍👩‍👧‍👦'.repeat(25)}👨‍…`);
-            });
-
-            test.each([
-                ['emphasis and a masked link', '**Win** [here](https://x.example)', String.raw`\*\*Win\*\* \[here](https://x.example)`],
-                ['a heading, a quote and a list', '# Big\n> said\n - one', '\\# Big\n\\> said\n \\- one'],
-                ['a numbered list', '1. first\n 22. second', '1\\. first\n 22\\. second'],
-                ['the same marks inside a line', 'Is a > b - c #1. ok?', 'Is a > b - c #1. ok?'],
-            ])('shows %s as plain text', (_name, parentText, expected) => {
-                const { fields } = buildBskyApprovalEmbed(makeParams({ parentText })).embed.toJSON();
-                expect(fields?.find(f => f.name === 'Parent Post')?.value).toBe(expected);
-            });
-
-            test('escapes before it cuts, so the field keeps its limit and never ends in half an escape', () => {
-                const { fields } = buildBskyApprovalEmbed(makeParams({ parentText: '['.repeat(300) })).embed.toJSON();
-                expect(fields?.find(f => f.name === 'Parent Post')?.value).toBe(`${String.raw`\[`.repeat(139)}…`);
-            });
-
-            test('omits Parent Post field when parentText is not provided', () => {
-                const result = buildBskyApprovalEmbed(makeParams());
-                const field  = result.embed.toJSON().fields?.find(f => f.name === 'Parent Post');
-                expect(field).toBeUndefined();
-            });
-        });
-
-        describe('action row buttons', () => {
-            test('creates 3 buttons', () => {
-                const result = buildBskyApprovalEmbed(makeParams());
-                expect(result.actionRow.components).toHaveLength(3);
-            });
-
-            test('Approve button customId has bsky-send-approve prefix', () => {
-                const result  = buildBskyApprovalEmbed(makeParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[0].custom_id).toMatch(/^bsky-send-approve:/);
-            });
-
-            test('Approve+Allowlist button customId has bsky-send-approveallowlist prefix', () => {
-                const result  = buildBskyApprovalEmbed(makeParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[1].custom_id).toMatch(/^bsky-send-approveallowlist:/);
-            });
-
-            test('Reject button customId has bsky-send-reject prefix', () => {
-                const result  = buildBskyApprovalEmbed(makeParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[2].custom_id).toMatch(/^bsky-send-reject:/);
-            });
-
-            test('all three buttons share the same UUID suffix', () => {
-                const result  = buildBskyApprovalEmbed(makeParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                const uuid0   = buttons[0].custom_id.split(':')[1];
-                const uuid1   = buttons[1].custom_id.split(':')[1];
-                const uuid2   = buttons[2].custom_id.split(':')[1];
-                expect(uuid0).toBe(uuid1);
-                expect(uuid1).toBe(uuid2);
-            });
-
-            test('buttons have correct labels', () => {
-                const result  = buildBskyApprovalEmbed(makeParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[0].label).toBe('Approve');
-                expect(buttons[1].label).toBe('Approve + Allowlist');
-                expect(buttons[2].label).toBe('Reject');
-            });
-
-            test('the shared suffix is a full 36-character UUID, not a shortened token', () => {
-                const result  = buildBskyApprovalEmbed(makeParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[0].custom_id.split(':')[1]).toMatch(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/);
-            });
-
-            test('two calls produce different UUIDs', () => {
-                const result1 = buildBskyApprovalEmbed(makeParams());
-                const result2 = buildBskyApprovalEmbed(makeParams());
-                const buttons1 = result1.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                const buttons2 = result2.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                const uuid1    = buttons1[0].custom_id.split(':')[1];
-                const uuid2    = buttons2[0].custom_id.split(':')[1];
-                expect(uuid1).not.toBe(uuid2);
-            });
+    test('shows a message, its recipients and its conversation', () => {
+        expect(card(DM)).toEqual({
+            title:       'Bluesky DM Approval Required',
+            color:       0x00_85_FF,
+            description: 'Hello, want to collaborate?',
+            fields:      [
+                { name: 'Recipients', value: '["alice.bsky.social","bob.bsky.social"]', inline: false },
+                { name: 'Conversation ID', value: 'convo-abc123', inline: true },
+            ],
         });
     });
 
-    // ---------------------------------------------------------------------------
-    // type: dm
-    // ---------------------------------------------------------------------------
-
-    describe('type: dm', () => {
-        test('embed has title "Bluesky DM Approval Required"', () => {
-            const result = buildBskyApprovalEmbed(makeDMParams());
-            expect(result.embed.toJSON().title).toBe('Bluesky DM Approval Required');
+    // Not `bsky-send` and `bsky-dm`: a build from before schema version 4 routes those, and it would
+    // send the escaped text of the card after a rollback.
+    test.each([
+        ['bsky-request-send', REPLY],
+        ['bsky-request-dm', DM],
+    ])('offers three %s buttons with the id of the request', (prefix, request) => {
+        expect(buildBskyApprovalEmbed(ID, request).actionRow.toJSON()).toEqual({
+            type:       ComponentType.ActionRow,
+            components: [
+                { type: ComponentType.Button, custom_id: `${prefix}-approve:${ID}`, label: 'Approve', style: ButtonStyle.Success },
+                { type: ComponentType.Button, custom_id: `${prefix}-approveallowlist:${ID}`, label: 'Approve + Allowlist', style: ButtonStyle.Primary },
+                { type: ComponentType.Button, custom_id: `${prefix}-reject:${ID}`, label: 'Reject', style: ButtonStyle.Danger },
+            ] as never,
         });
+    });
 
-        test('embed has Bluesky blue color (0x0085FF)', () => {
-            const result = buildBskyApprovalEmbed(makeDMParams());
-            expect(result.embed.toJSON().color).toBe(0x00_85_FF);
-        });
-
-        test('embed description contains DM text', () => {
-            const params = makeDMParams({ text: 'Hey, want to collaborate?' });
-            const result = buildBskyApprovalEmbed(params);
-            expect(result.embed.toJSON().description).toBe('Hey, want to collaborate?');
-        });
-
-        test('embed includes Recipients field with all handles as JSON array', () => {
-            const params = makeDMParams({ recipientHandles: ['alice.bsky.social', 'bob.bsky.social'] });
-            const result = buildBskyApprovalEmbed(params);
-            const field  = result.embed.toJSON().fields?.find(f => f.name === 'Recipients');
-            expect(field?.value).toBe('["alice.bsky.social","bob.bsky.social"]');
-            expect(field?.inline).toBe(false);
-        });
-
-        test('embed includes Conversation ID field', () => {
-            const params = makeDMParams({ convoId: 'convo-xyz789' });
-            const result = buildBskyApprovalEmbed(params);
-            const field  = result.embed.toJSON().fields?.find(f => f.name === 'Conversation ID');
-            expect(field?.value).toBe('convo-xyz789');
-            expect(field?.inline).toBe(true);
-        });
-
-        test('embed uses an empty Conversation ID when convoId is not provided', () => {
-            const result = buildBskyApprovalEmbed(makeDMParams({ convoId: undefined }));
-            const field  = result.embed.toJSON().fields?.find(f => f.name === 'Conversation ID');
-            expect(field?.value).toBe('');
-        });
-
+    // The post is sent as raw text, so the card must show its characters and not their Discord formatting (#267).
+    describe.each([
+        ['the text of a reply', (text: string) => card({ ...REPLY, text }).description],
+        ['the text of a message', (text: string) => card({ ...DM, text }).description],
+        ['the parent post', parentPostOf],
+    ])('%s is shown without formatting', (_name, show) => {
         test.each([
-            ['Parent URI'],
-            ['Parent CID'],
-            ['Replying to'],
-        ])('embed does NOT include %s field', (fieldName) => {
-            const result = buildBskyApprovalEmbed(makeDMParams());
-            const field  = result.embed.toJSON().fields?.find(f => f.name === fieldName);
-            expect(field).toBeUndefined();
+            ['emphasis and a masked link', '**Win** [here](https://x.example)', String.raw`\*\*Win\*\* \[here](https://x.example)`],
+            ['a heading, a quote and a list', '# Big\n> said\n - one', '\\# Big\n\\> said\n \\- one'],
+            ['a numbered list', '1. first\n 22. second', '1\\. first\n 22\\. second'],
+            ['a mention, a time and a link in angle brackets', '<@1> <t:1:R> <https://x.example>', String.raw`\<@1> \<t:1:R> \<https://x.example>`],
+            ['a backslash', String.raw`a\*b`, String.raw`a\\\*b`],
+            ['an emoji before emphasis', '<:wave:123456789012345678> _hello_', String.raw`\<:wave:123456789012345678> \_hello\_`],
+            ['four backticks around a word', '````x````', '\\`\\`\\`\\`x\\`\\`\\`\\`'],
+            ['struck text and a spoiler', '~~a~~ ||b||', String.raw`\~\~a\~\~ \|\|b\|\|`],
+            ['a link without marks, which stays a link', 'https://x.example/a-b _c_', String.raw`https://x.example/a-b \_c\_`],
+            // Discord would show the backslashes that are inside a link.
+            ['a link with marks, which becomes plain text', 'https://x.example/a_b', String.raw`https\://x.example/a\_b`],
+            ['the same marks inside a line', 'Is a > b - c #1. ok?', 'Is a > b - c #1. ok?'],
+        ])('%s', (_kind, text, expected) => {
+            expect(show(text)).toBe(expected);
         });
+    });
 
-        describe('action row buttons', () => {
-            test('creates 3 buttons', () => {
-                const result = buildBskyApprovalEmbed(makeDMParams());
-                expect(result.actionRow.components).toHaveLength(3);
-            });
+    test('shows a long text in full', () => {
+        expect(card({ ...REPLY, text: 'A'.repeat(400) }).description).toBe('A'.repeat(400));
+    });
 
-            test('Approve button customId has bsky-dm-approve prefix', () => {
-                const result  = buildBskyApprovalEmbed(makeDMParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[0].custom_id).toMatch(/^bsky-dm-approve:/);
-            });
+    // Discord allows 4096 units, and escaping doubles these.
+    test('shows a text that is too long when it is escaped in a code block', () => {
+        expect(card({ ...DM, text: '*'.repeat(2048) }).description).toBe(String.raw`\*`.repeat(2048));
+        expect(card({ ...DM, text: '*'.repeat(2049) }).description).toBe(`\`\`\`\n${'*'.repeat(2049)}\n\`\`\``);
+        expect(card({ ...DM, text: '*'.repeat(4088) }).description).toHaveLength(4096);
+    });
 
-            test('Approve+Allowlist button customId has bsky-dm-approveallowlist prefix', () => {
-                const result  = buildBskyApprovalEmbed(makeDMParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[1].custom_id).toMatch(/^bsky-dm-approveallowlist:/);
-            });
+    test.each([
+        ['does not fit in a code block either', '*'.repeat(4089)],
+        ['would end the code block', `${'*'.repeat(2049)}\`\`\``],
+    ])('makes no card for a text that is too long when it is escaped and %s', (_why, text) => {
+        expect(() => card({ ...DM, text })).toThrow('Received one or more errors');
+    });
 
-            test('Reject button customId has bsky-dm-reject prefix', () => {
-                const result  = buildBskyApprovalEmbed(makeDMParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[2].custom_id).toMatch(/^bsky-dm-reject:/);
-            });
+    test('truncates the parent post to 280 characters', () => {
+        expect(parentPostOf('B'.repeat(280))).toBe('B'.repeat(280));
+        expect(parentPostOf('B'.repeat(281))).toBe(`${'B'.repeat(279)}…`);
+    });
 
-            test('all three buttons share the same UUID suffix', () => {
-                const result  = buildBskyApprovalEmbed(makeDMParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                const uuid0   = buttons[0].custom_id.split(':')[1];
-                const uuid1   = buttons[1].custom_id.split(':')[1];
-                const uuid2   = buttons[2].custom_id.split(':')[1];
-                expect(uuid0).toBe(uuid1);
-                expect(uuid1).toBe(uuid2);
-            });
+    test('cuts the parent post by UTF-16 units, so long emoji sequences cannot overflow the field', () => {
+        // 120 graphemes, but 1320 units: over Discord's 1024-unit field limit.
+        expect(parentPostOf('👨‍👩‍👧‍👦'.repeat(120))).toBe(`${'👨‍👩‍👧‍👦'.repeat(25)}👨‍…`);
+    });
 
-            test('buttons have correct labels', () => {
-                const result  = buildBskyApprovalEmbed(makeDMParams());
-                const buttons = result.actionRow.toJSON().components as APIButtonComponentWithCustomId[];
-                expect(buttons[0].label).toBe('Approve');
-                expect(buttons[1].label).toBe('Approve + Allowlist');
-                expect(buttons[2].label).toBe('Reject');
-            });
-        });
+    test('escapes the parent post before it cuts it, so the field keeps its limit and never ends in half an escape', () => {
+        expect(parentPostOf('['.repeat(300))).toBe(`${String.raw`\[`.repeat(139)}…`);
     });
 });

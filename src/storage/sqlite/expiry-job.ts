@@ -30,6 +30,7 @@ export const EXPIRING_TABLES = [
     'approved_actions',
     'approved_action_admin_pings',
     'bsky_rejections',
+    'bsky_approval_requests',
     'memories',
 ] as const;
 

@@ -322,6 +322,51 @@ describe('ApprovedOutboundActionBackend', () => {
         });
     });
 
+    describe('createFrom', () => {
+        /** Deletes the one waiting notice, a stand-in for whatever `take` takes, and hands out `action`. */
+        function takeNoticeFor(action: ApprovedOutboundAction | undefined) {
+            return () => {
+                expect(db.inTransaction).toBe(true);
+                db.run('DELETE FROM pending_notices');
+                return action;
+            };
+        }
+
+        beforeEach(() => {
+            db.run("INSERT INTO pending_notices (notice) VALUES ('n')");
+        });
+
+        test('records the action that take returns, in the transaction in which take ran', async () => {
+            expect(await backend.createFrom(takeNoticeFor(BASE_ACTION))).toBe(BASE_ACTION);
+
+            expect(rawRow()).toEqual({ ...BASE_ROW, expires_at: (Date.parse(NOW) / 1000) + (30 * 86_400) });
+            expect(rowCount('pending_notices')).toBe(0);
+        });
+
+        test('records nothing and resolves undefined when take returns nothing', async () => {
+            expect(await backend.createFrom(takeNoticeFor(undefined))).toBeUndefined();
+
+            expect(rowCount('approved_actions')).toBe(0);
+        });
+
+        test('resolves undefined for an id that is already stored, and what take took stays taken', async () => {
+            await backend.create(EXECUTED);
+            const stored = rawRow();
+
+            expect(await backend.createFrom(takeNoticeFor(BASE_ACTION))).toBeUndefined();
+
+            expect(rawRow()).toEqual(stored);
+            expect(rowCount('pending_notices')).toBe(0);
+        });
+
+        test('an action that cannot be stored throws, and what take took is put back', async () => {
+            await expect(backend.createFrom(takeNoticeFor({ ...BASE_ACTION, state: 'sending' }))).rejects.toBeInstanceOf(InvariantViolationError);
+
+            expect(rowCount('approved_actions')).toBe(0);
+            expect(rowCount('pending_notices')).toBe(1);
+        });
+    });
+
     describe('get', () => {
         test('returns undefined when the action is not stored', async () => {
             expect(await backend.get(ACTION_UUID)).toBeUndefined();

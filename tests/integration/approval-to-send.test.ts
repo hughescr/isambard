@@ -12,7 +12,7 @@ import { mockLogger } from '../setup';
 import { createApprovedActionHandlers } from '@/app/approved-action-handlers';
 import { PendingNotices } from '@/app/pending-notices';
 import type { ChannelId } from '@/config';
-import { BskyOutboundApprovals, BskyRejectionBackend, createAtUri, createCid, type BlueskyClient } from '@/integrations/bsky';
+import { BskyApprovalRequestBackend, BskyOutboundApprovals, BskyRejectionBackend, createAtUri, createCid, type BlueskyClient, type BskyApprovalRequest } from '@/integrations/bsky';
 import { BskyApprovalInteractionAdapter } from '@/integrations/discord/approvals/bsky-adapter';
 import { buildBskyApprovalEmbed } from '@/integrations/discord/approvals/bsky-embeds';
 import { ApprovalCardEditGate } from '@/integrations/discord/approvals/card-edit-gate';
@@ -77,14 +77,18 @@ function posted(embed: EmbedBuilder, row: ActionRowBuilder<ButtonBuilder>) {
     return { embed: embed.toJSON(), buttons };
 }
 
-function replyCard() {
-    const { embed, actionRow } = buildBskyApprovalEmbed({ type: 'reply', text: 'Hi', targetHandle: 'a.bsky.social', reply: { parent: PARENT, root: ROOT } });
+/** The card of a request that is stored first, as the application does it. */
+function bskyCard(request: BskyApprovalRequest) {
+    const { embed, actionRow } = buildBskyApprovalEmbed(new BskyApprovalRequestBackend(db).create(request), request);
     return posted(embed, actionRow);
 }
 
+function replyCard() {
+    return bskyCard({ type: 'reply', text: 'Hi *[you]*', targetHandle: 'a.bsky.social', reply: { parent: PARENT, root: ROOT } });
+}
+
 function messageCard() {
-    const { embed, actionRow } = buildBskyApprovalEmbed({ type: 'dm', text: 'Hey', recipientHandles: ['a.bsky.social'], convoId: 'convo-1' });
-    return posted(embed, actionRow);
+    return bskyCard({ type: 'dm', text: '> Hey', recipientHandles: ['a.bsky.social'], convoId: 'convo-1' });
 }
 
 function emailCard() {
@@ -93,8 +97,8 @@ function emailCard() {
 }
 
 test.each([
-    ['a Bluesky reply', replyCard, ['post reply', 'Hi', { parent: PARENT, root: ROOT }], ['Approved ✓ — posting…', 'Posted ✓']],
-    ['a Bluesky message', messageCard, ['direct message', 'convo-1', 'Hey'], ['DM approved ✓ — sending…', 'DM sent ✓']],
+    ['a Bluesky reply', replyCard, ['post reply', 'Hi *[you]*', { parent: PARENT, root: ROOT }], ['Approved ✓ — posting…', 'Posted ✓']],
+    ['a Bluesky message', messageCard, ['direct message', 'convo-1', '> Hey'], ['DM approved ✓ — sending…', 'DM sent ✓']],
     ['an email', emailCard, ['mail', 'Drafts', 42], ['Approved ✓ — sending…', 'Sent ✓']],
 ] as const)('one click that approves %s sends what the card showed, once, and that very card says so', async (_name, buildCard, expected, [pending, done]) => {
     const card = buildCard();
@@ -104,7 +108,7 @@ test.each([
     const allowlist = { startFromApproval: mock(async () => ({ allowlistSuffix: '' })) };
     const adapter = buildCard === emailCard
         ? new EmailApprovalInteractionAdapter({ approvals: new EmailOutboundApprovals({ wildDuckClient: mailbox, actionWriter: backend, actionReader: backend, draftLocks: cardEdits, notify: () => true }), allowlist, cardEdits })
-        : new BskyApprovalInteractionAdapter({ approvals: new BskyOutboundApprovals({ actionWriter: backend, rejectionBackend: new BskyRejectionBackend(db) }), allowlist, cardEdits });
+        : new BskyApprovalInteractionAdapter({ approvals: new BskyOutboundApprovals({ requests: new BskyApprovalRequestBackend(db), actionWriter: backend, rejectionBackend: new BskyRejectionBackend(db) }), allowlist, cardEdits });
     const executor = createApprovedOutboundActionExecutor({
         backend,
         registry: makeHealthRegistry({ available: { bsky: true, email: true } }),

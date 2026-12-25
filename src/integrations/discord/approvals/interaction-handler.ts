@@ -202,9 +202,8 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
 
     /**
      * Record the approval durably, THEN replace the card with the pending embed. Recording first
-     * means a crash can never leave a card whose controls (and, for Bluesky, the payload in its
-     * embed) are gone with no row to execute or report: before the row exists the card is
-     * untouched and the admin can click again; after it, the executor sends and the outcome
+     * means a crash can never leave a card whose controls are gone with no row to execute or
+     * report: before the row exists the card is untouched and the admin can click again; after it, the executor sends and the outcome
      * reporter writes the result over the card. The card is held exclusively on the
      * {@link ApprovalCardEditGate} (after any other holder of it) for the whole record + edit, so
      * a fast outcome waits for this pending edit and is never overwritten by it, and a repaint of
@@ -255,7 +254,7 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
      * preserving the first original embed and the original action row buttons.
      * Best-effort: swallows editReply errors and logs them.
      */
-    private async replyWithErrorEmbed(interaction: ModalSubmitInteraction): Promise<void> {
+    protected async replyWithErrorEmbed(interaction: ModalSubmitInteraction): Promise<void> {
         try {
             const errorEmbed = new EmbedBuilder()
                 .setTitle('Rejection failed — please retry')

@@ -284,6 +284,25 @@ describe('DiscordOutboundApprovalInteractionHandler', () => {
             expect(handler.performRejectionImpl).not.toHaveBeenCalled();
         });
     });
+
+    test('handleModalSubmit() starts the rejection only when Discord has taken the acknowledgement', async () => {
+        const handler = makeHandler();
+        const { interaction, deferUpdate } = makeModalInteraction('known-modal:id1');
+        const acknowledged = Promise.withResolvers<object>();
+        deferUpdate.mockImplementation(async () => acknowledged.promise);
+
+        const operation = handler.handleModalSubmit(interaction);
+        for(let turn = 0; turn < 10; turn++) {
+            // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
+            await Promise.resolve();
+        }
+        const startedEarly = handler.performRejectionImpl.mock.calls.length;
+        acknowledged.resolve({});
+        await operation;
+
+        expect(startedEarly).toBe(0);
+        expect(handler.performRejectionImpl).toHaveBeenCalledTimes(1);
+    });
 });
 
 // ---------------------------------------------------------------------------

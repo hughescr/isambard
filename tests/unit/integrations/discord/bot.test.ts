@@ -5016,6 +5016,10 @@ describe('createDiscordBot', () => {
             const routes: [string, string, ReturnType<typeof mock>][] = [
                 ['button', 'bsky-send-approve:1', bskyButton],
                 ['button', 'bsky-dm-approve:1', bskyButton],
+                ['button', 'bsky-request-send-approve:1', bskyButton],
+                ['button', 'bsky-request-dm-approve:1', bskyButton],
+                ['modal', 'bsky-request-send-reject-reason:1', bskyModal],
+                ['modal', 'bsky-request-dm-reject-reason:1', bskyModal],
                 ['button', 'email-send-approve:1', emailSendButton],
                 ['button', 'email-trash:1', emailReviewButton],
                 ['button', 'contact-approve:1', contactButton],
@@ -5234,6 +5238,9 @@ describe('createDiscordBot', () => {
                 ['button', 'bsky-send-approve:1'], ['button', 'bsky-send-approveallowlist:1'], ['button', 'bsky-send-reject:1'],
                 ['button', 'bsky-dm-approve:1'], ['button', 'bsky-dm-approveallowlist:1'], ['button', 'bsky-dm-reject:1'],
                 ['modal', 'bsky-send-reject-reason:1'], ['modal', 'bsky-dm-reject-reason:1'],
+                ['button', 'bsky-request-send-approve:1'], ['button', 'bsky-request-send-approveallowlist:1'], ['button', 'bsky-request-send-reject:1'],
+                ['button', 'bsky-request-dm-approve:1'], ['button', 'bsky-request-dm-approveallowlist:1'], ['button', 'bsky-request-dm-reject:1'],
+                ['modal', 'bsky-request-send-reject-reason:1'], ['modal', 'bsky-request-dm-reject-reason:1'],
                 ['button', 'approved-action-mark-sent:1:rev'], ['button', 'approved-action-resend:1:rev'],
             ] as const;
 

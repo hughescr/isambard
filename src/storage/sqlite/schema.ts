@@ -249,6 +249,15 @@ CREATE TABLE pending_notices (
 ) STRICT;
 `;
 
+/** The Bluesky replies and messages that wait for a decision; the decision deletes the row. */
+export const SCHEMA_V4_SQL = `
+CREATE TABLE bsky_approval_requests (
+  id         TEXT PRIMARY KEY,
+  request    TEXT NOT NULL CHECK (json_valid(request)),
+  expires_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+`;
+
 /** The shipped schema steps, oldest first. */
 export const SCHEMA_STEPS: readonly SchemaStep[] = [
     {
@@ -269,10 +278,16 @@ export const SCHEMA_STEPS: readonly SchemaStep[] = [
             db.run(SCHEMA_V3_SQL);
         },
     },
+    {
+        version: 4,
+        apply:   (db) => {
+            db.run(SCHEMA_V4_SQL);
+        },
+    },
 ];
 
 /** The newest schema version the code knows. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Reads `PRAGMA user_version`. */
 export function readUserVersion(db: Database): number {

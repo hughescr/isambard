@@ -77,6 +77,39 @@ describe('setupBsky', () => {
             .toBe(JSON.stringify(['@first.bsky.social', '@second.bsky.social']));
     });
 
+    it('stores each request before it posts the card, whose buttons carry the id of the stored request', async () => {
+        const storedAtSend: unknown[] = [];
+        const sendToChannel = mock(async (_channel: unknown, card: { components: { toJSON(): { components: { custom_id: string }[] } }[] }) => {
+            const [prefix, id] = card.components[0].toJSON().components[0].custom_id.split(':');
+            const row = db.query<{ request: string }, [string]>('SELECT request FROM bsky_approval_requests WHERE id = ?').get(id);
+            storedAtSend.push([prefix, row && JSON.parse(row.request)]);
+            return { status: 'sent' as const };
+        });
+        options.discordCapability = { sendToChannel } as unknown as BskySetupOptions['discordCapability']; // boundary cast: only the parts of a card that the test reads
+        const parent = { uri: createAtUri('at://parent'), cid: createCid('cid') };
+        const result = await setupBsky(options);
+
+        await result.sendApprovalRequest('reply *text*', '@user.bsky.social', { parent });
+        await result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo');
+
+        expect(storedAtSend).toEqual([
+            ['bsky-request-send-approve', { type: 'reply', text: 'reply *text*', targetHandle: '@user.bsky.social', reply: { parent } }],
+            ['bsky-request-dm-approve', { type: 'dm', text: 'dm text', recipientHandles: ['@first.bsky.social'], convoId: 'convo' }],
+        ]);
+    });
+
+    it('posts no card for a request that cannot be stored', async () => {
+        const sendToChannel = mock(async () => ({ status: 'sent' as const }));
+        options.discordCapability = { sendToChannel };
+        db.run('PRAGMA query_only = ON');
+        const result = await setupBsky(options);
+
+        await expect(result.sendApprovalRequest('reply text', '@user.bsky.social', { parent: { uri: createAtUri('at://parent'), cid: createCid('cid') } }))
+            .rejects.toThrow('attempt to write a readonly database');
+        await expect(result.sendDMApprovalRequest('dm text', ['@first.bsky.social'], 'convo')).rejects.toThrow('attempt to write a readonly database');
+        expect(sendToChannel).not.toHaveBeenCalled();
+    });
+
     it('rejects reply and DM approval requests that the capability neither sent nor queued', async () => {
         options.discordCapability = { sendToChannel: mock(async () => ({ status: 'unavailable' as const })) };
         const result = await setupBsky(options);
@@ -122,7 +155,7 @@ describe('setupBsky', () => {
     it('builds the rejection backend on the database it was given', async () => {
         const { rejectionBackend } = await setupBsky(options);
 
-        await rejectionBackend.recordRejection({
+        await rejectionBackend.recordRejection(() => ({
             type:             'dm',
             uuid:             'aaaaaaaa-1111-4222-8333-444444444444',
             text:             'hello',
@@ -130,7 +163,7 @@ describe('setupBsky', () => {
             convoId:          'convo',
             reason:           'too forward',
             rejectedAt:       '2026-01-01T00:00:00.000Z',
-        });
+        }));
 
         expect(db.query('SELECT uuid FROM bsky_rejections').all()).toEqual([{ uuid: 'aaaaaaaa-1111-4222-8333-444444444444' }]);
         expect(await rejectionBackend.listRejections()).toHaveLength(1);
@@ -231,24 +264,14 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
 
     it('threads options.notify into the Bluesky approval operations behind the adapter', async () => {
         const result = await setupBsky(options);
-        const { interaction } = {
-            interaction: {
-                customId: 'bsky-send-reject-reason:11111111-1111-1111-1111-111111111111',
-                message:  {
-                    components: [{ components: [{ customId: 'bsky-send-reject:11111111-1111-1111-1111-111111111111' }] }],
-                    embeds:     [{
-                        description: 'hello',
-                        fields:      [
-                            { name: 'Replying to', value: '@user.bsky.social' },
-                            { name: 'Parent URI', value: 'at://uri' },
-                            { name: 'Parent CID', value: 'cid' },
-                        ],
-                    }],
-                },
-                fields:      { getTextInputValue: mock(() => 'not appropriate') },
-                deferUpdate: mock(async () => {}),
-                editReply:   mock(async () => {}),
-            },
+        await result.sendDMApprovalRequest('hello', ['@user.bsky.social'], 'convo');
+        const { id } = db.query<{ id: string }, []>('SELECT id FROM bsky_approval_requests').get()!; // the request above stored it
+        const interaction = {
+            customId:    `bsky-request-dm-reject-reason:${id}`,
+            message:     { embeds: [] },
+            fields:      { getTextInputValue: mock(() => 'not appropriate') },
+            deferUpdate: mock(async () => {}),
+            editReply:   mock(async () => {}),
         };
 
         await result.outboundApprovalHandler.handleModalSubmit(interaction as unknown as Parameters<typeof result.outboundApprovalHandler.handleModalSubmit>[0]);
