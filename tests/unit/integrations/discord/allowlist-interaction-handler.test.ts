@@ -1,9 +1,9 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import { ButtonStyle, MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
+import { ButtonStyle, MessageFlags, type APIEmbed, type ButtonInteraction, type ModalSubmitInteraction } from 'discord.js';
 import { flushMicrotasks } from '../../../helpers/event-loop';
 import { mockLogger } from '../../../setup';
 import { AllowlistInteractionHandler, type AllowlistInteractionHandlerDeps } from '@/integrations/discord/allowlist-interaction-handler';
-import { BLUE, BRIGHT_GREEN } from '@/integrations/discord/colors';
+import { BLUE, BRIGHT_GREEN, RED } from '@/integrations/discord/colors';
 import type { AllowlistSagaExecutor, SagaInteractionResult } from '@/services';
 import type { SagaStepResult } from '@/services/allowlist-saga';
 import { contactFingerprint, type ContactBackend, type Contact, type PersonId } from '@/storage';
@@ -18,10 +18,31 @@ const DISPLAY_NAME      = 'Alice Example';
 /** The address under review; escaping shows in it. */
 const ADDRESS           = { platform: 'email', value: 'a*new*@example.com' } as const;
 const ADDRESS_FIELD     = { name: 'Address to link', value: String.raw`email: a\*new\*@example.com`, inline: false };
-const CLICK_FAILED_REPLY = { content: 'An error occurred processing your request. Please try again.', flags: MessageFlags.Ephemeral };
+const STEP_FAILED_REPLY = { content: 'Nobody was added to the allowlist, because this step failed. Your approval still counts. Please try this step again.', flags: MessageFlags.Ephemeral };
+
+const UNDO_FIELD = { name: 'To undo this', value: `\`/allowlist remove person:${PERSON_ID}\` takes this person off the allowlist, with every address and account.`, inline: false };
+/** The result that the admin reads when the default contact was added. */
+const ADDED_CARD = {
+    title:       'Added to Allowlist ✓',
+    description: `**${DISPLAY_NAME}** has been added to the allowlist.`,
+    color:       BRIGHT_GREEN,
+    fields:      [{ name: 'Now allowed', value: 'email: alice@example.com', inline: false }, UNDO_FIELD],
+};
+/** What the admin reads when the allowlist step for {@link ADDRESS} failed. */
+const NOT_ADDED = {
+    title:       'Nobody was added to the allowlist',
+    description: `Your approval counts, but the allowlist step failed for ${ADDRESS_FIELD.value}. To add a contact yourself, use \`/allowlist add\`.`,
+    color:       RED,
+};
+
+/** The embed in the message that a mocked Discord call got. */
+function repliedEmbed(call: ReturnType<typeof mock>, index = 0): APIEmbed {
+    const [message] = call.mock.calls[index] as [{ embeds: { toJSON: () => APIEmbed }[] }];
+    return message.embeds[0].toJSON();
+}
 
 /** Whether a handler that is already running finishes before Discord has taken its reply. */
-async function finishesBefore(reply: ReturnType<typeof mock>, handled: Promise<void>): Promise<boolean> {
+async function finishesBefore(reply: ReturnType<typeof mock>, handled: Promise<unknown>): Promise<boolean> {
     const sent = Promise.withResolvers<void>();
     reply.mockImplementation(() => sent.promise);
     let settled = false;
@@ -253,20 +274,20 @@ describe('AllowlistInteractionHandler', () => {
             expect(call.components).toEqual([]);
         });
 
-        test('re-renders the completed embed when a repeated click finds the saga already completed', async () => {
+        test('says that a repeated click changed nothing, and claims nothing about who is allowed now', async () => {
             const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
             deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({
-                action: 'unavailable', reason: 'already_completed', personId: PERSON_ID, displayName: 'Bob Jones',
+                action: 'unavailable', reason: 'already_completed', personId: PERSON_ID, displayName: '*Bob* Jones',
             }));
 
             await handler.handleButton(interaction);
 
-            expect(editReply).toHaveBeenCalledTimes(1);
-            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string, description?: string, color?: number } }[], components: unknown[] };
-            expect(call.embeds[0].data.title).toBe('Added to Allowlist ✓');
-            expect(call.embeds[0].data.description).toBe('**Bob Jones** has been added to the allowlist.');
-            expect(call.embeds[0].data.color).toBe(BRIGHT_GREEN);
-            expect(call.components).toEqual([]);
+            expect(editReply.mock.calls).toEqual([[{ embeds: [expect.anything()], components: [] }]]);
+            expect(repliedEmbed(editReply)).toEqual({
+                title:       'This click changed nothing',
+                description: `An earlier click already added **\\*Bob\\* Jones** to the allowlist. \`/allowlist list\` shows who is on it now, and \`/contact show person:${PERSON_ID}\` shows the addresses and accounts of this person.`,
+                color:       BLUE,
+            });
         });
 
         test('a failed submission is logged and answered privately; the card keeps its controls for another try', async () => {
@@ -279,7 +300,7 @@ describe('AllowlistInteractionHandler', () => {
             await handler.handleModalSubmit(interaction);
 
             expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process name submission' }]]);
-            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
+            expect(followUp.mock.calls).toEqual([[STEP_FAILED_REPLY]]);
             expect(editReply).not.toHaveBeenCalled();
         });
     });
@@ -451,7 +472,7 @@ describe('AllowlistInteractionHandler', () => {
             await handler.handleButton(interaction);
 
             expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process button' }]]);
-            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
+            expect(followUp.mock.calls).toEqual([[STEP_FAILED_REPLY]]);
             expect(editReply).not.toHaveBeenCalled();
         });
 
@@ -505,11 +526,24 @@ describe('AllowlistInteractionHandler', () => {
 
             const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com', DISPLAY_NAME);
 
+            expect(followUp.mock.calls).toEqual([[{ embeds: [expect.anything()], flags: MessageFlags.Ephemeral }]]);
+            expect(repliedEmbed(followUp)).toEqual(ADDED_CARD);
+            expect(allowlistSuffix).toBe(` + ${DISPLAY_NAME} allowlisted`);
+        });
+
+        test('a confirmation that Discord does not take is only logged, and is not reported as a failed step', async () => {
+            const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
+            const failure = new Error('interaction expired');
+            followUp.mockImplementation(async () => {
+                throw failure;
+            });
+
+            const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com');
+
             expect(followUp).toHaveBeenCalledTimes(1);
-            const followUpArgs = followUp.mock.calls[0]?.[0] as { content: string, flags: MessageFlags };
-            expect(followUpArgs.content).toContain(DISPLAY_NAME);
-            expect(followUpArgs.flags).toBe(MessageFlags.Ephemeral);
-            expect(allowlistSuffix).toContain(DISPLAY_NAME);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Failed to send a private reply to an approval click' }]]);
+            expect(mockLogger.error).not.toHaveBeenCalled();
+            expect(allowlistSuffix).toBe(` + ${DISPLAY_NAME} allowlisted`);
         });
 
         test('sends followUp with button when executor returns need_name', async () => {
@@ -530,6 +564,15 @@ describe('AllowlistInteractionHandler', () => {
             expect(allowlistSuffix).toBe('');
         });
 
+        test('names the address on one line, so a line break in it cannot pass for a second address', async () => {
+            const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
+            deps.executor.start = mock(async (): Promise<SagaStepResult> => ({ action: 'need_name', sagaId: SAGA_ID }));
+
+            await handler.startFromApproval(interaction, 'email', 'a@example.com\nbsky: ghost');
+
+            expect(followUp.mock.calls).toEqual([[expect.objectContaining({ content: 'Add to allowlist: email: a@example.com↵bsky: ghost' })]]);
+        });
+
         test('passes platform and identifierValue to executor.start', async () => {
             const { interaction } = makeButtonInteraction('bsky-send-approveallowlist:uuid');
             deps.executor.start   = mock(async (): Promise<SagaStepResult> => ({ action: 'completed', personId: PERSON_ID, displayName: DISPLAY_NAME }));
@@ -539,18 +582,103 @@ describe('AllowlistInteractionHandler', () => {
             expect(deps.executor.start).toHaveBeenCalledWith('bsky', 'alice.bsky.social', 'Alice');
         });
 
-        test('logs error and returns empty suffix when executor throws', async () => {
+        test('says privately that nobody was added, and logs the error, when executor throws', async () => {
             const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
+            const failure = new Error('start failure');
             deps.executor.start = mock(async (): Promise<SagaStepResult> => {
-                throw new Error('start failure');
+                throw failure;
+            });
+
+            const { allowlistSuffix } = await handler.startFromApproval(interaction, ADDRESS.platform, ADDRESS.value);
+
+            expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, platform: 'email', identifierValue: ADDRESS.value, msg: 'Allowlist saga: failed to start from approval' }]]);
+            expect(followUp.mock.calls).toEqual([[{ embeds: [expect.anything()], flags: MessageFlags.Ephemeral }]]);
+            expect(repliedEmbed(followUp)).toEqual(NOT_ADDED);
+            expect(allowlistSuffix).toBe('');
+        });
+
+        test('says privately that nobody was added when Discord does not take the set-up message', async () => {
+            const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
+            deps.executor.start = mock(async (): Promise<SagaStepResult> => ({ action: 'need_name', sagaId: SAGA_ID }));
+            const failure = new Error('not taken');
+            followUp.mockImplementationOnce(async () => {
+                throw failure;
+            });
+
+            await handler.startFromApproval(interaction, ADDRESS.platform, ADDRESS.value);
+
+            expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, platform: 'email', identifierValue: ADDRESS.value, msg: 'Allowlist saga: failed to start from approval' }]]);
+            expect(followUp).toHaveBeenCalledTimes(2);
+            expect(repliedEmbed(followUp, 1)).toEqual(NOT_ADDED);
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    // What a completed step allows
+    // -----------------------------------------------------------------------
+
+    describe('the list of what is now allowed', () => {
+        /** The value of the list after an approval that allowlisted `contact`. */
+        async function listOf(contact: Partial<Contact>): Promise<string | undefined> {
+            const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
+            deps.contactBackend.getContact = mock(async () => makeContact(contact));
+            await handler.startFromApproval(interaction, 'email', 'alice@example.com');
+            return repliedEmbed(followUp).fields?.[0]?.value;
+        }
+
+        test('has every address and account of the contact, but not their names', async () => {
+            expect(await listOf({
+                identifiers: [
+                    { platform: 'name', value: 'Alice' },
+                    { platform: 'email', value: 'alice@example.com' },
+                    { platform: 'nickname', value: 'Al' },
+                    { platform: 'bsky', value: 'alice.bsky.social' },
+                ],
+                _internal: { discordUserId: '4812' },
+            })).toBe('email: alice@example.com\nbsky: alice.bsky.social\ndiscord: 4812');
+        });
+
+        test('says so when the contact has names only', async () => {
+            expect(await listOf({ identifiers: [{ platform: 'name', value: 'Alice' }] })).toBe('None: this contact has no address or account now.');
+        });
+
+        test('shows foreign text literally, and says how many addresses are left out', async () => {
+            expect(await listOf({
+                identifiers: Array.from({ length: 3 }, (_, index) => ({ platform: 'email' as const, value: `<@${index}>${'x'.repeat(490)}` })),
+            })).toBe(`email: \\<@0>${'x'.repeat(490)}\n(shortened: 2 more not shown)`);
+        });
+
+        test('is on the finished card of a review too, with the name shown literally', async () => {
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'completed', personId: PERSON_ID, displayName: '*Alice* <@1>' }));
+
+            await handler.handleButton(interaction);
+
+            expect(deps.contactBackend.getContact).toHaveBeenCalledWith(PERSON_ID);
+            expect(repliedEmbed(editReply)).toEqual({ ...ADDED_CARD, description: String.raw`**\*Alice\* \<@1>** has been added to the allowlist.` });
+        });
+
+        test.each([
+            ['cannot be read', new Error('disk I/O error')],
+            ['is of a contact that is gone', undefined],
+        ])('does not keep the result from the admin when it %s', async (_case, failure) => {
+            const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
+            deps.contactBackend.getContact = mock(async (): Promise<Contact | undefined> => {
+                if(failure !== undefined) {
+                    throw failure;
+                }
+                return undefined;
             });
 
             const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com');
 
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
-            expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), platform: 'email', identifierValue: 'alice@example.com', msg: 'Allowlist saga: failed to start from approval' }));
-            expect(followUp).not.toHaveBeenCalled();
-            expect(allowlistSuffix).toBe('');
+            expect(repliedEmbed(followUp)).toEqual({
+                ...ADDED_CARD,
+                fields: [{ name: 'Now allowed', value: `This list could not be read. \`/contact show person:${PERSON_ID}\` shows it.`, inline: false }, UNDO_FIELD],
+            });
+            expect(allowlistSuffix).toBe(` + ${DISPLAY_NAME} allowlisted`);
+            expect(mockLogger.error).not.toHaveBeenCalled();
+            expect(mockLogger.warn.mock.calls).toEqual(failure === undefined ? [] : [[{ err: failure, personId: PERSON_ID, msg: 'Allowlist: cannot list what is now allowed' }]]);
         });
     });
 
@@ -812,6 +940,15 @@ describe('AllowlistInteractionHandler', () => {
                 followUpGate.resolve();
                 expect(await pending).toEqual({ allowlistSuffix: ` + ${DISPLAY_NAME} allowlisted` });
             }
+        });
+
+        test('a failed approval start waits for its private reply', async () => {
+            const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
+            deps.executor.start = mock(async () => {
+                throw new Error('start failed');
+            });
+
+            expect(await finishesBefore(followUp, handler.startFromApproval(interaction, 'email', 'alice@example.com'))).toBe(false);
         });
 
         test('approval starts needing a name wait for the setup follow-up', async () => {

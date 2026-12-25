@@ -12,6 +12,7 @@ import { createBskyMCPServer } from '@/agent/bsky-mcp-server';
 import { createEmailMCPServer } from '@/agent/email-mcp-server';
 import { ContactNotFoundError } from '@/errors';
 import type { BlueskyClient } from '@/integrations/bsky';
+import { AllowlistCommandHandler, buildAllowlistCommand } from '@/integrations/discord/allowlist-commands';
 import { AllowlistInteractionHandler } from '@/integrations/discord/allowlist-interaction-handler';
 import { ContactApprovalHandler, ContactCommandHandler } from '@/integrations/discord/contact-commands';
 import type { WildDuckClient } from '@/integrations/email';
@@ -269,6 +270,58 @@ describe('a card about a contact whose id another contact has taken', () => {
     });
 });
 
+describe('an approval that allowlists a known contact', () => {
+    type Starter = Parameters<AllowlistInteractionHandler['startFromApproval']>[0];
+
+    /** Approves for `address`; gives the fields of the private reply by name. */
+    async function approveAndAllow(address: ContactIdentifier & { platform: 'email' | 'bsky' }): Promise<Record<string, string>> {
+        const handler = new AllowlistInteractionHandler({
+            executor:       new AllowlistSagaExecutor({ db, contactBackend: contacts, personAllowlist: allowlist, allowlistSagaBackend: new AllowlistSagaBackend(db) }),
+            contactBackend: contacts,
+        });
+        const replies: { data: { fields?: { name: string, value: string }[] } }[] = [];
+        const followUp: Starter['followUp'] = async ({ embeds }) => void replies.push(...embeds ?? []);
+        await handler.startFromApproval({ followUp }, address.platform, address.value);
+        expect(replies).toHaveLength(1);
+        return Object.fromEntries((replies[0].data.fields ?? []).map(({ name, value }) => [name, value]));
+    }
+
+    test.each([HOME, HANDLE])('through %p lists all that it allows, and the command that it names takes all of it back', async (address) => {
+        await contacts.putContact({ personId: ALICE_ID, displayName: 'Alice', identifiers: [HOME, WORK, HANDLE], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+
+        const reply = await approveAndAllow(address);
+
+        expect(reply['Now allowed']).toBe('email: alice@home.example\nemail: alice@work.example\nbsky: alice.bsky.social');
+        expect(allowlist.isAllowed('email', HOME.value, WORK.value)).toBe(true);
+        expect(allowlist.isAllowed('bsky', HANDLE.value)).toBe(true);
+
+        const [, command, subcommand, option, value] = /`\/([a-z]+) ([a-z]+) ([a-z]+):([a-z-]+)`/u.exec(reply['To undo this']) ?? [];
+        expect(command).toBe(buildAllowlistCommand().name);
+        await new AllowlistCommandHandler(allowlist, contacts, 'admin').handle({
+            user:       { id: 'admin' },
+            options:    { getSubcommand: () => subcommand, getString: (name: string) => (name === option ? value : null) },
+            deferReply: async () => undefined,
+            editReply:  async () => undefined,
+        } as unknown as ChatInputCommandInteraction); // boundary cast: only what the command uses
+
+        expect(allowlist.isAllowed('email', HOME.value)).toBe(false);
+        expect(allowlist.isAllowed('email', WORK.value)).toBe(false);
+        expect(allowlist.isAllowed('bsky', HANDLE.value)).toBe(false);
+        expect(await contacts.getContact(ALICE_ID)).toMatchObject({ identifiers: [HOME, WORK, HANDLE] });
+    });
+
+    test('gives no row to an address that only stands inside another one and is not allowed', async () => {
+        const odd = { platform: 'email', value: 'odd@home.example\nbsky: ghost.bsky.social' } as const;
+        await contacts.putContact({ personId: ALICE_ID, displayName: 'Alice', identifiers: [HOME, odd], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+
+        const reply = await approveAndAllow(HOME);
+
+        expect(reply['Now allowed'].split('\n')).toEqual(['email: alice@home.example', 'email: odd@home.example↵bsky: ghost.bsky.social']);
+        expect(allowlist.isAllowed('email', HOME.value, odd.value)).toBe(true);
+        expect(allowlist.isAllowed('bsky', 'ghost.bsky.social')).toBe(false);
+    });
+});
+
 describe('a review of who gets a new address', () => {
     const LATER = '2026-02-01T00:00:00.000Z';
     const BOB = { personId: createPersonId('bob'), displayName: 'Bob', identifiers: [WORK, { platform: 'email', value: 'bob@home.example' }], createdAt: LATER, updatedAt: LATER } satisfies Contact;
@@ -357,7 +410,7 @@ describe('a review of who gets a new address', () => {
 
         expect(await contacts.listContacts()).toEqual(before);
         expect(await allowlist.list()).toEqual([]);
-        expect(replies).toEqual(['An error occurred processing your request. Please try again.']);
+        expect(replies).toEqual(['Nobody was added to the allowlist, because this step failed. Your approval still counts. Please try this step again.']);
         expect(title).toBe('Is this the same person?');
 
         db.run('DROP TRIGGER refuse');
@@ -417,6 +470,7 @@ describe('a review of who gets a new address', () => {
         await click(buttons['Create new person']);
 
         expect(await contacts.getContact(ALICE_ID)).toMatchObject({ displayName: 'Alice', identifiers: [WORK] });
+        expect(fields['Now allowed']).toBe('email: alice@work.example');
         expect(allowlist.isAllowed('email', WORK.value)).toBe(true);
         expect(allowlist.isAllowed('email', 'bob@home.example')).toBe(false);
     });
@@ -452,6 +506,23 @@ describe('a review of who gets a new address', () => {
 
         expect(replies).toHaveLength(1);
         expect(shown).toEqual(Array.from({ length: 3 }, () => 'email: alice@work.example'));
+    });
+
+    test('that is finished but still has its buttons does not claim that a person removed since is allowed', async () => {
+        await putAlice(HOME, LATER);
+        await askWho();
+        await submitName();
+        const left = buttons['Yes, this person'];
+        await click(left);
+        expect(title).toBe('Added to Allowlist ✓');
+        await allowlist.removePerson(ALICE_ID);
+
+        await click(left);
+
+        expect(allowlist.isAllowed('email', HOME.value)).toBe(false);
+        expect(title).toBe('This click changed nothing');
+        expect(fields).toEqual({});
+        expect(buttons).toEqual({});
     });
 
     test('whose first card Discord did not take can be reopened with the control that is still there', async () => {

@@ -308,6 +308,16 @@ describe('buildContactApprovalEmbed()', () => {
         expect(updated['Remove Identifiers']).toEndWith('(shortened: 2 more not shown)');
     });
 
+    test.each(['\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029'])('shows the line break %j in an identifier as a mark, so each identifier has exactly one row', (lineBreak) => {
+        const { embed } = buildContactApprovalEmbed({
+            action:         'create',
+            displayName:    'Eve',
+            addIdentifiers: [{ platform: 'email', value: `${lineBreak}eve@example.com${lineBreak}bsky: ghost` }, { platform: 'bsky', value: 'eve' }],
+        });
+
+        expect(embed.toJSON().fields?.find(field => field.name === 'Add Identifiers')?.value).toBe('email: ↵eve@example.com↵bsky: ghost\nbsky: eve');
+    });
+
     test('uses compact fields only for the identity metadata', () => {
         const { embed } = buildContactApprovalEmbed({
             action:         'create',

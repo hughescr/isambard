@@ -5,7 +5,8 @@ import { type ContactBackend, type PersonId, type PersonAllowlist, createPersonI
 import { mapBounded } from '@/utils';
 
 const PLATFORM_EMOJI: Record<string, string> = { discord: '🤖', bsky: '🦋', email: '📩' };
-const EXCLUDED_PLATFORMS = new Set(['name', 'nickname']);
+/** Identifiers that only name a person; nothing can be sent to them. */
+export const EXCLUDED_PLATFORMS = new Set(['name', 'nickname']);
 
 /**
  * Build the /allowlist slash command with list, add, and remove subcommands.
