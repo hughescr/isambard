@@ -21,7 +21,6 @@ function isMessageGone(err: unknown): boolean {
 
 interface EmailReviewHandlerDeps {
     wildDuckClient:              WildDuckClient
-    adminDiscordUserId:          string
     allowlistInteractionHandler: AllowlistApprovalStarter
 }
 
@@ -33,24 +32,14 @@ interface EmailReviewHandlerDeps {
  */
 export class EmailReviewHandler {
     private readonly wildDuckClient:              WildDuckClient;
-    private readonly adminDiscordUserId:          string;
     private readonly allowlistInteractionHandler: AllowlistApprovalStarter;
 
     constructor(deps: EmailReviewHandlerDeps) {
         this.wildDuckClient              = deps.wildDuckClient;
-        this.adminDiscordUserId          = deps.adminDiscordUserId;
         this.allowlistInteractionHandler = deps.allowlistInteractionHandler;
     }
 
     async handleButton(interaction: ButtonInteraction): Promise<void> {
-        if(interaction.user.id !== this.adminDiscordUserId) {
-            await interaction.reply({
-                content: 'Only the admin can review emails.',
-                flags:   MessageFlags.Ephemeral,
-            });
-            return;
-        }
-
         const parsed     = parseCustomId(interaction.customId);
         const prefix     = parsed?.prefix;
         const uidStr     = parsed?.id;

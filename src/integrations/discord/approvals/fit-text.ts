@@ -31,6 +31,39 @@ export function fitText(value: string, max: number): string {
     return `${safe}…`;
 }
 
+/** Discord's limit on the value of one embed field, in UTF-16 units. */
+export const FIELD_VALUE_MAX = 1024;
+
+function shortened(missing: number): string {
+    return ` (shortened: ${missing} more characters)`;
+}
+
+/** `value` escaped as a field value; when it is too long it is cut, and its end says how much is missing. */
+export function fieldText(value: string): string {
+    const escaped = escapeForCard(value);
+    if(escaped.length <= FIELD_VALUE_MAX) {
+        return escaped;
+    }
+    const kept = fitText(escaped, FIELD_VALUE_MAX - shortened(value.length).length);
+    // Without the backslashes that escaping added, and without the "…", this is the part of `value` that is shown.
+    const shownLength = kept.replaceAll(/\\(.)/gsu, '$1').length - 1;
+    return `${kept}${shortened(value.length - shownLength)}`;
+}
+
+/** Whole `lines` (escaped) as a field value; when they are too long the last line is `more`, with an exact count of those left out. */
+export function fieldLines(lines: readonly string[], more: (count: number) => string): string {
+    let value = '';
+    for(const [index, line] of lines.entries()) {
+        const next = value === '' ? line : `${value}\n${line}`;
+        const rest = lines.length - index - 1;
+        if((rest > 0 ? `${next}\n${more(rest)}` : next).length > FIELD_VALUE_MAX) {
+            return value === '' ? more(lines.length) : `${value}\n${more(lines.length - index)}`;
+        }
+        value = next;
+    }
+    return value;
+}
+
 /** A sender as a card shows it. */
 interface FittedSender {
     value:        string

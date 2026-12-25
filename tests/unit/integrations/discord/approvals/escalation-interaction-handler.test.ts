@@ -8,7 +8,6 @@ import type { ApprovedOutboundAction } from '@/services';
 
 const ID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const REVISION = '2026-09-24T12:00:00.000Z';
-const ADMIN = '1234567890';
 
 const ESCALATED: ApprovedOutboundAction = {
     id:           ID,
@@ -46,8 +45,7 @@ function makeHarness(): Harness {
     const wakeExecutor = mock(() => undefined);
     const cardEdits = new ApprovalCardEditGate();
     const handler = new ApprovedActionEscalationHandler({
-        backend:     { get, resolveUnverified: resolve },
-        adminUserId: ADMIN,
+        backend: { get, resolveUnverified: resolve },
         wakeReporter,
         wakeExecutor,
         cardEdits,
@@ -61,10 +59,10 @@ interface FakeInteraction {
     update:      ReturnType<typeof mock<(options: unknown) => Promise<unknown>>>
 }
 
-function click(customId: string, userId = ADMIN, messageId = 'card-msg'): FakeInteraction {
+function click(customId: string, messageId = 'card-msg'): FakeInteraction {
     const reply = mock(async (_options: unknown): Promise<unknown> => ({}));
     const update = mock(async (_options: unknown): Promise<unknown> => ({}));
-    const interaction = { customId, user: { id: userId }, message: { id: messageId }, reply, update } as unknown as ButtonInteraction;
+    const interaction = { customId, message: { id: messageId }, reply, update } as unknown as ButtonInteraction;
     return { interaction, reply, update };
 }
 
@@ -143,24 +141,6 @@ describe('ApprovedActionEscalationHandler', () => {
         expect(h.wakeReporter).toHaveBeenCalledTimes(1);
     });
 
-    test('refuses anyone but the admin privately, before reading or writing anything', async () => {
-        const h = makeHarness();
-        const fake = click(RESEND, '999');
-
-        await h.handler.handleButton(fake.interaction);
-
-        expect(fake.reply.mock.calls).toEqual([[{ content: 'Only the admin can resolve this action.', flags: MessageFlags.Ephemeral }]]);
-        expect(h.get).not.toHaveBeenCalled();
-        expect(h.resolve).not.toHaveBeenCalled();
-        expect(h.wakeExecutor).not.toHaveBeenCalled();
-    });
-
-    test('waits for the non-admin private reply before finishing the click', async () => {
-        const h = makeHarness();
-        await expectWaitsForPrivateReply(h, click(RESEND, '999'));
-        expect(h.get).not.toHaveBeenCalled();
-    });
-
     test('refuses a malformed button id privately, without reading the row', async () => {
         const h = makeHarness();
         const fake = click('garbage');
@@ -191,7 +171,7 @@ describe('ApprovedActionEscalationHandler', () => {
         ['Mark sent', MARK_SENT],
         ['Resend', RESEND],
     ])('%s clears the alert when the buttons are on the admin ping, and leaves a card\'s own content alone', async (_label, customId) => {
-        const onPing = click(customId, ADMIN, 'ping-msg');
+        const onPing = click(customId, 'ping-msg');
         const onCard = click(customId);
 
         await makeHarness().handler.handleButton(onPing.interaction);
@@ -372,7 +352,6 @@ describe('ApprovedActionEscalationHandler', () => {
         const read = Promise.withResolvers<ApprovedOutboundAction | undefined>();
         const handler = new ApprovedActionEscalationHandler({
             backend:      { get: async () => read.promise, resolveUnverified: async () => undefined },
-            adminUserId:  ADMIN,
             wakeReporter: () => undefined,
             wakeExecutor: () => undefined,
         });

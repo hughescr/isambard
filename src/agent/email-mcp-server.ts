@@ -743,7 +743,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                         });
 
                         // Fast-path only when ALL recipients are allowlisted (cc is undefined for sendEmail)
-                        const isAllAllowed = toAddresses.every(addr => allowlist?.isAllowed('email', addr.address) ?? false);
+                        const isAllAllowed = allowlist?.isAllowed('email', ...toAddresses.map(addr => addr.address)) ?? false;
                         return submitOrRequestApproval('sendEmail', uid, isAllAllowed, rateLimitWarning, 'Sent successfully.');
                     })),
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }

@@ -146,7 +146,6 @@ describe('setupEmail — isSendableChannel type guard', () => {
         options = {
             emailConfig:           MINIMAL_EMAIL_CONFIG,
             client:                {} as unknown as Client,
-            adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
             // Provide a pre-created wildDuckClient so WildDuck init() is skipped
             wildDuckClient:        {
@@ -547,7 +546,6 @@ describe('setupEmail — createEmailMcpServerInstance', () => {
         options = {
             emailConfig:           MINIMAL_EMAIL_CONFIG,
             client:                { channels: { fetch: mock(async () => ({ send: mock(async () => undefined) })) } } as unknown as Client,
-            adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
             wildDuckClient:        {
                 getUserAddresses:   mock(async () => []),
@@ -1326,7 +1324,6 @@ describe('setupEmail — listener', () => {
         const result = await setupEmail({
             emailConfig:           MINIMAL_EMAIL_CONFIG,
             client:                {} as unknown as Client,
-            adminDiscordUserId:    'admin-user-id',
             adminDiscordChannelId: ADMIN_REVIEW_CHANNEL_ID,
             wildDuckClient:        {
                 getUserAddresses: mock(async () => []),

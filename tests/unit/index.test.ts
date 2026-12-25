@@ -1224,6 +1224,34 @@ describe('createApp', () => {
             return { type: 'compaction_failed', at: new Date() };
         }
 
+        test("hands the bot the admin's Discord user id, without which it would refuse every approval click", async () => {
+            wireHappyPath(spies);
+            const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
+                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+            });
+            spies.push(createBotSpy);
+
+            await staticIndexModule.createApp();
+
+            expect(createBotSpy.mock.calls[0]?.[0].adminDiscordUserId).toBe('423276934781468692');
+        });
+
+        test('an allowlist that cannot be read stops the start', async () => {
+            wireHappyPath(spies);
+            const damaged = new Error('damaged contact');
+            const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot');
+            // @ts-expect-error - Mocking constructor
+            spies.push(createBotSpy, spyOn(staticStorageModule, 'PersonAllowlist').mockImplementation(() => ({
+                load: () => {
+                    throw damaged;
+                },
+            })));
+
+            await expect(staticIndexModule.createApp()).rejects.toBe(damaged);
+
+            expect(createBotSpy).not.toHaveBeenCalled();
+        });
+
         test('passes a working isPerchPaused function into createDiscordBot, initially false', async () => {
             wireHappyPath(spies, { dailyCostCeilingUsd: 1, timezone: 'UTC' });
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
@@ -1680,7 +1708,7 @@ describe('createApp', () => {
             expect(discardSpy.mock.calls).toEqual([[storeSpy.mock.calls[0][0]]]);
         });
 
-        test('a contact approval request too long for its card fails and stores no pending request', async () => {
+        test('a contact approval request with notes too long for its card is posted, and stored in full', async () => {
             wireHappyPath(spies, {}, {}, false, false);
             const createMcpSharedDepsSpy = spyOn(staticMcpServersModule, 'createMcpSharedDeps');
             const sendToChannelSpy = spyOn(DiscordCapabilityImpl.prototype, 'sendToChannel').mockResolvedValue({ status: 'sent' });
@@ -1694,11 +1722,12 @@ describe('createApp', () => {
             await createApp();
 
             const sendApprovalRequest = createMcpSharedDepsSpy.mock.calls[0][0].contacts!.sendApprovalRequest;
-            // Discord allows 1024 characters in an embed field
-            await expect(sendApprovalRequest({ action: 'create', displayName: 'Alice', addIdentifiers: [], notes: 'n'.repeat(1025) })).rejects.toThrow('Received one or more errors');
+            // Discord allows 1024 characters in an embed field; the card shortens the notes, the request does not.
+            const details = { action: 'create' as const, displayName: 'Alice', addIdentifiers: [], notes: 'n'.repeat(1025) };
+            await sendApprovalRequest(details);
 
-            expect(storeSpy).not.toHaveBeenCalled();
-            expect(sendToChannelSpy).not.toHaveBeenCalled();
+            expect(storeSpy.mock.calls).toEqual([[expect.any(String), details]]);
+            expect(sendToChannelSpy).toHaveBeenCalledTimes(1);
         });
 
         test('threads the top-level admin review channel into setupEmail\'s options', async () => {

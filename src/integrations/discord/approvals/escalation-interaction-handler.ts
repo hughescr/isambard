@@ -10,8 +10,6 @@ import { parseCustomId } from '@/utils';
 export interface ApprovedActionEscalationHandlerDeps {
     /** Keep the methods bound to their backend. */
     backend:      Pick<ApprovedOutboundActionBackend, 'get' | 'resolveUnverified'>
-    /** The only user who may press the buttons. */
-    adminUserId:  string
     /** Report a "Mark sent" straight away (card and Izzy). */
     wakeReporter: () => void
     /** Send a "Resend" straight away, through the executor's own claim → send → settle. */
@@ -22,8 +20,7 @@ export interface ApprovedActionEscalationHandlerDeps {
 
 /**
  * Handles the admin's "Mark sent" and "Resend" buttons on an approved action whose outcome has
- * been unknown for 24 hours (#125). Only the admin may press them; anyone else is told so
- * privately, before anything is read or written.
+ * been unknown for 24 hours (#125). The bot's click routing lets only the admin's clicks through.
  *
  * Each button carries the row id and the `updatedAt` revision of the unknown episode it was drawn
  * for. The click reads the row consistently and acts only if it is still `unverified` at that
@@ -51,10 +48,6 @@ export class ApprovedActionEscalationHandler {
     }
 
     async handleButton(interaction: ButtonInteraction): Promise<void> {
-        if(interaction.user.id !== this.deps.adminUserId) {
-            await this.replyPrivately(interaction, 'Only the admin can resolve this action.');
-            return;
-        }
         const parsed = parseCustomId(interaction.customId);
         if(parsed?.value === undefined) {
             await this.replyPrivately(interaction, 'This button is not recognised.');

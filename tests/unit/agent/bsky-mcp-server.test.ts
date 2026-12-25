@@ -2370,7 +2370,7 @@ describe('createBskyMCPServer', () => {
 
         test('should require ALL recipients to be allowlisted (not just any one)', async () => {
             // Mutant 5: every → some — if "some" were used, one allowlisted recipient would bypass approval
-            const isAllowedMock = mock((_platform: string, value: string) => value === 'alice.bsky.social');
+            const isAllowedMock = mock((_platform: string, ...handles: string[]) => handles.every(handle => handle === 'alice.bsky.social'));
             const mockAllowlist: PersonAllowlist = {
                 isAllowed: isAllowedMock,
             } as unknown as PersonAllowlist;
@@ -2385,6 +2385,8 @@ describe('createBskyMCPServer', () => {
 
             const result = await handler({ recipients: ['alice.bsky.social', 'bob.bsky.social'], text: 'Hello both!' });
 
+            // One question for the whole message, not one per recipient
+            expect(isAllowedMock.mock.calls).toEqual([['bsky', 'alice.bsky.social', 'bob.bsky.social']]);
             // Bob is NOT allowlisted, so approval should be triggered even though Alice is
             expect(mockClient.sendDirectMessage).not.toHaveBeenCalled();
             expect(sendDMApprovalRequest).toHaveBeenCalledTimes(1);
@@ -2392,7 +2394,7 @@ describe('createBskyMCPServer', () => {
         });
 
         test('should allow DM when recipient handle is allowlisted', async () => {
-            const isAllowedMock = mock((_platform: string, value: string) => value === 'alice.bsky.social');
+            const isAllowedMock = mock((_platform: string, ...handles: string[]) => handles.every(handle => handle === 'alice.bsky.social'));
             const mockAllowlist: PersonAllowlist = {
                 isAllowed: isAllowedMock,
             } as unknown as PersonAllowlist;
@@ -2412,7 +2414,7 @@ describe('createBskyMCPServer', () => {
         test('should include all recipients in approval request (not just non-allowlisted)', async () => {
             // Approval request receives ALL resolved handles, regardless of allowlist status.
             // The embed shows all participants so the admin knows who the DM is for.
-            const isAllowedMock = mock((_platform: string, value: string) => value === 'alice.bsky.social');
+            const isAllowedMock = mock((_platform: string, ...handles: string[]) => handles.every(handle => handle === 'alice.bsky.social'));
             const mockAllowlist: PersonAllowlist = {
                 isAllowed: isAllowedMock,
             } as unknown as PersonAllowlist;

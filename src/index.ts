@@ -292,14 +292,15 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
     // Create unified PersonAllowlist singleton (always available — shared by email + bsky)
     const personAllowlist = new PersonAllowlist(storage.db);
-    logger.info('Loading person allowlist...');
-    await personAllowlist.load();
-    logger.info('Person allowlist loaded');
+    // Read once here only to stop the start on a damaged contact; every check reads the database again.
+    personAllowlist.load();
+    logger.info('Person allowlist read');
 
     // Create AllowlistSagaBackend, AllowlistSagaExecutor, and AllowlistInteractionHandler.
     // These are shared between email and bsky approval flows to start the allowlist saga.
     const allowlistSagaBackend = new AllowlistSagaBackend(storage.db);
     const allowlistSagaExecutor = new AllowlistSagaExecutor({
+        db:             storage.db,
         contactBackend: storage.contactBackend,
         personAllowlist,
         allowlistSagaBackend,
@@ -461,7 +462,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 emailSetup = await setupEmail({
                     emailConfig:           config.email,
                     client:                discordInfra.discordClient,
-                    adminDiscordUserId:    config.adminDiscordUserId,
                     adminDiscordChannelId: config.adminDiscordChannelId,
                     activityLogger,
                     wildDuckClient:        stableWildDuckClient,
@@ -728,13 +728,13 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const { calendarService, calendarHandler } = createCalendarIntegration(storage.db, config.storage.encryptionKey, healthRegistry, config.adminDiscordUserId);
 
     // Set up Contacts approval handler (always available — the database is required)
-    const contactApprovalHandler = new ContactApprovalHandler(storage.contactBackend, personAllowlist);
+    const contactApprovalHandler = new ContactApprovalHandler(storage.contactBackend);
 
     // Build sendContactApprovalRequest callback — posts approval embed to the admin review channel.
     // Always wired: the admin review channel is required top-level config, independent of email.
     const sendContactApprovalRequest = async (details: ContactChangeRequest): Promise<void> => {
         const uuid = crypto.randomUUID();
-        // Built before the request is stored: it throws when the details do not fit in an embed.
+        // Built before the request is stored, so that a card that cannot be built leaves no request behind.
         const { embed, actionRow } = buildContactApprovalEmbed(details, uuid);
         contactApprovalHandler.storePendingRequest(uuid, details);
         try {
@@ -1002,13 +1002,12 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     );
 
     // Create contacts command handler
-    const contactCommandHandler = new ContactCommandHandler(storage.contactBackend, config.adminDiscordUserId, contactApprovalHandler, personAllowlist);
+    const contactCommandHandler = new ContactCommandHandler(storage.contactBackend, config.adminDiscordUserId, contactApprovalHandler);
 
     // #125: the admin's "Mark sent" / "Resend" on an outcome unknown for 24 h. Both are conditional
     // writes on the row's unknown episode; a Resend is sent only by the executor's own claim path.
     const approvedActionEscalationHandler = new ApprovedActionEscalationHandler({
         backend:      approvedOutboundActionBackend,
-        adminUserId:  config.adminDiscordUserId,
         wakeReporter: () => {
             approvedActionOutcomeReporter.wake();
         },
@@ -1040,6 +1039,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         contextBuilder,
         emailSetup,
         adminReviewChannelId:     config.adminDiscordChannelId,
+        adminDiscordUserId:       config.adminDiscordUserId,
         bskySetup,
         allowlistHandler,
         allowlistInteractionHandler,

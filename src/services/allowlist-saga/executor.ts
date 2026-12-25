@@ -1,3 +1,5 @@
+import type { Database } from 'bun:sqlite';
+import { logger } from '@hughescr/logger';
 import type { AllowlistSagaBackend } from './backend';
 import type {
     AllowlistSaga,
@@ -7,12 +9,18 @@ import type {
 } from './types';
 import { InvariantViolationError } from '@/errors';
 import {
+    contactFingerprint,
+    immediateTransaction,
+    type Contact,
     type ContactBackend,
+    type ContactIdentifier,
     type PersonId,
     type PersonAllowlist
 } from '@/storage';
 
 interface AllowlistSagaExecutorDeps {
+    /** The open database that holds the three stores below. */
+    db:                   Database
     contactBackend:       ContactBackend
     personAllowlist:      PersonAllowlist
     allowlistSagaBackend: AllowlistSagaBackend
@@ -27,11 +35,29 @@ export type SagaUnavailableResult
     = | { action: 'unavailable', reason: 'not_found' | 'wrong_state' | 'invalid_step_data' }
       | { action: 'unavailable', reason: 'already_completed', personId: PersonId, displayName: string };
 
+/**
+ * A person to show to the admin, with the address that a "yes" links to them. The buttons under them
+ * carry the {@link contactFingerprint} of the contact that is shown.
+ */
+interface SagaReviewResult {
+    action:        'review_match'
+    sagaId:        string
+    address:       ContactIdentifier
+    matchPersonId: PersonId
+    /**
+     * Why the decision was refused; it changed no contact and allowlisted nobody. `moved_on`: the
+     * click was made on a card that showed another person, or this person before a change.
+     * `address_taken`: the address belongs to this person, whom the card did not show, or whom the
+     * admin just declined.
+     */
+    refused?:      'moved_on' | 'address_taken'
+}
+
 /** Result of a saga step — tells the caller what UI action to take */
 export type SagaStepResult
     = | { action: 'completed', personId: PersonId, displayName: string }
       | { action: 'need_name', sagaId: string, hint?: string }
-      | { action: 'review_match', sagaId: string, matchPersonId: PersonId }
+      | SagaReviewResult
       | SagaUnavailableResult;
 
 /** Results returned after the initial saga start, suitable for rendering in an existing interaction. */
@@ -40,6 +66,17 @@ export type SagaInteractionResult = Exclude<SagaStepResult, { action: 'need_name
 type OpenSagaState = OpenAllowlistSaga['state'];
 type SagaInState<S extends AllowlistSaga['state']> = Extract<AllowlistSaga, { state: S }>;
 type LoadedSaga<S extends OpenSagaState> = { saga: SagaInState<S> } | { unavailable: SagaUnavailableResult };
+
+/** The question whether the address of `saga` belongs to this person. */
+function askAbout(saga: OpenAllowlistSaga, matchPersonId: PersonId): SagaReviewResult {
+    return { action: 'review_match', sagaId: saga.id, address: { platform: saga.platform, value: saga.identifierValue }, matchPersonId };
+}
+
+/** The name for a new contact: the one that the admin gave, else the best one known. */
+function newContactName(saga: OpenAllowlistSaga): string {
+    const adminDisplayName = saga.state === 'pending_review' ? saga.adminDisplayName : undefined;
+    return adminDisplayName ?? saga.displayNameHint ?? saga.identifierValue;
+}
 
 function isInState<S extends AllowlistSaga['state']>(saga: AllowlistSaga, states: readonly S[]): saga is SagaInState<S> {
     return (states as readonly AllowlistSaga['state'][]).includes(saga.state);
@@ -89,21 +126,25 @@ export class AllowlistSagaExecutor {
 
     /**
      * Handle admin providing a display name.
-     * Performs fuzzy match against existing contacts.
+     * Performs fuzzy match against existing contacts. When a review has already started (its first
+     * card may never have been shown), the name given then stands and the current match is returned.
      */
     async submitName(sagaId: string, displayName: string): Promise<SagaInteractionResult> {
-        const loaded = await this.loadOpen(sagaId, ['pending_name']);
+        const loaded = this.loadOpen(sagaId, ['pending_name', 'pending_review']);
         if('unavailable' in loaded) {
             return loaded.unavailable;
         }
         const { saga } = loaded;
+        if(saga.state === 'pending_review') {
+            return this.currentMatch(saga);
+        }
 
         // Fuzzy match
         const matches = await this.deps.contactBackend.fuzzyLookup(displayName);
 
         if(matches.length === 0) {
             // No matches — create contact and complete
-            return this.createAndComplete(saga, displayName);
+            return this.decide(() => this.createAndComplete(saga, displayName));
         }
 
         // Has matches — enter review state
@@ -111,88 +152,101 @@ export class AllowlistSagaExecutor {
         if(firstMatch === undefined) {
             throw new InvariantViolationError('submitName', 'fuzzyMatches[0] undefined despite matches.length > 0');
         }
-        await this.deps.allowlistSagaBackend.enterReview(saga, {
+        this.deps.allowlistSagaBackend.enterReview(saga, {
             adminDisplayName: displayName,
             fuzzyMatches:     matches.map(c => c.personId),
         });
-        return { action: 'review_match', sagaId, matchPersonId: firstMatch.personId };
+        return askAbout(saga, firstMatch.personId);
     }
 
     /**
-     * Admin confirms a fuzzy match — link identifier to existing contact and complete.
+     * Admin confirms a fuzzy match — link identifier to existing contact and complete, unless the
+     * identifier belongs to somebody else by now.
+     *
+     * @param shown the {@link contactFingerprint} on the clicked button
      */
-    async confirmMatch(sagaId: string): Promise<SagaInteractionResult> {
-        const loaded = await this.loadOpen(sagaId, ['pending_review']);
-        if('unavailable' in loaded) {
-            return loaded.unavailable;
-        }
-        const { saga } = loaded;
-        const personId = saga.fuzzyMatches[saga.matchIndex];
-        if(personId === undefined) {
-            // The schema rejects an out-of-range cursor on read and write; only a row that bypassed it lands here.
-            return { action: 'unavailable', reason: 'invalid_step_data' };
-        }
-
-        // Add the identifier to the existing contact
-        await this.deps.contactBackend.addIdentifier(personId, {
-            platform: saga.platform,
-            value:    saga.identifierValue,
+    async confirmMatch(sagaId: string, shown: string | undefined): Promise<SagaInteractionResult> {
+        return this.decide(() => {
+            const review = this.loadReview(sagaId, shown);
+            if('instead' in review) {
+                return review.instead;
+            }
+            const { saga, current, contact } = review;
+            if(contact === undefined) {
+                // The card said that the contact was not found.
+                return { ...current, refused: 'moved_on' };
+            }
+            const { personId, displayName } = contact;
+            const refused = this.refuseTakenAddress(saga, newContactName(saga), personId);
+            if(refused) {
+                return refused;
+            }
+            this.deps.contactBackend.changeContact(personId, {
+                addIdentifiers: [{ platform: saga.platform, value: saga.identifierValue }],
+            });
+            this.deps.personAllowlist.addMember(personId, { addedBy: saga.addedBy });
+            this.deps.allowlistSagaBackend.complete(saga, personId);
+            return { action: 'completed', personId, displayName };
         });
-
-        // Add to allowlist
-        await this.deps.personAllowlist.addPerson(personId, { addedBy: saga.addedBy });
-        await this.deps.personAllowlist.refreshPerson(personId);
-
-        // Get display name for result
-        const contact = await this.deps.contactBackend.getContact(personId);
-
-        await this.deps.allowlistSagaBackend.complete(saga, personId);
-
-        return { action: 'completed', personId, displayName: contact?.displayName ?? personId };
     }
 
     /**
      * Admin skips current match — show next match or transition to create.
+     *
+     * @param shown the {@link contactFingerprint} on the clicked button
      */
-    async skipMatch(sagaId: string): Promise<SagaInteractionResult> {
-        const loaded = await this.loadOpen(sagaId, ['pending_review']);
-        if('unavailable' in loaded) {
-            return loaded.unavailable;
-        }
-        const { saga } = loaded;
+    async skipMatch(sagaId: string, shown: string | undefined): Promise<SagaInteractionResult> {
+        return this.decide(() => {
+            const review = this.loadReview(sagaId, shown);
+            if('instead' in review) {
+                return review.instead;
+            }
+            const { saga } = review;
 
-        const nextIndex = saga.matchIndex + 1;
-        const nextMatch = saga.fuzzyMatches[nextIndex];
-        if(nextMatch !== undefined) {
-            // More matches to review
-            await this.deps.allowlistSagaBackend.advanceCursor(saga, nextIndex);
-            return { action: 'review_match', sagaId, matchPersonId: nextMatch };
-        }
+            const nextIndex = saga.matchIndex + 1;
+            const nextMatch = saga.fuzzyMatches[nextIndex];
+            if(nextMatch !== undefined) {
+                // More matches to review
+                this.deps.allowlistSagaBackend.advanceCursor(saga, nextIndex);
+                return askAbout(saga, nextMatch);
+            }
 
-        // No more matches — create new contact
-        return this.createAndComplete(saga, saga.adminDisplayName ?? saga.displayNameHint ?? saga.identifierValue);
+            // No more matches — create new contact
+            return this.createAndComplete(saga, newContactName(saga));
+        });
     }
 
     /**
      * Admin explicitly requests creating a new contact (skipping remaining matches).
      */
     async createNew(sagaId: string): Promise<SagaInteractionResult> {
-        const loaded = await this.loadOpen(sagaId, ['pending_name', 'pending_review']);
-        if('unavailable' in loaded) {
-            return loaded.unavailable;
-        }
-        const { saga } = loaded;
+        return this.decide(() => {
+            const loaded = this.loadOpen(sagaId, ['pending_name', 'pending_review']);
+            if('unavailable' in loaded) {
+                return loaded.unavailable;
+            }
+            return this.createAndComplete(loaded.saga, newContactName(loaded.saga));
+        });
+    }
 
-        const adminDisplayName = saga.state === 'pending_review' ? saga.adminDisplayName : undefined;
-        return this.createAndComplete(saga, adminDisplayName ?? saga.displayNameHint ?? saga.identifierValue);
+    /**
+     * Internal: make a decision in one transaction, so that a failure changes neither the contact,
+     * nor the allowlist, nor the saga, and the admin can click again.
+     */
+    private decide(decision: () => SagaInteractionResult): SagaInteractionResult {
+        const result = immediateTransaction(this.deps.db, decision);
+        if(result.action === 'completed') {
+            logger.info({ personId: result.personId, msg: 'Allowlist saga: person added to the allowlist' });
+        }
+        return result;
     }
 
     /**
      * Internal: load a saga a step can advance, or explain why the step is unavailable.
      * A completed saga reports its result so a repeated click can re-render it.
      */
-    private async loadOpen<S extends OpenSagaState>(sagaId: string, accepted: readonly S[]): Promise<LoadedSaga<S>> {
-        const lookup = await this.deps.allowlistSagaBackend.get(sagaId);
+    private loadOpen<S extends OpenSagaState>(sagaId: string, accepted: readonly S[]): LoadedSaga<S> {
+        const lookup = this.deps.allowlistSagaBackend.get(sagaId);
         if(lookup.status === 'not_found') {
             return { unavailable: { action: 'unavailable', reason: 'not_found' } };
         }
@@ -205,25 +259,72 @@ export class AllowlistSagaExecutor {
         }
         if(saga.state === 'completed') {
             const personId = saga.resultPersonId;
-            const contact  = await this.deps.contactBackend.getContact(personId);
+            const contact  = this.deps.contactBackend.readContact(personId);
             return { unavailable: { action: 'unavailable', reason: 'already_completed', personId, displayName: contact?.displayName ?? personId } };
         }
         return { unavailable: { action: 'unavailable', reason: 'wrong_state' } };
     }
 
-    /** Internal: create contact and add to allowlist */
-    private async createAndComplete(saga: OpenAllowlistSaga, displayName: string): Promise<SagaInteractionResult> {
-        const personId = await this.deps.contactBackend.findOrCreate(
+    /** Internal: the person whom a saga in review asks about now. */
+    private currentMatch(saga: SagaInState<'pending_review'>): SagaReviewResult | SagaUnavailableResult {
+        const matchPersonId = saga.fuzzyMatches[saga.matchIndex];
+        if(matchPersonId === undefined) {
+            // The schema rejects an out-of-range cursor on read and write; only a row that bypassed it lands here.
+            return { action: 'unavailable', reason: 'invalid_step_data' };
+        }
+        return askAbout(saga, matchPersonId);
+    }
+
+    /**
+     * Internal: load a saga in review with its current match, or what to show instead. A click is
+     * refused with the current match unless its card showed that contact as it is now: the review
+     * may have moved on, and the contact may have changed or given its id to another one.
+     */
+    private loadReview(sagaId: string, shown: string | undefined): { saga: SagaInState<'pending_review'>, current: SagaReviewResult, contact: Contact | undefined } | { instead: SagaInteractionResult } {
+        const loaded = this.loadOpen(sagaId, ['pending_review']);
+        if('unavailable' in loaded) {
+            return { instead: loaded.unavailable };
+        }
+        const { saga } = loaded;
+        const current  = this.currentMatch(saga);
+        if(current.action === 'unavailable') {
+            return { instead: current };
+        }
+        const contact = this.deps.contactBackend.readContact(current.matchPersonId);
+        if(shown !== contactFingerprint(current.matchPersonId, contact)) {
+            return { instead: { ...current, refused: 'moved_on' } };
+        }
+        return { saga, current, contact };
+    }
+
+    /**
+     * Internal: refuse a decision when the address belongs to somebody by now, but not to
+     * `confirmed`, the person whom the admin confirmed; the review then asks about the owners.
+     * Only a card that showed a person may allowlist them. Call inside {@link decide}.
+     */
+    private refuseTakenAddress(saga: OpenAllowlistSaga, adminDisplayName: string, confirmed?: PersonId): SagaReviewResult | undefined {
+        const owners = this.deps.contactBackend.resolveContacts(saga.platform, saga.identifierValue).map(contact => contact.personId);
+        const [first] = owners;
+        if(first === undefined || owners.some(owner => owner === confirmed)) {
+            return undefined;
+        }
+        this.deps.allowlistSagaBackend.enterReview(saga, { adminDisplayName, fuzzyMatches: owners });
+        return { ...askAbout(saga, first), refused: 'address_taken' };
+    }
+
+    /** Internal: create contact and add to allowlist, unless the address is taken; call inside {@link decide}. */
+    private createAndComplete(saga: OpenAllowlistSaga, newDisplayName: string): SagaInteractionResult {
+        const refused = this.refuseTakenAddress(saga, newDisplayName);
+        if(refused) {
+            return refused;
+        }
+        const { personId, displayName } = this.deps.contactBackend.findOrCreate(
             saga.platform,
             saga.identifierValue,
-            displayName
+            newDisplayName
         );
-
-        await this.deps.personAllowlist.addPerson(personId, { addedBy: saga.addedBy });
-
-        await this.deps.allowlistSagaBackend.complete(saga, personId);
-
-        const contact = await this.deps.contactBackend.getContact(personId);
-        return { action: 'completed', personId, displayName: contact?.displayName ?? displayName };
+        this.deps.personAllowlist.addMember(personId, { addedBy: saga.addedBy });
+        this.deps.allowlistSagaBackend.complete(saga, personId);
+        return { action: 'completed', personId, displayName };
     }
 }

@@ -4,7 +4,7 @@ import { mockLogger } from '../../../setup';
 import { AllowlistInteractionHandler, type AllowlistInteractionHandlerDeps } from '@/integrations/discord/allowlist-interaction-handler';
 import { BLUE, BRIGHT_GREEN } from '@/integrations/discord/colors';
 import type { AllowlistSagaExecutor, SagaStepResult, SagaInteractionResult } from '@/services';
-import type { ContactBackend, Contact, PersonId } from '@/storage';
+import { contactFingerprint, type ContactBackend, type Contact, type PersonId } from '@/storage';
 
 // ---------------------------------------------------------------------------
 // Test constants
@@ -20,6 +20,29 @@ async function drainMicrotasks(ticks = 10): Promise<void> {
 const SAGA_ID           = 'saga-abc-123';
 const PERSON_ID         = 'person-xyz' as PersonId;
 const DISPLAY_NAME      = 'Alice Example';
+/** The address under review; escaping shows in it. */
+const ADDRESS           = { platform: 'email', value: 'a*new*@example.com' } as const;
+const ADDRESS_FIELD     = { name: 'Address to link', value: String.raw`email: a\*new\*@example.com`, inline: false };
+const CLICK_FAILED_REPLY = { content: 'An error occurred processing your request. Please try again.', flags: MessageFlags.Ephemeral };
+
+/** Whether a handler that is already running finishes before Discord has taken its reply. */
+async function finishesBefore(reply: ReturnType<typeof mock>, handled: Promise<void>): Promise<boolean> {
+    const sent = Promise.withResolvers<void>();
+    reply.mockImplementation(() => sent.promise);
+    let settled = false;
+    const observed = handled.then(() => {
+        settled = true;
+        return undefined;
+    });
+    try {
+        await drainMicrotasks(20);
+        expect(reply).toHaveBeenCalledTimes(1);
+        return settled;
+    } finally {
+        sent.resolve();
+        await observed;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Mock factories
@@ -77,6 +100,9 @@ function makeContact(overrides: Partial<Contact> = {}): Contact {
         ...overrides,
     };
 }
+
+/** What the buttons under the default contact carry. */
+const FINGERPRINT = contactFingerprint(PERSON_ID, makeContact());
 
 function makeDeps(overrides: {
     executor?:       Partial<AllowlistSagaExecutor>
@@ -180,7 +206,7 @@ describe('AllowlistInteractionHandler', () => {
             expect(mockLogger.error).not.toHaveBeenCalled();
         });
 
-        test('a failing "name required" reply is logged and shown as the error embed', async () => {
+        test('a failing "name required" reply is only logged; the card stays as it is', async () => {
             const { interaction, editReply, followUp } = makeModalInteraction(`allowlist-name:${SAGA_ID}`, '  ');
             const followUpError = new Error('interaction expired');
             followUp.mockImplementation(async () => {
@@ -190,8 +216,8 @@ describe('AllowlistInteractionHandler', () => {
             await handler.handleModalSubmit(interaction);
 
             expect(deps.executor.submitName).not.toHaveBeenCalled();
-            expect(mockLogger.error).toHaveBeenCalledWith({ err: followUpError, sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process name submission' });
-            expect(editReply).toHaveBeenCalledTimes(1);
+            expect(mockLogger.warn.mock.calls).toEqual([[{ err: followUpError, msg: 'Failed to send a private reply to an approval click' }]]);
+            expect(editReply).not.toHaveBeenCalled();
         });
 
         test('renders completed embed when submitName returns completed', async () => {
@@ -209,13 +235,13 @@ describe('AllowlistInteractionHandler', () => {
 
         test('renders review_match embed with buttons when submitName returns review_match', async () => {
             const { interaction, editReply } = makeModalInteraction(`allowlist-name:${SAGA_ID}`);
-            deps.executor.submitName = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            deps.executor.submitName = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
 
             await handler.handleModalSubmit(interaction);
 
             const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string } }[], components: { components: { data: { custom_id?: string } }[] }[] };
             expect(call.embeds[0].data.title).toBe('Is this the same person?');
-            expect(call.components[0].components[0].data.custom_id).toContain('allowlist-yes:');
+            expect(call.components[0].components[0].data.custom_id).toBe(`allowlist-yes:${SAGA_ID}:${FINGERPRINT}`);
         });
 
         test.each(['not_found', 'wrong_state', 'invalid_step_data'] as const)('renders the no-longer-active embed when submitName is unavailable (%s)', async (reason) => {
@@ -235,7 +261,7 @@ describe('AllowlistInteractionHandler', () => {
         });
 
         test('re-renders the completed embed when a repeated click finds the saga already completed', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
             deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({
                 action: 'unavailable', reason: 'already_completed', personId: PERSON_ID, displayName: 'Bob Jones',
             }));
@@ -250,19 +276,18 @@ describe('AllowlistInteractionHandler', () => {
             expect(call.components).toEqual([]);
         });
 
-        test('logs error and renders error embed when submitName throws', async () => {
-            const { interaction, editReply } = makeModalInteraction(`allowlist-name:${SAGA_ID}`);
+        test('a failed submission is logged and answered privately; the card keeps its controls for another try', async () => {
+            const { interaction, editReply, followUp } = makeModalInteraction(`allowlist-name:${SAGA_ID}`);
+            const failure = new Error('database failure');
             deps.executor.submitName = mock(async (): Promise<SagaInteractionResult> => {
-                throw new Error('database failure');
+                throw failure;
             });
 
             await handler.handleModalSubmit(interaction);
 
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
-            expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process name submission' }));
-            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string, description?: string } }[], components: unknown[] };
-            expect(call.embeds[0].data.title).toBe('Error');
-            expect(call.embeds[0].data.description).toBe('An error occurred processing the allowlist flow.');
+            expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process name submission' }]]);
+            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
+            expect(editReply).not.toHaveBeenCalled();
         });
     });
 
@@ -288,37 +313,113 @@ describe('AllowlistInteractionHandler', () => {
         });
 
         test('allowlist-yes calls confirmMatch', async () => {
-            const { interaction, deferUpdate, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
+            const { interaction, deferUpdate, editReply, followUp } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:abc:2`);
 
             await handler.handleButton(interaction);
 
             expect(deferUpdate).toHaveBeenCalledTimes(1);
-            expect(deps.executor.confirmMatch).toHaveBeenCalledWith(SAGA_ID);
+            expect(deps.executor.confirmMatch).toHaveBeenCalledWith(SAGA_ID, 'abc:2');
             expect(editReply).toHaveBeenCalledTimes(1);
-        });
-
-        test('drops a segment after a second colon rather than folding it into sagaId', async () => {
-            // Real sagaIds are crypto.randomUUID() and never contain colons; this exercises the
-            // interaction-route codec's id/value boundary on an off-spec input. Under the shared
-            // `prefix:id:value` grammar, a third colon-delimited segment is the codec's `value`
-            // slot, not part of the id — unlike the old ad hoc indexOf(':') parse this handler
-            // used to have, which folded everything after the first colon into sagaId.
-            const { interaction, deferUpdate } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:extra`);
-
-            await handler.handleButton(interaction);
-
-            expect(deferUpdate).toHaveBeenCalledTimes(1);
-            expect(deps.executor.confirmMatch).toHaveBeenCalledWith(SAGA_ID);
+            expect(followUp).not.toHaveBeenCalled();
         });
 
         test('allowlist-next calls skipMatch', async () => {
-            const { interaction, deferUpdate, editReply } = makeButtonInteraction(`allowlist-next:${SAGA_ID}`);
+            const { interaction, deferUpdate, editReply } = makeButtonInteraction(`allowlist-next:${SAGA_ID}:abc:2`);
 
             await handler.handleButton(interaction);
 
             expect(deferUpdate).toHaveBeenCalledTimes(1);
-            expect(deps.executor.skipMatch).toHaveBeenCalledWith(SAGA_ID);
+            expect(deps.executor.skipMatch).toHaveBeenCalledWith(SAGA_ID, 'abc:2');
             expect(editReply).toHaveBeenCalledTimes(1);
+        });
+
+        test('a button without the person it was drawn for names nobody', async () => {
+            await handler.handleButton(makeButtonInteraction(`allowlist-yes:${SAGA_ID}`).interaction);
+            await handler.handleButton(makeButtonInteraction(`allowlist-next:${SAGA_ID}`).interaction);
+
+            expect(deps.executor.confirmMatch).toHaveBeenCalledWith(SAGA_ID, undefined);
+            expect(deps.executor.skipMatch).toHaveBeenCalledWith(SAGA_ID, undefined);
+        });
+
+        describe('a click for another person than the one now under review', () => {
+            const MOVED_ON = {
+                content: 'Nothing was changed: the person now under review is not the one that your card showed, or their contact has changed since. Check the person on the card before you choose.',
+                flags:   MessageFlags.Ephemeral,
+            };
+
+            beforeEach(() => {
+                deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID, refused: 'moved_on' }));
+            });
+
+            test('shows the person now under review and says privately that nothing changed', async () => {
+                const { interaction, editReply, followUp } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+
+                await handler.handleButton(interaction);
+
+                const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string } }[], components: { components: { data: { custom_id?: string } }[] }[] };
+                expect(call.embeds[0].data.title).toBe('Is this the same person?');
+                expect(call.components[0].components[0].data.custom_id).toBe(`allowlist-yes:${SAGA_ID}:${FINGERPRINT}`);
+                expect(followUp.mock.calls).toEqual([[MOVED_ON]]);
+            });
+
+            test('says privately that the address is taken when that is the reason', async () => {
+                deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID, refused: 'address_taken' }));
+                const { interaction, followUp } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+
+                await handler.handleButton(interaction);
+
+                expect(followUp.mock.calls).toEqual([[{
+                    content: 'Nobody was added to the allowlist: this address is already linked to the person on the card. To give it to somebody else, unlink it from them first.',
+                    flags:   MessageFlags.Ephemeral,
+                }]]);
+            });
+
+            test('still says so when the card cannot be redrawn', async () => {
+                const { interaction, editReply, followUp } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+                editReply.mockRejectedValue(new Error('unknown message'));
+
+                await handler.handleButton(interaction);
+
+                expect(followUp.mock.calls).toEqual([[MOVED_ON]]);
+                expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+            });
+        });
+
+        describe('a step that worked but whose card could not be updated', () => {
+            const NOT_UPDATED = { content: 'Your click was processed, but the card could not be updated.', flags: MessageFlags.Ephemeral };
+
+            test('is not reported as failed when the edit fails', async () => {
+                const failure = new Error('unknown message');
+                const { interaction, editReply, followUp } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+                editReply.mockRejectedValue(failure);
+
+                await handler.handleButton(interaction);
+
+                expect(editReply).toHaveBeenCalledTimes(1);
+                expect(followUp.mock.calls).toEqual([[NOT_UPDATED]]);
+                expect(mockLogger.error).not.toHaveBeenCalled();
+                expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, sagaId: SAGA_ID, msg: 'Allowlist saga: failed to show a result on its card' }]]);
+            });
+
+            test('is not reported as failed when the next person cannot be read', async () => {
+                const { interaction, editReply, followUp } = makeButtonInteraction(`allowlist-next:${SAGA_ID}:0`);
+                deps.executor.skipMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
+                deps.contactBackend.getContact = mock(async (): Promise<Contact | undefined> => {
+                    throw new Error('database is locked');
+                });
+
+                await handler.handleButton(interaction);
+
+                expect(editReply).not.toHaveBeenCalled();
+                expect(followUp.mock.calls).toEqual([[NOT_UPDATED]]);
+            });
+
+            test('waits for the private reply', async () => {
+                const { interaction, editReply, followUp } = makeButtonInteraction(`allowlist-create:${SAGA_ID}`);
+                editReply.mockRejectedValue(new Error('unknown message'));
+
+                expect(await finishesBefore(followUp, handler.handleButton(interaction))).toBe(false);
+            });
         });
 
         test('allowlist-create calls createNew', async () => {
@@ -343,18 +444,22 @@ describe('AllowlistInteractionHandler', () => {
             expect(deps.executor.createNew).not.toHaveBeenCalled();
         });
 
-        test('logs error and renders error embed when executor throws', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => {
-                throw new Error('saga failure');
+        test.each([
+            ['confirmMatch', `allowlist-yes:${SAGA_ID}:0`],
+            ['skipMatch', `allowlist-next:${SAGA_ID}:0`],
+            ['createNew', `allowlist-create:${SAGA_ID}`],
+        ] as const)('a failed %s is logged and answered privately; the card keeps its controls for another try', async (step, customId) => {
+            const { interaction, editReply, followUp } = makeButtonInteraction(customId);
+            const failure = new Error('saga failure');
+            deps.executor[step] = mock(async (): Promise<SagaInteractionResult> => {
+                throw failure;
             });
 
             await handler.handleButton(interaction);
 
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
-            expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error), sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process button' }));
-            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { title?: string } }[] };
-            expect(call.embeds[0].data.title).toBe('Error');
+            expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, sagaId: SAGA_ID, msg: 'Allowlist saga: failed to process button' }]]);
+            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
+            expect(editReply).not.toHaveBeenCalled();
         });
 
         describe('allowlist-startmodal', () => {
@@ -418,12 +523,12 @@ describe('AllowlistInteractionHandler', () => {
             const { interaction, followUp } = makeButtonInteraction('email-send-approveallowlist:42');
             deps.executor.start = mock(async (): Promise<SagaStepResult> => ({ action: 'need_name', sagaId: SAGA_ID, hint: DISPLAY_NAME }));
 
-            const { allowlistSuffix } = await handler.startFromApproval(interaction, 'email', 'alice@example.com', DISPLAY_NAME);
+            const { allowlistSuffix } = await handler.startFromApproval(interaction, ADDRESS.platform, ADDRESS.value, DISPLAY_NAME);
 
             expect(followUp).toHaveBeenCalledTimes(1);
             const followUpArgs = followUp.mock.calls[0]?.[0] as { content: string, components: { components: { data: { custom_id?: string, style?: ButtonStyle, label?: string } }[] }[], flags: MessageFlags };
             expect(followUpArgs.flags).toBe(MessageFlags.Ephemeral);
-            expect(followUpArgs.content).toBe('Add to allowlist:');
+            expect(followUpArgs.content).toBe(`Add to allowlist: ${ADDRESS_FIELD.value}`);
             const btn = followUpArgs.components[0]?.components[0];
             expect(btn.data.custom_id).toBe(`allowlist-startmodal:${SAGA_ID}`);
             expect(btn.data.style).toBe(ButtonStyle.Primary);
@@ -462,8 +567,8 @@ describe('AllowlistInteractionHandler', () => {
 
     describe('renderResult via handleButton (review_match)', () => {
         test('loads contact from backend and shows fields', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
             deps.contactBackend.getContact = mock(async () => makeContact({
                 identifiers: [{ platform: 'email', value: 'alice@example.com' }],
                 notes:       'Verified',
@@ -484,8 +589,8 @@ describe('AllowlistInteractionHandler', () => {
         });
 
         test('uses the BLUE brand color for the review embed', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
             deps.contactBackend.getContact = mock(async () => makeContact());
 
             await handler.handleButton(interaction);
@@ -495,8 +600,8 @@ describe('AllowlistInteractionHandler', () => {
         });
 
         test('formats identifiers as "platform: value" in the Identifiers field', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
             deps.contactBackend.getContact = mock(async () => makeContact({
                 identifiers: [
                     { platform: 'email', value: 'alice@example.com' },
@@ -515,20 +620,41 @@ describe('AllowlistInteractionHandler', () => {
             expect(identifiersField?.value).toContain('\n');
         });
 
+        test('shows foreign text literally, and says how much of a long contact is missing', async () => {
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
+            deps.contactBackend.getContact = mock(async () => makeContact({
+                displayName: '*Alice*',
+                identifiers: Array.from({ length: 3 }, (_, index) => ({ platform: 'email' as const, value: `${index}${'x'.repeat(499)}` })),
+                notes:       'n'.repeat(1025),
+            }));
+
+            await handler.handleButton(interaction);
+
+            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { fields?: { name: string, value: string }[] } }[] };
+            const fields = Object.fromEntries((call.embeds[0].data.fields ?? []).map(({ name, value }) => [name, value]));
+            expect(fields.Name).toBe(String.raw`\*Alice\*`);
+            expect(fields.Identifiers).toBe(`email: 0${'x'.repeat(499)}\n(shortened: 2 more not shown)`);
+            expect(fields.Notes).toMatch(/^n+… \(shortened: \d+ more characters\)$/u);
+            expect(fields.Notes.length).toBeLessThanOrEqual(1024);
+        });
+
         test('shows fallback description when contact not found', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch    = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch    = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
             deps.contactBackend.getContact = mock(async (): Promise<Contact | undefined> => undefined);
 
             await handler.handleButton(interaction);
 
-            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { description?: string } }[] };
+            const call = editReply.mock.calls[0]?.[0] as { embeds: { data: { description?: string, fields?: unknown[] } }[], components: { components: { data: { custom_id?: string } }[] }[] };
             expect(call.embeds[0].data.description).toContain(PERSON_ID);
+            expect(call.embeds[0].data.fields).toEqual([ADDRESS_FIELD]);
+            expect(call.components[0].components[1].data.custom_id).toBe(`allowlist-next:${SAGA_ID}:${contactFingerprint(PERSON_ID, undefined)}`);
         });
 
         test('shows contact without notes field when notes is absent', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch    = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch    = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
             deps.contactBackend.getContact = mock(async () => makeContact({ notes: undefined }));
 
             await handler.handleButton(interaction);
@@ -539,8 +665,8 @@ describe('AllowlistInteractionHandler', () => {
         });
 
         test('shows contact without identifiers field when identifiers is empty', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch    = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch    = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
             deps.contactBackend.getContact = mock(async () => makeContact({ identifiers: [] }));
 
             await handler.handleButton(interaction);
@@ -551,8 +677,8 @@ describe('AllowlistInteractionHandler', () => {
         });
 
         test('shows three action buttons with correct customIds', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
 
             await handler.handleButton(interaction);
 
@@ -560,8 +686,8 @@ describe('AllowlistInteractionHandler', () => {
             const buttons = call.components[0].components;
             expect(buttons).toHaveLength(3);
             const ids = buttons.map(b => b.data.custom_id);
-            expect(ids[0]).toBe(`allowlist-yes:${SAGA_ID}`);
-            expect(ids[1]).toBe(`allowlist-next:${SAGA_ID}`);
+            expect(ids[0]).toBe(`allowlist-yes:${SAGA_ID}:${FINGERPRINT}`);
+            expect(ids[1]).toBe(`allowlist-next:${SAGA_ID}:${FINGERPRINT}`);
             expect(ids[2]).toBe(`allowlist-create:${SAGA_ID}`);
         });
     });
@@ -600,26 +726,19 @@ describe('AllowlistInteractionHandler', () => {
             }
         });
 
-        test('failed modal processing waits until its error response is edited', async () => {
-            const editGate = Promise.withResolvers<void>();
-            const { interaction, editReply } = makeModalInteraction(`allowlist-name:${SAGA_ID}`);
+        test('failed modal processing waits for its private reply', async () => {
+            const { interaction, followUp } = makeModalInteraction(`allowlist-name:${SAGA_ID}`);
             deps.executor.submitName = mock(async () => {
                 throw new Error('submission failed');
             });
-            editReply.mockImplementation(() => editGate.promise);
-            let settled = false;
-            const pending = handler.handleModalSubmit(interaction).then(() => {
-                settled = true;
-                return undefined;
-            });
-            try {
-                await drainMicrotasks();
-                expect(editReply).toHaveBeenCalledTimes(1);
-                expect(settled).toBe(false);
-            } finally {
-                editGate.resolve();
-                await pending;
-            }
+
+            expect(await finishesBefore(followUp, handler.handleModalSubmit(interaction))).toBe(false);
+        });
+
+        test('a blank name waits for its private reply', async () => {
+            const { interaction, followUp } = makeModalInteraction(`allowlist-name:${SAGA_ID}`, ' ');
+
+            expect(await finishesBefore(followUp, handler.handleModalSubmit(interaction))).toBe(false);
         });
 
         test('start-modal buttons wait until Discord accepts the modal', async () => {
@@ -643,7 +762,7 @@ describe('AllowlistInteractionHandler', () => {
 
         test('ordinary buttons wait for deferUpdate before invoking the executor', async () => {
             const deferGate = Promise.withResolvers<void>();
-            const { interaction, deferUpdate } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
+            const { interaction, deferUpdate } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
             deferUpdate.mockImplementation(() => deferGate.promise);
             const pending = handler.handleButton(interaction);
             try {
@@ -657,7 +776,7 @@ describe('AllowlistInteractionHandler', () => {
 
         test('successful button processing waits until its completed response is edited', async () => {
             const editGate = Promise.withResolvers<void>();
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
             editReply.mockImplementation(() => editGate.promise);
             let settled = false;
             const pending = handler.handleButton(interaction).then(() => {
@@ -674,26 +793,13 @@ describe('AllowlistInteractionHandler', () => {
             }
         });
 
-        test('failed button processing waits until its error response is edited', async () => {
-            const editGate = Promise.withResolvers<void>();
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
+        test('failed button processing waits for its private reply', async () => {
+            const { interaction, followUp } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
             deps.executor.confirmMatch = mock(async () => {
                 throw new Error('confirmation failed');
             });
-            editReply.mockImplementation(() => editGate.promise);
-            let settled = false;
-            const pending = handler.handleButton(interaction).then(() => {
-                settled = true;
-                return undefined;
-            });
-            try {
-                await drainMicrotasks();
-                expect(editReply).toHaveBeenCalledTimes(1);
-                expect(settled).toBe(false);
-            } finally {
-                editGate.resolve();
-                await pending;
-            }
+
+            expect(await finishesBefore(followUp, handler.handleButton(interaction))).toBe(false);
         });
 
         test('completed approval starts wait for the confirmation follow-up', async () => {
@@ -737,8 +843,8 @@ describe('AllowlistInteractionHandler', () => {
 
         test('review results wait for their response edits', async () => {
             const editGate = Promise.withResolvers<void>();
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
             editReply.mockImplementation(() => editGate.promise);
             let settled = false;
             const pending = handler.handleButton(interaction).then(() => {
@@ -760,7 +866,7 @@ describe('AllowlistInteractionHandler', () => {
             ['already-completed', { action: 'unavailable', reason: 'already_completed', personId: PERSON_ID, displayName: DISPLAY_NAME }],
         ] as [string, SagaInteractionResult][])('unavailable %s results wait for their response edits', async (_label, unavailable) => {
             const editGate = Promise.withResolvers<void>();
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
             deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => unavailable);
             editReply.mockImplementation(() => editGate.promise);
             let settled = false;
@@ -779,8 +885,8 @@ describe('AllowlistInteractionHandler', () => {
         });
 
         test('contact review presents the display name under the Name field', async () => {
-            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}`);
-            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, matchPersonId: PERSON_ID }));
+            const { interaction, editReply } = makeButtonInteraction(`allowlist-yes:${SAGA_ID}:0`);
+            deps.executor.confirmMatch = mock(async (): Promise<SagaInteractionResult> => ({ action: 'review_match', sagaId: SAGA_ID, address: ADDRESS, matchPersonId: PERSON_ID }));
 
             await handler.handleButton(interaction);
 

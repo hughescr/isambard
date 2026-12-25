@@ -8,7 +8,7 @@
  * @module integrations/discord/bot
  */
 import { logger } from '@hughescr/logger';
-import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Interaction, type Message, type ModalSubmitInteraction } from 'discord.js';
+import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Interaction, type Message, type ModalSubmitInteraction, type StringSelectMenuInteraction } from 'discord.js';
 import type { AllowlistCommandHandler } from './allowlist-commands';
 import type { AllowlistInteractionHandler } from './allowlist-interaction-handler';
 import type { ApprovedActionEscalationHandler } from './approvals/escalation-interaction-handler';
@@ -181,6 +181,13 @@ export interface DiscordBotOptions {
      * email is enabled. The composition root always supplies it; optional only for test fixtures.
      */
     adminReviewChannelId?: ChannelId
+
+    /**
+     * The only user whose clicks on approval, contact and allowlist cards count (top-level
+     * `config.adminDiscordUserId`). The composition root always supplies it; optional only for
+     * test fixtures, and without it nobody's do.
+     */
+    adminDiscordUserId?: string
 
     /**
      * Optional Bluesky setup result for approval workflow.
@@ -692,21 +699,28 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // This uses `client` (not `readyClient`) so it is registered immediately at bot creation time,
     // not inside the clientReady handler. This allows interactions to be routed even before the
     // first clientReady fires.
+
+    /**
+     * The one check of who clicked. Everything in the route tables, and the select menu, decides
+     * something for the admin; Izzy's ordinary questions, which others may answer, are not there.
+     */
+    async function decideAsAdmin<T extends ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction>(interaction: T, decide: (interaction: T) => Promise<unknown>): Promise<void> {
+        await (interaction.user.id === options.adminDiscordUserId
+            ? decide(interaction)
+            : interaction.reply({ content: 'Only the admin can decide this.', flags: MessageFlags.Ephemeral }));
+    }
+
     async function routeButton(interaction: ButtonInteraction): Promise<void> {
         const parsed = parseCustomId(interaction.customId);
         const handler = parsed && buttonRoutes.get(parsed.prefix);
-        if(handler) {
-            await handler(interaction);
-            return;
-        }
-        await interactionHandler.handleButtonInteraction(interaction);
+        await (handler ? decideAsAdmin(interaction, handler) : interactionHandler.handleButtonInteraction(interaction));
     }
 
     async function routeModal(interaction: ModalSubmitInteraction): Promise<void> {
         const parsed = parseCustomId(interaction.customId);
         const handler = parsed && modalRoutes.get(parsed.prefix);
         if(handler) {
-            await handler(interaction);
+            await decideAsAdmin(interaction, handler);
         }
     }
 
@@ -733,7 +747,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         } else if(interaction.isModalSubmit()) {
             await routeModal(interaction);
         } else if(interaction.isStringSelectMenu() && parseCustomId(interaction.customId)?.prefix === EMAIL_ALLOWLIST_SELECT_PREFIX) {
-            await (emailSetup ? emailSetup.outboundApprovalHandler.handleSelectMenu(interaction) : interaction.reply({ content: 'Email integration is not currently available.', flags: MessageFlags.Ephemeral }));
+            await decideAsAdmin(interaction, async select => (emailSetup ? emailSetup.outboundApprovalHandler.handleSelectMenu(select) : select.reply({ content: 'Email integration is not currently available.', flags: MessageFlags.Ephemeral })));
         } else if(interaction.isChatInputCommand()) {
             await routeCommand(interaction);
         }

@@ -790,7 +790,7 @@ describe('outcome reporting, escalation and the admin\'s controls (#125), driven
 
     function makeHandler(cardEdits = new ApprovalCardEditGate()) {
         const wakeExecutor = mock((): void => undefined);
-        const handler = new ApprovedActionEscalationHandler({ backend, adminUserId: ADMIN, wakeReporter: () => undefined, wakeExecutor, cardEdits });
+        const handler = new ApprovedActionEscalationHandler({ backend, wakeReporter: () => undefined, wakeExecutor, cardEdits });
         return { handler, wakeExecutor };
     }
 

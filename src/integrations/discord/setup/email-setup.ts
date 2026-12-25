@@ -45,8 +45,6 @@ export interface EmailSetupOptions {
     emailConfig:                 EmailConfig
     /** Discord client instance */
     client:                      Client
-    /** Admin Discord user ID for authorization checks */
-    adminDiscordUserId:          string
     /**
      * The admin review channel (top-level `config.adminDiscordChannelId`), used for inbound review
      * notices, outbound approval embeds and restricted-mailbox notices.
@@ -85,7 +83,7 @@ export interface EmailSetupOptions {
     approvedActions:             ApprovedOutboundActionWriter
     /** Reads an approved action, to tell a complete approval from one whose row was never written */
     approvedActionReader:        Pick<ApprovedOutboundActionBackend, 'get'>
-    /** Pre-loaded PersonAllowlist for gating outbound email recipients */
+    /** PersonAllowlist for gating outbound email recipients */
     personAllowlist:             PersonAllowlist
     /** Allowlist interaction handler for the saga-based allowlist flow */
     allowlistInteractionHandler: AllowlistInteractionHandler
@@ -336,10 +334,10 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
  * @returns Email components for lifecycle management
  */
 export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetupResult> {
-    const { emailConfig, client, adminDiscordUserId, adminDiscordChannelId } = options;
+    const { emailConfig, client, adminDiscordChannelId } = options;
     const retryDeps = options._deps?.sleep ? { deps: { sleep: options._deps.sleep } } : {};
 
-    // Create classifier; use the pre-loaded PersonAllowlist passed in by the caller
+    // Create classifier; use the PersonAllowlist passed in by the caller
     const classifier = new EmailClassifier({ generateText: generateTextWithSystemPrompt });
     const allowlist  = options.personAllowlist;
 
@@ -381,7 +379,7 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
     );
 
     // Create review handler (handles email-* button interactions)
-    const reviewHandler = new EmailReviewHandler({ wildDuckClient, adminDiscordUserId, allowlistInteractionHandler: options.allowlistInteractionHandler });
+    const reviewHandler = new EmailReviewHandler({ wildDuckClient, allowlistInteractionHandler: options.allowlistInteractionHandler });
 
     // Create rate limiter for outbound email
     const rateLimiter = new TokenBucketRateLimiter({ capacity: emailConfig.sendReservoirCapacity, refillRatePerHour: emailConfig.sendReservoirRefillRatePerHour });
