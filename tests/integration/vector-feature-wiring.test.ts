@@ -19,11 +19,7 @@ const firstContent = 'A memory that can be found by semantic search.';
 const updatedContent = 'The same memory with revised text.';
 const contentType = storage.createContentType('text/plain');
 const encode = (texts: readonly string[]): Promise<storage.EmbedResult> => Promise.resolve({
-    data:        new Uint8Array(texts.length * storage.PACKED_EMBEDDING_BYTES).fill(7),
-    shape:       [texts.length, storage.PACKED_EMBEDDING_BYTES],
-    dtype:       'uint8',
-    vectorBytes: 128,
-    vectorBits:  1024,
+    data: new Uint8Array(texts.length * storage.PACKED_EMBEDDING_BYTES).fill(7),
 });
 
 const revisionPorts = { listRevisions: expect.any(Function), getRevision: expect.any(Function) };

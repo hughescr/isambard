@@ -28,21 +28,6 @@ export function createDeadline(ms: number): Deadline {
 }
 
 /**
- * Builds a deadline factory for a class whose tests inject their own `(ms) => AbortSignal` seam.
- * With no seam it is {@link createDeadline}; with one, the injected signal is used as is and
- * `clear()` has nothing to stand down.
- * @param inject The test seam, if any
- * @returns A function that makes a deadline for a duration
- */
-export function deadlineFactory(inject: ((ms: number) => AbortSignal) | undefined): (ms: number) => Deadline {
-    // Stryker disable next-line llm: inject is typed `((ms) => AbortSignal) | undefined`, so null cannot occur and `== null` accepts exactly the inputs `=== undefined` does.
-    if(inject === undefined) {
-        return createDeadline;
-    }
-    return ms => ({ signal: inject(ms), clear: () => undefined });
-}
-
-/**
  * Cancels a response body nobody is going to read, so its transport is released. Call this on
  * every path that returns or throws without consuming the body (an error status, say) before the
  * deadline stands down: once the deadline is cleared nothing else would ever abort a body that
@@ -101,4 +86,25 @@ export function clearDeadlineWhenBodySettles(response: Response, deadline: Deadl
         },
     });
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+/**
+ * Return `{ value }` if work resolves before the deadline, or undefined on timeout.
+ * Work may start lazily, after the timer is armed. Its own errors propagate if it settles first.
+ * On timeout, resolve before cancelling so an abort error cannot win the race instead.
+ */
+export async function raceDeadline<T>(work: Promise<T> | (() => Promise<T>), timeoutMs: number, onTimeout?: () => void): Promise<{ value: T } | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => {
+            resolve(undefined);
+            onTimeout?.();
+        }, timeoutMs);
+    });
+    try {
+        const pending = typeof work === 'function' ? work() : work;
+        return await Promise.race([pending.then(value => ({ value })), deadline]);
+    } finally {
+        clearTimeout(timer);
+    }
 }

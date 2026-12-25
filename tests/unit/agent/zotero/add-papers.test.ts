@@ -354,6 +354,131 @@ describe('addPapers', () => {
         });
     });
 
+    describe.each<[string, (finalUrl: string) => UrlFetchResult]>([
+        ['a PDF', finalUrl => ({ finalUrl, kind: 'pdf', bytes: PDF, truncated: false })],
+        ['a page', finalUrl => html('<title>Paper</title>', finalUrl)],
+    ])('a link with a username and password to %s', (_label, answerAt) => {
+        const secret = 'https://ada:hunter2@files.test/get?id=7#part';
+
+        test('is stored without them, and with its query and fragment', async () => {
+            const { server, deps } = setup({ pages: { [secret]: answerAt(secret) } });
+
+            await addPapers(deps, [{ url: secret }], NO_PDF);
+
+            expect(creates(server)[0][0]).toMatchObject({ url: 'https://files.test/get?id=7#part', extra: '' });
+        });
+
+        test('finds an item that an earlier version stored with them', async () => {
+            const { deps } = setup({
+                pages:     { [secret]: answerAt(secret) },
+                configure: s => s.addItem({ key: 'LIBK2345', itemType: 'webpage', url: secret }),
+            });
+
+            const [result] = await addPapers(deps, [{ url: secret }], NO_PDF);
+
+            expect(result).toMatchObject({ status: 'exists', key: 'LIBK2345' });
+        });
+    });
+
+    describe('a link that redirects', () => {
+        const LINK = 'https://files.test/get?id=7';
+        const signed = (expires: number) => `https://cdn.test/paper.pdf?expires=${expires}`;
+        const pdfAt = (finalUrl: string): UrlFetchResult => ({ finalUrl, kind: 'pdf', bytes: PDF, truncated: false });
+
+        test.each<[string, (finalUrl: string) => UrlFetchResult]>([
+            ['a PDF', pdfAt],
+            ['a page that names no identifier', finalUrl => html('<title>Paper</title>', finalUrl)],
+            ['a page whose DOI cannot be resolved', finalUrl => html('<meta name="citation_title" content="Paper"><meta name="citation_doi" content="10.9999/zzz">', finalUrl)],
+        ])('to a changing address of %s is stored once, at the final address with the link noted', async (_label, answerAt) => {
+            const pages = { [LINK]: answerAt(signed(1)) };
+            const { server, deps } = setup({ pages });
+
+            const [first] = await addPapers(deps, [{ url: LINK }], NO_PDF);
+            pages[LINK] = answerAt(signed(2));
+            const [second] = await addPapers(deps, [{ url: LINK }], NO_PDF);
+
+            expect(first.status).toBe('added');
+            expect(second).toMatchObject({ status: 'exists', key: first.key });
+            expect(creates(server)[0][0]).toMatchObject({ url: signed(1) });
+            expect((creates(server)[0][0] as { extra: string }).extra.split('\n')).toContain(`Requested URL: ${LINK}`);
+        });
+
+        test('is noted on one line, as its address was sent, whatever the input held', async () => {
+            const messy = ' https://files.test/get?\nDOI: 10.1000/a ';
+            const { server, deps } = setup({ pages: { [messy]: pdfAt(signed(1)) } });
+
+            await addPapers(deps, [{ url: messy }], NO_PDF);
+
+            expect(creates(server)[0][0]).toMatchObject({ extra: 'Requested URL: https://files.test/get?DOI:%2010.1000/a' });
+        });
+
+        test('to the stable PDF of another link is the same paper', async () => {
+            const { deps } = setup({ pages: { [LINK]: pdfAt('https://cdn.test/stable.pdf'), 'https://other.test/l': pdfAt('https://cdn.test/stable.pdf') } });
+
+            const [first] = await addPapers(deps, [{ url: LINK }], NO_PDF);
+            const [second] = await addPapers(deps, [{ url: 'https://other.test/l' }], NO_PDF);
+
+            expect(second).toMatchObject({ status: 'exists', key: first.key });
+        });
+
+        test.each<[string, string, UrlFetchResult]>([
+            ['a PDF at its own address', 'https://cdn.test/paper.pdf', pdfAt('https://cdn.test/paper.pdf')],
+            ['a page that only gains a trailing slash', 'https://pub.test/x', html('<title>X</title>', 'https://pub.test/x/')],
+        ])('nowhere new is not noted: %s', async (_label, url, page) => {
+            const { server, deps } = setup({ pages: { [url]: page } });
+
+            await addPapers(deps, [{ url }], NO_PDF);
+
+            expect(creates(server)[0][0]).toMatchObject({ url: page.finalUrl, extra: '' });
+        });
+
+        test.each([
+            ['the link', LINK],
+            ['the final address', 'https://pub.test/a'],
+        ])('to a paper found by its DOI matches a library item stored under %s', async (_label, stored) => {
+            const { deps } = setup({
+                dois:      { '10.1000/a': journal('10.1000/a', 'A') },
+                pages:     { [LINK]: html('<meta name="citation_doi" content="10.1000/a">', 'https://pub.test/a') },
+                configure: s => s.addItem({ key: 'LIBK2345', itemType: 'webpage', url: stored }),
+            });
+
+            const [result] = await addPapers(deps, [{ url: LINK }], NO_PDF);
+
+            expect(result).toMatchObject({ status: 'exists', key: 'LIBK2345' });
+        });
+
+        test.each([
+            ['Crossref', '<meta name="citation_doi" content="10.1000/a">', 'https://doi.org/10.1000/a', `Requested URL: ${LINK}`],
+            ['arXiv', '<meta name="citation_arxiv_id" content="1706.03762">', 'https://arxiv.org/abs/1706.03762', `Journal ref: J 1\nRequested URL: ${LINK}`],
+        ])('to a page that %s describes, and later straight to its PDF, is stored once with the link noted', async (_source, head, itemUrl, extra) => {
+            const attention = preprint('1706.03762', 'Attention');
+            const pages = { [LINK]: html(head, 'https://pub.test/a') };
+            const { server, deps } = setup({
+                dois:  { '10.1000/a': journal('10.1000/a', 'A') },
+                arxiv: { '1706.03762': { ...attention, fields: { ...attention.fields, extra: 'Journal ref: J 1' } } },
+                pages,
+            });
+
+            const [first] = await addPapers(deps, [{ url: LINK }], NO_PDF);
+            pages[LINK] = pdfAt(signed(1));
+            const [second] = await addPapers(deps, [{ url: LINK }], NO_PDF);
+
+            expect(first.status).toBe('added');
+            expect(second).toMatchObject({ status: 'exists', key: first.key });
+            expect(creates(server)).toHaveLength(1);
+            expect(creates(server)[0][0]).toMatchObject({ url: itemUrl, extra });
+        });
+
+        test('is noted without its credentials or fragment, which the shared group must not see', async () => {
+            const secret = 'https://ada:hunter2@files.test/get?id=7#token';
+            const { server, deps } = setup({ pages: { [secret]: pdfAt(signed(1)) } });
+
+            await addPapers(deps, [{ url: secret }], NO_PDF);
+
+            expect(creates(server)[0][0]).toMatchObject({ url: signed(1), extra: `Requested URL: ${LINK}` });
+        });
+    });
+
     describe('accessDate format', () => {
         // Regression: a clock with milliseconds made toISOString() emit "...:51.133Z", which Zotero rejects
         // ("'accessDate' must be in ISO 8601 or UTC 'YYYY-MM-DD[ hh:mm:ss]' format ..."). The fake library now

@@ -3,7 +3,7 @@ export type { DraftPreviewHandlerDeps } from './handler';
 export { createInboundPreviewHandler } from './inbound-handler';
 export type { InboundPreviewHandlerDeps } from './inbound-handler';
 export { renderInboundPage } from './inbound-render';
-export { escapeHtml, renderPreviewPage } from './render';
+export { renderPreviewPage } from './render';
 export { startDraftPreviewServer } from './server';
 export type { PreviewServe, PreviewServeOptions, PreviewServer } from './server';
 export { startDraftPreview } from './start';

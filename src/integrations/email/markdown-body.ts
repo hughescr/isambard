@@ -1,3 +1,4 @@
+import { escape as escapeHtml } from 'lodash-es';
 import MarkdownItConstructor, { type Env, type MarkdownIt, type Token as MarkdownToken } from 'markdown-it';
 import { formatAttachmentSize } from './draft-summary';
 
@@ -137,143 +138,75 @@ function isLinkDestination(href: string): boolean {
     return url !== null && WEB_SCHEME.test(href) && url.username === '' && url.password === '';
 }
 
-const ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' };
-
-function escapeHtml(value: string): string {
-    return value.replaceAll(/[&<>"']/gu, char => ESCAPES[char]!);
-}
-
 /** One piece of the body in both parts. */
 interface Rendered {
     text: string
     html: string
 }
 
-function append(target: Rendered, piece: Rendered): void {
-    target.text += piece.text;
-    target.html += piece.html;
+/** Pieces in order as one, with `separator` between their texts. */
+function joined(pieces: readonly Rendered[], separator: string): Rendered {
+    return { text: pieces.map(({ text }) => text).join(separator), html: pieces.map(({ html }) => html).join('') };
 }
 
 /**
- * Running lower bounds, in UTF-16 code units, of the text and HTML the walk has already committed
- * to the finished body. A string never has more UTF-16 code units than UTF-8 bytes, so a bound past
- * a byte limit proves that finished part would be past it too: the walk stops there, building
- * nothing more, and the exact UTF-8 checks on the finished parts decide every body it walks to the
- * end. The HTML bound starts at -1 for the newline trimmed from the end of the finished HTML.
+ * A link (or an image) in both parts. The text shows the label and then the destination in
+ * brackets, exactly as the HTML's `href` carries it, unless the label is exactly the destination,
+ * or is the address of a `mailto:` + that address; a blank label is the destination. The HTML is
+ * an `<a>` only for a link destination ({@link isLinkDestination}) outside another link; otherwise
+ * it is the same label and bracketed destination as plain text.
  */
-interface Budget {
-    readonly limits: MarkdownLimits
-    text:            number
-    html:            number
-}
-
-function spend(budget: Budget, text: number, html: number): void {
-    budget.text += text;
-    budget.html += html;
-}
-
-/** A piece, spent in full. */
-function spent(budget: Budget, piece: Rendered): Rendered {
-    spend(budget, piece.text.length, piece.html.length);
-    return piece;
-}
-
-/** The part whose limit the output has certainly passed, if either: the text first. */
-function passed(budget: Budget): 'text' | 'html' | undefined {
-    if(budget.text > budget.limits.textBytes) {
-        return 'text';
-    }
-    return budget.html > budget.limits.htmlBytes ? 'html' : undefined;
-}
-
-/**
- * A link (or an image) in both parts, and `added`: how much text it shows beyond its label (all
- * of it, when the label is blank). The text shows the label and then the destination in brackets,
- * exactly as the HTML's `href` carries it, unless the label is exactly the destination, or is the
- * address of a `mailto:` + that address; a blank label is the destination. The HTML is an `<a>`
- * only for a link destination ({@link isLinkDestination}) outside another link; otherwise it is
- * the same label and bracketed destination as plain text.
- */
-function renderLink(href: string, label: Rendered, linkable: boolean): Rendered & { added: number } {
-    const blank = label.text.trim() === '';
-    const shown = blank ? { text: href, html: escapeHtml(href) } : label;
+function renderLink(href: string, label: Rendered, linkable: boolean): Rendered {
+    const shown = label.text.trim() === '' ? { text: href, html: escapeHtml(href) } : label;
     const once = shown.text === href || (href === `mailto:${shown.text}` && MAILTO_ADDRESS.test(href));
     const suffix = once ? '' : ` [${href}]`;
-    const text = `${shown.text}${suffix}`;
-    const added = blank ? text.length : suffix.length;
-    return linkable && isLinkDestination(href)
-        ? { text, html: `<a href="${escapeHtml(href)}">${shown.html}</a>`, added }
-        : { text, html: `${shown.html}${escapeHtml(suffix)}`, added };
+    return {
+        text: `${shown.text}${suffix}`,
+        html: linkable && isLinkDestination(href) ? `<a href="${escapeHtml(href)}">${shown.html}</a>` : `${shown.html}${escapeHtml(suffix)}`,
+    };
 }
 
 /**
- * An inline token's children in both parts: text, code spans, breaks, emphasis, links and images;
- * in an image's alt text (`inAlt`), whose HTML is only its escaped text, code spans are plain.
- * Spends every piece that shows text as it goes — a piece that shows text is in the finished body
- * however it is nested, since only a blank label is dropped (for its destination) — and stops at
- * the first token that passes a limit.
+ * Inline tokens in both parts: text, code spans, breaks, emphasis, links and images. A link's label
+ * is the tokens up to its `link_close`, read from the same iterator with `inLink` set.
  */
-function renderInline(tokens: readonly MarkdownToken[], budget: Budget, inAlt = false): Rendered {
-    /** The link being rendered: what came before it, and its URL. */
-    let open: { outer: Rendered, href: string } | undefined;
-    let out: Rendered = { text: '', html: '' };
-    const emit = (piece: Rendered): void => {
-        append(out, piece);
-        if(piece.text.trim() !== '') {
-            spend(budget, piece.text.length, piece.html.length);
-        }
-    };
-    // A link's HTML has at least as many code units beyond its label as its text does.
-    const emitLink = (href: string, label: Rendered, linkable: boolean): void => {
-        const { text, html, added } = renderLink(href, label, linkable);
-        append(out, { text, html });
-        spend(budget, added, added);
-    };
+function renderInline(tokens: ArrayIterator<MarkdownToken>, inLink: boolean): Rendered {
+    const pieces: Rendered[] = [];
     for(const token of tokens) {
+        if(token.type === 'link_close') {
+            break;
+        }
         switch(token.type) {
             case 'text': {
-                emit({ text: token.content, html: escapeHtml(token.content) });
+                pieces.push({ text: token.content, html: escapeHtml(token.content) });
                 break;
             }
             case 'code_inline': {
-                const code = escapeHtml(token.content);
-                emit({ text: token.content, html: inAlt ? code : `<code style="${STYLE.code}">${code}</code>` });
+                pieces.push({ text: token.content, html: `<code style="${STYLE.code}">${escapeHtml(token.content)}</code>` });
                 break;
             }
             case 'softbreak':
             case 'hardbreak': {
-                append(out, { text: '\n', html: '<br>\n' });
+                pieces.push({ text: '\n', html: '<br>\n' });
                 break;
             }
             case 'link_open': {
-                open = { outer: out, href: String(token.attrGet('href')) };
-                out = { text: '', html: '' };
-                break;
-            }
-            case 'link_close': {
-                // markdown-it never nests a link in a link, so the label is everything since its link_open.
-                const link = open!;
-                const label = out;
-                open = undefined;
-                out = link.outer;
-                emitLink(link.href, label, true);
+                // An autolink can sit in another link's label: `[<https://a.example>](https://b.example)`.
+                pieces.push(renderLink(String(token.attrGet('href')), renderInline(tokens, true), !inLink));
                 break;
             }
             case 'image': {
-                const alt = renderInline(token.children!, budget, true).text;
-                emitLink(String(token.attrGet('src')), { text: alt, html: escapeHtml(alt) }, open === undefined);
+                const { text } = renderInline(token.children!.values(), inLink);
+                pieces.push(renderLink(String(token.attrGet('src')), { text, html: escapeHtml(text) }, !inLink));
                 break;
             }
             default: {
                 // em and strong: markup only.
-                out.html += `<${token.nesting === -1 ? '/' : ''}${token.tag}>`;
+                pieces.push({ text: '', html: `<${token.nesting === -1 ? '/' : ''}${token.tag}>` });
             }
         }
-        if(passed(budget) !== undefined) {
-            break;
-        }
     }
-    return out;
+    return joined(pieces, '');
 }
 
 /** Each line of `body` after a prefix: `first` on the first line, `rest` on the others; a blank line gets the prefix without its trailing spaces. */
@@ -284,189 +217,127 @@ function prefixLines(body: string, first: string, rest: string): string {
     }).join('\n');
 }
 
-function joinWith(separator: string): (blocks: string[]) => string {
-    return blocks => blocks.join(separator);
-}
-
-/**
- * The text of a paragraph, heading or table cell: markdown-it gives each exactly one inline run,
- * so its blocks are that one string (an array of one string converts to that string).
- */
-const inlineRun: (blocks: string[]) => string = String;
-
 /** A list's items in the text: each under its marker, with its other lines indented to match. */
-function listItems(marker: (index: number) => string): (items: string[]) => string {
-    return items => items.map((item, index) => {
+function listText(items: readonly Rendered[], marker: (index: number) => string): string {
+    return items.map(({ text }, index) => {
         const mark = marker(index);
-        return prefixLines(item, mark, ' '.repeat(mark.length));
+        return prefixLines(text, mark, ' '.repeat(mark.length));
     }).join('\n');
 }
 
-/** A heading in the text: h1 and h2 underlined, one mark per code point. */
-function headingText(level: number): (blocks: string[]) => string {
-    return (blocks) => {
-        const title = inlineRun(blocks);
-        const mark = UNDERLINES[level - 1];
-        return mark === undefined ? title : `${title}\n${Array.from(title, () => mark).join('')}`;
+/** An h1 to h6 around its rendered title; in the text h1 and h2 are underlined, one mark per code point. */
+function heading(tag: string, { text, html }: Rendered): Rendered {
+    const level = Number(tag.slice(1));
+    const mark = UNDERLINES[level - 1];
+    return {
+        text: mark === undefined ? text : `${text}\n${Array.from(text, () => mark).join('')}`,
+        html: `<${tag} style="font-size:${HEADING_SIZES[level - 1] ?? '1em'};font-weight:bold;margin:1em 0 .4em;line-height:1.25">${html}</${tag}>\n`,
     };
 }
 
-/** What an opening token contributes: its HTML open and close tags, and how its children's text blocks become its own text. */
-interface Opening {
-    open:   string
-    close:  string
-    finish: (blocks: string[]) => string
-}
-
-function opening(token: MarkdownToken): Opening {
+/** The block that `token` opens,from its rendered children. A tight list's hidden paragraphs add no tags. */
+function container(token: MarkdownToken, children: readonly Rendered[]): Rendered {
+    // markdown-it gives a paragraph, a heading and a table cell exactly one child, their inline run.
+    const { text, html } = joined(children, '\n');
     switch(token.type) {
         case 'paragraph_open': {
-            return { open: `<p style="${STYLE.paragraph}">`, close: '</p>\n', finish: inlineRun };
+            return { text, html: token.hidden ? html : `<p style="${STYLE.paragraph}">${html}</p>\n` };
         }
         case 'heading_open': {
-            const level = Number(token.tag.slice(1));
-            return { open: `<${token.tag} style="font-size:${HEADING_SIZES[level - 1] ?? '1em'};font-weight:bold;margin:1em 0 .4em;line-height:1.25">`, close: `</${token.tag}>\n`, finish: headingText(level) };
+            return heading(token.tag, { text, html });
         }
         case 'blockquote_open': {
-            return { open: `<div style="${STYLE.quote}">\n`, close: '</div>\n', finish: blocks => prefixLines(blocks.join('\n\n'), '> ', '> ') };
+            return { text: prefixLines(joined(children, '\n\n').text, '> ', '> '), html: `<div style="${STYLE.quote}">\n${html}</div>\n` };
         }
         case 'bullet_list_open': {
-            return { open: `<ul style="${STYLE.list}">\n`, close: '</ul>\n', finish: listItems(() => '- ') };
+            return { text: listText(children, () => '- '), html: `<ul style="${STYLE.list}">\n${html}</ul>\n` };
         }
         case 'ordered_list_open': {
             const start = Number(token.attrGet('start') ?? 1);
-            return { open: `<ol start="${start}" style="${STYLE.list}">\n`, close: '</ol>\n', finish: listItems(index => `${start + index}. `) };
+            return { text: listText(children, index => `${start + index}. `), html: `<ol start="${start}" style="${STYLE.list}">\n${html}</ol>\n` };
         }
         case 'list_item_open': {
-            return { open: `<li style="${STYLE.item}">`, close: '</li>\n', finish: joinWith('\n') };
+            return { text, html: `<li style="${STYLE.item}">${html}</li>\n` };
         }
         case 'table_open': {
-            return { open: `<table style="${STYLE.table}">\n`, close: '</table>\n', finish: joinWith('\n') };
+            return { text, html: `<table style="${STYLE.table}">\n${html}</table>\n` };
         }
         case 'tr_open': {
-            return { open: '<tr>\n', close: '</tr>\n', finish: joinWith(' | ') };
+            return { text: joined(children, ' | ').text, html: `<tr>\n${html}</tr>\n` };
         }
         case 'th_open':
         case 'td_open': {
             const align = String(token.attrGet('style') ?? 'text-align:left');
-            return { open: `<${token.tag} style="${align};${token.tag === 'th' ? STYLE.th : STYLE.td}">`, close: `</${token.tag}>\n`, finish: inlineRun };
+            return { text, html: `<${token.tag} style="${align};${token.tag === 'th' ? STYLE.th : STYLE.td}">${html}</${token.tag}>\n` };
         }
         default: {
             // thead and tbody: rows only.
-            return { open: '', close: '', finish: joinWith('\n') };
+            return { text, html };
         }
     }
 }
 
-/** A token with no children in the block stream: an inline run, a rule, or a code block; spent as it is rendered. */
-function leaf(token: MarkdownToken, budget: Budget): Rendered {
+/** A token with no children in the block stream: an inline run, a rule, or a code block. */
+function leaf(token: MarkdownToken): Rendered {
     switch(token.type) {
         case 'inline': {
-            return renderInline(token.children!, budget);
+            return renderInline(token.children!.values(), false);
         }
         case 'hr': {
-            return spent(budget, { text: HR_TEXT, html: `<hr style="${STYLE.hr}">\n` });
+            return { text: HR_TEXT, html: `<hr style="${STYLE.hr}">\n` };
         }
         default: {
             // fence and code_block: verbatim, without trailing blank lines.
             const code = token.content.trimEnd();
-            return spent(budget, { text: code, html: `<pre style="${STYLE.pre}"><code style="${STYLE.preCode}">${escapeHtml(code)}</code></pre>\n` });
+            return { text: code, html: `<pre style="${STYLE.pre}"><code style="${STYLE.preCode}">${escapeHtml(code)}</code></pre>\n` };
         }
     }
 }
 
-/** A container being rendered: its children's text blocks so far and their total length, how they become its own text, and its HTML close tag. */
-interface Frame {
-    blocks: string[]
-    length: number
-    finish: (blocks: string[]) => string
-    close:  string
-}
-
-/**
- * The whole token stream in both parts: the top-level blocks separated by blank lines in the
- * text. A tight list's hidden paragraphs add no HTML tags. Every HTML tag, and the text a
- * container adds around its children (markers, `> ` prefixes, separators), is spent as it is
- * made; the walk stops at the first token that passes a limit, with that part.
- */
-function renderTokens(tokens: readonly MarkdownToken[], budget: Budget): Rendered | 'text' | 'html' {
-    const html: string[] = [];
-    const root: string[] = [];
-    /** The open containers, innermost last. */
-    const frames: Frame[] = [];
-    const pushText = (text: string): void => {
-        const innermost = frames.at(-1);
-        if(innermost === undefined) {
-            root.push(text);
-            return;
-        }
-        innermost.blocks.push(text);
-        innermost.length += text.length;
-    };
-    const pushHtml = (tag: string): void => {
-        html.push(tag);
-        spend(budget, 0, tag.length);
-    };
+/** The blocks up to the closing token of the container they are in, or to the end of the body. */
+function renderBlocks(tokens: ArrayIterator<MarkdownToken>): Rendered[] {
+    const blocks: Rendered[] = [];
     for(const token of tokens) {
-        if(token.nesting === 1) {
-            const { open, close, finish } = opening(token);
-            pushHtml(token.hidden ? '' : open);
-            frames.push({ blocks: [], length: 0, finish, close: token.hidden ? '' : close });
-        } else if(token.nesting === -1) {
-            const frame = frames.pop()!;
-            const text = frame.finish(frame.blocks);
-            spend(budget, text.length - frame.length, frame.close.length);
-            pushText(text);
-            html.push(frame.close);
-        } else {
-            const piece = leaf(token, budget);
-            pushText(piece.text);
-            html.push(piece.html);
+        if(token.nesting === -1) {
+            break;
         }
-        const over = passed(budget);
-        if(over !== undefined) {
-            return over;
-        }
+        blocks.push(token.nesting === 1 ? container(token, renderBlocks(tokens)) : leaf(token));
     }
-    return { text: root.join('\n\n'), html: html.join('').trimEnd() };
+    return blocks;
 }
 
-/** The refusal for each rendered part over its limit. */
-const SIZE_PROBLEMS: Readonly<Record<'text' | 'html', (limits: MarkdownLimits) => string>> = {
-    text: limits => `the markdown body's plain-text version would be larger than ${formatAttachmentSize(limits.textBytes)}`,
-    html: limits => `the markdown body's HTML version would be larger than ${formatAttachmentSize(limits.htmlBytes)}`,
-};
-
-function sizeProblem(part: 'text' | 'html', limits: MarkdownLimits): MarkdownBodyProblem {
-    return { problem: SIZE_PROBLEMS[part](limits) };
+function tooLarge(version: 'plain-text' | 'HTML', limit: number): MarkdownBodyProblem {
+    return { problem: `the markdown body's ${version} version would be larger than ${formatAttachmentSize(limit)}` };
 }
 
 /**
  * Render a markdown body into its text and HTML parts from one parse. Refused — nothing to upload
  * — when the markdown is over `limits.sourceBytes` (checked before parsing), nests lists or quotes
  * deeper than markdown-it's nesting limit, or renders more than `limits.textBytes` of text or
- * `limits.htmlBytes` of HTML — found while rendering, so a body far over a limit (a long reference
- * link repeated, say) is refused without being built.
+ * `limits.htmlBytes` of HTML; when both parts are too large, the text is the one reported.
+ *
+ * The parts are measured once built: markdown-it itself caps how far references and table cells
+ * expand, so a body within `sourceBytes` builds about ten megabytes at most.
  */
 export function renderMarkdownBody(source: string, limits: MarkdownLimits = MARKDOWN_LIMITS): Required<ComposedEmailBody> | MarkdownBodyProblem {
     if(Buffer.byteLength(source, 'utf8') > limits.sourceBytes) {
         return { problem: `the markdown body is larger than ${formatAttachmentSize(limits.sourceBytes)}` };
     }
     const env: RenderEnv = {};
-    const rendered = renderTokens(markdown.parse(source, env), { limits, text: 0, html: -1 });
+    const tokens = markdown.parse(source, env);
     if(env.tooDeep === true) {
         return { problem: NESTING_PROBLEM };
     }
-    if(typeof rendered === 'string') {
-        return sizeProblem(rendered, limits);
+    // The top-level blocks are separated by blank lines in the text.
+    const body = joined(renderBlocks(tokens.values()), '\n\n');
+    if(Buffer.byteLength(body.text, 'utf8') > limits.textBytes) {
+        return tooLarge('plain-text', limits.textBytes);
     }
-    if(Buffer.byteLength(rendered.text, 'utf8') > limits.textBytes) {
-        return sizeProblem('text', limits);
+    const html = body.html.trimEnd();
+    if(Buffer.byteLength(html, 'utf8') > limits.htmlBytes) {
+        return tooLarge('HTML', limits.htmlBytes);
     }
-    if(Buffer.byteLength(rendered.html, 'utf8') > limits.htmlBytes) {
-        return sizeProblem('html', limits);
-    }
-    return rendered;
+    return { text: body.text, html };
 }
 
 /**

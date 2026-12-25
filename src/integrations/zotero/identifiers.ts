@@ -17,6 +17,7 @@ const ARXIV_OLD_STYLE = /^([a-z-]+(?:\.[A-Z]{2})?\/\d{7})(v\d+)?$/;
 const ARXIV_PREFIX = /^arxiv:\s*/i;
 const ARXIV_URL_PREFIX = /^https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf)\//i;
 const PDF_SUFFIX = /\.pdf$/i;
+const REQUESTED_URL_PREFIX = /^requested url:/i;
 
 const DOI_HOSTS = new Set(['doi.org', 'dx.doi.org', 'www.doi.org']);
 const ARXIV_HOSTS = new Set(['arxiv.org', 'www.arxiv.org', 'export.arxiv.org']);
@@ -139,13 +140,42 @@ export function urlIdentityKey(url: string): string | undefined {
 }
 
 /**
- * Every identity key of an item: from `DOI`, `archiveID` (`arXiv:<id>`), `url`, and the `DOI: …`
- * and `arXiv: …` lines of `extra` (the Zotero connector's and `fitToTemplate`'s convention).
- * `Published version DOI:` lines are not identity: a preprint and its journal version are
- * different items.
+ * `url` without its username and password, which the whole group could read in a stored item. The
+ * identity key ignores both. `url` must be a valid URL.
+ */
+export function withoutCredentials(url: string): string {
+    const parsed = new URL(url);
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.href;
+}
+
+/**
+ * The `extra` line that records the link an item was added by, when that link led to another
+ * address. The address can change each time (a signed download link), so `identityKeys` reads this
+ * line too. Credentials ({@link withoutCredentials}) and the fragment are left out; the identity
+ * key ignores the fragment as well. `url` must be a valid URL.
+ */
+export function requestedUrlLine(url: string): string {
+    const parsed = new URL(withoutCredentials(url));
+    parsed.hash = '';
+    return `Requested URL: ${parsed.href}`;
+}
+
+/**
+ * Every identity key of an item: from `DOI`, `archiveID` (`arXiv:<id>`), `url`, and the `DOI: …`,
+ * `arXiv: …` (the Zotero connector's and `fitToTemplate`'s convention) and `Requested URL: …`
+ * (`requestedUrlLine`) lines of `extra`. `Published version DOI:` lines are not identity: a
+ * preprint and its journal version are different items.
  */
 export function identityKeys(source: IdentitySource): Set<string> {
     const keys = new Set<string>();
+    const addUrl = (value: string) => {
+        const key = urlIdentityKey(value);
+        if(key !== undefined) {
+            keys.add(key);
+        }
+    };
     const addDoi = (value: string) => {
         const doi = normalizeDoi(value);
         // Stryker disable next-line llm: normalizeDoi returns string | undefined and never null, so != null and !== undefined test the same values
@@ -167,10 +197,7 @@ export function identityKeys(source: IdentitySource): Set<string> {
         addArxiv(source.archiveID);
     }
     if(typeof source.url === 'string') {
-        const key = urlIdentityKey(source.url);
-        if(key !== undefined) {
-            keys.add(key);
-        }
+        addUrl(source.url);
     }
     if(typeof source.extra === 'string') {
         for(const rawLine of source.extra.split('\n')) {
@@ -179,6 +206,8 @@ export function identityKeys(source: IdentitySource): Set<string> {
                 addDoi(line);
             } else if(ARXIV_PREFIX.test(line)) {
                 addArxiv(line);
+            } else if(REQUESTED_URL_PREFIX.test(line)) {
+                addUrl(line.replace(REQUESTED_URL_PREFIX, ''));
             }
         }
     }

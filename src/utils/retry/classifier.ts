@@ -131,28 +131,3 @@ export function classifyNetworkError(error: unknown, fallbackMessage = 'Unknown 
 
     return undefined;
 }
-
-/**
- * Creates an HTTP-aware error classifier that categorizes errors based on:
- * - HTTP status codes (4xx = permanent, 5xx = transient, 429 = rate_limited)
- * - Network error codes (ETIMEDOUT, ECONNRESET, etc. = transient)
- * - Falls back to defaultClassifier for non-HTTP errors
- */
-export const createHttpStatusClassifier = (): ErrorClassifier => {
-    return (error: unknown): ErrorClassification => {
-        // Both classifiers validate their inputs, including primitive and nullish values.
-        const result = classifyHttpStatus(error);
-        if(result) {
-            return result;
-        }
-
-        // Try network error classification
-        const networkResult = classifyNetworkError(error);
-        if(networkResult) {
-            return networkResult;
-        }
-
-        // Fall back to default classifier
-        return defaultClassifier(error);
-    };
-};

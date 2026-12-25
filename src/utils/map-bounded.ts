@@ -1,4 +1,4 @@
-import { InvariantViolationError } from '@/errors';
+import { failInvariant } from './assert-never';
 
 /** Run independent work with a fixed number of in-flight operations, retaining input order. */
 export async function mapBounded<T, R>(
@@ -22,7 +22,7 @@ export async function mapBounded<T, R>(
         try {
             const item = items[index];
             if(item === undefined) {
-                throw new InvariantViolationError('mapBounded', `missing item at index ${index}`);
+                failInvariant('mapBounded', `missing item at index ${index}`);
             }
             results[index] = await map(item, index);
         } catch (error) {

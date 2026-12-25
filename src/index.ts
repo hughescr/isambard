@@ -4,10 +4,10 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
-import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, launchApp, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
+import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, createIdentitySource, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, registerSignalHandlers, launchApp, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
-import { ChannelNotAccessibleError, InvariantViolationError } from '@/errors';
+import { ChannelNotAccessibleError, IdentityUnreadableError, InvariantViolationError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
 import { createDiscordBot, setupEmail, setupBsky, buildCalendarCommand, ContactCommandHandler, ContactApprovalHandler, buildContactApprovalEmbed, buildContactCommand, AllowlistCommandHandler, buildAllowlistCommand, registerAllCommands, DiscordHistoryProvider, DiscordCapabilityImpl, sendApprovalCard, createVerifiedSender, createOutboxReplayDeliverFn, createOutboxDiscardReporter, createApprovedActionOutcomeDelivery, ApprovedActionEscalationHandler, AllowlistInteractionHandler, channelListProvider as discordChannelListProvider, type DiscordBot, type EmailSetupResult, type BskySetupResult } from '@/integrations/discord';
 import { EmailHistoryProvider, TAILSCALE_COMMAND_TIMEOUT_MS, WildDuckClient, createBoundedRunner, startDraftPreview } from '@/integrations/email';
@@ -213,21 +213,16 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     const closeEmbedderUnlessWorkerDid = (): Promise<void> | undefined => (embedderCloseAttemptedByWorker ? undefined : embedder?.close());
     registerCleanup({ name: 'embedder', run: closeEmbedderUnlessWorkerDid });
 
-    // Create a stable callback slot for identity-write invalidation.
-    // The identityCache is created below after identityContext is loaded, but
-    // MemoryToolBackend needs the callback at construction time.
-    // Indirection: a mutable slot object whose reference is captured by the closure.
-    const identityCacheSlot: { cache: IdentityCache | undefined } = { cache: undefined };
-    const onIdentityWrite = (): void => {
-        identityCacheSlot.cache?.invalidate();
-    };
+    // Built before the storage layer, which reports identity writes to it. It reads nothing until a
+    // session is built below, when the context builder exists.
+    const identitySource = createIdentitySource(readIdentity);
 
     // Create infrastructure layers: the SQLite database (fails closed) and every store on it.
     const storage = await createStorageLayer({
         storageConfig:                config.storage,
         vectorIndexConfig:            config.vectorIndex,
         embedder,
-        onIdentityWrite,
+        onIdentityWrite:              identitySource.changed,
         onWorkerEmbedderCloseAttempt: () => { embedderCloseAttemptedByWorker = true; },
     });
     // Cleanup runs in reverse registration order: every producer registered below stops first,
@@ -746,6 +741,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         bskyRejectionBackend: bskySetup?.rejectionBackend,
         healthRegistry,
     });
+    function readIdentity(): Promise<string> {
+        return contextBuilder.loadCoreIdentity();
+    }
 
     // Browser adapter: macOS only (Bun.WebView requires darwin). The host policy is built on every platform.
     const { browserAdapter, browserPolicy } = createBrowserIntegration(process.platform, createWebViewAdapter);
@@ -798,23 +796,10 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     }
     const mcpSharedDeps = buildMcpSharedDeps();
 
-    // Load identity
-    logger.info('Loading identity context...');
-    const identityContext = await loadIdentityContext(config.agent.oauthToken, contextBuilder);
-    logger.info('Identity context loaded');
-
-    // Create identity cache with the loaded identity context as warm seed.
-    // Wire contextBuilder as the loader for future invalidate/reload cycles.
-    // `identityCacheSlot.cache` is assigned here; the onIdentityWrite callback
-    // captures the slot by reference so backend hooks land on this instance.
-    identityCacheSlot.cache = new IdentityCache(() => contextBuilder.loadCoreIdentity());
-    if(identityContext !== undefined) {
-        identityCacheSlot.cache.set(identityContext);
-    }
-
     // P9: build (never open) the long-lived conversation conductor — after the OAuth env write
     // (top of this function) and mcpSharedDeps (above), and before createDiscordBot and the
-    // session supervisor, which opens it once the bot signals readiness (#41).
+    // session supervisor, which opens it once the bot signals readiness (#41). An identity that
+    // cannot be read rejects here and ends the start (#306).
     //
     // #39: the last thinking content either session's turn synopsis producer saw (last writer
     // wins), for the idle Discord status generator's context. Both conductor factories feed it;
@@ -858,7 +843,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
             contextBuilder,
             healthRegistry,
-            identityCache:           identityCacheSlot.cache,
+            identitySource,
             taskListReader:          conversationTaskListReader,
             journal:                 conversationJournal,
             resumeStore:             storage.resumeStore,
@@ -884,7 +869,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // P12: build (never open) the perch conductor, AFTER the conversation conductor above and
     // only when perch is actually configured/enabled — an unused conductor would still spend a
     // whole CLI child session for nothing. The session supervisor opens it (after the
-    // conversation conductor); a failed open just leaves perch disabled, without a restart.
+    // conversation conductor); a failed open just leaves perch disabled, without a restart, and so
+    // does an identity that cannot be read here (#306).
+    let perchNotBuilt = false;
     let perchConductor: Conductor | undefined;
     let perchLedgerStore: LedgerStore | undefined;
     let perchJournal: SessionJournal | undefined;
@@ -908,7 +895,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
             contextBuilder,
-            identityCache:           identityCacheSlot.cache,
+            identitySource,
             taskListReader:          perchTaskListReader,
             journal:                 perchJournal,
             resumeStore:             storage.resumeStore,
@@ -918,14 +905,24 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             crossVendorRoutes:       gateway.enabled,
             onThinkingContentUpdate: setLastThinkingContent,
             onSessionLost:           () => { onSessionLost('perch'); },
+        }).catch((error: unknown) => {
+            if(!(error instanceof IdentityUnreadableError)) {
+                throw error;
+            }
+            logger.error({ error: error.message, msg: 'Perch session not built — perch disabled for this process, no restart' });
+            return undefined;
         });
         function getPerchSessionId(): string | undefined {
-            return builtPerchConductor.conductor.status().sessionId;
+            return builtPerchConductor?.conductor.status().sessionId;
         }
-        perchConductor = builtPerchConductor.conductor;
-        perchLedgerStore = builtPerchConductor.ledgerStore;
-        perchSetWakeTurnDelivery = builtPerchConductor.setWakeTurnDelivery;
-        perchSlotHooks = builtPerchConductor.slotHooks;
+        if(builtPerchConductor) {
+            perchConductor = builtPerchConductor.conductor;
+            perchLedgerStore = builtPerchConductor.ledgerStore;
+            perchSetWakeTurnDelivery = builtPerchConductor.setWakeTurnDelivery;
+            perchSlotHooks = builtPerchConductor.slotHooks;
+        } else {
+            perchNotBuilt = true;
+        }
     }
 
     // Q3 / plan amendment B4: a day-bucketed spend ceiling that pauses perch (never Discord) once
@@ -1000,8 +997,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         producerDrain,
         config:                   config.discord,
         perchConfig:              config.perch,
-        identityContext,
-        identityCache:            identityCacheSlot.cache,
+        identityContext:          identitySource.get,
         client:                   discordInfra.discordClient,
         questionRegistry,
         inboxManager:             discordInfra.inboxManager,
@@ -1025,8 +1021,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         // Session-peers block 5 ORs the quota ceiling into the same predicate, so a nearly-spent
         // five-hour window pauses perch through the machinery that already exists (perch-driver.ts's
         // refusal and presence's `⏸ perch` marker), and self-clears when that window resets. A perch
-        // session that is gone for good (#282) uses the same refusal and marker until the next start.
-        isPerchPaused:            () => perchConductor?.status().lifecycle === 'failed' || costCeiling.isPaused() || quotaNotes.isPaused(),
+        // session that was never built (#306) or is gone for good (#282) uses the same refusal and
+        // marker until the next start.
+        isPerchPaused:            () => perchNotBuilt || perchConductor?.status().lifecycle === 'failed' || costCeiling.isPaused() || quotaNotes.isPaused(),
         getLastThinkingContent:   () => lastThinkingContent,
         // Q5 / B1: the shared notification bridge's notify function — a safe no-op until
         // notificationBridge.attachConductor() has run (above). Q6-Q8 wire the actual
@@ -1038,7 +1035,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         conversationConductor,
         ledgerStore:              conversationLedgerStore,
         contextPolicy:            conversationContextPolicy,
-        // P12: the perch conductor and its ledger, undefined unless perch is enabled.
+        // P12: the perch conductor and its ledger, undefined unless perch is enabled and was built.
         perchConductor,
         perchLedgerStore,
         // R1: without this, catchup-setup.ts always falls back to its own hard-coded 24h

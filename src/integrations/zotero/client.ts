@@ -372,7 +372,7 @@ export class ZoteroClient {
                 { parentKey, totalResults: total }
             )
         ))));
-        // Stryker disable next-line LlmMethod: lists has one entry per element of unique (it is Promise.all over unique.map), so i is always a valid non-negative index and lists.at(i) returns lists[i]. The other LlmMethod mutant of this line that compiles is observable and is pinned by client.kill.test.ts "paged reads keep pages in request order (page 0 before page 1)".
+        // Stryker disable next-line LlmMethod: lists has one entry per element of unique (it is Promise.all over unique.map), so i is always a valid non-negative index and lists.at(i) returns lists[i]. The other LlmMethod mutant of this line that compiles is observable and is pinned by client.test.ts "getChildren pages a PDF with 130 annotations over two requests".
         return new Map(unique.map((key, i) => [key, lists[i]!]));
     }
 
@@ -569,14 +569,14 @@ export class ZoteroClient {
 
         if(REDIRECTS.has(response.status)) {
             const location = response.headers.get('Location');
-            await response.body?.cancel();
+            discardBody(response);
             if(location?.startsWith('https://') !== true) {
                 throw new ZoteroFileError(`Zotero redirected the download of ${attachmentKey} to a non-https location`, { reason: 'download_failed', key: attachmentKey });
             }
             response = await this.#requester.external('GET', location, { idempotent: true });
         }
         if(response.status !== 200) {
-            await response.body?.cancel();
+            discardBody(response);
             throw new ZoteroFileError(`Downloading the stored file for ${attachmentKey} failed (HTTP ${response.status})`, { reason: 'download_failed', status: response.status, key: attachmentKey });
         }
 
@@ -820,37 +820,19 @@ export class ZoteroClient {
         const tooLarge = () => new ZoteroFileError(`The stored file for ${attachmentKey} is larger than the ${maxBytes}-byte limit`, { reason: 'too_large', limit: maxBytes, key: attachmentKey });
         const declared = intHeader(response.headers, 'Content-Length');
         if(declared !== undefined && declared > maxBytes) {
-            await response.body?.cancel();
+            discardBody(response);
             throw tooLarge();
         }
-        if(response.body === null) {
-            return new Uint8Array();
-        }
-        const reader = response.body.getReader();
-        const chunks: Uint8Array[] = [];
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
         let total = 0;
-        for(;;) {
-            // eslint-disable-next-line no-await-in-loop -- sequential: a stream is read one chunk at a time
-            const { done, value } = await reader.read();
-            if(done) {
-                break;
-            }
-            total += value.length;
+        // Leaving the loop cancels the stream, and a failing cancel does not replace the error that left it.
+        for await (const bytes of response.body ?? []) {
+            total += bytes.length;
             if(total > maxBytes) {
-                break;
+                throw tooLarge();
             }
-            chunks.push(value);
+            chunks.push(bytes);
         }
-        if(total > maxBytes) {
-            await reader.cancel();
-            throw tooLarge();
-        }
-        const bytes = new Uint8Array(total);
-        let offset = 0;
-        for(const part of chunks) {
-            bytes.set(part, offset);
-            offset += part.length;
-        }
-        return bytes;
+        return new Blob(chunks).bytes();
     }
 }

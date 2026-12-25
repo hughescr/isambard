@@ -21,7 +21,7 @@ describe('video subprocess runners', () => {
         jest.useRealTimers();
     });
 
-    it('decodes text output, preserves binary output, and forwards cwd', async () => {
+    it('decodes text output, preserves binary output, and forwards cwd only for text', async () => {
         const calls: unknown[][] = [];
         Bun.spawn = ((cmd: string[], options: unknown) => {
             calls.push([cmd, options]);
@@ -33,10 +33,11 @@ describe('video subprocess runners', () => {
             };
         }) as typeof Bun.spawn;
 
-        expect(await createSpawnRunner()(['tool', 'arg'], { cwd: '/tmp' })).toEqual({
+        const options = { timeout: 5000, cwd: '/tmp' };
+        expect(await createSpawnRunner()(['tool', 'arg'], options)).toEqual({
             stdout: '\u0000�\u0002', stderr: 'diagnostic', exitCode: 3,
         });
-        expect(await createBinarySpawnRunner()(['tool', 'arg'])).toEqual({
+        expect(await createBinarySpawnRunner()(['tool', 'arg'], options)).toEqual({
             stdout: Buffer.from([0, 255, 2]), stderr: 'diagnostic', exitCode: 3,
         });
         expect(calls).toEqual([

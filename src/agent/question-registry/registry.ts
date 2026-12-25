@@ -1,5 +1,5 @@
 import { logger } from '@hughescr/logger';
-import type { PendingQuestion, QuestionAnswer, QuestionResult } from './types';
+import type { PendingQuestion, QuestionAnswer, QuestionOutcome, QuestionResult } from './types';
 import type { ChannelId } from '@/agent/types';
 
 interface StoredQuestion {
@@ -30,40 +30,13 @@ export class QuestionRegistry {
                 msg:           'Replacing existing pending question',
             });
 
-            existing.question.state = 'cancelled';
-            this.cleanupQuestion(existing.question.questionId);
-            existing.resolve({
-                questionId: existing.question.questionId,
-                state:      'cancelled',
-                reason:     'replaced',
-                channelId:  existing.question.channelId,
-                threadId:   existing.question.threadId,
-            });
+            this.endQuestion(existing, { state: 'cancelled', reason: 'replaced' });
         }
 
         return new Promise<QuestionResult>((resolve) => {
-            const pendingQuestion: PendingQuestion = {
-                ...question,
-                state: 'waiting'
-            };
-
-            const timer = setTimeout(() => {
-                const stored = this.questionsById.get(question.questionId);
-                if(stored?.question.state === 'waiting') {
-                    stored.question.state = 'timed_out';
-                    this.cleanupQuestion(question.questionId);
-                    resolve({
-                        questionId: question.questionId,
-                        state:      'timed_out',
-                        channelId:  question.channelId,
-                        threadId:   question.threadId,
-                    });
-                }
-            }, question.expiresAt - question.createdAt);
-
             const stored: StoredQuestion = {
-                question: pendingQuestion,
-                timer,
+                question: { ...question, state: 'waiting' },
+                timer:    setTimeout(() => this.endQuestion(stored, { state: 'timed_out' }), question.expiresAt - question.createdAt),
                 resolve
             };
 
@@ -116,19 +89,9 @@ export class QuestionRegistry {
      */
     resolveWithAnswer(questionId: string, answer: QuestionAnswer): void {
         const stored = this.questionsById.get(questionId);
-        if(stored?.question.state !== 'waiting') {
-            return;
+        if(stored) {
+            this.endQuestion(stored, { state: 'answered', answer });
         }
-
-        stored.question.state = 'answered';
-        this.cleanupQuestion(questionId);
-        stored.resolve({
-            questionId: stored.question.questionId,
-            state:      'answered',
-            answer,
-            channelId:  stored.question.channelId,
-            threadId:   stored.question.threadId,
-        });
     }
 
     /**
@@ -136,58 +99,37 @@ export class QuestionRegistry {
      */
     cancel(questionId: string): void {
         const stored = this.questionsById.get(questionId);
-        if(stored?.question.state !== 'waiting') {
-            return;
+        if(stored) {
+            this.endQuestion(stored, { state: 'cancelled', reason: 'interrupted' });
         }
-
-        stored.question.state = 'cancelled';
-        this.cleanupQuestion(questionId);
-        stored.resolve({
-            questionId: stored.question.questionId,
-            state:      'cancelled',
-            reason:     'interrupted',
-            channelId:  stored.question.channelId,
-            threadId:   stored.question.threadId,
-        });
     }
 
     /**
      * Stop the registry and clean up all timers.
      */
     stop(): void {
-        // Cancel all pending questions
-        for(const stored of this.questionsById.values()) {
-            if(stored.question.state === 'waiting') {
-                stored.question.state = 'cancelled';
-                clearTimeout(stored.timer);
-                stored.resolve({
-                    questionId: stored.question.questionId,
-                    state:      'cancelled',
-                    reason:     'shutdown',
-                    channelId:  stored.question.channelId,
-                    threadId:   stored.question.threadId,
-                });
-            }
+        for(const stored of this.questionsByLocation.values()) {
+            this.endQuestion(stored, { state: 'cancelled', reason: 'shutdown' });
         }
-
-        this.questionsById.clear();
-        this.questionsByLocation.clear();
     }
 
     private makeLocationKey(channelId: ChannelId, threadId?: string): string {
         return `${channelId}:${threadId ?? 'main'}`;
     }
 
-    private cleanupQuestion(questionId: string): void {
-        const stored = this.questionsById.get(questionId);
-        if(!stored) {
-            return;
+    /**
+     * The only way a question ends. It leaves both maps and its timer stops, so nothing can end it
+     * again. The state is set for callers that still hold the question.
+     */
+    private endQuestion({ question, timer, resolve }: StoredQuestion, outcome: QuestionOutcome): void {
+        const { questionId, channelId, threadId } = question;
+        question.state = outcome.state;
+        clearTimeout(timer);
+        // A later question that reused the id keeps its entry.
+        if(this.questionsById.get(questionId)?.question === question) {
+            this.questionsById.delete(questionId);
         }
-
-        clearTimeout(stored.timer);
-        this.questionsById.delete(questionId);
-
-        const locationKey = this.makeLocationKey(stored.question.channelId, stored.question.threadId);
-        this.questionsByLocation.delete(locationKey);
+        this.questionsByLocation.delete(this.makeLocationKey(channelId, threadId));
+        resolve({ questionId, channelId, threadId, ...outcome });
     }
 }

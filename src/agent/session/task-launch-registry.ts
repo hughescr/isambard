@@ -19,6 +19,7 @@ import { isPlainObject } from 'lodash-es';
 import { channelIdSchema, userIdSchema, type ChannelId, type UserId } from '../types';
 import type { SessionJournal } from './ports';
 import type { EnvelopeKind, JournalEntry } from './types';
+import { tryParseJson } from '@/utils';
 
 /** Default bounded-FIFO capacity — see {@link CreateTaskLaunchRegistryParams.capacity}. */
 export const DEFAULT_TASK_LAUNCH_CAPACITY = 200;
@@ -60,22 +61,6 @@ export interface TaskLaunchRegistry {
     seed:   (entries: readonly JournalEntry[]) => void
     /** Removes `taskId`'s launch, if any — called once its wake has been adopted, so a repeat `<task-notification>` (should one ever arrive) finds nothing to re-adopt. */
     forget: (taskId: string) => void
-}
-
-/**
- * Attempts `JSON.parse(text)`, or `undefined` when `text` is not valid JSON. Split out of
- * {@link parseToolResponse} so the two field-shape checks below share one ternary instead of
- * duplicating it per branch.
- */
-function tryParseJson(text: string): unknown {
-    try {
-        return JSON.parse(text);
-    // eslint-disable-next-line @stylistic/brace-style -- `catch` deliberately on its own line, not `} catch{`: a comment placed immediately before "} catch{" attaches (per Babel's comment-attachment rules) to the try block's last statement, not to the catch clause, so a Stryker `disable next-line` comment there silently fails to suppress the mutant on the (equivalent) catch body below. Verified empirically: only with `catch` starting its own line does the Stryker comment attach to the right node.
-    }
-    // Stryker disable next-line BlockStatement: equivalent — emptying this catch body still returns `undefined` from `tryParseJson` (falling off the end of a function with a non-`void`/`any` return type but at least one other reachable `return` is an implicit `return undefined` here, since this project does not enable `noImplicitReturns`), and every caller already treats `tryParseJson`'s return as `unknown`, so no caller can observe a thrown-and-caught JSON parse error from a non-throwing "just didn't parse" case.
-    catch{
-        return undefined;
-    }
 }
 
 /** Parses `toolResponse` (object or JSON string) into a plain object, or `undefined` when it is neither. */

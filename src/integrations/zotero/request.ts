@@ -32,7 +32,7 @@ import {
     ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
-import { clearDeadlineWhenBodySettles, deadlineFactory, discardBody, retryAsync, type Deadline, type ErrorClassification } from '@/utils';
+import { clearDeadlineWhenBodySettles, createDeadline, discardBody, retryAsync, tryParseJson, type ErrorClassification } from '@/utils';
 
 export interface ZoteroRequestDeps {
     apiKey:            string
@@ -48,8 +48,6 @@ export interface ZoteroRequestDeps {
     fileTimeoutMs?:    number
     /** Default 60 s: a longer Backoff/Retry-After fails fast instead of waiting. */
     maxWaitMs?:        number
-    /** Test seam for the abort signal; default is a cancellable `createDeadline`, stood down when the response body settles. */
-    timeoutSignal?:    (ms: number) => AbortSignal
 }
 
 /** The only verbs the client has. There is deliberately no PUT and no DELETE. */
@@ -133,7 +131,6 @@ export class ZoteroRequester {
     readonly #requestTimeoutMs: number;
     readonly #fileTimeoutMs:    number;
     readonly #maxWaitMs:        number;
-    readonly #deadline:         (ms: number) => Deadline;
     /** Epoch ms before which no request may be sent (shared Backoff/Retry-After deadline). */
     #notBefore = 0;
 
@@ -151,7 +148,6 @@ export class ZoteroRequester {
         this.#requestTimeoutMs = deps.requestTimeoutMs ?? 30_000;
         this.#fileTimeoutMs = deps.fileTimeoutMs ?? 120_000;
         this.#maxWaitMs = deps.maxWaitMs ?? 60_000;
-        this.#deadline = deadlineFactory(deps.timeoutSignal);
     }
 
     /** The one group library this requester can reach. */
@@ -297,7 +293,7 @@ export class ZoteroRequester {
     async #attempt(url: string, init: RequestInit, meta: SendMeta): Promise<Response> {
         await this.#gate(meta.label);
         const timeoutMs = meta.file ? this.#fileTimeoutMs : this.#requestTimeoutMs;
-        const deadline = this.#deadline(timeoutMs);
+        const deadline = createDeadline(timeoutMs);
         try {
             let response: Response;
             try {
@@ -314,12 +310,8 @@ export class ZoteroRequester {
                 const retryAfterSeconds = intHeader(response.headers, 'Retry-After');
                 const waitMs = retryAfterSeconds === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : retryAfterSeconds * 1000;
                 this.#extend(waitMs);
-                if(meta.mapClientErrors) {
-                    await response.body?.cancel();
-                } else {
-                    // Storage: the status alone decides, so a connection that drops here must not stop the retry.
-                    discardBody(response);
-                }
+                // The status alone decides: a connection that drops here must not stop the retry.
+                discardBody(response);
                 throw new ZoteroRateLimitError(
                     `Zotero rate-limited ${meta.label} (HTTP ${response.status}); retry after ~${Math.ceil(waitMs / 1000)}s`,
                     { retryAfterMs: waitMs, overBudget: waitMs > this.#maxWaitMs }
@@ -382,13 +374,9 @@ export class ZoteroRequester {
 
     async #parse<T>(response: Response, path: string, schema: z.ZodType<T> | undefined): Promise<T> {
         const text = await response.text();
-        let parsed: unknown;
-        if(text !== '') {
-            try {
-                parsed = JSON.parse(text);
-            } catch{
-                throw new ZoteroError(`unexpected Zotero response shape from ${path} (not JSON)`, undefined, { path });
-            }
+        const parsed = tryParseJson(text);
+        if(parsed === undefined && text !== '') {
+            throw new ZoteroError(`unexpected Zotero response shape from ${path} (not JSON)`, undefined, { path });
         }
         if(schema === undefined) {
             return parsed as T;

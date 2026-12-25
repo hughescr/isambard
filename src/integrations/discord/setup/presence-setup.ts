@@ -9,7 +9,7 @@ import {
     type PresenceThrottle,
     type PresenceView
 } from '../presence';
-import { IdentityCache, type ContextBuilder, type LedgerStore, type Signal } from '@/agent';
+import type { LedgerStore, Signal } from '@/agent';
 import type { DiscordConfig } from '@/config';
 
 /**
@@ -42,12 +42,13 @@ export interface ConductorPresenceSetupResult {
  *
  * It renders the turn synopsis (`PresenceView.synopsis`) but never produces one: the producer is
  * the session core's `attachTurnSynopsis`, wired per session by `src/app/sessions.ts`.
- * @param params Construction inputs (status generators, identity cache, live-signals/task-context
+ * @param params Construction inputs (status generators, identity reader, live-signals/task-context
  * callbacks), plus the ledgers to compose from and the display `PresenceThrottle` instance.
  * @returns See {@link ConductorPresenceSetupResult}.
  */
 export function setupConductorPresence(params: {
-    identityContext:         string
+    /** Reads Izzy's identity afresh for each idle status. */
+    identityContext:         () => Promise<string>
     presenceConfig:          NonNullable<DiscordConfig['presence']>
     readyClient:             Client
     /**
@@ -60,10 +61,7 @@ export function setupConductorPresence(params: {
     throttle:                PresenceThrottle
     getTaskContext?:         () => Promise<string | undefined>
     getRecentContext:        () => Promise<string | undefined>
-    contextBuilder?:         ContextBuilder
     getLastThinkingContent?: () => string | undefined
-    /** Pre-built write-through identity cache. When provided, replaces the inline loader. */
-    identityCache?:          IdentityCache
     /** Optional live-signals snapshot callback. */
     getLiveSignals?:         () => Promise<Signal[]>
     /** Getter for the last idle status text (anti-rut). */
@@ -85,9 +83,7 @@ export function setupConductorPresence(params: {
         throttle,
         getTaskContext,
         getRecentContext,
-        contextBuilder,
         getLastThinkingContent,
-        identityCache: providedIdentityCache,
         getLiveSignals,
         getPreviousStatus,
         setPreviousStatus,
@@ -99,14 +95,10 @@ export function setupConductorPresence(params: {
         logger,
     });
 
-    const identityCache = providedIdentityCache ?? new IdentityCache(
-        contextBuilder ? () => contextBuilder.loadCoreIdentity() : () => Promise.resolve(identityContext)
-    );
-
     const idleStatusGenerator = createIdleStatusGenerator({
         logger,
-        activityType:    ActivityType.Custom,
-        identityContext: () => identityCache.get(),
+        activityType: ActivityType.Custom,
+        identityContext,
         getLiveSignals,
         getPreviousStatus,
         getTaskContext,

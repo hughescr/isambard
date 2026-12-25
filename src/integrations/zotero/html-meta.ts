@@ -9,7 +9,7 @@
  */
 
 import { Parser } from 'htmlparser2';
-import { normalizeArxivId, normalizeDoi, type ArxivId } from './identifiers';
+import { normalizeArxivId, normalizeDoi, withoutCredentials, type ArxivId } from './identifiers';
 import type { MappedCreator, MappedItem } from './item-fields';
 
 /** What a page's `<head>` says about the work it presents. */
@@ -110,8 +110,8 @@ function resolveUrl(value: string | undefined, base: string): string | undefined
 }
 
 /**
- * Reads citation metadata from an HTML prefix. `pageUrl` is the final URL of the page (used for
- * `url` and to resolve a relative `citation_pdf_url`); `accessDate` is a Zotero timestamp (`zoteroTimestamp`).
+ * Reads citation metadata from an HTML prefix. `pageUrl` is the final URL of the page (used, without
+ * credentials, for `url`, and to resolve a relative `citation_pdf_url`); `accessDate` is a Zotero timestamp (`zoteroTimestamp`).
  */
 export function parseCitationMeta(html: string, pageUrl: string, accessDate: string): CitationMeta {
     const { metas, title } = readHead(html);
@@ -144,7 +144,7 @@ export function parseCitationMeta(html: string, pageUrl: string, accessDate: str
     };
     set('title', first('citation_title') ?? first('og:title') ?? title);
     set('date', first('citation_publication_date') ?? first('citation_date'));
-    set('url', pageUrl);
+    set('url', withoutCredentials(pageUrl));
     set('accessDate', accessDate);
     set('DOI', doi);
     if(itemType === 'webpage') {

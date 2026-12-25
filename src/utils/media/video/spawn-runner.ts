@@ -1,4 +1,4 @@
-import type { SpawnResult, SpawnRunner, BinarySpawnResult, BinarySpawnRunner } from './types';
+import type { SpawnRunner, BinarySpawnResult, BinarySpawnRunner } from './types';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -13,51 +13,10 @@ interface PipedProc {
     kill(): void
 }
 
-async function runTextProcess(
-    environment: ChildEnvironment,
-    cmd:         string[],
-    options?:    { timeout?: number, cwd?: string }
-): Promise<SpawnResult> {
-    const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
-    let proc: PipedProc;
-    try {
-        proc = Bun.spawn(cmd, {
-            stdout: 'pipe',
-            stderr: 'pipe',
-            cwd:    options?.cwd,
-            env:    environment,
-        });
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if(msg.includes('ENOENT') || msg.includes('not found')) {
-            return { stdout: '', stderr: `Command not found: ${cmd[0] ?? ''}`, exitCode: 127 };
-        }
-        throw err;
-    }
-
-    const timer = setTimeout(() => proc.kill(), timeout);
-
-    try {
-        const [stdoutBuf, stderrBuf] = await Promise.all([
-            new Response(proc.stdout).arrayBuffer(),
-            new Response(proc.stderr).arrayBuffer(),
-        ]);
-        const exitCode = await proc.exited;
-
-        return {
-            stdout: Buffer.from(stdoutBuf).toString('utf8'),
-            stderr: Buffer.from(stderrBuf).toString('utf8'),
-            exitCode,
-        };
-    } finally {
-        clearTimeout(timer);
-    }
-}
-
 async function runBinaryProcess(
     environment: ChildEnvironment,
     cmd:         string[],
-    options?:    { timeout?: number }
+    options?:    { timeout?: number, cwd?: string }
 ): Promise<BinarySpawnResult> {
     const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
     let proc: PipedProc;
@@ -65,6 +24,7 @@ async function runBinaryProcess(
         proc = Bun.spawn(cmd, {
             stdout: 'pipe',
             stderr: 'pipe',
+            cwd:    options?.cwd,
             env:    environment,
         });
     } catch (err) {
@@ -94,16 +54,15 @@ async function runBinaryProcess(
     }
 }
 
-/**
- * A runner whose children get exactly `environment`. It is required: the application process holds
- * secrets, so the caller passes `buildChildEnvironment()` from the config module (utils cannot
- * import it).
- */
+/** Take an explicit child environment because the application's environment holds secrets. */
 export function createSpawnRunner(environment: ChildEnvironment): SpawnRunner {
-    return (cmd, options) => runTextProcess(environment, cmd, options);
+    return async (cmd, options) => {
+        const result = await runBinaryProcess(environment, cmd, options);
+        return { ...result, stdout: result.stdout.toString('utf8') };
+    };
 }
 
 /** As {@link createSpawnRunner}, for commands whose standard output is binary. */
 export function createBinarySpawnRunner(environment: ChildEnvironment): BinarySpawnRunner {
-    return (cmd, options) => runBinaryProcess(environment, cmd, options);
+    return (cmd, options) => runBinaryProcess(environment, cmd, { timeout: options?.timeout });
 }

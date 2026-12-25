@@ -29,23 +29,8 @@ export interface EmbedderOptions {
     /** Model size slug. Default: '0.6b' */
     slug?: ModelSlug
 
-    /**
-     * Quantization format. Default: 'Q8_0' for 0.6b; 'Q4_K_M' for 4b.
-     * Must be specified explicitly if slug is '4b' to pick the right GGUF.
-     */
+    /** Quantization format. Default: 'Q8_0' for 0.6b; 'Q4_K_M' for 4b. */
     quant?: ModelQuant
-
-    /**
-     * Context window size in tokens. Default: 512.
-     * Bidirectional Qwen3 supports up to 32768, but larger values cost more RAM.
-     */
-    contextSize?: number
-
-    /**
-     * Number of GPU layers to offload. Default: 'max' (full Metal offload).
-     * Set to 0 to run on CPU only.
-     */
-    gpuLayers?: number | 'max'
 }
 
 /**
@@ -59,19 +44,4 @@ export interface EmbedResult {
      * Total length = batch * 128.
      */
     data: Uint8Array
-
-    /**
-     * Shape of the result: [batch_size, bytes_per_vector].
-     * bytes_per_vector is always 128 (= 1024 bits / 8).
-     */
-    shape: readonly [number, number]
-
-    /** Data type of the packed bytes. Always 'uint8'. */
-    dtype: 'uint8'
-
-    /** Bytes per vector. Always 128. */
-    vectorBytes: 128
-
-    /** Bits per vector. Always 1024. */
-    vectorBits: 1024
 }

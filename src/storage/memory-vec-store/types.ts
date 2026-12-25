@@ -1,11 +1,10 @@
 /**
  * Types for the vector index in the main database (#155).
  */
-import type { EmbedResult } from '../memory-vec/types.js';
 import { VectorIndexError } from '@/errors';
 
 /** Fixed width of the packed 1024-bit model embedding. */
-export const PACKED_EMBEDDING_BYTES: EmbedResult['vectorBytes'] = 128;
+export const PACKED_EMBEDDING_BYTES = 128;
 export type PackedBinaryEmbedding1024 = Uint8Array & { readonly __packedBinaryEmbedding1024: unique symbol };
 
 /**

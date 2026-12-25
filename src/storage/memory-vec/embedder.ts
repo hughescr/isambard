@@ -22,8 +22,8 @@ import { EmbedderClosedError, ModelFileNotFoundError } from '@/errors';
 /** Dimensionality of pplx-embed-v1 vectors (1024 floats) */
 const EMBED_DIM = 1024;
 
-/** Bytes per packed binary vector (1024 bits / 8) */
-const BYTES_PER_VECTOR = EMBED_DIM / 8;
+const CONTEXT_SIZE = 32_768;
+const GPU_LAYERS = 'max';
 
 /** Default quantization per slug */
 const DEFAULT_QUANT: Record<ModelSlug, ModelQuant> = {
@@ -90,18 +90,9 @@ export class Embedder {
      * @throws {ModelFileNotFoundError} If the GGUF file is not found on disk.
      */
     static async load(opts?: EmbedderOptions): Promise<Embedder> {
-        // 1. Resolve options — defaults: 0.6b Q8_0, contextSize=32_768, gpuLayers=max
-        // Each option is independently overridable; all have well-tested defaults.
-        // Options: { slug, quant, contextSize, gpuLayers } — any subset can be specified.
         const slug: ModelSlug = opts?.slug ?? '0.6b';
         // Stryker disable next-line llm: slug is exactly opts?.slug ?? '0.6b', making opts?.slug ?? slug identical to slug.
         const quant: ModelQuant = opts?.quant ?? DEFAULT_QUANT[slug];
-        // Defaults expressed as named constants so mutations alter identifiable named values (not bare literals)
-        const DEFAULT_CONTEXT_SIZE = 32_768;
-        const DEFAULT_GPU_LAYERS = 'max' as const;
-        const contextSize: number = opts?.contextSize ?? DEFAULT_CONTEXT_SIZE;
-        // gpuLayers defaults to 'max'; number | 'max' because 0 is a valid value (CPU-only mode)
-        const gpuLayers: number | 'max' = opts?.gpuLayers ?? DEFAULT_GPU_LAYERS;
 
         // 2. Resolve model path and check existence
         const modelPath = ggufPath(slug, quant);
@@ -120,13 +111,8 @@ export class Embedder {
             // 4. Check the repo and release getLlama actually loaded (prebuilt or local source build)
             assertLlamaCppCompatible(llama.llamaCppRelease.repo, llama.llamaCppRelease.release);
 
-            // Build model options with the resolved modelPath and gpuLayers
-            const modelOpts = { modelPath, gpuLayers };
-            model = await llama.loadModel(modelOpts);
-
-            // Build embedding context options with the resolved contextSize
-            const embedCtxOpts = { contextSize };
-            ctx = await model.createEmbeddingContext(embedCtxOpts);
+            model = await llama.loadModel({ modelPath, gpuLayers: GPU_LAYERS });
+            ctx = await model.createEmbeddingContext({ contextSize: CONTEXT_SIZE });
 
             return new Embedder(slug, quant, modelPath, llama, model, ctx);
         } catch (error) {
@@ -139,7 +125,7 @@ export class Embedder {
      * Encodes an array of texts into packed binary embeddings.
      *
      * @param texts - Non-empty array of strings to embed.
-     * @returns EmbedResult with packed binary data shaped [texts.length, 128].
+     * @returns Packed binary data, with 128 bytes per input text.
      * @throws {EmbedderClosedError} If called after close().
      */
     async encode(texts: readonly string[]): Promise<EmbedResult> {
@@ -175,15 +161,7 @@ export class Embedder {
             }
         }
 
-        const data = packSignBits(allFloats, batchSize, EMBED_DIM);
-
-        return {
-            data,
-            shape:       [batchSize, BYTES_PER_VECTOR] as const,
-            dtype:       'uint8',
-            vectorBytes: 128,
-            vectorBits:  1024,
-        };
+        return { data: packSignBits(allFloats, batchSize, EMBED_DIM) };
     }
 
     /**

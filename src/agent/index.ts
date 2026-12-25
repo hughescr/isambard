@@ -80,8 +80,8 @@ export { createWebViewAdapter } from './browser';
 // Zotero MCP Server (shared group library)
 export { createZoteroMCPServer, type ZoteroMCPServerDeps } from './zotero-mcp-server';
 
-// Identity Cache
-export { IdentityCache, type IdentityLoader } from './identity-cache';
+// Identity Source
+export { createIdentitySource, type IdentitySource } from './identity-source';
 
 // Live Signals
 export { LiveSignals, type Signal, type RecentTool, type RecentChannel, type LiveSignalsDeps } from './live-signals';

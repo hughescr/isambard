@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { escapeHtml, renderPreviewPage } from '@/integrations/email/preview/render';
+import { renderPreviewPage } from '@/integrations/email/preview/render';
 import type { WildDuckMessage } from '@/integrations/email/wildduck-client';
 
 const TOKEN = 'T'.repeat(43);
@@ -26,17 +26,11 @@ function headerValue(page: string, name: string): string | undefined {
     return new RegExp(`<tr><th>${name}</th><td>(.*?)</td></tr>`, 'u').exec(page)?.[1];
 }
 
-describe('escapeHtml', () => {
-    test('escapes every HTML-significant character', () => {
-        expect(escapeHtml('<a href="x">Tom & Jerry\'s</a>')).toBe('&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;');
-    });
-
-    test('leaves other text alone', () => {
-        expect(escapeHtml('plain text — ok')).toBe('plain text — ok');
-    });
-});
-
 describe('renderPreviewPage', () => {
+    test('escapes every HTML-significant character', () => {
+        expect(renderPreviewPage(draft({ text: '<a href="x">Tom & Jerry\'s — `ok`</a>' }), TOKEN)).toContain('<pre>&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s — `ok`&lt;/a&gt;</pre>');
+    });
+
     test('is a complete HTML document titled with the subject', () => {
         const page = renderPreviewPage(draft(), TOKEN);
 

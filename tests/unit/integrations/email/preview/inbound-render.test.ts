@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import type { Finding } from '@/integrations/email/inbound-findings';
+import type { Finding, FindingKind } from '@/integrations/email/inbound-findings';
 import type { InboundReview } from '@/integrations/email/inbound-review';
 import { renderInboundPage } from '@/integrations/email/preview/inbound-render';
 import { STYLE } from '@/integrations/email/preview/render';
@@ -36,7 +36,7 @@ function email(overrides: Partial<WildDuckEmailMetadata> = {}): WildDuckEmailMet
 }
 
 function finding(overrides: Partial<Finding> = {}): Finding {
-    return { kind: 'injection', label: 'injection phrase', why: 'Why it matters.', heuristic: true, field: 'body', range: { start: 0, end: 1 }, evidence: 'x', ...overrides };
+    return { kind: 'injection', why: 'Why it matters.', field: 'body', range: { start: 0, end: 1 }, evidence: 'x', ...overrides };
 }
 
 function review(body: string, findings: Finding[] = [], overrides: Partial<InboundReview> = {}): InboundReview {
@@ -113,16 +113,11 @@ describe('renderInboundPage', () => {
             expect(section(render(review('Hello')), 'Findings')).toBe('<h2>Findings (0)</h2>\n<p>Heuristic findings are prompts for your judgement, not verdicts.</p>\n<p class="none">No findings.</p>\n');
         });
 
-        test('leaves out the two position marks, as the Discord card does, and keeps the anchors of the others', () => {
-            const marks = [finding({ kind: 'past-card-excerpt', range: { start: 1, end: 3 } }), finding({ kind: 'past-default-cut', range: { start: 2, end: 3 } })];
+        test('neither lists nor counts the two cut marks, which are notices in the text', () => {
+            const page = render(review('abc', [], { cutIndex: 2, excerptEnd: 1 }));
 
-            expect(section(render(review('abc', marks)), 'Findings')).toBe(section(render(review('abc')), 'Findings'));
-
-            const page = render(review('abc', [...marks, finding()]));
-            expect(page).toContain('<h2>Findings (1)</h2>');
-            expect(items(page)).toHaveLength(1);
-            expect(items(page)[0]).toContain('<a href="#f-2">Show in the text</a>');
-            expect(bodyHtml(page)).toBe('<mark id="f-2" class="k-injection" data-f="2">a</mark>bc');
+            expect(section(page, 'Findings')).toBe(section(render(review('abc')), 'Findings'));
+            expect(bodyHtml(page)).toBe(`a<span class="marker card">${CARD_TEXT}</span>b<span class="marker cut">${CUT_TEXT}</span>c`);
         });
 
         test('lists a heuristic body finding with its label, reason, place, evidence and link', () => {
@@ -132,9 +127,9 @@ describe('renderInboundPage', () => {
         });
 
         test('leaves out the heuristic label of a plain finding', () => {
-            const page = render(review('abc', [finding({ kind: 'invisible-character', label: 'invisible character', heuristic: false })]));
+            const page = render(review('abc', [finding({ kind: 'invisible-character' })]));
 
-            expect(items(page)[0]).toContain('<strong>invisible character</strong>: Why it matters.');
+            expect(items(page)[0]).toContain('<strong>run of invisible characters</strong>: Why it matters.');
             expect(items(page)[0]).not.toContain('heuristic');
         });
 
@@ -164,14 +159,14 @@ describe('renderInboundPage', () => {
         });
 
         test('lists a body finding without a range with no link, as it has nothing to link to', () => {
-            const { range: _range, ...unchecked } = finding({ kind: 'analysis-incomplete', label: 'unchecked part', heuristic: false, evidence: '' });
+            const { range: _range, ...unchecked } = finding({ kind: 'analysis-incomplete', evidence: '' });
             const [entry] = items(render(review('abc', [unchecked])));
 
             expect(entry).toBe('<li><strong>unchecked part</strong>: Why it matters.<br>Where: body</li>');
         });
 
         test('marks the range of an unchecked part with its own class and links to it', () => {
-            const page = render(review('abcd', [finding({ kind: 'analysis-incomplete', label: 'unchecked part', heuristic: false, range: { start: 1, end: 3 }, evidence: '' })]));
+            const page = render(review('abcd', [finding({ kind: 'analysis-incomplete', range: { start: 1, end: 3 }, evidence: '' })]));
 
             expect(bodyHtml(page)).toBe('a<mark id="f-0" class="k-analysis-incomplete" data-f="0">bc</mark>d');
             expect(items(page)[0]).toContain('<a href="#f-0">Show in the text</a>');
@@ -200,10 +195,10 @@ describe('renderInboundPage', () => {
             expect(items(page).map(entry => /href="([^"]*)"/u.exec(entry)?.[1])).toEqual([undefined, '#f-1']);
         });
 
-        test('escapes the label, reason and evidence', () => {
-            const page = render(review('abc', [finding({ label: '<b>l</b>', why: '<i>why</i>', evidence: '<script>alert(1)</script>' })]));
+        test('escapes the reason and evidence', () => {
+            const page = render(review('abc', [finding({ why: '<i>why</i>', evidence: '<script>alert(1)</script>' })]));
 
-            expect(section(page, 'Findings')).toContain('<strong>&lt;b&gt;l&lt;/b&gt;</strong> (heuristic): &lt;i&gt;why&lt;/i&gt;');
+            expect(section(page, 'Findings')).toContain('<strong>injection phrase</strong> (heuristic): &lt;i&gt;why&lt;/i&gt;');
             expect(section(page, 'Findings')).toContain('<code>&lt;script&gt;alert(1)&lt;/script&gt;</code>');
             expect(page).not.toContain('<script>');
         });
@@ -246,69 +241,68 @@ describe('renderInboundPage', () => {
         });
 
         describe('fairness between the body and the other fields', () => {
-            const plain = (field: 'subject' | 'from' | 'attachment', label: string, evidence: string): Finding => {
-                const { range: _range, ...rest } = finding({ field, label, evidence });
+            const plain = (field: 'subject' | 'from' | 'attachment', kind: FindingKind, evidence: string): Finding => {
+                const { range: _range, ...rest } = finding({ field, kind, evidence });
                 return rest;
             };
 
-            test('lists 201 body findings as 200 and one not listed, with its label', () => {
-                const page = render(review('abc', Array.from({ length: 201 }, (_unused, index) => finding({ label: index === 200 ? 'last one' : 'body one', evidence: `e${index}` }))));
+            test('lists 201 body findings as 200 and one not listed, with the label of its kind', () => {
+                const page = render(review('abc', Array.from({ length: 201 }, (_unused, index) => finding({ kind: index === 200 ? 'link-mismatch' : 'injection', evidence: `e${index}` }))));
 
                 expect(items(page)).toHaveLength(200);
-                expect(section(page, 'Findings')).toContain('</ul>\n<p>1 more not listed: 1 last one</p>\n');
+                expect(section(page, 'Findings')).toContain('</ul>\n<p>1 more not listed: 1 suspicious link</p>\n');
             });
 
             test('lists every finding outside the body even when body findings fill the 200', () => {
-                const outside = [plain('subject', 'subject one', 'S'), plain('from', 'from one', 'F'), plain('attachment', 'attachment one', 'A')];
+                const outside = [plain('subject', 'mixed-script', 'S'), plain('from', 'bidi-control', 'F'), plain('attachment', 'attachment', 'A')];
                 const page = render(review('abc', [...Array.from({ length: 300 }, () => finding()), ...outside]));
 
                 expect(items(page)).toHaveLength(203);
-                expect(items(page).slice(0, 3).map(entry => /<strong>(.*?)<\/strong>/u.exec(entry)![1])).toEqual(['subject one', 'from one', 'attachment one']);
+                expect(items(page).slice(0, 3).map(entry => /<strong>(.*?)<\/strong>/u.exec(entry)![1])).toEqual(['mixed-script word', 'run of bidi controls', 'suspicious attachment']);
                 expect(items(page).slice(3).every(entry => entry.includes('<strong>injection phrase</strong>'))).toBe(true);
                 expect(section(page, 'Findings')).toContain('</ul>\n<p>100 more not listed: 100 injection phrase</p>\n');
             });
 
             test('lists 100 findings outside the body without a note', () => {
-                const page = render(review('abc', Array.from({ length: 100 }, (_unused, index) => plain('attachment', 'attachment one', `n${index}`))));
+                const page = render(review('abc', Array.from({ length: 100 }, (_unused, index) => plain('attachment', 'attachment', `n${index}`))));
 
                 expect(items(page)).toHaveLength(100);
                 expect(page).not.toContain('not listed');
             });
 
             test('lists the first 100 findings outside the body and counts the rest', () => {
-                const page = render(review('abc', Array.from({ length: 101 }, (_unused, index) => plain('attachment', 'attachment one', `n${index}`))));
+                const page = render(review('abc', Array.from({ length: 101 }, (_unused, index) => plain('attachment', 'attachment', `n${index}`))));
 
                 expect(items(page)).toHaveLength(100);
                 expect(items(page)[99]).toContain('<code>n99</code>');
-                expect(section(page, 'Findings')).toContain('</ul>\n<p>1 more not listed: 1 attachment one</p>\n');
+                expect(section(page, 'Findings')).toContain('</ul>\n<p>1 more not listed: 1 suspicious attachment</p>\n');
             });
 
-            test('counts the omitted findings per label, the most first, as the labels are given', () => {
-                const noise = Array.from({ length: 538 }, () => finding({ kind: 'invisible-character', label: 'invisible character', range: { start: 0, end: 0 } }));
-                const page = render(review('abc', [...noise, finding({ label: 'injection phrase' }), finding({ label: 'injection phrase' })]));
+            test('counts the omitted findings per kind, the most first, with the label of the kind', () => {
+                const noise = Array.from({ length: 538 }, () => finding({ kind: 'invisible-character', range: { start: 0, end: 0 } }));
+                const page = render(review('abc', [...noise, finding(), finding()]));
 
                 expect(items(page)).toHaveLength(200);
-                expect(section(page, 'Findings')).toContain('</ul>\n<p>340 more not listed: 338 invisible character, 2 injection phrase</p>\n');
+                expect(section(page, 'Findings')).toContain('</ul>\n<p>340 more not listed: 338 run of invisible characters, 2 injection phrase</p>\n');
             });
 
-            test('sorts the omitted counts from most to least, whatever order the labels first appear in', () => {
-                const labelled = (label: string): Finding => finding({ label });
-                const omitted = [labelled('a'), labelled('b'), labelled('b'), labelled('c'), labelled('b'), labelled('c'), labelled('d'), labelled('d')];
-                const page = render(review('abc', [...Array.from({ length: 200 }, () => finding()), ...omitted]));
+            test('sorts the omitted counts from most to least, whatever order the kinds first appear in', () => {
+                const kinds: FindingKind[] = ['injection', 'link-mismatch', 'link-mismatch', 'mixed-script', 'link-mismatch', 'mixed-script', 'bidi-control', 'bidi-control'];
+                const page = render(review('abc', [...Array.from({ length: 200 }, () => finding()), ...kinds.map(kind => finding({ kind }))]));
 
-                expect(section(page, 'Findings')).toContain('</ul>\n<p>8 more not listed: 3 b, 2 c, 2 d, 1 a</p>\n');
+                expect(section(page, 'Findings')).toContain('</ul>\n<p>8 more not listed: 3 suspicious link, 2 mixed-script word, 2 run of bidi controls, 1 injection phrase</p>\n');
             });
 
-            test('counts the omitted ones of both groups together, escaping the labels and keeping first-seen order for equal counts', () => {
-                const outside = Array.from({ length: 101 }, (_unused, index) => plain('subject', index === 100 ? '<odd> label' : 'subject one', `s${index}`));
-                const body = Array.from({ length: 201 }, (_unused, index) => finding({ label: index === 200 ? 'body one' : 'body filler' }));
+            test('counts the omitted ones of both groups together, keeping first-seen order for equal counts', () => {
+                const outside = Array.from({ length: 101 }, (_unused, index) => plain('subject', index === 100 ? 'mixed-script' : 'injection', `s${index}`));
+                const body = Array.from({ length: 201 }, (_unused, index) => finding({ kind: index === 200 ? 'link-mismatch' : 'injection' }));
                 const page = render(review('abc', [...body, ...outside]));
 
-                expect(section(page, 'Findings')).toContain('</ul>\n<p>2 more not listed: 1 &lt;odd&gt; label, 1 body one</p>\n');
+                expect(section(page, 'Findings')).toContain('</ul>\n<p>2 more not listed: 1 mixed-script word, 1 suspicious link</p>\n');
             });
 
             test('says how many findings there are in all', () => {
-                const page = render(review('abc', [...Array.from({ length: 201 }, () => finding()), plain('subject', 'subject one', 'S')]));
+                const page = render(review('abc', [...Array.from({ length: 201 }, () => finding()), plain('subject', 'injection', 'S')]));
 
                 expect(page).toContain('<h2>Findings (202)</h2>');
             });
@@ -436,13 +430,6 @@ describe('renderInboundPage', () => {
             expect(bodyHtml(page)).toBe('abc');
         });
 
-        test.each(['past-card-excerpt', 'past-default-cut'] as const)('does not wrap the whole tail for %s', (kind) => {
-            const page = render(review('abcdef', [finding({ kind, range: { start: 3, end: 6 } })]));
-
-            expect(bodyHtml(page)).not.toContain('<mark');
-            expect(shownBody(page)).toBe('abcdef');
-        });
-
         test('keeps every character once when many ranges pile up on a hostile body', () => {
             const body = `<b>${ZWSP}x</b>&amp; ${RLO}tail`;
             const findings = [
@@ -461,8 +448,7 @@ describe('renderInboundPage', () => {
 
     describe('the markers', () => {
         test('puts the default-cut marker at the cut', () => {
-            const cutFinding = finding({ kind: 'past-default-cut', range: { start: 3, end: 8 } });
-            const page = render(review('abcdefgh', [cutFinding], { cutIndex: 3 }));
+            const page = render(review('abcdefgh', [], { cutIndex: 3 }));
 
             expect(bodyHtml(page)).toBe(`abc<span class="marker cut">${CUT_TEXT}</span>defgh`);
         });
@@ -480,9 +466,7 @@ describe('renderInboundPage', () => {
         });
 
         test('puts the card marker at the end of the excerpt', () => {
-            const cardFinding = finding({ kind: 'past-card-excerpt', range: { start: 2, end: 6 } });
-
-            expect(bodyHtml(render(review('abcdef', [cardFinding], { excerptEnd: 2 })))).toBe(`ab<span class="marker card">${CARD_TEXT}</span>cdef`);
+            expect(bodyHtml(render(review('abcdef', [], { excerptEnd: 2 })))).toBe(`ab<span class="marker card">${CARD_TEXT}</span>cdef`);
         });
 
         test('shows no card marker when the excerpt reaches the end of the body', () => {
@@ -591,7 +575,7 @@ describe('renderInboundPage', () => {
                 { id: 'ATT00003', filename: 'invoice.pdf.exe', contentType: 'application/pdf', sizeKb: 1 },
             ];
             const warn = (attachmentIndex: number | undefined, why: string, overrides: Partial<Finding> = {}): Finding => {
-                const { range: _range, ...rest } = finding({ field: 'attachment', kind: 'attachment', label: 'suspicious attachment', why, evidence: 'invoice.pdf.exe', attachmentIndex, ...overrides });
+                const { range: _range, ...rest } = finding({ field: 'attachment', kind: 'attachment', why, evidence: 'invoice.pdf.exe', attachmentIndex, ...overrides });
                 return rest;
             };
             const cells = (page: string): string[] => [...section(page, 'Attachments').matchAll(/<tr>.*?<td>([^<]*(?:<br>[^<]*)*)<\/td><\/tr>/gu)].map(match => match[1]);
@@ -686,10 +670,9 @@ describe('renderInboundPage', () => {
             expect(items(page)[1]).toContain('<a href="#f-1">Show in the text</a>');
         });
 
-        test('does not count findings with no mark, nor the two position findings, towards the 2000', () => {
+        test('does not count findings with no mark towards the 2000', () => {
             const { range: _range, ...subject } = finding({ field: 'subject' });
-            const position = [finding({ kind: 'past-card-excerpt', range: { start: 0, end: 4000 } }), finding({ kind: 'past-default-cut', range: { start: 0, end: 4000 } })];
-            const page = render(review('xy'.repeat(2000), [...separated(2000), subject, ...position]));
+            const page = render(review('xy'.repeat(2000), [...separated(2000), subject]));
 
             expect(marks(page)).toBe(2000);
             expect(page).not.toContain('Only the first');

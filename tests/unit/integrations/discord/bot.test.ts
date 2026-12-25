@@ -677,12 +677,13 @@ describe('createDiscordBot', () => {
 
             const ledgerStore = makeFakeLedgerStore();
             const deps = conductorDeps({ ledgerStore });
+            const identityContext = async () => 'Test identity';
 
             createDiscordBot({
                 config:          presenceConfig(),
                 client,
                 channelRegistry: mockChannelRegistry,
-                identityContext: 'Test identity',
+                identityContext,
                 ...deps,
             });
 
@@ -690,7 +691,7 @@ describe('createDiscordBot', () => {
 
             expect(setupConductorPresenceSpy).toHaveBeenCalledTimes(1);
             const call = setupConductorPresenceSpy.mock.calls[0]?.[0];
-            expect(call.identityContext).toBe('Test identity');
+            expect(call.identityContext).toBe(identityContext);
             expect(call.presenceConfig).toEqual({
                 updateThrottleMs:      2000,
                 idleTimeoutMs:         60_000,
@@ -718,7 +719,7 @@ describe('createDiscordBot', () => {
                 config:          presenceConfig(),
                 client,
                 channelRegistry: mockChannelRegistry,
-                identityContext: 'Test identity',
+                identityContext: async () => 'Test identity',
                 ...deps,
             });
 
@@ -750,7 +751,7 @@ describe('createDiscordBot', () => {
                 config:          presenceConfig(),
                 client,
                 channelRegistry: mockChannelRegistry,
-                identityContext: 'Test identity',
+                identityContext: async () => 'Test identity',
                 getLastThinkingContent,
                 ...deps,
             });
@@ -788,7 +789,7 @@ describe('createDiscordBot', () => {
                 config:          presenceConfig(),
                 client,
                 channelRegistry: mockChannelRegistry,
-                identityContext: 'Test identity',
+                identityContext: async () => 'Test identity',
                 ...deps,
             });
 
@@ -856,7 +857,7 @@ describe('createDiscordBot', () => {
                 config:          presenceConfig(),
                 client,
                 channelRegistry: mockChannelRegistry,
-                identityContext: 'Test identity',
+                identityContext: async () => 'Test identity',
                 ...deps,
             });
 
@@ -942,7 +943,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     questionRegistry,
                     ...conductorDeps({ ledgerStore }),
                 });
@@ -1098,7 +1099,7 @@ describe('createDiscordBot', () => {
             const deps = conductorDeps({ ledgerStore, perchConductor, perchLedgerStore, perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
             const bot = createDiscordBot({
                 config:           { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
-                client, channelRegistry, identityContext:  'Test identity',
+                client, channelRegistry, identityContext:  async () => 'Test identity',
                 perchConfig:      { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45 },
                 questionRegistry: { stop: failure('question registry') } as unknown as DiscordBotOptions['questionRegistry'],
                 ...deps,
@@ -1723,7 +1724,7 @@ describe('createDiscordBot', () => {
                 config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                 client,
                 channelRegistry,
-                identityContext: 'Test identity',
+                identityContext: async () => 'Test identity',
                 ...conductorDeps(),
             });
             await triggerReady(client);
@@ -2169,7 +2170,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     ...deps,
                 });
 
@@ -2195,7 +2196,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     ...deps,
                 });
 
@@ -2222,7 +2223,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     ...deps,
                 });
 
@@ -2249,7 +2250,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     ...deps,
                 });
 
@@ -2278,7 +2279,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     perchConfig:     { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     isPerchPaused,
                     ...deps,
@@ -2309,7 +2310,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     perchConfig:     { enabled: false, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     isPerchPaused,
                     ...deps,
@@ -2339,7 +2340,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    identityContext: 'Test identity',
+                    identityContext: async () => 'Test identity',
                     ...deps,
                 });
 
@@ -2385,7 +2386,7 @@ describe('createDiscordBot', () => {
                         config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                         client,
                         channelRegistry: mockChannelRegistry,
-                        identityContext: 'Test identity',
+                        identityContext: async () => 'Test identity',
                         ...deps,
                     });
 
@@ -3323,7 +3324,7 @@ describe('createDiscordBot', () => {
                 config:               { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
                 client,
                 channelRegistry,
-                identityContext:      'Test identity',
+                identityContext:      async () => 'Test identity',
                 adminReviewChannelId: createChannelId('333444555666777888'),
                 perchConfig:          { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                 ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),

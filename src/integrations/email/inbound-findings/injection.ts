@@ -1,4 +1,4 @@
-import { makeFinding } from './kinds';
+import { rangeIn } from './kinds';
 import { createFindingCap } from './limits';
 import type { Finding, FindingField } from './types';
 
@@ -225,13 +225,12 @@ export function findInjectionFindings(text: string, field: FindingField, limits?
     const findings = candidates
         .toSorted((a, b) => a.start - b.start)
         .filter(({ start, end }) => cap.admit('injection', start, end))
-        .map(({ start, end, why }) => makeFinding({
-            kind:      'injection',
+        .map(({ start, end, why }): Finding => ({
+            kind:     'injection',
             field,
             why,
-            heuristic: true,
-            evidence:  text.slice(start, end),
-            range:     field === 'body' ? { start, end } : undefined
+            evidence: text.slice(start, end),
+            ...rangeIn(field, start, end)
         }));
     return [...findings, ...cap.notices(field), ...uncheckedTail(text, field, copy.stoppedAt)];
 }
@@ -241,12 +240,11 @@ function uncheckedTail(text: string, field: FindingField, stoppedAt: number | un
     if(stoppedAt === undefined) {
         return [];
     }
-    return [makeFinding({
-        kind:      'analysis-incomplete',
+    return [{
+        kind:     'analysis-incomplete',
         field,
-        why:       'The wording checks were not run on this part because the text is too large to check; it is still shown in full.',
-        heuristic: false,
-        evidence:  '',
-        range:     field === 'body' ? { start: stoppedAt, end: text.length } : undefined
-    })];
+        why:      'The wording checks were not run on this part because the text is too large to check; it is still shown in full.',
+        evidence: '',
+        ...rangeIn(field, stoppedAt, text.length)
+    }];
 }

@@ -2289,6 +2289,21 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             expect(shape.requestingUserId).toBeDefined();
         });
 
+        test.each([
+            [undefined, true],
+            [1, true],
+            [604_800, true],
+            [0.9, false],
+            [0, false],
+            [-60, false],
+            [604_801, false],
+        ])('accepts a timeout of 1 second to 7 days: %p is allowed = %p', (timeoutSeconds, allowed) => {
+            const schema = registeredTools(createServer()).askUserQuestion.inputSchema.shape.timeoutSeconds;
+
+            expect(schema.safeParse(timeoutSeconds).success).toBe(allowed);
+            expect(schema.description).toBe('Timeout in seconds, from 1 to 604800 (7 days); default 300');
+        });
+
         test('should send question to channel', async () => {
             const mockChannel = {
                 id:          '123456789012345678',

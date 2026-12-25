@@ -38,7 +38,7 @@ import { setupReconnectCatchUp } from './setup/reconnect-catchup';
 import { createWakeTurnDelivery } from './setup/wake-delivery';
 import { setupTaskBoard } from './task-board/setup';
 import { createUserId, type ChannelId, type ExchangeSpeaker, type RecentMessage } from './types';
-import { type QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type IdentityCache, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type Conductor, type LedgerStore, type ContextPolicy, type Clock, type Shutdown, type NotifyFn, type NotificationBridge, type DeliverableEnvelope, type Envelope, type TimeHeaderProvider, type PerchSlotHooks, type TurnResult, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
+import { type QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type Conductor, type LedgerStore, type ContextPolicy, type Clock, type Shutdown, type NotifyFn, type NotificationBridge, type DeliverableEnvelope, type Envelope, type TimeHeaderProvider, type PerchSlotHooks, type TurnResult, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
 import {
     DEFAULT_TASK_BOARD_CONFIG,
     BSKY_BUTTON_PREFIXES,
@@ -105,11 +105,8 @@ export interface DiscordBotOptions {
      */
     config: DiscordConfig
 
-    /**
-     * Optional identity context for personalizing idle status messages.
-     * Used for generating creative idle status messages.
-     */
-    identityContext?: string
+    /** Reads Izzy's identity, for the generated idle status. Without it there is no presence. */
+    identityContext?: () => Promise<string>
 
     /** The Discord client, shared with other components. The bot logs it in, and destroys it in `stop()`. */
     client: Client
@@ -271,14 +268,6 @@ export interface DiscordBotOptions {
      * built/attached when `perchConductor` is present.
      */
     setPerchWakeTurnDelivery?: (fn: (envelope: DeliverableEnvelope, result: TurnResult) => Promise<void>) => void
-
-    /**
-     * Optional write-through identity cache.
-     * When provided, idle status generation uses the cache instead of the inline
-     * TTL-based loader.  Invalidate this cache from the memory-tool write path
-     * whenever an identity-layer write commits.
-     */
-    identityCache?: IdentityCache
 
     /**
      * The long-lived conversation conductor. The bot never opens it: the session supervisor
@@ -480,7 +469,7 @@ const noop = (): void => undefined;
  * ```
  */
 export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
-    const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, identityCache, conversationConductor, ledgerStore, contextPolicy, perchConductor, perchLedgerStore, bootEventsWindowMs, bootLostTasks, clock: providedClock, notificationBridge, setWakeTurnDelivery, setPerchWakeTurnDelivery } = options;
+    const { config, identityContext, client, questionRegistry, inboxManager, channelRegistry, contextBuilder, emailSetup, adminReviewChannelId, bskySetup, allowlistHandler, allowlistInteractionHandler, calendarHandler, contactHandler, contactApprovalHandler, activityLogger, healthRegistry, discordCapability, conversationConductor, ledgerStore, contextPolicy, perchConductor, perchLedgerStore, bootEventsWindowMs, bootLostTasks, clock: providedClock, notificationBridge, setWakeTurnDelivery, setPerchWakeTurnDelivery } = options;
     const clock: Clock = providedClock ?? systemClock;
 
     let presenceManager: PresenceManager | undefined;
@@ -985,9 +974,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     readyClient,
                     getTaskContext:         () => taskListReader.buildTaskListSummary(),
                     getRecentContext,
-                    contextBuilder,
                     getLastThinkingContent: options.getLastThinkingContent,
-                    identityCache,
                     getLiveSignals:         liveSignals ? () => liveSignals.snapshot() : undefined,
                     getPreviousStatus,
                     setPreviousStatus,

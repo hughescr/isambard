@@ -144,7 +144,7 @@ export interface BuildSessionSystemPromptOptions {
  * {@link SESSION_BASE_PROMPT}, the role-specific section ({@link CONVERSATION_ROLE_PROMPT} or
  * {@link PERCH_ROLE_PROMPT}), the peer section ({@link buildPeerPrompt}), then the identity text
  * appended once under `## Identity`. Pure and synchronous — the caller loads `identity` (e.g. via
- * `IdentityCache.get()`) beforehand.
+ * `IdentitySource.get()`) beforehand.
  * @param options Session role and pre-loaded identity text
  * @returns The system prompt string
  */

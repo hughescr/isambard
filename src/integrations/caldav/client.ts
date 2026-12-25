@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { logger } from '@hughescr/logger';
 import { DateTime } from 'luxon';
 import * as ical from 'node-ical';
-import { createDAVClient, type DAVCalendar, type DAVCalendarObject } from 'tsdav';
+import { createDAVClient, type DAVCalendar } from 'tsdav';
 import type { CalendarServerEntry } from './calendar-registry/types';
 import { calendarSortKey } from './time-range';
 import { createCalendarTimeRange, type CalendarInfo, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type CalendarTimeRange, type UnavailableCalendar } from './types';
 import { CaldavAuthError, CaldavError, CaldavTimeoutError } from '@/errors';
 import type { ServiceHealthRegistry } from '@/services';
+import { mapBounded, raceDeadline } from '@/utils';
 
 const CONSECUTIVE_FAILURE_THRESHOLD = 3;
 const HOUR_MS = 60 * 60 * 1000;
@@ -450,29 +451,11 @@ export class CalDAVClient {
         if(unavailable.length > 0) {
             logger.warn({ serverUrl: server.serverUrl, calendars: unavailable.map(entry => entry.calendar) }, 'Registered calendars are not listed by the CalDAV server; reporting them as unavailable');
         }
-        const fetched: DAVCalendarObject[][] = [];
-        let nextIndex = 0;
-        let stopped = false;
-        const fetchWorker = async (): Promise<void> => {
-            while(nextIndex < matchingCalendars.length && !stopped) {
-                const index = nextIndex++;
-                const davCalendar = matchingCalendars[index]!.davCalendar;
-                try {
-                    // eslint-disable-next-line no-await-in-loop -- each worker admits one calendar at a time, with at most two in flight
-                    fetched[index] = await this.#withTimeout(signal => client.fetchCalendarObjects({
-                        calendar:     davCalendar,
-                        timeRange:    { start: start.toISOString(), end: end.toISOString() },
-                        fetchOptions: { signal },
-                    }), 'fetchCalendarObjects');
-                } catch (error) {
-                    // eslint-disable-next-line eslint-core/require-atomic-updates -- this flag only transitions from false to true
-                    stopped = true;
-                    throw error;
-                }
-            }
-        };
-        // Promise.all rejects on the first failure and observes the other in-flight worker.
-        await Promise.all(Array.from({ length: Math.min(2, matchingCalendars.length) }, fetchWorker));
+        const fetched = await mapBounded(matchingCalendars, 2, ({ davCalendar }) => this.#withTimeout(signal => client.fetchCalendarObjects({
+            calendar:     davCalendar,
+            timeRange:    { start: start.toISOString(), end: end.toISOString() },
+            fetchOptions: { signal },
+        }), 'fetchCalendarObjects'));
         for(const [index, calObjects] of fetched.entries()) {
             const calEntry = matchingCalendars[index]!.calEntry;
             for(const obj of calObjects) {
@@ -491,23 +474,16 @@ export class CalDAVClient {
     async #withTimeout<T>(operation: (signal: AbortSignal) => Promise<T>, label: string): Promise<T> {
         const ms = this.#timeoutMs;
         const controller = new AbortController();
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<never>((_resolve, reject) => {
-            timeoutId = setTimeout(() => {
-                const error = new CaldavTimeoutError(
-                    `CalDAV operation timed out after ${ms}ms: ${label}`,
-                    { timeoutMs: ms, operation: label }
-                );
-                // Preserve the timeout classification even if the transport rejects when aborted.
-                reject(error);
-                controller.abort(error);
-            }, ms);
+        const outcome = await raceDeadline(() => operation(controller.signal), ms, () => {
+            controller.abort(new CaldavTimeoutError(
+                `CalDAV operation timed out after ${ms}ms: ${label}`,
+                { timeoutMs: ms, operation: label }
+            ));
         });
-        try {
-            return await Promise.race([operation(controller.signal), timeout]);
-        } finally {
-            clearTimeout(timeoutId);
+        if(outcome === undefined) {
+            throw controller.signal.reason;
         }
+        return outcome.value;
     }
 
     async #createClient(serverUrl: string, username: string, password: string) {

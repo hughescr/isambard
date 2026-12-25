@@ -1,4 +1,4 @@
-import { makeFinding } from './kinds';
+import { rangeIn } from './kinds';
 import { createFindingCap, type FindingCap } from './limits';
 import type { Finding, FindingField, FindingKind } from './types';
 
@@ -185,13 +185,12 @@ function mixedScriptWords(text: string, cap: FindingCap): Run[] {
  */
 export function findCharacterFindings(text: string, field: FindingField): Finding[] {
     const cap = createFindingCap();
-    const found = [...flaggedRuns(text, cap), ...mixedScriptWords(text, cap)].map(({ kind, start, end }) => makeFinding({
+    const found = [...flaggedRuns(text, cap), ...mixedScriptWords(text, cap)].map(({ kind, start, end }): Finding => ({
         kind,
         field,
-        why:       WHY[kind],
-        heuristic: kind === 'mixed-script',
-        evidence:  text.slice(start, end),
-        range:     field === 'body' ? { start, end } : undefined
+        why:      WHY[kind],
+        evidence: text.slice(start, end),
+        ...rangeIn(field, start, end)
     }));
     return [...found, ...cap.notices(field)];
 }

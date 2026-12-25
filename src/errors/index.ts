@@ -18,7 +18,8 @@ export {
     ContactNoIdentifiersError,
     DatabaseOpenRefusedError,
     TransactionRollbackFailedError,
-    ColumnDecryptionError
+    ColumnDecryptionError,
+    IdentityUnreadableError
 } from './storage';
 export type { DatabaseOpenRefusalReason } from './storage';
 

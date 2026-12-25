@@ -1,4 +1,3 @@
-import { makeFinding } from './kinds';
 import type { Finding } from './types';
 
 /** Longest file name that is checked, in UTF-16 units (the usual file system limit). A longer name is reported, not checked. */
@@ -146,11 +145,10 @@ export function findAttachmentFindings(attachment: { filename: string, contentTy
     if(reasons.length === 0) {
         return [];
     }
-    return [makeFinding({
-        kind:      'attachment',
-        field:     'attachment',
-        why:       `${[...new Set(reasons)].join(' ')} ${CAVEAT}`,
-        heuristic: false,
-        evidence:  filename.slice(0, MAX_ATTACHMENT_NAME_UNITS)
-    })];
+    return [{
+        kind:     'attachment',
+        field:    'attachment',
+        why:      `${[...new Set(reasons)].join(' ')} ${CAVEAT}`,
+        evidence: filename.slice(0, MAX_ATTACHMENT_NAME_UNITS)
+    }];
 }

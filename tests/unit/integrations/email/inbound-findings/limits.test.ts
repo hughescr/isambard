@@ -42,13 +42,11 @@ describe('createFindingCap', () => {
         cap.admit('invisible-character', 1050, 1060);
         const notices = cap.notices('body');
         expect(notices).toStrictEqual([{
-            kind:      'analysis-incomplete',
-            label:     'unchecked part',
-            why:       'Only the first 500 runs of invisible characters are listed. 3 more runs of invisible characters were not listed.',
-            heuristic: false,
-            field:     'body',
-            range:     { start: 1000, end: 1120 },
-            evidence:  ''
+            kind:     'analysis-incomplete',
+            why:      'Only the first 500 runs of invisible characters are listed. 3 more runs of invisible characters were not listed.',
+            field:    'body',
+            range:    { start: 1000, end: 1120 },
+            evidence: ''
         }]);
     });
 
@@ -68,12 +66,10 @@ describe('createFindingCap', () => {
         }
         const [notice] = cap.notices('subject');
         expect(notice).toStrictEqual({
-            kind:      'analysis-incomplete',
-            label:     'unchecked part',
-            why:       'Only the first 500 mixed-script words are listed. 1 more mixed-script word was not listed.',
-            heuristic: false,
-            field:     'subject',
-            evidence:  ''
+            kind:     'analysis-incomplete',
+            why:      'Only the first 500 mixed-script words are listed. 1 more mixed-script word was not listed.',
+            field:    'subject',
+            evidence: ''
         });
     });
 

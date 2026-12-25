@@ -1,40 +1,19 @@
-/**
- * Task board types: the ledger-shaped inputs {@link composeTaskBoards} reads, the view it
- * produces, and the plain object {@link renderTaskBoardEmbed} hands to the Discord layer.
- *
- * The input types are deliberately declared here rather than imported from
- * `src/agent/session/ledger.ts`: they are a structural *subset* of `Ledger` / `LedgerTask` (only
- * the fields the board reads, all `readonly`), so a real ledger is assignable to them without the
- * board package depending on the session module's shape. Anything the ledger adds later — tool use
- * ids, task types, the background flag — is simply ignored here.
- *
- * @module integrations/discord/task-board/types
- */
+import type { LedgerTask, LedgerTaskProgress, LedgerWorkflowAgent, LedgerWorkflowPhase } from '@/agent';
 
-/** Task kinds the board can render; the same set as `LedgerTask['kind']`. */
-export type BoardTaskKind = 'subagent' | 'workflow' | 'shell' | 'monitor' | 'other';
+/** Task kinds the board can render. */
+export type BoardTaskKind = LedgerTask['kind'];
 
 /** Task lifecycle, as the ledger records it. */
-export type BoardTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
+export type BoardTaskStatus = LedgerTask['status'];
 
 /** A board is running until every task settles, then failed if any task failed or was stopped. */
 export type TaskBoardState = 'running' | 'done' | 'failed';
 
 /** One declared workflow phase, as announced up front on the first `task_progress`. */
-export interface BoardWorkflowPhaseInput {
-    readonly index: number
-    readonly title: string
-}
+export type BoardWorkflowPhaseInput = Readonly<LedgerWorkflowPhase>;
 
 /** One workflow agent. Unknown SDK states are normalised to `'running'` by the ledger. */
-export interface BoardWorkflowAgentInput {
-    readonly index:      number
-    readonly label:      string
-    readonly phaseIndex: number
-    readonly state:      'running' | 'done' | 'error'
-    readonly tokens:     number
-    readonly toolCalls:  number
-}
+export type BoardWorkflowAgentInput = Readonly<LedgerWorkflowAgent>;
 
 /** Workflow shape derived from `workflow_progress`; workflow tasks only. */
 export interface BoardWorkflowInput {
@@ -43,32 +22,14 @@ export interface BoardWorkflowInput {
 }
 
 /** The latest `task_progress` payload for a task, when any has arrived. */
-export interface BoardTaskProgressInput {
-    readonly summary?:      string
-    readonly lastToolName?: string
-    readonly totalTokens?:  number
-    readonly toolUses?:     number
-    readonly durationMs?:   number
-    readonly at:            Date
-}
+export type BoardTaskProgressInput = Readonly<LedgerTaskProgress>;
 
-/** The subset of `LedgerTask` the board reads. */
-export interface BoardTaskInput {
-    readonly id:          string
-    readonly kind:        BoardTaskKind
-    readonly description: string
-    /** `subagent_type` for sub-agents, `workflow_name` for workflows. */
-    readonly label?:      string
-    /** Channel of the turn open when the task started; a task without one gets no board. */
-    readonly channelId?:  string
-    /** Turn open at `task_started`; groups tasks into one board. */
-    readonly turnId?:     string
-    readonly startedAt:   Date
-    readonly progress?:   BoardTaskProgressInput
-    readonly workflow?:   BoardWorkflowInput
-    readonly status:      BoardTaskStatus
-    readonly finishedAt?: Date
-}
+/** The subset of the ledger task the board reads, without requiring branded channel IDs. */
+export type BoardTaskInput = Readonly<Pick<LedgerTask, 'id' | 'kind' | 'description' | 'label' | 'turnId' | 'startedAt' | 'status' | 'finishedAt'>> & {
+    readonly channelId?: string
+    readonly progress?:  BoardTaskProgressInput
+    readonly workflow?:  BoardWorkflowInput
+};
 
 /** The subset of `Ledger` the board reads. */
 export interface BoardLedgerInput {
@@ -80,9 +41,7 @@ export interface BoardLedgerInput {
 }
 
 /** A workflow task's progress, with the meter fraction the renderer draws. */
-export interface TaskBoardWorkflow {
-    readonly phases:        readonly BoardWorkflowPhaseInput[]
-    readonly agents:        readonly BoardWorkflowAgentInput[]
+export interface TaskBoardWorkflow extends BoardWorkflowInput {
     /** Agents done over agents seen; 0 when none has been seen yet. */
     readonly meterFraction: number
 }

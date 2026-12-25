@@ -30,6 +30,7 @@ import * as staticContextBuilderModule from '@/agent/context-builder';
 import * as staticDiscordInboxMcpModule from '@/agent/discord-inbox-mcp-server';
 import * as staticDiscordMcpModule from '@/agent/discord-mcp-server';
 import * as staticMemoryMcpModule from '@/agent/memory-mcp-server';
+import * as staticSystemPromptModule from '@/agent/prompts/system-prompt';
 import * as staticQuestionRegistryModule from '@/agent/question-registry';
 import { createChannelId } from '@/agent/types';
 import * as staticAppModule from '@/app';
@@ -213,7 +214,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
         spyOn(staticStorageModule, 'PersonAllowlist').mockImplementation(() => ({
             load: mock(async () => {}),
         } as unknown as InstanceType<typeof staticStorageModule.PersonAllowlist>)),
-        spyOn(staticContextBuilderModule, 'createContextBuilder').mockReturnValue({} as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>),
+        spyOn(staticContextBuilderModule, 'createContextBuilder').mockReturnValue({ loadCoreIdentity: mock(async () => 'Test identity') } as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>),
         spyOn(staticDiscordInboxMcpModule, 'createDiscordInboxMCPServer').mockReturnValue({} as unknown as ReturnType<typeof staticDiscordInboxMcpModule.createDiscordInboxMCPServer>),
         // @ts-expect-error - Mocking constructor
         spyOn(staticCheckpointModule, 'CheckpointManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.CheckpointManager>)),
@@ -708,24 +709,86 @@ describe('createApp', () => {
         expect(createBotSpy).not.toHaveBeenCalled();
     });
 
-    test.each([
-        { name: 'with the configured token', oauthToken: undefined, identityContext: 'Test identity' },
-        { name: 'with an empty token', oauthToken: '', identityContext: undefined },
-    ])('wires the bot identity $name', async ({ oauthToken, identityContext }) => {
+    test('gives the bot a reader of the identity', async () => {
         const { createBotSpy } = wireHappyPath(spies);
-        const config = staticConfigModule.loadConfig();
-        const loadConfig = spyOn(staticConfigModule, 'loadConfig').mockReturnValue({
-            ...config, agent: { ...config.agent, oauthToken: oauthToken ?? config.agent.oauthToken },
-        });
-        const context = spyOn(staticContextBuilderModule, 'createContextBuilder').mockReturnValue({
-            loadCoreIdentity: mock(async () => 'Test identity'),
-        } as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>);
-        spies.push(loadConfig, context);
 
         await staticIndexModule.createApp();
 
         expect(createBotSpy).toHaveBeenCalledTimes(1);
-        expect(createBotSpy.mock.calls[0]?.[0].identityContext).toBe(identityContext);
+        expect(await createBotSpy.mock.calls[0]?.[0].identityContext()).toBe('Test identity');
+    });
+
+    describe('identity of the sessions (#306)', () => {
+        /** Builds the app over `loadCoreIdentity`, and records the identity in each session prompt. */
+        function wireIdentity(loadCoreIdentity: () => Promise<string>) {
+            const { createBotSpy } = wireHappyPath(spies);
+            const promptSpy = spyOn(staticSystemPromptModule, 'buildSessionSystemPrompt');
+            spies.push(promptSpy, spyOn(staticContextBuilderModule, 'createContextBuilder').mockReturnValue(
+                { loadCoreIdentity } as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>
+            ));
+            return { createBotSpy, prompts: () => promptSpy.mock.calls.map(([options]) => [options.role, options.identity]) };
+        }
+
+        test('both sessions get the real identity when the first read fails and the second succeeds', async () => {
+            const { prompts } = wireIdentity(mock(async () => 'I am Izzy').mockRejectedValueOnce(new Error('disk I/O error')));
+
+            await staticIndexModule.createApp();
+
+            expect(prompts()).toEqual([['conversation', 'I am Izzy'], ['perch', 'I am Izzy']]);
+        });
+
+        test('an identity that cannot be read stops the start before a session or the bot exists', async () => {
+            const { createBotSpy, prompts } = wireIdentity(mock().mockRejectedValue(new Error('PRIVATE identity text')));
+
+            const error = await staticIndexModule.createApp().catch((error_: unknown) => error_);
+
+            // The fatal log prints this message and stack as plain text (launchApp).
+            expect((error as Error).message).toBe('Izzy\'s identity could not be read in two attempts, so no session can open with it: Error');
+            expect((error as Error).stack).not.toContain('PRIVATE');
+            expect(prompts()).toEqual([]);
+            expect(createBotSpy).not.toHaveBeenCalled();
+        });
+
+        test('an identity that cannot be read for perch leaves only perch off, and shows it as paused', async () => {
+            const failure = Object.assign(new Error('PRIVATE identity text'), { code: 'SQLITE_IOERR' });
+            const { createBotSpy, prompts } = wireIdentity(
+                mock(async () => 'I am Izzy').mockResolvedValueOnce('I am Izzy').mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+            );
+
+            await staticIndexModule.createApp();
+
+            expect(prompts()).toEqual([['conversation', 'I am Izzy']]);
+            const botOptions = createBotSpy.mock.calls[0]?.[0];
+            expect(botOptions.perchConductor).toBeUndefined();
+            expect(botOptions.isPerchPaused()).toBe(true);
+            expect(mockLogger.error).toHaveBeenCalledWith({
+                error: 'Izzy\'s identity could not be read in two attempts, so no session can open with it: Error (SQLITE_IOERR)',
+                msg:   'Perch session not built — perch disabled for this process, no restart',
+            });
+        });
+
+        test('any other failure to build perch still stops the start', async () => {
+            wireIdentity(async () => 'I am Izzy');
+            const failure = new Error('perch construction failed');
+            spies.push(spyOn(staticSessionsModule, 'createPerchConductor').mockRejectedValue(failure));
+
+            await expect(staticIndexModule.createApp()).rejects.toBe(failure);
+        });
+
+        test('a write to the identity layer makes both sessions read the identity again', async () => {
+            const loadCoreIdentity = mock(async () => 'I am Izzy');
+            wireIdentity(loadCoreIdentity);
+            await staticIndexModule.createApp();
+            const readsAtStart = loadCoreIdentity.mock.calls.length;
+
+            const { onIdentityWrite } = (staticMemoryToolModule.MemoryToolBackend as unknown as ReturnType<typeof mock>).mock.calls[0][1] as { onIdentityWrite: () => void };
+            onIdentityWrite();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(readsAtStart).toBe(2);
+            expect(loadCoreIdentity).toHaveBeenCalledTimes(4);
+        });
     });
 
     test('stops the bot once when app shutdown is requested twice', async () => {

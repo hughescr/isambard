@@ -5,7 +5,7 @@ export { calculateDelay } from './delay';
 export { retryAfterDeadline } from './retry-after';
 
 // Shared classifier primitives
-export { defaultClassifier, createHttpStatusClassifier, classifyNetworkError, classifyHttpStatus } from './classifier';
+export { defaultClassifier, classifyNetworkError, classifyHttpStatus } from './classifier';
 
 // Types
 export type {

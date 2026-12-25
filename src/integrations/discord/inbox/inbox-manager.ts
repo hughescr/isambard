@@ -21,10 +21,10 @@ import { SeenMessages } from './seen-messages';
 import type { ChannelPosition, DiscordChannelCheckpoint, UnreadMessage, UnreadOverview, UnrecoveredStretch } from './types';
 import { ChannelNotAccessibleError, MessageFetchError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
-import { mapBounded } from '@/integrations/discord/map-bounded';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
 import type { DiscordSearchResult } from '@/integrations/discord/message-history/types';
 import { isDmScope, type ChannelId, type ChannelScope } from '@/integrations/discord/types';
+import { mapBounded } from '@/utils';
 
 /**
  * Channel metadata cache entry.

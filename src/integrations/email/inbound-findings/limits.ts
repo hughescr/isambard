@@ -1,4 +1,4 @@
-import { KIND_NOUNS, makeFinding } from './kinds';
+import { FINDING_KINDS, rangeIn } from './kinds';
 import type { Finding, FindingField, FindingKind } from './types';
 
 /** The most findings of one kind that one field's analysis lists; the rest are counted in a notice. */
@@ -42,14 +42,16 @@ export function createFindingCap(): FindingCap {
         notices(field) {
             return [...tallies]
                 .filter(([, tally]) => tally.omitted > 0)
-                .map(([kind, { omitted, start, end }]) => makeFinding({
-                    kind:      'analysis-incomplete',
-                    field,
-                    why:       `Only the first ${MAX_FINDINGS_PER_KIND} ${KIND_NOUNS[kind].many} are listed. ${omitted} more ${omitted === 1 ? KIND_NOUNS[kind].one : KIND_NOUNS[kind].many} ${omitted === 1 ? 'was' : 'were'} not listed.`,
-                    heuristic: false,
-                    evidence:  '',
-                    range:     field === 'body' ? { start, end } : undefined
-                }));
+                .map(([kind, { omitted, start, end }]): Finding => {
+                    const { one, many } = FINDING_KINDS[kind];
+                    return {
+                        kind:     'analysis-incomplete',
+                        field,
+                        why:      `Only the first ${MAX_FINDINGS_PER_KIND} ${many} are listed. ${omitted} more ${omitted === 1 ? `${one} was` : `${many} were`} not listed.`,
+                        evidence: '',
+                        ...rangeIn(field, start, end)
+                    };
+                });
         }
     };
 }

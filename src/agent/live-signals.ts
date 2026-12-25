@@ -43,6 +43,7 @@ import type { ChannelId } from './types';
 import type { IdleSignalsConfig } from '@/config';
 import type { BlueskyClient, BskyFeedItem, BskyNotification } from '@/integrations/bsky';
 import type { MemoryToolItemData } from '@/storage';
+import { raceDeadline } from '@/utils';
 
 // ============================================================================
 // Public interfaces
@@ -74,23 +75,6 @@ export interface RecentChannel {
 
 /** Initial bootstrap fetch timeout (ms): wait at most this long on the very first call. */
 const BOOTSTRAP_TIMEOUT_MS = 2000;
-
-/**
- * Give a cold signal fetch one short chance to finish without delaying idle status indefinitely.
- * Cancels the timeout once the race settles, so a fetch that wins does not leave a timer pending
- * for the rest of the window.
- */
-async function waitForBootstrap(refresh: Promise<void>): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        await Promise.race([
-            refresh,
-            new Promise<void>((resolve) => { timer = setTimeout(resolve, BOOTSTRAP_TIMEOUT_MS); }),
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
-}
 
 /**
  * Dependencies injected into the LiveSignals aggregator.
@@ -299,7 +283,7 @@ class SignalCache<T> {
         if(this.entry !== undefined) {
             return this.entry.items;
         }
-        await waitForBootstrap(refresh);
+        await raceDeadline(refresh, BOOTSTRAP_TIMEOUT_MS);
         return this.freshItems();
     }
 

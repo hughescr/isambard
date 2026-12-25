@@ -10,7 +10,6 @@ export { withholdDatabaseKey } from './database-key';
 export { createDiscordInfrastructure } from './discord-infrastructure';
 export { createMcpSharedDeps, createMcpServerInstances } from './mcp-servers';
 export type { McpSharedDeps, CreateMcpServerInstancesOptions } from './mcp-servers';
-export { loadIdentityContext } from './identity-loader';
 export {
     createConversationConductor, type CreateConversationConductorParams, type ConversationConductorResult,
     createPerchConductor, type CreatePerchConductorParams, type PerchConductorResult,

@@ -25,7 +25,7 @@
  * cooldown a needed fallback fails at once. Nothing sleeps to wait out a `Retry-After`.
  */
 
-import { Parser } from 'htmlparser2';
+import { DomUtils, parseDocument } from 'htmlparser2';
 import { parseCitationMeta } from './html-meta';
 import { normalizeArxivId } from './identifiers';
 import type { MappedCreator, MappedItem } from './item-fields';
@@ -33,7 +33,7 @@ import { intHeader } from './request';
 import { zoteroTimestamp } from './timestamp';
 import type { FetchLike } from './types';
 import { ZoteroMetadataError } from '@/errors';
-import { deadlineFactory, type Deadline } from '@/utils';
+import { createDeadline, discardBody } from '@/utils';
 
 const QUERY_URL = 'https://export.arxiv.org/api/query';
 const ABS_URL = 'https://arxiv.org/abs/';
@@ -45,12 +45,11 @@ const BACKING_OFF = 'backing off (Retry-After)';
 const ARXIV_MINTED_DOI = /^10\.48550\/arxiv\./i;
 
 export interface ArxivDeps {
-    fetch?:         FetchLike
-    sleep?:         (ms: number) => Promise<void>
-    now?:           () => number
+    fetch?:     FetchLike
+    sleep?:     (ms: number) => Promise<void>
+    now?:       () => number
     /** Default 30 s. */
-    timeoutMs?:     number
-    timeoutSignal?: (ms: number) => AbortSignal
+    timeoutMs?: number
 }
 
 /** The parts of one Atom `<entry>` the mapping uses. */
@@ -71,85 +70,25 @@ function collapse(text: string): string {
 
 /** Every `<entry>` in the feed. Feed-level elements (its own title and id) are ignored. */
 function parseFeed(xml: string): ArxivEntry[] {
-    const entries: ArxivEntry[] = [];
-    let entry: ArxivEntry | undefined;
-    // Stryker disable next-line StringLiteral: `onopentag` resets `text` before any content-bearing close tag can read it, so this initial value is only ever visible to text seen before the very first open tag, which no case ever reads
-    let text = '';
-    const parser = new Parser({
-        onopentag(name, attribs) {
-            text = '';
-            if(name === 'entry') {
-                entry = {
-                    // Stryker disable next-line StringLiteral: an id placeholder only reaches normalizeArxivId(), which rejects any non-id text exactly as it rejects '' — the entry is dropped either way
-                    id:        '',
-                    title:     '',
-                    summary:   '',
-                    // Stryker disable next-line StringLiteral: a published placeholder only reaches mapEntry's `^\d{4}-\d{2}-\d{2}` date regex, which any non-date text fails exactly as '' does
-                    published: '',
-                    authors:   [],
-                };
-            } else if(entry !== undefined && name === 'link' && attribs.title === 'pdf') {
-                entry.pdfUrl = attribs.href;
-            }
-        },
-        ontext(chunk) {
-            text += chunk;
-        },
-        onclosetag(name) {
-            if(entry === undefined) {
-                return;
-            }
-            const value = collapse(text);
-            switch(name) {
-                case 'id': {
-                    entry.id = value;
-                    break;
-                }
-                case 'title': {
-                    entry.title = value;
-                    break;
-                }
-                case 'summary': {
-                    entry.summary = value;
-                    break;
-                }
-                case 'published': {
-                    entry.published = value;
-                    break;
-                }
-                case 'name': {
-                    entry.authors.push(author(value));
-                    break;
-                }
-                case 'arxiv:doi': {
-                    entry.doi = value;
-                    break;
-                }
-                case 'arxiv:journal_ref': {
-                    entry.journalRef = value;
-                    break;
-                }
-                case 'entry': {
-                    entries.push(entry);
-                    entry = undefined;
-                    break;
-                }
-                // Stryker disable next-line ConditionalExpression,BlockStatement: the default case is the last clause in the switch, so an empty default and one that breaks both just end the switch with no effect
-                default: {
-                    break;
-                }
-            }
-        },
-    }, { xmlMode: true, decodeEntities: true });
-    parser.write(xml);
-    parser.end();
-    return entries;
+    return DomUtils.getElementsByTagName('entry', parseDocument(xml, { xmlMode: true })).map(({ children }) => {
+        const text = (tag: string) => collapse(DomUtils.textContent(DomUtils.getElementsByTagName(tag, children, false)));
+        return {
+            id:         text('id'),
+            title:      text('title'),
+            summary:    text('summary'),
+            published:  text('published'),
+            authors:    DomUtils.getElementsByTagName('name', children).map(name => author(collapse(DomUtils.textContent(name)))),
+            pdfUrl:     DomUtils.getElementsByTagName('link', children).find(link => link.attribs.title === 'pdf')?.attribs.href,
+            doi:        text('arxiv:doi'),
+            journalRef: text('arxiv:journal_ref'),
+        };
+    });
 }
 
 /** "First Middle Last" → first/last split on the last space; a single token is a `name`. */
 function author(name: string): MappedCreator {
     const space = name.lastIndexOf(' ');
-    // Stryker disable next-line LlmComparison: author() is called only with collapse()d text, which is trimmed, so a name never starts with a space and lastIndexOf(' ') is -1 or at least 1; `space <= 0` then selects the same arm as `space === -1`. Other LlmComparison mutants of this line are observable and are pinned by metadata.llm.test.ts "an author is read from its name element, whatever else the author element holds".
+    // Stryker disable next-line LlmComparison: author() is called only with collapse()d text, which is trimmed, so a name never starts with a space and lastIndexOf(' ') is -1 or at least 1; `space <= 0` then selects the same arm as `space === -1`. Other LlmComparison mutants of this line are observable and are pinned by arxiv.test.ts "maps each entry to a preprint keyed by its version-less id; absent and error entries are skipped".
     return space === -1
         ? { creatorType: 'author', name }
         : { creatorType: 'author', firstName: name.slice(0, space), lastName: name.slice(space + 1) };
@@ -220,15 +159,6 @@ function absFailure(apiReason: string, id: string, absReason: string, status?: n
     );
 }
 
-/** Cancels a response body without ever throwing: a failing cancel must not mask the real outcome. */
-async function cancelBody(response: Response | undefined): Promise<void> {
-    try {
-        await response?.body?.cancel();
-    } catch{
-        // Best effort only: the response's own status or error is what gets reported.
-    }
-}
-
 function describeError(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
@@ -245,7 +175,6 @@ export class ArxivResolver {
     readonly #sleep:     (ms: number) => Promise<void>;
     readonly #now:       () => number;
     readonly #timeoutMs: number;
-    readonly #deadline:  (ms: number) => Deadline;
     #nextAllowedAt = 0;
     /** Epoch ms before which the export API is skipped (an integer `Retry-After`); never lowered. */
     #apiBackoffUntil = Number.NEGATIVE_INFINITY;
@@ -259,7 +188,6 @@ export class ArxivResolver {
         this.#sleep = deps.sleep ?? (async ms => Bun.sleep(ms));
         this.#now = deps.now ?? (() => Date.now());
         this.#timeoutMs = deps.timeoutMs ?? 30_000;
-        this.#deadline = deadlineFactory(deps.timeoutSignal);
     }
 
     /**
@@ -323,21 +251,21 @@ export class ArxivResolver {
         // Stryker disable next-line StringLiteral: equivalent; `body` is read only after `response.ok`, and that path always assigns it from `response.text()` first.
         let body = '';
         // The deadline covers reading the body too, so it stands down only once the body is in
-        const deadline = this.#deadline(this.#timeoutMs);
+        const deadline = createDeadline(this.#timeoutMs);
         try {
             response = await this.#fetch(url.href, { headers: { 'User-Agent': USER_AGENT }, signal: deadline.signal });
             if(response.ok) {
                 body = await response.text();
             }
         } catch (error) {
-            await cancelBody(response);
+            discardBody(response);
             return { reason: describeError(error) };
         } finally {
             deadline.clear();
         }
         if(!response.ok) {
             this.#noteRetryAfter(response, 'api');
-            await cancelBody(response);
+            discardBody(response);
             if(response.status === 429 || response.status >= 500) {
                 return { reason: `HTTP ${response.status}` };
             }
@@ -393,21 +321,21 @@ export class ArxivResolver {
         let response: Response | undefined;
         let page: string | undefined;
         // The deadline covers reading the body too, so it stands down only once the page is in
-        const deadline = this.#deadline(this.#timeoutMs);
+        const deadline = createDeadline(this.#timeoutMs);
         try {
             response = await this.#fetch(`${ABS_URL}${id}`, { headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' }, signal: deadline.signal });
             if(response.status === 200) {
                 page = await response.text();
             }
         } catch (error) {
-            await cancelBody(response);
+            discardBody(response);
             throw absFailure(apiReason, id, describeError(error));
         } finally {
             deadline.clear();
         }
         if(response.status !== 200) {
             this.#noteRetryAfter(response, 'abs');
-            await cancelBody(response);
+            discardBody(response);
             if(response.status !== 404) {
                 throw absFailure(apiReason, id, `HTTP ${response.status}`, response.status);
             }
