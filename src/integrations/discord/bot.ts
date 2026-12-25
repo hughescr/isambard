@@ -1083,9 +1083,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             await runBotStopStep('Ledger presence unsubscribe', () => unsubscribeLedgerPresence?.(), recordFailure);
             await runBotStopStep('Task board stop', () => stopTaskBoard?.(), recordFailure);
             // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Tool tracking unsubscribe', unsubscribeTracking, recordFailure);
-            // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Channel tracking unsubscribe', unsubscribeTracking, recordFailure);
+            await runBotStopStep('Tool and channel tracking unsubscribe', unsubscribeTracking, recordFailure);
             // Perch scheduler/driver are already stopped above, before sessionShutdown.run() — see
             // that comment.
             // Stop presence manager if it exists
