@@ -882,7 +882,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     channelId:        z.string().describe('Channel to ask in - channel ID or #channel-name (e.g., #general)'),
                     question:         z.string().describe('Question text'),
                     options:          z.array(questionOptionSchema).optional().describe('Optional button choices for the user'),
-                    timeoutSeconds:   z.number().optional().describe('Timeout in seconds (default: 300)'),
+                    timeoutSeconds:   z.number().min(1).max(604_800).optional().describe('Timeout in seconds, from 1 to 604800 (7 days); default 300'),
                     createThread:     z.boolean().optional().describe('Create a thread for this Q&A'),
                     threadName:       z.string().optional().describe('Thread name if creating thread'),
                     targetUserId:     z.string().optional().describe('Optional user ID to @mention in the question. Advisory only - anyone can answer.'),
