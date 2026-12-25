@@ -292,8 +292,8 @@ export function createSessionSupervisor(params: CreateSessionSupervisorParams): 
 export interface SessionHost {
     /** Resolves once the platform can host sessions (Discord: the guild cache and channel registry exist). */
     readonly ready:           Promise<void>
-    /** Runs the platform's post-open wiring for `outcome`, and keeps `shutdown` for its own stop sequence. */
-    attachSessions(outcome: SessionOpenOutcome, shutdown: Pick<Shutdown, 'run'> | undefined): Promise<void>
+    /** Runs the platform's post-open wiring for `outcome`. */
+    attachSessions(outcome: SessionOpenOutcome): Promise<void>
     /** The platform's replay/ingress-gate side of boot-time crash recovery. */
     readonly recoveryAdapter: BootRecoveryAdapter
 }
@@ -335,7 +335,7 @@ export async function startSessions(params: StartSessionsParams): Promise<void> 
         if(isAborted()) {
             return;
         }
-        await host.attachSessions(outcome, supervisor.shutdown);
+        await host.attachSessions(outcome);
         if(isAborted()) {
             return;
         }
@@ -351,14 +351,14 @@ export async function startSessions(params: StartSessionsParams): Promise<void> 
 /** Dependencies for host-first session teardown, including sessions that never attached. */
 export interface StopSessionsParams {
     startup:    Pick<StartupChain, 'stop'>
-    host:       { stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void> }
+    host:       { stop(shutdown?: Pick<Shutdown, 'run'>): Promise<void> }
     supervisor: Pick<SessionSupervisor, 'shutdown'>
 }
 
 /**
  * Abort and join startup before host teardown. Hand the supervisor's shutdown to the host
- * even if startup never reached attachment, so active turns drain before the host closes
- * its outbound sends. Keep an idempotent safety net in case host stop fails.
+ * even if startup stopped halfway, so active turns drain before the host closes its outbound sends.
+ * Keep an idempotent safety net in case host stop fails.
  */
 export async function stopSessions({ startup, host, supervisor }: StopSessionsParams): Promise<void> {
     await startup.stop();

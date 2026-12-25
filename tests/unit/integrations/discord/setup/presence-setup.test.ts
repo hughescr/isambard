@@ -431,7 +431,7 @@ describe('setupConductorPresence', () => {
         expect(throttle.record).toHaveBeenCalledTimes(1);
 
         // A later, DIFFERENT synopsis for the same turn also bypasses the throttle: synopses are
-        // already rate-limited at generation time (each session's SynopsisBudget), and every one
+        // already rate-limited at generation time (SYNOPSIS_INTERVAL_MS, per session), and every one
         // that resolves is the freshest description of what Izzy is doing — holding it back for a
         // window that a placeholder already spent is exactly what left Discord stuck on
         // "Thinking..." in the first conductor-mode soak.

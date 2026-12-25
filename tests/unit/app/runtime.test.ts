@@ -717,7 +717,7 @@ describe('startSessions', () => {
         });
         const host = {
             ready,
-            attachSessions: mock(async (_outcome: SessionOpenOutcome, _shutdown: unknown) => {
+            attachSessions: mock(async (_outcome: SessionOpenOutcome) => {
                 order.push('attachSessions');
             }),
             recoveryAdapter: { recover },
@@ -817,10 +817,12 @@ describe('startSessions', () => {
     test('host stop closes attached sessions before the fallback reruns the idempotent shutdown', async () => {
         const { supervisor, conversation, perch } = build();
         await supervisor.openSessions();
-        const host = { stop: mock(async () => {
+        const host = { stop: mock(async (shutdown?: Pick<agentModule.Shutdown, 'run'>) => {
             expect(conversation.conductor.shutdown).not.toHaveBeenCalled();
             expect(perch.conductor.shutdown).not.toHaveBeenCalled();
-            await supervisor.shutdown?.run();
+            await shutdown!.run();
+            expect(conversation.conductor.shutdown).toHaveBeenCalledTimes(1);
+            expect(perch.conductor.shutdown).toHaveBeenCalledTimes(1);
         }) };
         await stopSessions({ startup: { stop: async () => undefined }, host, supervisor });
         expect(conversation.conductor.shutdown).toHaveBeenCalledTimes(1);
@@ -947,16 +949,16 @@ describe('startSessions', () => {
         expect(supervisor.openSessions).toHaveBeenCalledTimes(1);
     });
 
-    test('opens sessions, attaches them with the outcome and shutdown, then runs recovery through the host adapter', async () => {
+    test('opens sessions, attaches them with the outcome, then runs recovery through the host adapter', async () => {
         const { host, order } = makeHost();
-        const { supervisor, outcome, shutdown } = makeSupervisor(order);
+        const { supervisor, outcome } = makeSupervisor(order);
         const logger = makeLogger();
 
         await startSessions({ host, supervisor, logger });
 
         expect(order).toEqual(['openSessions', 'attachSessions', 'runRecovery', 'recover']);
         expect(logger.info).toHaveBeenCalledWith({ conversation: 'open', perch: 'disabled', msg: 'Sessions opened and attached to Discord' });
-        expect(host.attachSessions).toHaveBeenCalledWith(outcome, shutdown);
+        expect(host.attachSessions).toHaveBeenCalledWith(outcome);
         expect(supervisor.runRecovery).toHaveBeenCalledWith(host.recoveryAdapter);
         expect(logger.error).not.toHaveBeenCalled();
     });
