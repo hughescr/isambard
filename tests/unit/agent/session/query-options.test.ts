@@ -380,14 +380,6 @@ describe('buildSessionQueryOptions', () => {
         expect(opts.hooks).toBe(hooks);
     });
 
-    test('plugins are present only when the configured list is non-empty', () => {
-        const plugin = { type: 'local', path: '/tmp/isambard-plugin' } as const;
-
-        expect(buildSessionQueryOptions(baseParams()).plugins).toBeUndefined();
-        expect(buildSessionQueryOptions(baseParams({ plugins: [] })).plugins).toBeUndefined();
-        expect(buildSessionQueryOptions(baseParams({ plugins: [plugin] })).plugins).toEqual([plugin]);
-    });
-
     test('requires the SDK to use only the explicitly configured MCP servers', () => {
         expect(buildSessionQueryOptions(baseParams()).strictMcpConfig).toBe(true);
     });

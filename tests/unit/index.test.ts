@@ -17,7 +17,6 @@ import {
     createHealthNotificationListener as importedCreateHealthNotificationListener,
     shouldNotifyHealthChange,
     systemClock,
-    type CompactionTelemetry,
     type Conductor,
     type ContextPolicy,
     type Ledger,
@@ -31,7 +30,6 @@ import * as staticContextBuilderModule from '@/agent/context-builder';
 import * as staticDiscordInboxMcpModule from '@/agent/discord-inbox-mcp-server';
 import * as staticDiscordMcpModule from '@/agent/discord-mcp-server';
 import * as staticMemoryMcpModule from '@/agent/memory-mcp-server';
-import * as staticPluginLoaderModule from '@/agent/plugin-loader';
 import * as staticQuestionRegistryModule from '@/agent/question-registry';
 import { createChannelId } from '@/agent/types';
 import * as staticAppModule from '@/app';
@@ -129,7 +127,7 @@ const defaultPerchConfig = {
 };
 
 /**
- * Wires the same full happy-path mock set the "Plugin loading path" test uses — storage layer
+ * Wires the full happy-path mock set — storage layer
  * constructed for real on an in-memory SQLite connection, with Discord/agent/email-side stubs —
  * so `createApp()` can run to completion. Used by the majority of `createApp()` tests below.
  * `sessionOverrides` lets each test tweak a `session` field; `perchOverrides` lets a test disable
@@ -202,7 +200,6 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
 
     spies.push(
         jevClassifierSpy,
-        spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]),
         createBotSpy,
         spyOn(staticMemoryMcpModule, 'createMemoryMCPServer').mockReturnValue({} as unknown as ReturnType<typeof staticMemoryMcpModule.createMemoryMCPServer>),
         spyOn(staticDiscordMcpModule, 'createDiscordMCPServer').mockReturnValue({} as unknown as ReturnType<typeof staticDiscordMcpModule.createDiscordMCPServer>),
@@ -762,161 +759,6 @@ describe('createApp', () => {
         });
     });
 
-    describe('Plugin loading path', () => {
-        test('should call loadPlugins with absolute path to agents-skills-plugins/plugins', async () => {
-            const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
-            spies.push(loadPluginsSpy);
-
-            const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor:           { open: mock(async () => ({ sessionId: 'sess-1', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor,
-                ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
-                contextPolicy:       {} as ContextPolicy,
-                compactionTelemetry: {} as CompactionTelemetry,
-                bootLostTasks:       [], setWakeTurnDelivery: mock(() => undefined),
-            });
-            spies.push(createConversationConductorSpy);
-
-            const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
-                start:          mock(async () => undefined),
-                stop:           mock(async () => undefined),
-                triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
-            });
-            spies.push(createBotSpy);
-
-            // Mock all required systems to succeed
-            const createMemoryMcpSpy = spyOn(staticMemoryMcpModule, 'createMemoryMCPServer').mockReturnValue({} as unknown as ReturnType<typeof staticMemoryMcpModule.createMemoryMCPServer>);
-            spies.push(createMemoryMcpSpy);
-
-            const createDiscordMcpSpy = spyOn(staticDiscordMcpModule, 'createDiscordMCPServer').mockReturnValue({} as unknown as ReturnType<typeof staticDiscordMcpModule.createDiscordMCPServer>);
-            spies.push(createDiscordMcpSpy);
-
-            const createDiscordClientSpy = spyOn(staticDiscordClientModule, 'createDiscordClient').mockReturnValue({} as unknown as ReturnType<typeof staticDiscordClientModule.createDiscordClient>);
-            spies.push(createDiscordClientSpy);
-
-            const createFetcherSpy = spyOn(staticMessageFetcherModule, 'createMessageFetcher').mockReturnValue({} as unknown as ReturnType<typeof staticMessageFetcherModule.createMessageFetcher>);
-            spies.push(createFetcherSpy);
-
-            const createSummarizerSpy = spyOn(staticMessageSummarizerModule, 'createMessageSummarizer').mockReturnValue({} as unknown as ReturnType<typeof staticMessageSummarizerModule.createMessageSummarizer>);
-            spies.push(createSummarizerSpy);
-
-            const createSearchSpy = spyOn(staticMessageSearchModule, 'createMessageSearchService').mockReturnValue({} as unknown as ReturnType<typeof staticMessageSearchModule.createMessageSearchService>);
-            spies.push(createSearchSpy);
-
-            // @ts-expect-error - Mocking constructor
-            const QuestionRegistrySpy = spyOn(staticQuestionRegistryModule, 'QuestionRegistry').mockImplementation(() => ({} as unknown as InstanceType<typeof staticQuestionRegistryModule.QuestionRegistry>));
-            spies.push(QuestionRegistrySpy);
-
-            // @ts-expect-error - Mocking constructor
-            const MemoryToolBackendSpy = spyOn(staticMemoryToolModule, 'MemoryToolBackend').mockImplementation(() => ({} as unknown as InstanceType<typeof staticMemoryToolModule.MemoryToolBackend>));
-            spies.push(MemoryToolBackendSpy);
-
-            // @ts-expect-error - Mocking constructor
-            const PersonAllowlistSpy = spyOn(staticStorageModule, 'PersonAllowlist').mockImplementation(() => ({
-                load: mock(async () => {}),
-            } as unknown as InstanceType<typeof staticStorageModule.PersonAllowlist>));
-            spies.push(PersonAllowlistSpy);
-
-            const createContextBuilderSpy = spyOn(staticContextBuilderModule, 'createContextBuilder').mockReturnValue({} as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>);
-            spies.push(createContextBuilderSpy);
-
-            const createInboxMcpSpy = spyOn(staticDiscordInboxMcpModule, 'createDiscordInboxMCPServer').mockReturnValue({} as unknown as ReturnType<typeof staticDiscordInboxMcpModule.createDiscordInboxMCPServer>);
-            spies.push(createInboxMcpSpy);
-
-            // @ts-expect-error - Mocking constructor
-            const CheckpointManagerSpy = spyOn(staticCheckpointModule, 'CheckpointManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.CheckpointManager>));
-            spies.push(CheckpointManagerSpy);
-            // @ts-expect-error - Mocking constructor
-            const InboxManagerSpy = spyOn(staticCheckpointModule, 'InboxManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticCheckpointModule.InboxManager>));
-            spies.push(InboxManagerSpy);
-
-            // @ts-expect-error - Mocking constructor
-            const SessionResumeBackendSpy = spyOn(staticSessionResumeModule, 'SessionResumeBackend').mockImplementation(() => ({} as unknown as InstanceType<typeof staticSessionResumeModule.SessionResumeBackend>));
-            spies.push(SessionResumeBackendSpy);
-
-            // @ts-expect-error - Mocking constructor
-            const ChannelRegistryBackendSpy = spyOn(staticChannelRegistryModule, 'ChannelRegistryBackend').mockImplementation(() => ({} as unknown as InstanceType<typeof staticChannelRegistryModule.ChannelRegistryBackend>));
-            spies.push(ChannelRegistryBackendSpy);
-            // @ts-expect-error - Mocking constructor
-            const ChannelRegistryManagerSpy = spyOn(staticChannelRegistryModule, 'ChannelRegistryManager').mockImplementation(() => ({} as unknown as InstanceType<typeof staticChannelRegistryModule.ChannelRegistryManager>));
-            spies.push(ChannelRegistryManagerSpy);
-
-            // Mock WildDuckClient to prevent real HTTP calls in email setup
-            // @ts-expect-error - Mocking constructor
-            const WildDuckClientSpy = spyOn(staticWildDuckClientModule, 'WildDuckClient').mockImplementation(() => ({
-                init: mock(async () => {}),
-            } as unknown as InstanceType<typeof staticWildDuckClientModule.WildDuckClient>));
-            spies.push(WildDuckClientSpy);
-
-            // Mock setupEmail to prevent real email integration setup
-            const setupEmailSpy = spyOn(staticEmailSetupModule, 'setupEmail').mockResolvedValue({
-                listener:                     { start: mock(async () => {}), stop: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['listener'],
-                reviewHandler:                {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['reviewHandler'],
-                emailMcpServer:               {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'],
-                outboundApprovalHandler:      {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['outboundApprovalHandler'],
-                wildDuckClient:               { init: mock(async () => {}) } as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['wildDuckClient'],
-                allowlist:                    {} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['allowlist'],
-                approvalCards:                {} as never,
-                createEmailMcpServerInstance: mock(() => ({} as unknown as Awaited<ReturnType<typeof staticEmailSetupModule.setupEmail>>['emailMcpServer'])),
-            });
-            spies.push(setupEmailSpy);
-
-            // Mock loadConfig
-            const loadConfigSpy = spyOn(staticConfigModule, 'loadConfig').mockReturnValue({
-                app: {
-                    nodeEnv:  'development',
-                    logLevel: 'info',
-                    port:     3000,
-                },
-                agent: {
-                    oauthToken:    'test-oauth-token-123',
-                    mainModel:     'sonnet',
-                    fallbackModel: 'sonnet',
-                    // Session-peers block 5: the quotaConfigSchema defaults, verbatim.
-                    quota:         { pollIntervalMs: 300_000, perchPauseAtPercent: 90, notifyAtPercents: [75, 90] },
-                },
-                session: sessionConfig,
-                storage: { dbPath: TEST_APP_DB_PATH },
-                email:   {
-                    user:                           'user@example.com',
-                    password:                       'emailpass',
-                    pollFallbackMs:                 300_000,
-                    sseReconnectDelayMs:            5000,
-                    maxBodySizeBytes:               50_000,
-                    wildDuckApiUrl:                 'https://wildduck.example.com',
-                    sendReservoirCapacity:          24,
-                    sendReservoirRefillRatePerHour: 1,
-                },
-                discord: {
-                    botToken:      'bot-token-123',
-                    applicationId: 'app-id-456',
-                    homeGuildId:   createGuildId('111222333444555666'),
-                    presence:      {
-                        updateThrottleMs:      2000,
-                        idleTimeoutMs:         60_000,
-                        idleRefreshIntervalMs: 300_000,
-                    },
-                },
-                adminDiscordUserId:    '423276934781468692',
-                adminDiscordChannelId: createChannelId('987654321098765432'),
-            });
-            spies.push(loadConfigSpy);
-
-            // Import and call createApp
-            const { createApp } = staticIndexModule;
-            await createApp();
-
-            // Kills mutant: Verify loadPlugins was called with absolute path to agents-skills-plugins/plugins
-            expect(loadPluginsSpy).toHaveBeenCalledWith(expect.stringMatching(/\/agents-skills-plugins\/plugins$/));
-            expect(loadPluginsSpy).toHaveBeenCalledTimes(1);
-
-            // P13b: loadPlugins' result is threaded into the conductor build (the one-shot
-            // agent it used to feed is gone) — plugins load happens before the conductor is built.
-            expect(createConversationConductorSpy).toHaveBeenCalledTimes(1);
-            const conductorCallOptions = createConversationConductorSpy.mock.calls[0]?.[0];
-            expect(conductorCallOptions.plugins).toEqual([]);
-        });
-    });
-
     describe('Session supervisor wiring (#41)', () => {
         test('passes config.session.shutdownTurnWaitMs and shutdownDeadlineMs to the session supervisor, so an operator-configured budget reaches the cross-session shutdown', async () => {
             wireHappyPath(spies, {
@@ -942,10 +784,10 @@ describe('createApp', () => {
             const perchConductor = { open: mock(async () => ({ sessionId: 'perch', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
             spies.push(
                 spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: conversationConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: conversationConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 }),
                 spyOn(staticSessionsModule, 'createPerchConductor').mockResolvedValue({
-                    conductor: perchConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                    conductor: perchConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
                 })
             );
             const supervisorSpy = spyOn(staticRuntimeModule, 'createSessionSupervisor');
@@ -970,7 +812,7 @@ describe('createApp', () => {
             const { createBotSpy } = wireHappyPath(spies);
             const open = mock(async () => ({ sessionId: 'conv', resumed: false }));
             spies.push(spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: { open, submit: mock(), status: mock(() => ({ sessionId: undefined })), shutdown: mock(async () => undefined) } as unknown as Conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: { open, submit: mock(), status: mock(() => ({ sessionId: undefined })), shutdown: mock(async () => undefined) } as unknown as Conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             }));
             const startSessionsSpy = spyOn(staticRuntimeModule, 'startSessions');
             spies.push(startSessionsSpy);
@@ -992,7 +834,7 @@ describe('createApp', () => {
             const startSessionsSpy = spyOn(staticRuntimeModule, 'startSessions');
             spies.push(
                 spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: { open: mock(async () => ({ sessionId: 'conv', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })), shutdown: mock(async () => undefined) } as unknown as Conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: { open: mock(async () => ({ sessionId: 'conv', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })), shutdown: mock(async () => undefined) } as unknown as Conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 }),
                 startSessionsSpy
             );
@@ -1012,7 +854,7 @@ describe('createApp', () => {
             const startSessionsSpy = spyOn(staticRuntimeModule, 'startSessions');
             spies.push(
                 spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: { open: mock(async () => ({ sessionId: 'conv', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })), shutdown: mock(async () => undefined) } as unknown as Conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: { open: mock(async () => ({ sessionId: 'conv', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })), shutdown: mock(async () => undefined) } as unknown as Conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 }),
                 startSessionsSpy
             );
@@ -1038,7 +880,7 @@ describe('createApp', () => {
             const fakeConductor = { open: fakeOpen, submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor;
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockImplementation(async () => {
                 oauthTokenAtCallTime = process.env.CLAUDE_CODE_OAUTH_TOKEN;
-                return { conductor: fakeConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined) };
+                return { conductor: fakeConductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined) };
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1072,11 +914,11 @@ describe('createApp', () => {
             wireHappyPath(spies);
 
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const fakePerch = fakeConductor('perch-sess');
             const createPerchConductorSpy = spyOn(staticSessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakePerch, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                conductor: fakePerch, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1104,7 +946,7 @@ describe('createApp', () => {
         test('perch DISABLED (config.perch.enabled: false): createPerchConductor is never called', async () => {
             wireHappyPath(spies, {}, { enabled: false });
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createPerchConductorSpy = spyOn(staticSessionsModule, 'createPerchConductor');
             spies.push(createConversationConductorSpy, createPerchConductorSpy);
@@ -1118,10 +960,10 @@ describe('createApp', () => {
         test('passes a role-keyed journal/resume store distinct from the conversation conductor\'s own', async () => {
             wireHappyPath(spies);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createPerchConductorSpy = spyOn(staticSessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             spies.push(createConversationConductorSpy, createPerchConductorSpy);
 
@@ -1173,7 +1015,7 @@ describe('createApp', () => {
         test('passes a working isPerchPaused function into createDiscordBot, initially false', async () => {
             wireHappyPath(spies, { dailyCostCeilingUsd: 1, timezone: 'UTC' });
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1192,7 +1034,7 @@ describe('createApp', () => {
             wireHappyPath(spies, { dailyCostCeilingUsd: 1, timezone: 'UTC' });
             const conversationLedgerStore = fakeLedgerStoreWithEmit();
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1217,10 +1059,10 @@ describe('createApp', () => {
             wireHappyPath(spies, { dailyCostCeilingUsd: 1, timezone: 'UTC' });
             const perchLedgerStore = fakeLedgerStoreWithEmit();
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createPerchConductorSpy = spyOn(staticSessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: perchLedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                conductor: fakeConductor('perch-sess'), ledgerStore: perchLedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1241,7 +1083,7 @@ describe('createApp', () => {
             wireHappyPath(spies);
             const conversationLedgerStore = fakeLedgerStoreWithEmit();
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1268,7 +1110,7 @@ describe('createApp', () => {
                 return db;
             });
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1292,7 +1134,7 @@ describe('createApp', () => {
             const journalReadError = new Error('SQLite journal read failed');
             spies.push(spyOn(staticStorageModule.SessionJournalBackend.prototype, 'readSince').mockRejectedValue(journalReadError));
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);
 
@@ -1320,7 +1162,7 @@ describe('createApp', () => {
                 wireHappyPath(spies, { dailyCostCeilingUsd: undefined, timezone: 'UTC' });
                 const conversationLedgerStore = fakeLedgerStoreWithEmit();
                 const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: fakeConductor('conv-sess'), ledgerStore: conversationLedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 });
                 const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                     start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1342,10 +1184,10 @@ describe('createApp', () => {
                 wireHappyPath(spies, { dailyCostCeilingUsd: undefined, timezone: 'UTC' });
                 const perchLedgerStore = fakeLedgerStoreWithEmit();
                 const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 });
                 const createPerchConductorSpy = spyOn(staticSessionsModule, 'createPerchConductor').mockResolvedValue({
-                    conductor: fakeConductor('perch-sess'), ledgerStore: perchLedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                    conductor: fakeConductor('perch-sess'), ledgerStore: perchLedgerStore, setWakeTurnDelivery: mock(() => undefined), slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
                 });
                 const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                     start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1383,7 +1225,7 @@ describe('createApp', () => {
                 const pollerStop = mock(() => undefined);
                 spies.push(
                     spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                        conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                        conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                     }),
                     spyOn(staticSessionsModule, 'createSessionAmbience').mockImplementation(ambienceParams => ({
                         ...realCreateSessionAmbience(ambienceParams),
@@ -1406,7 +1248,7 @@ describe('createApp', () => {
             test('createQuotaNotes is built from config.agent.quota and the shared notification bridge\'s notify', async () => {
                 wireHappyPath(spies, { timezone: 'UTC' });
                 const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: fakeConductor('conv-sess'), ledgerStore: fakeLedgerStoreWithEmit(), contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 });
                 const createQuotaNotesSpy = spyOn(staticAgentIndexModule, 'createQuotaNotes');
                 spies.push(createConversationConductorSpy, createQuotaNotesSpy);
@@ -1442,7 +1284,7 @@ describe('createApp', () => {
                 (bridgeParams: Parameters<typeof realCreateNotificationBridge>[0]) => realCreateNotificationBridge(bridgeParams)
             );
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createBridgeSpy, createConversationConductorSpy);
 
@@ -1470,7 +1312,7 @@ describe('createApp', () => {
             );
             const { emailSetupSpy } = wireHappyPath(spies);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const createReplaySpy = spyOn(staticDiscordIndexModule, 'createOutboxReplayDeliverFn');
             spies.push(createBridgeSpy, createConversationConductorSpy, createReplaySpy);
@@ -1499,7 +1341,7 @@ describe('createApp', () => {
             );
             const { bskySetupSpy } = wireHappyPath(spies, {}, {}, true);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             const operationalStateStore = { read: mock(), put: mock(), listByPrefix: mock() } as unknown as OperationalStateStore;
             // @ts-expect-error - Mocking constructor
@@ -1528,7 +1370,7 @@ describe('createApp', () => {
             const { bskySetupSpy, emailSetupSpy, createBotSpy } = wireHappyPath(spies, {}, {}, true, false);
             const createMcpSharedDepsSpy = spyOn(staticMcpServersModule, 'createMcpSharedDeps');
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createMcpSharedDepsSpy, createConversationConductorSpy);
 
@@ -1591,7 +1433,7 @@ describe('createApp', () => {
             const createMcpSharedDepsSpy = spyOn(staticMcpServersModule, 'createMcpSharedDeps');
             const sendToChannelSpy = spyOn(DiscordCapabilityImpl.prototype, 'sendToChannel').mockResolvedValue({ status: 'sent' });
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createMcpSharedDepsSpy, sendToChannelSpy, createConversationConductorSpy);
 
@@ -1614,7 +1456,7 @@ describe('createApp', () => {
             const storeSpy = spyOn(ContactApprovalHandler.prototype, 'storePendingRequest');
             const discardSpy = spyOn(ContactApprovalHandler.prototype, 'discardPendingRequest');
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createMcpSharedDepsSpy, sendToChannelSpy, storeSpy, discardSpy, createConversationConductorSpy);
 
@@ -1634,7 +1476,7 @@ describe('createApp', () => {
             const sendToChannelSpy = spyOn(DiscordCapabilityImpl.prototype, 'sendToChannel').mockResolvedValue({ status: 'sent' });
             const storeSpy = spyOn(ContactApprovalHandler.prototype, 'storePendingRequest');
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createMcpSharedDepsSpy, sendToChannelSpy, storeSpy, createConversationConductorSpy);
 
@@ -1652,7 +1494,7 @@ describe('createApp', () => {
         test('threads the top-level admin review channel into setupEmail\'s options', async () => {
             const { emailSetupSpy } = wireHappyPath(spies);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);
 
@@ -1666,7 +1508,7 @@ describe('createApp', () => {
         test('starts the draft preview from the email config over the WildDuck client and threads its URL builder into setupEmail (#158)', async () => {
             const { emailSetupSpy } = wireHappyPath(spies);
             spies.push(spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             }));
             const previewUrlFor = (uid: number, token: string): string => `https://mac.ts.net/d/${uid}/${token}`;
             const startPreviewSpy = spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue({ urlFor: previewUrlFor, inboundUrlFor: () => undefined, ready: Promise.resolve(true) });
@@ -1695,7 +1537,7 @@ describe('createApp', () => {
             const inboundUrlFor = (folder: string, uid: number, token: string): string => `https://mac.ts.net/i/${folder}/${uid}/${token}`;
             spies.push(
                 spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 }),
                 spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue({ urlFor: () => undefined, inboundUrlFor, ready: Promise.resolve(true) })
             );
@@ -1710,7 +1552,7 @@ describe('createApp', () => {
             const { emailSetupSpy } = wireHappyPath(spies);
             spies.push(
                 spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                    conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                    conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
                 }),
                 spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue(undefined)
             );
@@ -1723,7 +1565,7 @@ describe('createApp', () => {
         test('hands setupEmail no preview URL builder when the draft preview is off or failed to bind (#158)', async () => {
             const { emailSetupSpy } = wireHappyPath(spies);
             spies.push(spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             }));
             const startPreviewSpy = spyOn(staticWildDuckClientModule, 'startDraftPreview').mockReturnValue(undefined);
             spies.push(startPreviewSpy);
@@ -1747,7 +1589,7 @@ describe('createApp', () => {
             spies.push(stoppingSends, supervisor);
             dmPollerStop.mockReturnValue(tick.promise);
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);
 
@@ -1820,7 +1662,7 @@ describe('createApp', () => {
                 // The bridge is constructed before this call (per B1) but attachConductor only
                 // runs after this promise resolves — a notify() here must be a safe no-op.
                 capturedBridge?.notify({ source: 'mid-boot', text: 'mid-boot text', wake: true, key: 'mid-boot-key' });
-                return { conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined) };
+                return { conductor, ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined) };
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -1910,7 +1752,7 @@ describe('createApp', () => {
                 }
             );
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createBridgeSpy, createConversationConductorSpy);
 
@@ -1933,10 +1775,10 @@ describe('createApp', () => {
                 (bridgeParams: Parameters<typeof realCreateNotificationBridge>[0]) => realCreateNotificationBridge(bridgeParams)
             );
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
-                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: conversationSetWakeTurnDelivery,
+                conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, bootLostTasks: [], setWakeTurnDelivery: conversationSetWakeTurnDelivery,
             });
             const createPerchConductorSpy = spyOn(staticSessionsModule, 'createPerchConductor').mockResolvedValue({
-                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, compactionTelemetry: {} as CompactionTelemetry, setWakeTurnDelivery: perchSetWakeTurnDelivery, slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
+                conductor: fakeConductor('perch-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, setWakeTurnDelivery: perchSetWakeTurnDelivery, slotHooks: { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             });
             const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
                 start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
@@ -2141,14 +1983,10 @@ describe('createApp', () => {
 
     describe('Identity context loading branches', () => {
         test('should use fallback when oauthToken is falsy (empty string)', async () => {
-            const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
-            spies.push(loadPluginsSpy);
-
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor:           { open: mock(async () => ({ sessionId: 'sess-1', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor,
                 ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
                 contextPolicy:       {} as ContextPolicy,
-                compactionTelemetry: {} as CompactionTelemetry,
                 bootLostTasks:       [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);
@@ -2297,14 +2135,10 @@ describe('createApp', () => {
             } as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>);
             spies.push(createContextBuilderSpy);
 
-            const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
-            spies.push(loadPluginsSpy);
-
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor:           { open: mock(async () => ({ sessionId: 'sess-1', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor,
                 ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
                 contextPolicy:       {} as ContextPolicy,
-                compactionTelemetry: {} as CompactionTelemetry,
                 bootLostTasks:       [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);
@@ -2431,14 +2265,10 @@ describe('createApp', () => {
             } as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>);
             spies.push(createContextBuilderSpy);
 
-            const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
-            spies.push(loadPluginsSpy);
-
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor:           { open: mock(async () => ({ sessionId: 'sess-1', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor,
                 ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
                 contextPolicy:       {} as ContextPolicy,
-                compactionTelemetry: {} as CompactionTelemetry,
                 bootLostTasks:       [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);
@@ -2569,14 +2399,10 @@ describe('createApp', () => {
             } as unknown as ReturnType<typeof staticContextBuilderModule.createContextBuilder>);
             spies.push(createContextBuilderSpy);
 
-            const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
-            spies.push(loadPluginsSpy);
-
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor:           { open: mock(async () => ({ sessionId: 'sess-1', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor,
                 ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
                 contextPolicy:       {} as ContextPolicy,
-                compactionTelemetry: {} as CompactionTelemetry,
                 bootLostTasks:       [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);
@@ -2873,14 +2699,10 @@ describe('createApp', () => {
         test('should only call bot.stop() once when stop() is called multiple times', async () => {
             mockLogger.debug.mockClear();
 
-            const loadPluginsSpy = spyOn(staticPluginLoaderModule, 'loadPlugins').mockResolvedValue([]);
-            spies.push(loadPluginsSpy);
-
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor:           { open: mock(async () => ({ sessionId: 'sess-1', resumed: false })), submit: mock(), status: mock(() => ({ sessionId: undefined })) } as unknown as Conductor,
                 ledgerStore:         { subscribe: mock(() => () => undefined) } as unknown as LedgerStore,
                 contextPolicy:       {} as ContextPolicy,
-                compactionTelemetry: {} as CompactionTelemetry,
                 bootLostTasks:       [], setWakeTurnDelivery: mock(() => undefined),
             });
             spies.push(createConversationConductorSpy);

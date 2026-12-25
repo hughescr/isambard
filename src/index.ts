@@ -4,7 +4,7 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
+import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
 import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
@@ -787,12 +787,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     }
     const mcpSharedDeps = buildMcpSharedDeps();
 
-    // Load plugins for the conductor builds below; each conductor builds its own MCP instance set
-    // from mcpSharedDeps.
-    logger.info('Loading plugins...');
-    const plugins = await loadPlugins(path.join(path.resolve(import.meta.dir, '..'), 'agents-skills-plugins', 'plugins'));
-    logger.info('Plugins loaded');
-
     // Load identity
     logger.info('Loading identity context...');
     const identityContext = await loadIdentityContext(config.agent.oauthToken, contextLayer.contextBuilder);
@@ -860,7 +854,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             queryFn:                 query,
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
-            plugins,
             contextBuilder:          contextLayer.contextBuilder,
             healthRegistry,
             identityCache:           identityCacheSlot.cache,
@@ -916,7 +909,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             queryFn:                 query,
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
-            plugins,
             contextBuilder:          contextLayer.contextBuilder,
             identityCache:           identityCacheSlot.cache,
             taskListReader:          perchTaskListReader,

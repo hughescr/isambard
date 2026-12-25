@@ -9,7 +9,6 @@ import {
     emailConfigSchema,
     perchConfigSchema,
     quotaConfigSchema,
-    sessionConfigSchema,
     storageConfigSchema
 } from '@/config/schemas';
 
@@ -58,13 +57,9 @@ describe('configuration schema boundaries', () => {
         expect(browserConfigSchema.safeParse({ [field]: 4097 }).success).toBe(false);
     });
 
-    test.each([
-        ['quota perchPauseAtPercent', quotaConfigSchema, 'perchPauseAtPercent'],
-        ['session compactThresholdMinPercent', sessionConfigSchema, 'compactThresholdMinPercent'],
-        ['session compactThresholdMaxPercent', sessionConfigSchema, 'compactThresholdMaxPercent'],
-    ])('%s accepts full utilization but rejects percentages above it', (_name, schema, field) => {
-        expect(schema.safeParse({ [field]: 100 }).success).toBe(true);
-        expect(schema.safeParse({ [field]: 101 }).success).toBe(false);
+    test('quota perchPauseAtPercent accepts full utilization but rejects percentages above it', () => {
+        expect(quotaConfigSchema.safeParse({ perchPauseAtPercent: 100 }).success).toBe(true);
+        expect(quotaConfigSchema.safeParse({ perchPauseAtPercent: 101 }).success).toBe(false);
     });
 
     test('notification thresholds accept full utilization after coercion', () => {

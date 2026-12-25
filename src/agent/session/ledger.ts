@@ -185,7 +185,7 @@ export interface Ledger {
     /** The {@link FINISHED_TASKS_CAP} most recently finished tasks, newest last. */
     finishedTasks:    LedgerTask[]
     compaction:       'none' | 'compacting'
-    context:          { used: number, window: number, percentage: number, lastCompactionAt?: Date }
+    context:          { used: number, window: number, percentage: number }
     process:          { rssBytes: number }
     perch:            { slot?: string, endsAt?: Date }
     cost:             { cumulativeUsd: number, lastTurnUsd: number }
@@ -1264,17 +1264,8 @@ function reduceCompactionStarted(ledger: Ledger): Ledger {
     return { ...ledger, compaction: 'compacting' };
 }
 
-/** A compaction completed: back to `'none'`, stamping `lastCompactionAt`. A no-op (same reference) when none is in progress. */
-function reduceCompactionCompleted(ledger: Ledger, at: Date): Ledger {
-    // Stryker disable next-line llm: Ledger.context is a required object on every ledger (initialLedger sets it and no reducer clears it), so the added `context === undefined` disjunct is never true
-    if(ledger.compaction === 'none') {
-        return ledger;
-    }
-    return { ...ledger, compaction: 'none', context: { ...ledger.context, lastCompactionAt: at } };
-}
-
-/** A failed compaction attempt returns `compaction` to `'none'` — no `lastCompactionAt` stamp, since nothing actually compacted. */
-function reduceCompactionFailed(ledger: Ledger): Ledger {
+/** A compaction completed or failed: back to `'none'`. A no-op (same reference) when none is in progress. */
+function reduceCompactionEnded(ledger: Ledger): Ledger {
     if(ledger.compaction === 'none') {
         return ledger;
     }
@@ -1286,7 +1277,7 @@ function reduceContextUsagePolled(ledger: Ledger, usage: ContextUsageSummary): L
     if(context.used === usage.totalTokens && context.window === usage.maxTokens && context.percentage === usage.percentage) {
         return ledger;
     }
-    return { ...ledger, context: { ...context, used: usage.totalTokens, window: usage.maxTokens, percentage: usage.percentage } };
+    return { ...ledger, context: { used: usage.totalTokens, window: usage.maxTokens, percentage: usage.percentage } };
 }
 
 function reduceTick(ledger: Ledger, rssBytes: number): Ledger {
@@ -1378,11 +1369,9 @@ export function reduceLedger(ledger: Ledger, event: LedgerEvent): Ledger {
         case 'compaction_started': {
             return reduceCompactionStarted(ledger);
         }
-        case 'compaction_completed': {
-            return reduceCompactionCompleted(ledger, event.at);
-        }
+        case 'compaction_completed':
         case 'compaction_failed': {
-            return reduceCompactionFailed(ledger);
+            return reduceCompactionEnded(ledger);
         }
         case 'context_usage_polled': {
             return reduceContextUsagePolled(ledger, event.usage);

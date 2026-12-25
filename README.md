@@ -290,8 +290,6 @@ src/
 │   │   ├── catchup-text.ts          # Platform-neutral catch-up envelope body text
 │   │   ├── discord-envelope-input.ts # Discord message input translated at the integration boundary
 │   │   ├── compaction-guard.ts      # Host-driven /compact submission at a context-usage threshold
-│   │   ├── compaction-telemetry.ts  # Per-compaction interval telemetry records
-│   │   ├── compaction-tuner.ts      # Nudges the live compaction threshold toward a target interval
 │   │   ├── cost-ceiling.ts          # Daily cost ceiling: a day-bucketed spend accumulator
 │   │   ├── cost-ceiling-store.ts    # Persistence adapter for the daily cost ceiling
 │   │   ├── health-notification.ts   # Pure health-outage predicate and coalescer
@@ -342,7 +340,6 @@ src/
 │   ├── memory-mcp-server.ts            # MCP server: memory tools (view, store, search, list)
 │   ├── multimodal-message-builder.ts   # Builds multimodal messages with image support
 │   ├── person-context-mcp-server.ts    # MCP server: getPersonContext cross-platform person history (wire name user-context)
-│   ├── plugin-loader.ts                # Plugin loading for Agent SDK
 │   ├── session-cleanup.ts              # Extracts session IDs from SDK stream events
 │   ├── skill-agent-loader.ts           # Syncs agents/skills to scratch/.claude/ at startup
 │   ├── stream-event-logger.ts          # Per-instance stream-event logger for partial-work capture

@@ -2710,7 +2710,6 @@ describe('createConductor', () => {
                 { type: 'compaction_started', trigger: 'manual', at: new Date(1234) },
                 { type: 'compaction_completed', at: new Date(1234) },
             ]);
-            expect(h.ledgerStore.get().context.lastCompactionAt).toEqual(new Date(1234));
         });
 
         it('a guard failure dispatches compaction_failed with its reason, stamped with the conductor clock', async () => {
@@ -2822,15 +2821,16 @@ describe('createConductor', () => {
             expect(h.journal.byKind('compaction_started')).toHaveLength(2);
         });
 
-        it('a compact_boundary frame while no compaction is in progress journals nothing and stamps no lastCompactionAt', async () => {
+        it('a compact_boundary frame while no compaction is in progress journals nothing and leaves the ledger as it was', async () => {
             const h = build();
             await openWith(h);
+            const before = h.ledgerStore.get();
 
             h.instances[0].emit(frames.compactBoundary());
             await flush();
 
             expect(h.journal.byKind('compaction_completed')).toEqual([]);
-            expect(h.ledgerStore.get().context.lastCompactionAt).toBeUndefined();
+            expect(h.ledgerStore.get()).toBe(before);
         });
 
         it('a system frame other than compact_boundary does not complete an in-progress compaction', async () => {
@@ -2937,20 +2937,21 @@ describe('createConductor', () => {
         });
     });
 
-    describe('getCompactionThresholdPercent()/setCompactionThresholdPercent()', () => {
-        it('getCompactionThresholdPercent returns config.compactThresholdPercent immediately after construction', () => {
-            const h = build();
+    it.each([
+        { percentage: 41, compactions: 0 },
+        { percentage: 42, compactions: 1 },
+    ])('with config.compactThresholdPercent 42, a turn that ends at $percentage percent starts $compactions compaction(s)', async ({ percentage, compactions }) => {
+        const h = build({ config: sessionConfigSchema.parse({ compactThresholdPercent: 42 }) });
+        await openWith(h);
+        h.instances[0].scriptContextUsage(frames.contextUsage({ percentage }));
 
-            expect(h.conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-        });
+        const result = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+        await flush();
+        h.instances[0].emit(frames.resultSuccess());
+        await result;
+        await flush();
 
-        it('setCompactionThresholdPercent followed by getCompactionThresholdPercent round-trips through to the private guard', () => {
-            const h = build();
-
-            h.conductor.setCompactionThresholdPercent(42);
-
-            expect(h.conductor.getCompactionThresholdPercent()).toBe(42);
-        });
+        expect(h.journal.byKind('compaction_started')).toHaveLength(compactions);
     });
 
     describe('is_error retry via retryPolicy', () => {

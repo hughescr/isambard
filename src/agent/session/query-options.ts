@@ -10,7 +10,7 @@
  *
  * @module agent/session/query-options
  */
-import type { AgentDefinition, HookCallbackMatcher, HookEvent, McpServerConfig, Options, SdkPluginConfig, SettingSource } from '@anthropic-ai/claude-agent-sdk';
+import type { AgentDefinition, HookCallbackMatcher, HookEvent, McpServerConfig, Options, SettingSource } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import type { SessionRole } from './types';
 import { buildSdkEnvironment, type EnvSource } from '@/config';
@@ -279,8 +279,6 @@ export interface BuildSessionQueryOptionsParams {
     subagentSystemPrompt: () => string
     /** MCP servers configured for this session, by name */
     mcpServers:           SessionMcpServers
-    /** Plugin configurations */
-    plugins?:             SdkPluginConfig[]
     /** Fully composed hook map (task-tracking, lifecycle, compaction, ...) */
     hooks:                Partial<Record<HookEvent, HookCallbackMatcher[]>>
     /** Session ID to resume, when resuming an existing session */
@@ -304,7 +302,7 @@ export interface BuildSessionQueryOptionsParams {
  * @returns Query options object for Agent SDK, satisfying `Options`
  */
 export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams) {
-    const { role, systemPrompt, subagentSystemPrompt, mcpServers, plugins, hooks, resume, mainModel, fallbackModel, isInterrupting, crossVendorRoutes = true } = params;
+    const { role, systemPrompt, subagentSystemPrompt, mcpServers, hooks, resume, mainModel, fallbackModel, isInterrupting, crossVendorRoutes = true } = params;
 
     return {
         model:           mainModel,
@@ -318,7 +316,6 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         tools:           EXPLICIT_TOOLS,
         agents:          buildSubagentAgents(subagentSystemPrompt, crossVendorRoutes),
         mcpServers:      buildMcpServers(mcpServers),
-        plugins:         plugins && plugins.length > 0 ? plugins : undefined,
         permissionMode:  'acceptEdits' as const,
         // Only the MCP servers passed above: ignore .mcp.json, user settings, plugin and claude.ai-connector MCP.
         strictMcpConfig: true,
