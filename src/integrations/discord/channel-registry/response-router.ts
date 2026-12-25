@@ -66,13 +66,11 @@ export class ResponseRouter {
     }
 
     /**
-     * Resolves a conductor response with origin-first precedence. Missing mapped channels throw
-     * {@link WellKnownChannelNotFoundError}; caller-managed fallback is never implicit here.
+     * Finds the channel of a conductor response, and takes the `@@NO_RESPONSE@@` sentinel out of its
+     * text. It never uses the fallback channel: without an origin or a well-known channel for `kind`
+     * it throws, and the caller must handle the fallback itself.
      *
-     * @param kind - The envelope kind that produced this response
-     * @param response - The raw response text to process for the `@@NO_RESPONSE@@` sentinel
-     * @param originChannelId - The channel the triggering envelope came from, when it had one
-     * @returns The resolved target channel plus sentinel-processed `shouldSend`/`content`
+     * @throws {WellKnownChannelNotFoundError} If no channel has the role that `kind` maps to
      */
     async resolveEnvelopeTarget(
         kind: EnvelopeKind,

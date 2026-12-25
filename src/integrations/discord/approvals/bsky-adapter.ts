@@ -19,21 +19,14 @@ export interface BskyApprovalInteractionAdapterDeps {
 const NOT_OPEN = `This request is no longer open: it was already approved or rejected, or it is more than ${BSKY_REQUEST_TTL_DAYS} days old. Nothing was changed. If nobody decided it, Izzy has to propose it again.`;
 
 /**
- * Discord adapter for outbound Bluesky reply and DM approval cards: turns button/modal
- * interactions into calls on {@link BskyOutboundApprovals}. The uuid in a card's buttons is the id
- * of the stored request, which holds what is decided on; nothing is read back from the card.
+ * Handles the approval cards of outbound Bluesky replies and DMs. The uuid in a card's buttons is the
+ * id of the stored request, which holds what is decided on; nothing is read back from the card.
  *
  * Only the decision that takes the request changes its card, starts the allowlist flow or writes
- * the log. Any other one (a second click, a copy of the card, an expired request) is explained to
- * the admin privately and leaves the card as it is.
+ * the log. Any other one (a second click, a copy of the card, an expired or unknown request) is
+ * explained to the admin privately and leaves the card as it is.
  *
- * It handles the customIds of `BSKY_BUTTON_PREFIXES` and `BSKY_MODAL_PREFIXES`. No request is stored
- * for the ones of an older build, so they are refused like any unknown request.
- *
- * **Authorization**: Delegated to Discord channel permissions on the admin review channel
- * (top-level `config.adminDiscordChannelId`).
- * No in-code user ID check is needed because only admins have access to that channel.
- * Discord channel-level ACL is the enforcement boundary.
+ * Who clicked is not checked here: the bot's click routing lets only the admin's clicks through.
  */
 export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInteractionHandler<string> {
     private readonly approvals: BskyApprovalInteractionAdapterDeps['approvals'];

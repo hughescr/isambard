@@ -1,19 +1,10 @@
 /**
- * Task board wiring: subscribes to the session ledgers, composes a board per (channel, turn), and
- * hands the result to a {@link TaskBoardManager}.
+ * Draws the task boards again on every ledger event, and on an interval while a board is running: its
+ * elapsed times and clock go on when the SDK stream is silent, and a sub-agent that thinks sends
+ * `task_progress` only about every thirty seconds.
  *
- * Ledger events alone are not enough. A board's elapsed times and footer clock keep moving while
- * nothing at all is happening on the SDK stream — a sub-agent that thinks for two minutes emits
- * `task_progress` about every thirty seconds — so while ANY composed board is still running a
- * `refreshIntervalMs` interval re-ticks. It is armed only while something runs and cleared as soon
- * as everything has settled, so an idle process holds no timer.
- *
- * A task launched from a turn with no channel — a bare `notification` turn the SDK opened on its
- * own, or a background-work wake whose launch record was never found — would otherwise get no
- * board at all. `resolveFallbackChannelId` names the channel such tasks post to, per ledger role;
- * it is resolved once per role at setup (the lookup is asynchronous, and one per
- * tick would read the database on every ledger event), and the board re-ticks as soon as a fallback lands so a task already running
- * gets its board without waiting for the next ledger event.
+ * The fallback channel (see `compose.ts` for the tasks that need it) is looked up once per role at
+ * setup, because one lookup per tick would read the database on every ledger event.
  *
  * @module integrations/discord/task-board/setup
  */

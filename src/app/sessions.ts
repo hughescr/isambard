@@ -1,8 +1,6 @@
 /**
- * Builds the two long-lived sessions, conversation and perch. One function, `buildSession`, builds
- * both: tool servers, system prompt, ledger, hooks, boot bundle, conductor, and the refresh after an
- * identity change. What a role does differently is in its {@link SessionPolicy}, which the public
- * constructors {@link createConversationConductor} and {@link createPerchConductor} write out.
+ * Builds the two long-lived sessions, conversation and perch. `buildSession` builds both; what a role
+ * does differently is in its {@link SessionPolicy}, which the public constructors write out.
  *
  * Nothing here opens a session. The session supervisor (`src/app/runtime.ts`) does, once the Discord
  * bot is ready. A conversation that cannot open ends the process with code 1, to be started again by
@@ -122,16 +120,8 @@ function otherRole(role: SessionRole): SessionRole {
 }
 
 /**
- * Builds the shared ambient surface (session-peers block 4), including the process's ONE
- * {@link createQuotaPoller}.
- *
- * Each role's provider renders `formatTimeHeader` VERBATIM (`src/agent/time-header.ts`'s bound
- * instance stays pure and ledger-unaware) and appends the lines `composeAmbientLines` builds from
- * that role's own ledger
- * and the other role's. Before a role's ledger is registered there is nothing ambient to say, so
- * the provider degrades to the bare header.
- * @param params See {@link CreateSessionAmbienceParams}.
- * @returns A {@link SessionAmbience}.
+ * Builds what both sessions share, including the process's only {@link createQuotaPoller}: call it
+ * once. Until a role's ledger is registered, that role's provider gives only the bare time header.
  */
 export function createSessionAmbience(params: CreateSessionAmbienceParams): SessionAmbience {
     const { timezone, clock, logger, quota } = params;
@@ -437,7 +427,6 @@ export interface CreateConversationConductorParams extends SessionParams {
  *    catch-up text of the same start (`catchup-setup.ts`) reports them, and they must not come twice.
  *  - A fresh bundle lists the channels and the people who wrote last.
  *  - Tool sends in a notification turn are marked.
- * @param params See {@link CreateConversationConductorParams}.
  * @returns The session; its conductor has NOT been opened.
  */
 export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationSession> {
@@ -500,15 +489,14 @@ export type CreatePerchConductorParams = SessionParams;
 
 /**
  * Builds the perch session. It differs from the conversation in this:
- *  - There is no {@link ContextPolicy}. Perch runs only a handful of turns a day, and each one
- *    carries its full context (`agent/perch/envelope.ts`), so there is no baseline to keep.
+ *  - There is no {@link ContextPolicy}: every slot carries its full context
+ *    (`agent/perch/envelope.ts`), so there is no baseline to keep.
  *  - Its boot bundles report the lost tasks and undelivered replies that `Conductor.open()` found,
  *    since no catch-up text does. They do so even when the full build fails, because the conductor
  *    has already journaled those tasks as lost and will not report them again. A reopen and a
  *    compaction (#289) report none.
  *  - A reply to background work goes to the perch channel, whatever channel the work came from.
  *  - A changed identity waits until no slot runs.
- * @param params See {@link CreatePerchConductorParams}.
  * @returns The session; its conductor has NOT been opened.
  */
 export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchSession> {

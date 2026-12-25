@@ -150,16 +150,13 @@ function approvalButtons(uid: number, rejectOnly: boolean, previewUrl: string | 
 }
 
 /**
- * The #admin approval card for an outbound draft (#158), built from the draft as WildDuck
- * stores it: From; To, Cc and Bcc in full with their counts; Subject; a body snippet (from the
- * text part); one fixed line when the draft has an HTML version ({@link htmlFields}); one line
- * per attachment; and the draft reference. Every draft-derived string is markdown-escaped, masked links included.
- * Recipients are never truncated: when the card would exceed Discord's limits the snippet and
- * attachment lines go first, and if the recipients still do not fit the card shows only their
- * counts and a warning — and, while pending, only the Reject button. A pending card's buttons
- * act on `uid`, followed by an "Open full preview" link when `previewUrl` is given; a deleted
- * card has none. A `superseded` card is a bare grey notice with no controls: a newer card
- * replaced an amended draft's.
+ * The admin's approval card for an outbound draft (#158), built from the draft as WildDuck stores it.
+ * Everything that comes from the draft is markdown-escaped, masked links included.
+ *
+ * Recipients are never cut short, because the admin approves them: when the card would exceed
+ * Discord's limits, the snippet and the attachment lines go first. If the recipients still do not
+ * fit, the card shows only their counts and a warning, and can only be rejected. Only a pending card
+ * has controls.
  */
 export function buildEmailApprovalCard(input: EmailApprovalCardInput | { state: 'superseded' }): EmailApprovalCard {
     if(input.state === 'superseded') {

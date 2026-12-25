@@ -1,22 +1,8 @@
 /**
- * Message Coordinator Module
- *
- * Orchestrates multi-message handling by:
- * - Tracking active processing per channel
- * - Batching rapid successive messages via debounce window
- * - Interrupting active processing only after debounce timer expires
- * - Capturing partial work from interrupted streams
- * - Continuing with full context including all batched messages
- *
- * When messages arrive during active processing:
- * 1. Add message to pending queue
- * 2. Start/reset debounce timer (don't interrupt yet)
- * 3. After debounce expires -> interrupt the active query
- * 4. Wait for interrupted query to complete, and put its messages back at the front of the queue
- * 5. Process the queued messages with continuation context, in batches, oldest first
- *
- * This ensures the agent isn't idle during the debounce window and
- * batches all rapid messages before interrupting. No waiting message is ever dropped.
+ * Processes the messages of each channel in batches, oldest first. The first message of an idle
+ * channel is processed at once. Later ones wait until none has come for the debounce time; only then
+ * is the active run interrupted, so that Izzy keeps working meanwhile. The messages of an interrupted
+ * run go back to the front of the queue. No waiting message is ever dropped.
  */
 
 import { logger } from '@hughescr/logger';
@@ -90,23 +76,7 @@ interface ChannelState {
     typingInterval?: ReturnType<typeof setInterval>
 }
 
-/**
- * Message coordinator orchestrating multi-message handling.
- *
- * @example
- * ```typescript
- * const coordinator = new MessageCoordinator({
- *   debounceMs: 500,
- *   processor: async (contexts, continuationContext, abortSignal) => ({
- *     response: 'Response text',
- *     wasInterrupted: false
- *   })
- * });
- *
- * coordinator.handleMessage(context, message, channel);
- * coordinator.stop();
- * ```
- */
+/** Decides when the waiting messages of a channel are processed, as described at the top of this file. */
 export class MessageCoordinator {
     private readonly processor:   MessageProcessor;
     private readonly debounceMs:  number;

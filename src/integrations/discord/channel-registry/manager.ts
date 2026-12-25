@@ -196,14 +196,8 @@ export class ChannelRegistryManager {
     }
 
     /**
-     * The core filtering logic - determines if a message should be processed.
-     *
-     * Override conditions (always process):
-     * - DM channels
-     * - Mentions
-     * - Replies to bot
-     *
-     * Otherwise, the mute setting in the database decides. A channel that is not stored is not muted,
+     * Whether a message should be processed. A direct message, a mention and a reply to the bot always
+     * are. Otherwise the mute setting in the database decides. A channel that is not stored is not muted,
      * and neither is one whose setting cannot be read: a message too many is better than a lost one.
      */
     async shouldProcess(channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean): Promise<boolean> {

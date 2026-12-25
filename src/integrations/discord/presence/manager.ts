@@ -1,24 +1,3 @@
-/**
- * Presence Manager
- *
- * Coordinates Discord presence updates and idle status refresh loops.
- * Throttling for conductor-mode ledger composition is handled upstream by
- * `presence-setup.ts`'s `setupConductorPresence`; this manager adds only one
- * filter of its own — an identical-activity dedupe (see `lastAppliedActivity`).
- *
- * Update behavior:
- * - Active phases (thinking, responding, using_tool) are applied immediately, but an activity
- *   identical (name AND type) to the last one Discord accepted is dropped rather than re-sent
- * - Idle transitions are applied immediately - they mark end of work
- * - A new idle phrase (a model call) is written only when an idle period starts and on each
- *   refresh interval; any other idle view just redraws the current phrase under the new prefix
- * - Idle refresh loop runs independently on its own schedule, and is EXEMPT from the dedupe:
- *   it doubles as a presence keep-alive, since Discord clears a bot's activity on a fresh
- *   IDENTIFY (not RESUME) and nothing else re-applies presence after a reconnect. The idle
- *   line is usually identical tick to tick, so deduping it would silence the keep-alive
- *   entirely and leave the bot showing no status until the next active phase.
- */
-
 import type { Client as DiscordClient, ActivitiesOptions } from 'discord.js';
 import { renderPresenceText, type PresenceView } from './presence-view.js';
 import type { ActiveStatusGenerator } from './status-generator-active.js';
@@ -72,35 +51,8 @@ interface IdlePeriod {
 }
 
 /**
- * Presence manager coordinating Discord presence updates.
- *
- * The manager coordinates all presence updates with:
- * - Immediate updates for all phases (conductor-mode throttling handled upstream by presence-setup.ts)
- * - Automatic idle status refresh on an interval
- * - Views composed from the session ledgers as its only input: an idle view starts the idle loop
- *   (or redraws the idle line), a non-idle view stops it and applies the rendered active text
- * - Graceful error handling
- *
- * @example
- * ```typescript
- * const manager = new PresenceManager({
- *   discordClient: myClient,
- *   activeStatusGenerator: myActiveGen,
- *   idleStatusGenerator: myIdleGen,
- *   config: { updateThrottleMs: 10000, ... },
- *   logger: myLogger
- * });
- *
- * manager.start();
- * await manager.applyView(composePresence([conversationLedger, perchLedger]));
- * // A live turn: applies renderPresenceText(view, digest) immediately (throttling handled upstream)
- *
- * await manager.applyView(composePresence([conversationLedger, perchLedger]));
- * // Neither session live: an idle view, which starts the idle refresh loop
- *
- * manager.stop();
- * // Cleans up all timers
- * ```
+ * Draws the bot's Discord status, and refreshes the idle phrase on an interval. It applies each view
+ * at once: the caller (`setup/presence-setup.ts`) limits how often views come.
  */
 export class PresenceManager {
     /** The current idle period, or `null` while not idle. Its identity marks an answer as current or late. */
@@ -133,9 +85,9 @@ export class PresenceManager {
 
     /**
      * Actually update Discord presence, with no dedupe: used by the idle refresh loop, whose
-     * periodic re-push is also the presence keep-alive after a gateway IDENTIFY clears the bot's
-     * activity. The idle line is usually word-for-word the same tick to tick, so it would be
-     * deduped away — leaving Discord showing nothing at all — if it went through
+     * periodic re-push is also the presence keep-alive after a gateway IDENTIFY (not a RESUME)
+     * clears the bot's activity; nothing else applies it again. The idle line is usually the same
+     * from tick to tick, so it would be deduped away, and Discord would show nothing, if it went through
      * {@link applyPresenceUpdate}. Still records `lastAppliedActivity`, so a following non-idle
      * apply of the same text is deduped normally.
      */
@@ -201,16 +153,11 @@ export class PresenceManager {
     }
 
     /**
-     * Applies a composed {@link PresenceView} (P11 conductor-mode presence): the first idle view
-     * starts an idle period, which writes a phrase at once and on every interval. A later idle
-     * view of the same period only redraws that phrase: an idle-to-idle prefix change (a
-     * background task starting/finishing while otherwise idle) must reach Discord right away, not
-     * lag by up to `idleRefreshIntervalMs`, but needs no model call, and an unchanged line is not
-     * sent again. The loop itself is never restarted, so the periodic cadence is
-     * unaffected. Non-idle views stop the idle refresh loop and apply
-     * `renderPresenceText(view, digest)`, where `digest` is the winning turn's synopsis
-     * (`view.synopsis`) or, when it has none yet, `activeStatusGenerator.generate(view.phase).name`
-     * — a static label. The activity type always comes from the active generator.
+     * Draws a view. The first idle view starts an idle period, which writes a phrase (a model call) at
+     * once and on every interval. A later idle view only redraws that phrase: a changed prefix, for
+     * example when a background task ends, must show at once, but needs no model call and does not
+     * move the next refresh. Any other view ends the idle period, and shows the synopsis of the turn
+     * or, until there is one, a fixed label for its phase.
      */
     async applyView(view: PresenceView): Promise<void> {
         if(view.phase.type === 'idle') {

@@ -43,14 +43,8 @@ export interface AllowlistInteractionHandlerDeps {
 }
 
 /**
- * Handles Discord modal and button interactions for the allowlist saga flow.
- *
- * CustomId patterns handled:
- * - Modal:  allowlist-name:{sagaId}         — admin submitted a display name
- * - Button: allowlist-yes:{sagaId}:{fingerprint}  — admin confirmed the contact that the card shows
- * - Button: allowlist-next:{sagaId}:{fingerprint} — admin wants to see the match after that one
- * - Button: allowlist-create:{sagaId}       — admin wants to create a new contact
- * - Button: allowlist-startmodal:{sagaId}   — admin clicked "set up allowlist" to open the modal
+ * Handles the modal and the buttons of the allowlist saga. The yes and next buttons carry the
+ * fingerprint of the contact that their card shows, so a click on an outdated card decides nothing.
  */
 export class AllowlistInteractionHandler {
     private readonly deps: AllowlistInteractionHandlerDeps;

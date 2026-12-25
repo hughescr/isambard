@@ -17,18 +17,7 @@ export function isUnansweredDiscordRequest(error: unknown): boolean {
  * Runs a Discord operation, and repeats it with exponential backoff while it gets no answer. A
  * refusal is final: discord.js waits out rate limits itself, and any other refusal would come again.
  *
- * @param operation The async operation to retry
- * @param options Retry configuration (policy, deps)
- * @returns The result of the operation
  * @throws The last error, when the attempts are used up or Discord refused
- *
- * @example
- * ```typescript
- * const message = await withDiscordRetry(
- *   () => channel.send('Hello'),
- *   { policy: { maxAttempts: 5 } }
- * );
- * ```
  */
 export async function withDiscordRetry<T>(
     operation: () => Promise<T>,

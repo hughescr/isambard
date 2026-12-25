@@ -124,26 +124,8 @@ function splitByParagraphs(text: string, maxLength: number): string[] {
 }
 
 /**
- * Splits a long message into Discord-safe chunks.
- *
- * Split hierarchy (preferred to least preferred):
- * 1. Paragraph breaks (\n\n) - preserves document structure
- * 2. Sentence endings (. ! ?) - preserves sentence integrity
- * 3. Word boundaries (spaces) - preserves word integrity
- * 4. Characters - last resort for very long words
- *
- * @param text The message text to split
- * @param maxLength Maximum length per chunk (defaults to DISCORD_SAFE_LENGTH)
- * @returns Array of message chunks, each <= maxLength characters
- *
- * @example
- * ```typescript
- * const chunks = splitMessage("Very long message...", 1900);
- * // Send each chunk as a separate Discord message
- * for (const chunk of chunks) {
- *   await channel.send(chunk);
- * }
- * ```
+ * Splits a message into parts of at most `maxLength` characters. It splits between paragraphs if it
+ * can, else between sentences, else between words, and inside a word only when the word is too long.
  */
 export function splitMessage(text: string, maxLength: number = DISCORD_SAFE_LENGTH): string[] {
     // Normalize input: trim whitespace

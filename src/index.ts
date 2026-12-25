@@ -138,25 +138,14 @@ interface AppStop {
 }
 
 /**
- * Creates the Isambard application with all components wired together.
- *
- * Initialization flow:
- * 1. Load configuration (Discord, Agent OAuth token)
- * 2. Set CLAUDE_CODE_OAUTH_TOKEN for Agent SDK
- * 3. Open the SQLite database (fails closed) and create the memory system (context builder + MCP server)
- * 4. Create Claude agent with hybrid memory support
- * 5. Create Discord bot with agent as message handler
- *
- * Error handling:
- * - Missing required config (Discord, OAuth token) throws immediately
- * - Factory functions throw with descriptive errors if initialization fails
+ * Builds the whole application, without starting it. If a part cannot be built, those already built
+ * are cleaned up and the error is thrown again.
  *
  * The application starts once and stops once: a repeated start or stop returns the promise of the
  * first, a stop during a start waits until that start has settled, and a start after a stop is an
  * error.
  *
- * @returns Application instance with start/stop methods
- * @throws {Error} If required configuration is missing or invalid
+ * @throws {Error} If required configuration is missing or invalid, or the database cannot be opened
  */
 export async function createApp(): Promise<App> {
     const cleanupSteps: ShutdownStep[] = [];
@@ -294,26 +283,14 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         contactBackend: storage.contactBackend,
     });
 
-    // Notification core (Q5 / plan amendment B1): constructed here, BEFORE setupEmail and the
-    // conductor-mode block below, because the real conductor does not exist yet at this point —
-    // createConversationConductor itself consumes email's MCP server instance, so the dependency
-    // runs the other way. notify() is a safe no-op (debug log, drop) until
-    // notificationBridge.attachConductor() late-binds the real conductor once
-    // createConversationConductor resolves (Q7 threads notificationBridge.notify into
-    // setupEmail's options).
-    // Session-peers block 4: the process-wide ambient surface — ONE quota poller (block 3) both
-    // session ledgers register with, and one time-header provider per role. Every producer of a
-    // per-turn time header below takes its provider from here, so each turn also carries the
-    // other session's one-line summary and the shared-subscription quota line.
+    // Every time header below comes from this ambience, so that each turn also shows the other
+    // session and the shared quota.
     //
-    // Two refresh paths feed that poller, and BOTH are needed:
-    //  - the per-`result`-frame refresh the ambience wires into each registered ledger (debounced
-    //    to at most one request per 30s), which only fires while Izzy is taking turns; and
-    //  - the recurring `config.agent.quota.pollIntervalMs` timer, armed in start() and cancelled
-    //    in stop() below, which refreshes Codex and DeepSeek capacity while Izzy is idle.
-    // Anthropic quota comes only from Agent SDK rate-limit events. Those events cannot observe
-    // Craig's external Claude spend while Izzy is idle; the pause guard deliberately retains its
-    // prior peak until another SDK event arrives rather than weakening that safety policy here.
+    // The quota poller needs both its refreshes: the one after a turn's result runs only while Izzy
+    // takes turns, and the timer (started in start()) covers Codex and DeepSeek while Izzy is idle.
+    // Anthropic quota comes only from Agent SDK rate-limit events, which do not show Craig's own
+    // Claude use while Izzy is idle. On purpose, the pause guard then keeps its earlier peak until
+    // the next event.
     const providerHeaders = (): Record<string, string> => (gateway.localToken === undefined ? {} : { 'X-Utraque-Token': gateway.localToken });
     const ambience = createSessionAmbience({
         timezone: config.session.timezone,
@@ -331,6 +308,8 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     registerCleanup({ name: 'quota poller', run: () => ambience.quotaPoller.stop() });
     const conversationTimeHeader = ambience.timeHeaderFor('conversation');
 
+    // Built before setupEmail, which needs `notify`; the conductor, which needs the email server, is
+    // attached later. Until it is attached and open, notify() delivers nothing and returns false.
     const notificationBridge = createNotificationBridge({
         clock:      systemClock,
         timezone:   config.session.timezone,

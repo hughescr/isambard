@@ -1,11 +1,7 @@
 /**
- * Task board rendering: turns one {@link TaskBoardView} into the plain object the Discord layer
- * maps onto an `EmbedBuilder`.
- *
- * Every export here is a pure function of `(view, now, options)` — no clock, no locale defaults,
- * no I/O — so the manager can compare two rendered embeds and skip an edit when nothing changed.
- * Text follows the approved mockup
- * (https://claude.ai/code/artifact/a37143aa-57d5-4dc2-b9b2-180a99993f79).
+ * Renders a task board. Keep this pure, with no clock or locale of its own: the manager compares two
+ * rendered boards to skip an edit that changes nothing. The approved design of the text is
+ * https://claude.ai/code/artifact/a37143aa-57d5-4dc2-b9b2-180a99993f79.
  *
  * @module integrations/discord/task-board/render
  */

@@ -1,14 +1,10 @@
 /**
- * Orders the two writers of an approval card within this process. An approve click records the
- * approved action durably FIRST — so a crash can never leave a card whose controls are gone with
- * no row to execute or report — and only then edits the card to "sending…". Recording first
- * lets the executor send, and the outcome reporter write "Sent ✓", while that pending edit is
- * still in flight; the approve path therefore holds the card for the length of its record +
- * pending edit, and the outcome delivery waits for any hold before writing the outcome, so the
- * pending edit can never land after (and overwrite) the outcome.
+ * Orders the writers of an approval card within this process. An approve click records the action
+ * before it edits the card to "sending…", so the outcome can be known while that edit is still in
+ * flight. The click holds the card for both steps, and the outcome delivery waits for the hold;
+ * otherwise "sending…" could land last and cover the outcome.
  *
- * Holds live only in memory: after a restart there is no pending edit in flight, so there is
- * nothing to wait for.
+ * Holds live only in memory: after a restart no edit is in flight.
  */
 export class ApprovalCardEditGate {
     private readonly held = new Map<string, Set<Promise<void>>>();

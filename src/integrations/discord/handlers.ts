@@ -47,19 +47,6 @@ export function extractAttachmentMetadata(message: Message): AttachmentMetadata[
     }));
 }
 
-/**
- * Creates a handler for the Discord 'clientReady' event.
- *
- * The handler logs when the bot successfully connects to Discord.
- *
- * @returns Event handler function for the 'clientReady' event
- *
- * @example
- * ```typescript
- * const client = new Client({ intents: [...] });
- * client.on('clientReady', createReadyHandler());
- * ```
- */
 function readyHandler(client: Client): void {
     if(client.user) {
         logger.info(`Discord bot ready: Logged in as ${client.user.tag}`);
@@ -68,27 +55,16 @@ function readyHandler(client: Client): void {
     }
 }
 
+/** The handler of `clientReady`: logs that the bot is connected. */
 export function createReadyHandler(): (client: Client) => void {
     return readyHandler;
 }
 
-/**
- * Creates a handler for the Discord 'error' event.
- *
- * The handler logs Discord client errors for debugging and monitoring.
- *
- * @returns Event handler function for the 'error' event
- *
- * @example
- * ```typescript
- * const client = new Client({ intents: [...] });
- * client.on('error', createErrorHandler());
- * ```
- */
 function errorHandler(error: Error): void {
     logger.error({ error, msg: 'Discord client error' });
 }
 
+/** The handler of the client's `error` event: logs it. */
 export function createErrorHandler(): (error: Error) => void {
     return errorHandler;
 }
@@ -141,14 +117,9 @@ interface MessageHandlerOptions {
     dmTracker?: DMTracker
 
     /**
-     * The ingress gate: the checkpoint is written first (receipt-time lastSeen, unconditionally),
-     * then `addRecentMessage` also runs unconditionally — regardless of what the gate decides — before the gate decides whether the
-     * message dispatches now ('pass') or is buffered/dropped by the boot sequence's gate. A
-     * message arriving during boot's replay is routed to the coordinator (or the perch conductor)
-     * exactly once via the gate's `onDrain`, not by this handler — but its checkpoint/inbox
-     * bookkeeping already happened here at receipt time even when the boot sequence's replay
-     * later excludes it from `onDrain` entirely (see `dispatchAdmittedMessage`'s own doc for why
-     * those two are NOT gated on admission).
+     * Decides whether a message is dispatched now. One that the gate holds is dispatched by the
+     * gate's `onDrain`, not by this handler. What happens to every message before the gate decides is
+     * described at {@link createMessageHandler}.
      */
     ingressGate: IngressGate<Message>
 
@@ -188,42 +159,6 @@ export interface PerchRoutingDeps {
     timeHeader:        TimeHeaderProvider
 }
 
-/**
- * Creates a handler for the Discord 'messageCreate' event.
- *
- * The handler processes messages based on the following rules:
- * - Ignores all bot messages (including its own)
- * - Responds to:
- *   1. Direct messages (DMs)
- *   2. Messages that @mention the bot
- *   3. Messages in monitored channels
- *
- * When a message matches these criteria:
- * 1. Converts the Discord.js Message to DiscordMessageContext
- * 2. Hands off to the message coordinator for batching and processing
- * 3. Coordinator handles interruption, batching, and response routing
- *
- * Additional features:
- * - Routes a well-known perch-channel message to the perch conductor instead of the coordinator
- * - Tracks pending questions and correlates answers
- * - Updates inbox checkpoints for catch-up tracking
- *
- * @param options - Configuration for the message handler
- * @returns Event handler function for the 'messageCreate' event
- *
- * @example
- * ```typescript
- * const client = new Client({ intents: [...] });
- * const coordinator = new MessageCoordinator({ onResponse: ... });
- *
- * client.on('messageCreate', createMessageHandler({
- *   botUserId: myBotUserId,
- *   channelRegistry: myChannelRegistry,
- *   coordinator: coordinator,
- *   ingressGate: myIngressGate,
- * }));
- * ```
- */
 /**
  * Records the receipt of a message that warrants a response. Never rejects: Izzy gets a live message
  * also when its receipt cannot be saved, and then only a crash before the answer loses it.
@@ -510,8 +445,7 @@ async function runPerchTurn(message: Message, perch: PerchRoutingDeps, inOrder: 
 
 /**
  * Ends the perch turn of a message. Only a completed turn handles the message, also when Izzy chose
- * not to reply. A response goes to the originating channel through `perch.conductor.deliver`, the
- * same journal-backed path that `coordinator-setup.ts` uses for conversation turns.
+ * not to reply.
  *
  * The channel's HANDLED watermark advances once the response was sent or queued. No later start posts
  * a perch response, so one that was neither, because the session is closing or no send was possible,
@@ -561,11 +495,7 @@ async function settlePerchTurn(message: Message, result: TurnResult | undefined,
     return true;
 }
 
-/**
- * The subset of {@link MessageHandlerOptions} {@link dispatchAdmittedMessage} needs.
- * `addRecentMessage` does not appear here — it runs at receipt time in
- * {@link createMessageHandler} itself; see {@link dispatchAdmittedMessage}'s own doc for why.
- */
+/** The subset of {@link MessageHandlerOptions} that {@link dispatchAdmittedMessage} needs. */
 interface DispatchAdmittedMessageOptions {
     channelRegistry: ChannelRegistryManager
     inboxManager?:   InboxManager
@@ -573,27 +503,14 @@ interface DispatchAdmittedMessageOptions {
 }
 
 /**
- * Everything that happens for a message ONCE it is admitted — passed straight through by the
- * handler's own 'pass' branch, or replayed later by the boot sequence's ingress-gate drain — so a
- * perch-channel message arriving during boot is buffered exactly like any other (the folded gap
- * this function closes): the ingress gate decides admission FIRST, and only an admitted message
- * ever reaches the perch-vs-coordinator routing decision below.
- *
- * `addRecentMessage` is deliberately NOT here — the caller
- * (`createMessageHandler`) runs it at RECEIPT time, ahead of the ingress gate, alongside
- * `updateInboxCheckpoint`. If it lived here instead, a message the boot sequence's
- * replay already answered (its replay turn completed) is excluded from `onDrain` entirely
- * (`ingress-gate.ts`'s own `open()`), so this function would never run for it — losing its
- * idle-status ring-buffer entry.
+ * Gives a message that the ingress gate let pass, at once or later through `onDrain`, to the perch
+ * session when it is in the well-known perch channel, and otherwise to the coordinator. Only call it
+ * for such a message: the perch channel too must wait for the gate.
  *
  * Before this function first waits, the message is with the coordinator, or has its place in the
  * order of the perch submissions, so messages that are dispatched one after another stay in order.
  * The coordinator also gets, in that order, the messages whose perch turn did not complete.
  * The returned promise covers a whole perch turn.
- * @param message The admitted Discord message.
- * @param botUserId The bot's own user id, used for mention detection and coordinator routing.
- * @param coordinator The (conversation) message coordinator — untouched for a perch-channel message.
- * @param options See {@link DispatchAdmittedMessageOptions}.
  */
 export async function dispatchAdmittedMessage(
     message: Message,
@@ -629,6 +546,14 @@ export async function dispatchAdmittedMessage(
     dispatchToCoordinator(message, botUserId, coordinator);
 }
 
+/**
+ * Creates the handler of `messageCreate`. It ignores the messages of bots, and handles those of one
+ * channel in the order in which they arrived.
+ *
+ * For each message that Izzy should get, the receipt is saved and the message is noted for the idle
+ * status BEFORE the ingress gate decides. Both must happen for every such message: one that the gate
+ * holds and that the boot replay then answers is never dispatched, so it would otherwise miss them.
+ */
 export function createMessageHandler(options: MessageHandlerOptions): (message: Message) => Promise<void> {
     const { botUserId, channelRegistry, addRecentMessage, questionRegistry, answerClassifier, inboxManager, dmTracker, ingressGate } = options;
     const inArrivalOrder = createArrivalOrder();
@@ -687,12 +612,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
             }
         }
 
-        // The ingress gate is checked FIRST — before the perch-vs-coordinator routing decision,
-        // which lives in dispatchAdmittedMessage — so a perch-channel message arriving during boot
-        // is buffered exactly like any other. The receipt-time checkpoint (lastSeen) and the
-        // idle-status ring-buffer entry both happen unconditionally here, ahead of the gate — NOT
-        // gated on admission, so a message the boot sequence's replay later excludes from onDrain entirely (see dispatchAdmittedMessage's own doc)
-        // still gets them, exactly as it would have before this handler had a gate at all.
+        // Both before the gate: see the comment of createMessageHandler.
         await updateInboxCheckpoint(message, inboxManager);
         addRecentMessage?.(message.cleanContent, 'user');
 

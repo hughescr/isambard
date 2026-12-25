@@ -1,30 +1,9 @@
 /**
- * Ingress Gate
+ * Holds back the live messages that arrive during the start. When the boot sequence
+ * (`agent/session/boot-sequence.ts`) has replayed older messages, it opens the gate with the ids of
+ * those, so that a message that came both ways is answered once and not twice.
  *
- * Buffers live messages arriving during boot so the boot sequence (P10's, in
- * `agent/session/boot-sequence.ts`) can
- * decide, once it knows which message ids it already replayed from Discord history, which
- * buffered messages still need to reach the coordinator — a message that arrives while
- * `loadUnread`/replay is running must be answered exactly once, not twice.
- *
- * Pure state machine, no Discord dependency: it only needs each message to expose an `id`.
- *
- * States: `buffering` -> `open` -> `stopped` (one-way; `open()` and `stop()` are both idempotent
- * no-ops once the gate has moved past the state they'd otherwise cause).
- *
- * @example
- * ```typescript
- * const gate = createIngressGate<Message>({ onDrain: (message) => dispatchToCoordinator(message) });
- *
- * // Live messages arriving during boot are buffered, not dispatched
- * gate.admit(message); // 'buffered'
- *
- * // Once boot's replay has run and we know which ids it already covered:
- * gate.open(new Set(replayedMessageIds)); // drains the buffer minus replayedMessageIds
- *
- * // From then on:
- * gate.admit(message); // 'pass' — caller dispatches it directly
- * ```
+ * The states go one way: `buffering`, `open`, `stopped`.
  */
 
 /** Lifecycle state of an ingress gate. */

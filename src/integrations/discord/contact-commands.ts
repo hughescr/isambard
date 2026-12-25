@@ -563,16 +563,9 @@ export class ContactCommandHandler {
 }
 
 /**
- * Handles Discord button interactions for contact approval workflows.
- *
- * Supports button customIds:
- * - contact-approve:{uuid}
- * - contact-reject:{uuid}
- * - contact-delete-confirm:{uuid}
- * - contact-delete-cancel:{uuid}
- *
- * Pending requests are stored in-memory keyed by UUID.
- * Call `storePendingRequest()` before sending the approval embed to admin.
+ * Handles the buttons on the cards for contact changes and deletions. The pending requests are in
+ * memory only, so a card from before a restart no longer works. Store the request before its card is
+ * sent, or a quick click finds nothing.
  */
 export class ContactApprovalHandler {
     private readonly backend:          ContactBackend;
