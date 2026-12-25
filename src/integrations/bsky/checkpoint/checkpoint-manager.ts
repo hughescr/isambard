@@ -99,8 +99,7 @@ export class BskyCheckpointManager {
 
         // Compute lastSeenAt (max indexedAt of fetched notifications via lexicographic sort)
         const sortedIndexedAts = notifications.map(n => n.indexedAt).toSorted((a, b) => a.localeCompare(b));
-        // Stryker disable next-line llm: a non-empty map of required BskyNotification.indexedAt strings has a defined final element.
-        const lastSeenAt = notifications.length > 0 ? sortedIndexedAts.at(-1) : stored?.lastSeenAt;
+        const lastSeenAt = sortedIndexedAts.at(-1) ?? stored?.lastSeenAt;
 
         const checkpoint: BskyNotificationCheckpoint = {
             service:       'bsky',

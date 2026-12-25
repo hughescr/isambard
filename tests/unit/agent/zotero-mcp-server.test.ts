@@ -502,6 +502,7 @@ describe('createZoteroMCPServer', () => {
         test.each([
             ['both name forms', { name: 'Acme', firstName: 'Ada', lastName: 'Lovelace' }],
             ['a single name with an empty firstName', { name: 'Acme', firstName: '' }],
+            ['an empty single name', { name: '' }],
             ['a blank single name', { name: '  ' }],
             ['a blank lastName', { lastName: '  ' }],
         ])('refuses %s before any request', async (_label, nameParts) => {

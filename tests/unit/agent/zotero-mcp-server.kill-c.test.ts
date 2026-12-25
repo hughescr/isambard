@@ -118,15 +118,6 @@ describe('updateItems boundaries (#157)', () => {
         expect(one.isError).toBe(false);
     });
 
-    test('rejects an empty creator name at the schema, rather than silently writing a blank one', async () => {
-        const { server, mcp } = setup(item);
-
-        const result = await callTool(mcp, 'updateItems', { updates: [{ key: 'ITEM2345', version: 4, creators: [{ creatorType: 'author', name: '' }] }] });
-
-        expect(result.isError).toBe(true);
-        expect(server.calls).toEqual([]);
-    });
-
     test('rejects an empty addTags, removeTags, addToCollections or removeFromCollections array', async () => {
         const { mcp } = setup(item);
 

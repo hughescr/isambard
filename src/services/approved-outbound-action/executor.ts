@@ -426,17 +426,18 @@ export function createApprovedOutboundActionExecutor(deps: ApprovedOutboundActio
             }
             const refusedAt = Date.parse(action.updatedAt);
             const failingFor = refusedAt - deliveryWindowStart(action).getTime();
-            return now() >= Math.max(refusedAt + Math.max(failingFor, MIN_RETRY_DELAY_MS), refusals.get(action.id)?.retryAtMs ?? 0);
+            return now() >= Math.max(refusedAt + Math.max(failingFor, MIN_RETRY_DELAY_MS), refusals.get(action.id)?.retryAtMs ?? refusedAt);
         }
 
         /** Whether a refused row may be sent before its turn: its service came back after the refusal, the time that the server named has come, and the refused send was not itself an early one. */
         function mayGoEarly(action: ApprovedOutboundAction): boolean {
             const refusal = refusals.get(action.id);
-            if(action.state !== 'failed' || refusal?.early === true || now() < (refusal?.retryAtMs ?? 0)) {
+            const refusedAt = Date.parse(action.updatedAt);
+            if(action.state !== 'failed' || refusal?.early === true || now() < (refusal?.retryAtMs ?? refusedAt)) {
                 return false;
             }
             const onlineSince = registry.getEntry(service).lastOnlineAt;
-            return onlineSince !== undefined && onlineSince.getTime() > Date.parse(action.updatedAt);
+            return onlineSince !== undefined && onlineSince.getTime() > refusedAt;
         }
 
         return async (signal) => {

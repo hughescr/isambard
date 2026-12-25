@@ -326,7 +326,7 @@ export function createDraftAmender(deps: DraftAmenderDeps): DraftAmender {
             }
             logger.warn({ err, oldUid, newUid, msg: 'Could not delete the amended draft’s previous version — marking it superseded' });
         }
-        return await deps.markSuperseded(oldUid, newUid) ?? false;
+        return deps.markSuperseded(oldUid, newUid) ?? false;
     }
 
     /** The mailbox `replyToEmail` may reply from whose WildDuck id is `mailboxId`, if any. */

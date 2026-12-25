@@ -4,8 +4,7 @@ import { failInvariant } from './assert-never';
 export async function mapBounded<T, R>(
     items: readonly T[],
     concurrency: number,
-    map: (item: T, index: number) => Promise<R>,
-    options?: { drainOnError?: boolean }
+    map: (item: T, index: number) => Promise<R>
 ): Promise<R[]> {
     const results: R[] = [];
     let nextIndex = 0;
@@ -26,7 +25,7 @@ export async function mapBounded<T, R>(
             }
             results[index] = await map(item, index);
         } catch (error) {
-            abort.abort(error);
+            abort.abort();
             throw error;
         }
         await worker();
@@ -37,15 +36,6 @@ export async function mapBounded<T, R>(
         { length: Math.min(Math.max(1, concurrency), items.length) },
         () => worker()
     );
-    if(options?.drainOnError) {
-        // A failed write stops new admissions, but callers must not observe completion
-        // while already admitted writes are still changing external state.
-        await Promise.allSettled(workers);
-        if(abort.signal.aborted) {
-            throw abort.signal.reason;
-        }
-    } else {
-        await Promise.all(workers);
-    }
+    await Promise.all(workers);
     return results;
 }
