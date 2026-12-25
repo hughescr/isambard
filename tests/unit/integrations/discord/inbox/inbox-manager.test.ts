@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { mockLogger } from '../../../../setup';
+import { ChannelNotAccessibleError } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import type { ChannelMetadata } from '@/integrations/discord/channel-registry/types';
 import type { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-manager';
@@ -298,6 +299,20 @@ describe('InboxManager', () => {
         await inbox.replayUnhandled();
         expect(inbox.listUnsearched()).toHaveLength(2);
         await inbox.loadUnread();
+        expect(inbox.listUnsearched()).toEqual([]);
+    });
+
+    test('does not name a channel that is deleted or that the bot cannot see, whichever search finds that out', async () => {
+        const handled = { messageId: '100', at: '2025-01-25T10:00:00.000Z' };
+        const { inbox, searchMessages } = buildInbox({ registered: [channelId, secondId], stored: [channelId, secondId].map(id => checkpointOf({ channelId: id, handled })) });
+
+        searchMessages.mockRejectedValueOnce(new ChannelNotAccessibleError(channelId)).mockRejectedValueOnce(failure);
+        await inbox.loadUnread();
+        expect(inbox.listUnsearched()).toEqual([`name-of-${secondId} (${secondId})`]);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ channelId, error: new ChannelNotAccessibleError(channelId), msg: 'Failed to load unread messages for channel' });
+
+        searchMessages.mockRejectedValueOnce(new ChannelNotAccessibleError(channelId)).mockRejectedValueOnce(new ChannelNotAccessibleError(secondId));
+        await inbox.replayUnhandled();
         expect(inbox.listUnsearched()).toEqual([]);
     });
 

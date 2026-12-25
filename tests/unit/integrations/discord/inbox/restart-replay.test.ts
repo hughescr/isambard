@@ -327,6 +327,21 @@ describe('messages found again after a restart', () => {
         expect(await replayedIds()).toEqual([interrupted.id]);
     });
 
+    test.each([
+        ['is not named when Discord does not know it any more', { code: 10_003 }, []],
+        ['is not named when the bot cannot see it any more', { code: 50_001 }, []],
+        ['is named when the network fails', { code: 'ECONNRESET' }, [`name-of-${general} (${general})`]],
+    ])('a channel that a start cannot search %s', async (_label, code, named) => {
+        await receive(start(), post(0));
+        messageErrors.set(general, Object.assign(new Error('refused'), code));
+        const inbox = start();
+
+        await inbox.loadUnread();
+        await inbox.replayUnhandled();
+
+        expect(inbox.listUnsearched()).toEqual(named);
+    });
+
     test('a channel whose search gets no answer is skipped after 15 seconds, and stays unhandled', async () => {
         const [stuck, interrupted] = [post(0), post(0, { channelId: other })];
         await receive(start(), stuck, interrupted);
