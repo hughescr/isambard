@@ -16,6 +16,7 @@ import { createExpiryJob } from '@/storage/sqlite/expiry-job';
 
 const ID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const ID_2 = 'bbbbbbbb-1111-4222-8333-444444444444';
+const ID_3 = 'cccccccc-1111-4222-8333-444444444444';
 const CLAIM_ID = '11111111-2222-4333-8444-555555555555';
 const APPROVED_AT = '2026-03-30T10:00:00.000Z';
 const START = Date.parse(APPROVED_AT);
@@ -353,6 +354,21 @@ describe('an action approved three days ago', () => {
         expect(await executor.executeOnce()).toEqual({ executed: 1, failed: 1, unverified: 0 });
         expect(send).toHaveBeenCalledTimes(1);
         expect(await backend.get(ID_2)).toMatchObject({ state: 'failed', failureKind: 'expired' });
+    });
+
+    test('while an earlier row was being sent stops the pass before the next send when it cannot be closed', async () => {
+        await backend.create(APPROVED);
+        await backend.create({ ...APPROVED, id: ID_2 });
+        await backend.create({ ...APPROVED, id: ID_3, createdAt: new Date(START + SEND_WINDOW_MS).toISOString() });
+        at(SEND_WINDOW_MS - 1);
+        send.mockImplementation(async () => {
+            at(SEND_WINDOW_MS);
+        });
+        spyOn(backend, 'expire').mockRejectedValue(new Error('disk full'));
+
+        await expect(executor.executeOnce()).rejects.toThrow('disk full');
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(await backend.get(ID_3)).toMatchObject({ state: 'approved' });
     });
 
     test('while its destination was being checked is closed instead of sent again', async () => {

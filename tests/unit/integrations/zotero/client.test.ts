@@ -1662,6 +1662,14 @@ describe('ZoteroClient file download', () => {
         expect(new TextDecoder().decode(result.bytes)).toBe('1234567890');
     });
 
+    test('a file one byte over the cap is refused', async () => {
+        const { client } = downloadServer(new Response(streamOf(['12345', '678901']), { status: 200 }));
+
+        const error = await caught(client.downloadAttachmentFile('ATTC2345', 10)) as ZoteroFileError;
+
+        expect(error.context).toEqual({ reason: 'too_large', limit: 10, key: 'ATTC2345' });
+    });
+
     test.each([
         ['an empty', ''],
         ['no', null],

@@ -167,7 +167,7 @@ function markRepeatRules(data: string): string {
  * The unfolded text of a calendar object in which each EXDATE and RECURRENCE-ID of a floating series
  * has {@link FLOATING_ZONE}. node-ical reads a time without a zone on the host's clock, and there an
  * hour that a DST change skips is the same as the next one, so the exceptions of two hourly
- * occurrences would become one.
+ * occurrences would become one. It takes the last zone on a line, so one that names its own keeps it.
  *
  * Any other object is returned as it is. In one with a VTIMEZONE, node-ical gives the times without
  * a zone that one. An object holds one event (RFC 4791, 4.1), so one series decides for its edits.
@@ -175,7 +175,7 @@ function markRepeatRules(data: string): string {
 function markFloatingExceptions(data: string): string {
     const isFloatingSeries = !data.includes('\nBEGIN:VTIMEZONE') && data.split('\nBEGIN:VEVENT')
         .some(component => component.includes('\nRRULE') && /\nDTSTART(?:;VALUE=DATE-TIME)?:\d{8}T\d{6}\s/.test(component));
-    return isFloatingSeries ? data.replaceAll(/\n(?:EXDATE|RECURRENCE-ID)(?![^\n]*TZID=)/g, `$&;TZID=${FLOATING_ZONE}`) : data;
+    return isFloatingSeries ? data.replaceAll(/\n(?:EXDATE|RECURRENCE-ID)/g, `$&;TZID=${FLOATING_ZONE}`) : data;
 }
 
 /** Whether node-ical ignored this event's own repeat rule; see {@link markRepeatRules}. */

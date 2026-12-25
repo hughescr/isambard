@@ -12,6 +12,7 @@ describe('DatabaseOpenRefusedError', () => {
     ] as const)('gives reason-specific guidance for %s', (reason, guidance) => {
         const error = new DatabaseOpenRefusedError('/db/isambard.sqlite', reason, 'detail');
         expect(error.message).toBe(`Refusing to open the database /db/isambard.sqlite (${reason}): detail. ${guidance}`);
+        expect(readerText(error)).toBe(error.message);
         expect(error.context).toEqual({ path: '/db/isambard.sqlite', reason, detail: 'detail' });
         expect(Object.hasOwn(error, 'cause')).toBe(false);
     });

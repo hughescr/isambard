@@ -169,7 +169,7 @@ describe('identity keys', () => {
     test('identityKeys reads the final URL and every requested URL noted in extra', () => {
         const keys = identityKeys({
             url:   'https://cdn.example.org/a.pdf?expires=1',
-            extra: 'Note\nRequested URL: https://Example.org/get/?id=7#top\r\nrequested url: https://doi.org/10.1038/Nature14539\nRequested URL: nope\nNot a Requested URL: https://example.org/other',
+            extra: 'Note\nRequested URL: https://Example.org/get/?id=7#top\r\nrequested url: https://doi.org/10.1038/Nature14539\nRequested URL: nope\nNot a Requested URL: https://example.org/other\nhttps://example.org/see-also',
         });
 
         expect([...keys]).toEqual([

@@ -584,6 +584,23 @@ describe('createWildDuckListener', () => {
             expect(processEmail).toHaveBeenCalledTimes(3);
             expect(onStuck).not.toHaveBeenCalled();
         });
+
+        test('stop() waits for a report that is being delivered', async () => {
+            const delivery = Promise.withResolvers<boolean>();
+            onStuck.mockReturnValueOnce(delivery.promise);
+            unread = new Set([1]);
+            await begin();
+            await checks(3);
+            expect(onStuck).toHaveBeenCalledTimes(1);
+
+            const stopped = mock(() => undefined);
+            const stopping = listener.stop().then(stopped);
+            flushMicrotasks();
+            expect(stopped).not.toHaveBeenCalled();
+
+            delivery.resolve(true);
+            await stopping;
+        });
     });
 
     describe('stop()', () => {

@@ -12,14 +12,14 @@ const bskyApprovalRequestSchema = z.discriminatedUnion('type', [
     z.object({
         type:         z.literal('reply'),
         text:         z.string(),
-        targetHandle: z.string().min(1),
+        targetHandle: z.string().nonempty(),
         reply:        z.object({ parent: strongRefSchema, root: strongRefSchema.optional() }),
     }),
     z.object({
         type:             z.literal('dm'),
         text:             z.string(),
-        recipientHandles: z.array(z.string().min(1)).min(1),
-        convoId:          z.string().min(1),
+        recipientHandles: z.array(z.string().nonempty()).min(1),
+        convoId:          z.string().nonempty(),
     }),
 ]);
 

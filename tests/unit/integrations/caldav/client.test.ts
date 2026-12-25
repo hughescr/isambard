@@ -1141,23 +1141,29 @@ describe('CalDAVClient cache', () => {
         expect(result.events.map(event => event.uid)).toEqual(['fresh-first', 'cached-second']);
     });
 
-    test('a later cached server keeps its failure after an earlier fresh server failure', async () => {
+    test('failures keep the order of the servers, cached or fresh, and of the objects of a server', async () => {
         mockCreateDAVClient.mockImplementation(async (): Promise<typeof mockDAVClient> => mockDAVClient);
         mockFetchCalendars.mockImplementation(async (): Promise<Record<string, unknown>[]> => [makeDAVCalendar()]);
+        const failing = (...uids: string[]) => async () => uids.map(uid => makeCalendarObject(uid, 'DTSTART:garbage'));
         mockFetchCalendarObjects
-                .mockImplementationOnce(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('cached-failure', 'DTSTART:garbage')])
-                .mockImplementationOnce(async (): Promise<Record<string, unknown>[]> => [makeCalendarObject('fresh-failure', 'DTSTART:garbage')]);
+                .mockImplementationOnce(failing('cached'))
+                .mockImplementationOnce(failing('first'))
+                .mockImplementationOnce(failing('last-1', 'last-2'));
         const cachedServer = makeServer({
             serverId:  '00000000-0000-0000-0000-000000000002' as CalendarServerEntry['serverId'],
             serverUrl: 'https://cached.example.com',
+        });
+        const lastServer = makeServer({
+            serverId:  '00000000-0000-0000-0000-000000000003' as CalendarServerEntry['serverId'],
+            serverUrl: 'https://last.example.com',
         });
         const client = createClient();
         const end = new Date('2025-06-18T12:00:00.000Z');
 
         await client.getEvents([cachedServer], BASE_DATE, end);
-        const result = await client.getEvents([makeServer(), cachedServer], BASE_DATE, end);
+        const result = await client.getEvents([makeServer(), cachedServer, lastServer], BASE_DATE, end);
 
-        expect(result.failed.map(failure => failure.uid)).toEqual(['fresh-failure', 'cached-failure']);
+        expect(result.failed.map(failure => failure.uid)).toEqual(['first', 'cached', 'last-1', 'last-2']);
     });
 
     test('expired cache re-fetches', async () => {

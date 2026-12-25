@@ -501,7 +501,7 @@ export function createZoteroMCPServer(deps: ZoteroMCPServerDeps) {
                             creatorType: z.string().min(1),
                             firstName:   z.string().optional(),
                             lastName:    z.string().optional(),
-                            name:        z.string().min(1).optional().describe('A single-field name, for organisations'),
+                            name:        z.string().optional().describe('A single-field name, for organisations'),
                         })).optional().describe('Replaces the whole creator list; read the full list from getItems before editing it'),
                         addTags:               z.array(tagName).min(1).optional(),
                         removeTags:            z.array(tagName).min(1).optional(),

@@ -211,10 +211,11 @@ describe('CalDAVClient reading real calendar text', () => {
                 JUNE,
                 vevent('UID:daily', START, END, 'RRULE:FREQ=DAILY;COUNT=2'),
                 vevent('UID:daily', 'RECURRENCE-ID:20250616T140000Z', ...backwards),
-                vevent('UID:series', ...backwards, 'RRULE:FREQ=DAILY;COUNT=1')
+                vevent('UID:series', ...backwards, 'RRULE:FREQ=DAILY;COUNT=1'),
+                vevent('UID:single', ...backwards)
             );
             expect(events.map(event => event.recurrenceId)).toEqual(['2025-06-15T14:00:00.000Z']);
-            expect(failed).toEqual([{ uid: 'daily', recurrenceId: '2025-06-16T14:00:00.000Z', reason }, { uid: 'series', recurrenceId: undefined, reason }]);
+            expect(failed).toEqual([{ uid: 'daily', recurrenceId: '2025-06-16T14:00:00.000Z', reason }, { uid: 'series', recurrenceId: undefined, reason }, { uid: 'single', recurrenceId: undefined, reason }]);
         });
 
         test('keeps the order of the object among events that start together', async () => {
@@ -347,6 +348,11 @@ describe('CalDAVClient reading real calendar text', () => {
                 ]);
             });
 
+            test('replaces in an hourly event an occurrence that the edit names in another zone', async () => {
+                const { events } = await read(NIGHT, hourly, vevent('UID:hourly', 'SUMMARY:Edited', 'RECURRENCE-ID;TZID=America/New_York:20260308T120000', 'DTSTART:20260308T111500'));
+                expect(events.map(event => [event.summary, event.recurrenceId])).toEqual([...nightHours.toSpliced(9, 1), ['Edited', '2026-03-08T16:00:00.000Z']]);
+            });
+
             /** The first two occurrences are at 09:00 in New York, which is 06:00 on the host. */
             test('with a zone, but exceptions without one, has those read on the clock of the host', async () => {
                 const result = await read(
@@ -371,6 +377,7 @@ describe('CalDAVClient reading real calendar text', () => {
             /** Daily from 09:00 to 09:30 on the host's clock, which is 16:00Z to 16:30Z after the change. */
             test.each([
                 ['around the occurrence', '2026-03-11T15:55:00Z', '2026-03-11T16:35:00Z', ['2026-03-11T09:00:00']],
+                ['of one instant during the occurrence', '2026-03-11T16:15:00Z', '2026-03-11T16:15:00Z', ['2026-03-11T09:00:00']],
                 ['that opens at its end', '2026-03-11T16:30:00Z', '2026-03-11T17:35:00Z', ['2026-03-11T09:00:00']],
                 ['that opens just after its end', '2026-03-11T16:30:00.001Z', '2026-03-11T17:35:00Z', []],
                 ['that closes at its start', '2026-03-11T14:55:00Z', '2026-03-11T16:00:00Z', ['2026-03-11T09:00:00']],
@@ -380,6 +387,27 @@ describe('CalDAVClient reading real calendar text', () => {
                 const result = await read({ from, to }, vevent('UID:daily', 'DTSTART:20260304T090000', 'DTEND:20260304T093000', 'RRULE:FREQ=DAILY'));
                 expect(result.failed).toEqual([]);
                 expect(ids(result)).toEqual(expected);
+            });
+
+            test('is found on the last of the several days that it lasts', async () => {
+                const result = await read({ from: '2026-03-16T15:00:00Z', to: '2026-03-16T16:00:00Z' }, vevent('UID:weekend', 'DTSTART:20260306T180000', 'DTEND:20260309T090000', 'RRULE:FREQ=WEEKLY'));
+                expect(ids(result)).toEqual(['2026-03-13T18:00:00']);
+            });
+
+            test('is found by its wall-clock time after the host\'s zone skipped a whole day', async () => {
+                // Samoa had no 30 December 2011: its clock went from UTC-10 to UTC+14.
+                process.env.TZ = 'Pacific/Apia';
+                const result = await read({ from: '2011-12-30T21:59:00Z', to: '2011-12-30T22:01:00Z' }, vevent('UID:weekly', 'DTSTART:20111224T120000', 'DTEND:20111224T130000', 'RRULE:FREQ=WEEKLY;COUNT=3'));
+                expect(result.failed).toEqual([]);
+                expect(result.events.map(event => event.time)).toEqual([floating('2011-12-31T12:00:00', '2011-12-31T13:00:00')]);
+            });
+
+            /** node-ical counts such a series from its start and gives up near 10,000 occurrences, which this one reaches just over a day after the window. */
+            test('is read up to a day before node-ical gives up on its number of occurrences', async () => {
+                process.env.TZ = 'Etc/UTC';
+                const result = await read({ from: '2027-02-20T13:00:00Z', to: '2027-02-20T14:00:00Z' }, vevent('UID:hourly', 'DTSTART:20260101T000000', 'DTEND:20260101T000001', 'RRULE:FREQ=HOURLY;COUNT=20000'));
+                expect(result.failed).toEqual([]);
+                expect(ids(result)).toEqual(['2027-02-20T13:00:00', '2027-02-20T14:00:00']);
             });
 
             test('is found by its wall-clock time after the clock went back', async () => {

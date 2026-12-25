@@ -13,21 +13,21 @@ describe('formatShortRelativeTime', () => {
 
     test.each([
         [1, new Date('2025-01-15T11:59:00.000Z'), '1m ago'],
-        [30, new Date('2025-01-15T11:30:00.000Z'), '30m ago']
+        [59, new Date('2025-01-15T11:01:00.000Z'), '59m ago']
     ])('should return "%dm ago" for %d minutes', (_, date, expected) => {
         expect(formatShortRelativeTime(date, baseDate)).toBe(expected);
     });
 
     test.each([
         [1, new Date('2025-01-15T11:00:00.000Z'), '1h ago'],
-        [12, new Date('2025-01-15T00:00:00.000Z'), '12h ago']
+        [23, new Date('2025-01-14T13:00:00.000Z'), '23h ago']
     ])('should return "%dh ago" for %d hours', (_, date, expected) => {
         expect(formatShortRelativeTime(date, baseDate)).toBe(expected);
     });
 
     test.each([
         [1, new Date('2025-01-14T12:00:00.000Z'), '1d ago'],
-        [5, new Date('2025-01-10T12:00:00.000Z'), '5d ago']
+        [6, new Date('2025-01-09T12:00:00.000Z'), '6d ago']
     ])('should return "%dd ago" for %d days', (_, date, expected) => {
         expect(formatShortRelativeTime(date, baseDate)).toBe(expected);
     });

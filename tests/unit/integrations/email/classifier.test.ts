@@ -279,6 +279,7 @@ describe('EmailClassifier', () => {
             ['when only a closing brace is present', 'plain text }'],
             ['when only an opening brace is present', 'plain text {'],
             ['when the closing brace precedes the opening brace', '} plain text {'],
+            ['when the whole response is JSON, but a list of verdicts', '[{"verdict":"safe","confidence":0.9,"reason":"OK"}]'],
         ] as const)('does not attempt extraction or log a warning %s', async (_desc, response) => {
             mockGenerateText.mockResolvedValue(response);
 
