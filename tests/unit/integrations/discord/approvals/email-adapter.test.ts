@@ -121,10 +121,7 @@ function makeButtonInteraction(customId: string, userId: string = ADMIN_USER_ID)
     return { interaction, deferUpdate, editReply, reply, showModal, followUp, cardFetch: message.fetch };
 }
 
-function makeModalInteraction(customId: string, reason = 'Not appropriate', messageData?: {
-    embeds?:     unknown[]
-    components?: unknown[]
-}): {
+function makeModalInteraction(customId: string, reason = 'Not appropriate'): {
     interaction: ModalSubmitInteraction
     deferUpdate: ReturnType<typeof mock>
     editReply:   ReturnType<typeof mock>
@@ -134,11 +131,7 @@ function makeModalInteraction(customId: string, reason = 'Not appropriate', mess
     const deferUpdate = mock(async () => ({}));
     const editReply   = mock(async () => ({}));
     const followUp    = mock(async () => ({}));
-    const message     = {
-        ...makeCardMessage(),
-        embeds:     messageData?.embeds ?? [],
-        components: messageData?.components ?? [{ type: 1, components: [] }],
-    };
+    const message     = { ...makeCardMessage(), embeds: [], components: [{ type: 1, components: [] }] };
     const interaction = {
         customId,
         user:   { id: ADMIN_USER_ID },
@@ -1186,49 +1179,19 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(deps.wildDuckClient.submitMessage).not.toHaveBeenCalled();
         });
 
-        test('should log error and show error embed with original buttons when updateMessageMetadata fails', async () => {
+        test('a rejection that WildDuck does not save is logged and told privately, and leaves the card, which may have been turned grey since the form opened', async () => {
             const deps = makeDeps();
             (deps.wildDuckClient.updateMessageMetadata as ReturnType<typeof mock>).mockRejectedValue(new Error('WildDuck error'));
-            const handler = makeAdapter(deps);
-            const originalComponents = [{ type: 1, components: [] }];
-            const { interaction, editReply } = makeModalInteraction('email-send-reject-reason:42', 'Not appropriate', {
-                embeds:     [{ data: { title: 'Pending Approval', description: 'please approve' } }],
-                components: originalComponents,
-            });
+            const { interaction, editReply, followUp } = makeModalInteraction('email-send-reject-reason:42', 'Not appropriate');
 
-            await handler.handleModalSubmit(interaction);
+            await makeAdapter(deps).handleModalSubmit(interaction);
 
             expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
                 msg: 'Failed to persist email rejection to WildDuck — Discord message left active for retry',
             }));
-            // Should NOT update Discord to "Rejected"
             expect(mockLogger.info).not.toHaveBeenCalled();
-            // editReply called with error embed appended + original buttons
-            expect(editReply).toHaveBeenCalledTimes(1);
-            const replyArg = editReply.mock.calls[0]?.[0] as {
-                embeds:     unknown[]
-                components: unknown[]
-            };
-            expect(replyArg.embeds.length).toBeGreaterThan(0);
-            expect(replyArg.embeds).toHaveLength(2);
-            const lastEmbed = replyArg.embeds[replyArg.embeds.length - 1] as { data: { title: string } };
-            expect(lastEmbed.data.title).toContain('Rejection failed');
-            expect(replyArg.components).toBe(originalComponents);
-        });
-
-        test('should log error twice when WildDuck fails and error editReply also fails', async () => {
-            const deps = makeDeps();
-            (deps.wildDuckClient.updateMessageMetadata as ReturnType<typeof mock>).mockRejectedValue(new Error('WildDuck error'));
-            const handler = makeAdapter(deps);
-            const { interaction, editReply } = makeModalInteraction('email-send-reject-reason:42');
-            editReply.mockRejectedValue(new Error('Discord also down'));
-
-            await handler.handleModalSubmit(interaction);
-
-            expect(mockLogger.error).toHaveBeenCalledTimes(2);
-            expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                msg: 'Failed to send error editReply for rejection',
-            }));
+            expect(editReply).not.toHaveBeenCalled();
+            expect(followUp.mock.calls).toEqual([[CLICK_FAILED_REPLY]]);
         });
 
         test('should notify wake:true with key <uid>:rejected after the Discord editReply block', async () => {

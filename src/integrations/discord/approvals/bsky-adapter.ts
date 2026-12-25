@@ -2,7 +2,7 @@ import { logger } from '@hughescr/logger';
 import type { ButtonInteraction, ModalSubmitInteraction } from 'discord.js';
 import type { ApprovalCardEditGate } from './card-edit-gate';
 import { DiscordOutboundApprovalInteractionHandler } from './interaction-handler';
-import { CLICK_FAILED, replyPrivately } from './private-reply';
+import { replyPrivately } from './private-reply';
 import { BSKY_BUTTON_PREFIXES, BSKY_MODAL_PREFIXES } from '@/config';
 import { BSKY_REQUEST_TTL_DAYS, type BskyOutboundApprovals } from '@/integrations/bsky';
 import type { AllowlistApprovalStarter } from '@/integrations/discord/allowlist-interaction-handler';
@@ -106,11 +106,6 @@ export class BskyApprovalInteractionAdapter extends DiscordOutboundApprovalInter
 
     protected buildRejectionFailedLog(err: unknown, uuid: string): Record<string, unknown> {
         return { err, uuid, msg: 'Failed to persist Bluesky rejection to the database — Discord message left active for retry' };
-    }
-
-    /** The card stays as it is: another decision may have changed it since the reason was asked for. */
-    protected override async replyWithErrorEmbed(interaction: ModalSubmitInteraction): Promise<void> {
-        await replyPrivately(interaction, CLICK_FAILED);
     }
 
     protected async performRejection(_prefix: string, _embed: unknown, reason: string, interaction: ModalSubmitInteraction, uuid: string): Promise<void> {

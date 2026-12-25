@@ -10,7 +10,7 @@ import { parseCustomId, replaceVisibleContent } from '@/utils';
 export const APPROVAL_GREEN   = 0x00_AA_00;
 /** Rejected, or failed for good. */
 export const APPROVAL_RED     = 0xFF_00_00;
-/** Needs attention: a retryable error, or a failed send that will be retried. */
+/** Needs attention: a failed send that will be retried, or an outcome that the admin must decide. */
 export const APPROVAL_AMBER   = 0xFF_AA_00;
 /** Approved and waiting for the real send outcome (Discord blurple). */
 export const APPROVAL_PENDING = 0x58_65_F2;
@@ -154,9 +154,9 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
 
             await this.performRejection(prefix, embed, reason, interaction, id);
         } catch (err) {
-            // Persist failed (or unexpected error) — show error embed but keep original buttons for retry
+            // The card stays as it is: with its buttons for another try, or as something else left it since the form opened.
             logger.error(this.buildRejectionFailedLog(err, id));
-            await this.replyWithErrorEmbed(interaction);
+            await replyPrivately(interaction, CLICK_FAILED);
         }
     }
 
@@ -247,31 +247,5 @@ export abstract class DiscordOutboundApprovalInteractionHandler<TId> {
             .setTitle('Rejected')
             .setDescription(reason)
             .setColor(APPROVAL_RED);
-    }
-
-    /**
-     * Reply to the interaction with an amber "Rejection failed — please retry" error embed,
-     * preserving the first original embed and the original action row buttons.
-     * Best-effort: swallows editReply errors and logs them.
-     */
-    protected async replyWithErrorEmbed(interaction: ModalSubmitInteraction): Promise<void> {
-        try {
-            const errorEmbed = new EmbedBuilder()
-                .setTitle('Rejection failed — please retry')
-                .setDescription('Could not save rejection to backend.')
-                .setColor(APPROVAL_AMBER);
-            // Stryker disable next-line llm: interaction.message is Message | null, but Message#embeds is a non-nullable Embed[] that its constructor always populates
-            const firstEmbed = interaction.message?.embeds[0];
-            await interaction.editReply({
-                embeds: [
-                    // Stryker disable next-line llm: EmbedBuilder.from(embed) and Embed both serialize to the same APIEmbed payload
-                    ...(firstEmbed ? [EmbedBuilder.from(firstEmbed)] : []),
-                    errorEmbed,
-                ],
-                components: interaction.message?.components ?? [],
-            });
-        } catch (replyError) {
-            logger.error({ err: replyError, msg: 'Failed to send error editReply for rejection' });
-        }
     }
 }
