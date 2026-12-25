@@ -19,11 +19,6 @@ message: |
                             inside a Linux-only branch already under // Stryker disable;
                             threading through config would require propagating an optional field
                             through cacheDir() → ggufPath() → loadEmbedder() without benefit
-  - src/storage/memory-vec-store/backend.ts — reads SQLITE_VEC_LIB_PATH inside
-                            configureCustomSQLite() which is fully under // Stryker disable all;
-                            the path is a macOS platform-specific override that callers set before
-                            opening any Database; threading through VectorIndex.open() signature
-                            would break the static factory pattern without meaningful safety gain
 
 files:
   - 'src/**/*.ts'
@@ -33,7 +28,6 @@ ignores:
   - 'src/config/**'
   - 'src/index.ts'
   - 'src/storage/memory-vec/paths.ts'
-  - 'src/storage/memory-vec-store/backend.ts'
 
 rule:
   pattern: process.env.$KEY

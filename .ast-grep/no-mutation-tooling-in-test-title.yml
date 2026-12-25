@@ -24,8 +24,6 @@ ignores:
   - 'tests/unit/agent/session/envelope.test.ts'
   - 'tests/unit/agent/zotero/add-papers.kill.test.ts'
   - 'tests/unit/agent/zotero/url-fetch.kill.test.ts'
-  - 'tests/unit/integrations/discord/channel-registry/manager-extra.test.ts'
-  - 'tests/unit/integrations/discord/message-coordinator.test.ts'
   - 'tests/unit/integrations/discord/presence/status-generator-idle.test.ts'
 
 rule:
