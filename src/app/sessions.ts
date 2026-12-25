@@ -527,7 +527,7 @@ export async function createConversationConductor(params: CreateConversationCond
             lostTasks:   [],
             undelivered: [],
             recentUsers: recentAuthors,
-            activeTasks: coveredByReopenHandshake(kind, cause) ? [] : ledgerStore.get().tasks.map(task => task.description),
+            activeTasks: coveredByReopenHandshake(kind, cause) ? [] : ledgerStore.get().tasks.map(task => task.description || task.id),
         });
 
         if(stateRead) {

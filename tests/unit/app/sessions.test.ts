@@ -1061,7 +1061,7 @@ describe('createConversationConductor', () => {
         });
     });
 
-    it('carries the ledger\'s live task descriptions as activeTasks in the boot bundle', async () => {
+    it('lists the running tasks in the boot bundle, by id where one has no description', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
 
@@ -1069,14 +1069,16 @@ describe('createConversationConductor', () => {
         ledgerStore.dispatch({
             type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-1', description: 'Refactor the widget' }), at: new Date(0),
         });
-        expect(ledgerStore.get().tasks.map(task => task.description)).toContain('Refactor the widget');
+        ledgerStore.dispatch({
+            type: 'sdk_frame', frame: frames.taskStarted({ task_id: 'task-unnamed', description: '' }), at: new Date(0),
+        });
 
         const openPromise = conductor.open();
         await flush();
         h.instances[0].emit(frames.init('sess-1'));
         await openPromise;
 
-        expect(handshakeOf(h.instances[0])).toContain('## Background tasks\nRefactor the widget');
+        expect(handshakeOf(h.instances[0])).toContain('## Background tasks\nRefactor the widget\ntask-unnamed');
     });
 
     describe('recentUsers in a fresh bundle (reached through a crash reopen whose resume fails)', () => {
