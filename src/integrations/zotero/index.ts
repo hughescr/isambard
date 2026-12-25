@@ -10,6 +10,7 @@ export {
     doiIdentityKey,
     urlIdentityKey,
     requestedUrlLine,
+    withoutCredentials,
     identityKeys,
     type ArxivId,
     type ClassifiedUrl,

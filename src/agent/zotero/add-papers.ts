@@ -26,6 +26,7 @@ import {
     parseCitationMeta,
     requestedUrlLine,
     urlIdentityKey,
+    withoutCredentials,
     zoteroTimestamp,
     type ArxivId,
     type CitationMeta,
@@ -194,7 +195,7 @@ function pdfDocument(finalUrl: string, accessDate: string): MappedItem {
     const title = lastPathSegment(finalUrl).replace(/\.pdf$/i, '');
     return {
         itemType:      'document',
-        fields:        { title, url: finalUrl, accessDate },
+        fields:        { title, url: withoutCredentials(finalUrl), accessDate },
         creators:      [],
         // Stryker disable next-line ArrayDeclaration: this resolution already carries the direct PDF outcome when attaching, so attachFound never reads its candidates
         pdfCandidates: [],

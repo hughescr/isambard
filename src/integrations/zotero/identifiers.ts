@@ -140,15 +140,24 @@ export function urlIdentityKey(url: string): string | undefined {
 }
 
 /**
- * The `extra` line that records the link an item was added by, when that link led to another
- * address. The address can change each time (a signed download link), so `identityKeys` reads this
- * line too. Credentials and the fragment are left out: the whole group can read `extra`, and the
- * identity key ignores them. `url` must be a valid URL.
+ * `url` without its username and password, which the whole group could read in a stored item. The
+ * identity key ignores both. `url` must be a valid URL.
  */
-export function requestedUrlLine(url: string): string {
+export function withoutCredentials(url: string): string {
     const parsed = new URL(url);
     parsed.username = '';
     parsed.password = '';
+    return parsed.href;
+}
+
+/**
+ * The `extra` line that records the link an item was added by, when that link led to another
+ * address. The address can change each time (a signed download link), so `identityKeys` reads this
+ * line too. Credentials ({@link withoutCredentials}) and the fragment are left out; the identity
+ * key ignores the fragment as well. `url` must be a valid URL.
+ */
+export function requestedUrlLine(url: string): string {
+    const parsed = new URL(withoutCredentials(url));
     parsed.hash = '';
     return `Requested URL: ${parsed.href}`;
 }

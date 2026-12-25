@@ -354,6 +354,32 @@ describe('addPapers', () => {
         });
     });
 
+    describe.each<[string, (finalUrl: string) => UrlFetchResult]>([
+        ['a PDF', finalUrl => ({ finalUrl, kind: 'pdf', bytes: PDF, truncated: false })],
+        ['a page', finalUrl => html('<title>Paper</title>', finalUrl)],
+    ])('a link with a username and password to %s', (_label, answerAt) => {
+        const secret = 'https://ada:hunter2@files.test/get?id=7#part';
+
+        test('is stored without them, and with its query and fragment', async () => {
+            const { server, deps } = setup({ pages: { [secret]: answerAt(secret) } });
+
+            await addPapers(deps, [{ url: secret }], NO_PDF);
+
+            expect(creates(server)[0][0]).toMatchObject({ url: 'https://files.test/get?id=7#part', extra: '' });
+        });
+
+        test('finds an item that an earlier version stored with them', async () => {
+            const { deps } = setup({
+                pages:     { [secret]: answerAt(secret) },
+                configure: s => s.addItem({ key: 'LIBK2345', itemType: 'webpage', url: secret }),
+            });
+
+            const [result] = await addPapers(deps, [{ url: secret }], NO_PDF);
+
+            expect(result).toMatchObject({ status: 'exists', key: 'LIBK2345' });
+        });
+    });
+
     describe('a link that redirects', () => {
         const LINK = 'https://files.test/get?id=7';
         const signed = (expires: number) => `https://cdn.test/paper.pdf?expires=${expires}`;
