@@ -59,7 +59,7 @@ A second fence covers one library. Only `src/integrations/discord` and `src/app`
 - `no-cross-module-internal`: production code must not import another module's `@internal` symbol.
 - `no-star-export-from-non-barrel`: an `index.ts` must not `export *` from a file that is not itself an `index.ts`.
 
-`@internal` marks a symbol that is exported for its own module only. An `index.ts` exports what other modules use and nothing more. `bunx knip --tags=-nosuchtag` lists unused exports, but it can miss an unused `index.ts` entry that another `index.ts` passes on with `export *`. `bun run dead-code` alone does not list them, because the `tags` line in `knip.config.ts` limits it to symbols tagged `@internal`. Tests may import any file directly, so that the public surface does not grow for them.
+`@internal` marks a symbol that is exported for its own module only. An `index.ts` exports what other modules use and nothing more. `bun run lint` fails on an unused export. It can miss an unused `index.ts` entry that another `index.ts` passes on with `export *`. Tests may import any file directly, so that the public surface does not grow for them.
 
 ## Data Layer
 
@@ -232,12 +232,13 @@ The fake of the Agent SDK cannot show everything that the SDK does. A new way to
 
 ## Linting
 
-`bun run lint` runs four checks, and all must be clean:
+`bun run lint` runs five checks, and all must be clean:
 
 - **Oxlint** (`oxlint.config.ts`) extends `@hughescr/oxlint-config-default`, its `bunTest` export and `boundaries.config.mjs`. It adds the project's own policy: the Discord fence, the import order, the overrides for tests. It must run under Bun and from the root of the repository. Rules that need types use the nearest `tsconfig.json` of each file.
 - **ast-grep** (`bun run check:ast-grep`) refuses shapes of syntax. `sgconfig.yml` loads the project's rules from `.ast-grep/` and the shared ones from `node_modules/@hughescr/oxlint-config-default/ast-grep`. The `message` of a rule says what to do instead, and `tests/unit/tools/ast-grep-rules.test.ts` tests the rules. The `sonar-*` and `security-*` rules find literal patterns; they do not follow data.
 - **ESLint** (`eslint.package-json.config.mjs`) checks `package.json` and nothing else.
 - **The directive checker** (`tools/stryker-directive-check.ts`) checks the comments that exclude a mutant.
+- **knip** (`knip.config.ts`) finds unused exports. `bun run dead-code` also lists unused files and dependencies.
 
 **Child processes.** Use `buildChildEnvironment()` for `Bun.spawn` and `Bun.spawnSync`, and do not import `node:child_process`. Give the SDK `options.env` from `buildSdkEnvironment('text')` for a single query and from `buildSdkEnvironment('session')` for a session that runs shell tools. The ast-grep rules scan `src/`, `scripts/` and `tools/`, but see only options that are written at the call. When the options are built elsewhere, test the resulting environment itself.
 
