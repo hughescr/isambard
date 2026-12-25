@@ -79,17 +79,8 @@ export interface BskySetupResult {
 // ---------------------------------------------------------------------------
 
 /**
- * Initialize all Bluesky integration components for Discord wiring.
- *
- * Creates:
- * - PersonAllowlist (passed in via options)
- * - TokenBucketRateLimiter (capacity=24, refill=1/hr)
- * - sendApprovalRequest callback (stores the request, then posts its approval embed to admin channel)
- * - sendDMApprovalRequest callback (the same for a DM)
- * - BskyOutboundApprovals + BskyApprovalInteractionAdapter for Discord button interactions
- *
- * @param options - Bsky setup options
- * @returns Bsky components for lifecycle management and MCP server wiring
+ * Creates the parts of the Bluesky integration that need Discord. An approval request is stored before
+ * its card is posted, because the buttons of the card carry the ID of the stored request. The DM poller is not started.
  */
 export async function setupBsky(options: BskySetupOptions): Promise<BskySetupResult> {
     const { bskyClient, db, adminDiscordChannelId, discordCapability } = options;

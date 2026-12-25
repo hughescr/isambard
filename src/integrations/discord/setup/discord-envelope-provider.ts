@@ -66,14 +66,8 @@ export interface ResolvedDiscordNames {
 }
 
 /**
- * Resolves the channel/guild/author display names for one {@link DiscordMessageContext}'s
- * envelope header. `isDmScope(context.guildId)` identifies the fixed DM sentinel; the channel name comes from the
- * registry (falling back to the raw channel id when the Discord client does not know the channel —
- * cosmetic only, never fatal), and the guild name from the client's own guild cache (cosmetic
- * disambiguation only, per {@link formatChannelEntry}'s own note).
- * @param registry The channel registry to resolve the channel name from.
- * @param client The Discord client whose guild cache resolves the guild name.
- * @returns A closure resolving one context's names, for the conductor processor to call per turn.
+ * Finds the names for the header of a Discord envelope. A missing name never costs the message: an
+ * unknown channel shows as its ID, and an unknown guild is left out.
  */
 export function resolveNames(registry: ChannelRegistryManager, client: Client): (context: DiscordMessageContext) => Promise<ResolvedDiscordNames> {
     return async (context) => {

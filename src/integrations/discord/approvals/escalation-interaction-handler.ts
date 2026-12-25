@@ -22,23 +22,15 @@ export interface ApprovedActionEscalationHandlerDeps {
  * Handles the admin's "Mark sent" and "Resend" buttons on an approved action whose outcome has
  * been unknown for 24 hours (#125). The bot's click routing lets only the admin's clicks through.
  *
- * Each button carries the row id and the `updatedAt` revision of the unknown episode it was drawn
- * for. The click reads the row consistently and acts only if it is still `unverified` at that
- * revision, then records the decision with the backend's conditional resolution, conditioned on
- * that same state and revision — so a double click, a card from an earlier episode, or a
- * destination check (or late success) that decided first changes nothing, and the admin is told
- * privately that it moved on. The handler never sends anything itself:
- * - "Mark sent" resolves the row `executed` with `resolvedBy: 'admin'` and wakes the outcome
- *   reporter, which tells Izzy it was marked sent by the admin, not confirmed at the destination.
- *   No sent activity is logged: nothing confirmed a send.
- * - "Resend" resets the row to `approved` and wakes the executor, whose normal claim → send →
- *   settle path is the only one that sends. It is refused privately once the action is past its
- *   send window; the row is left for the executor to close.
- * A database failure is logged and reported privately; it never counts as a decision. The click
- * holds the card exclusively on the {@link ApprovalCardEditGate} — after any outcome edit already
- * holding it — while it reads, decides and redraws it (the decision, no buttons): an escalation
- * edit that was in flight lands first, one still waiting re-reads the row and finds it moved on,
- * and the outcome of the resend, or the reported "marked sent", always lands after.
+ * - A button acts only while the row is still `unverified` at the `updatedAt` revision that the button
+ *   was drawn for. So a double click, a card of an earlier unknown episode, or a click after a check
+ *   decided changes nothing, and the admin is told so privately.
+ * - Nothing is sent from here. "Resend" gives the row back to the executor, the only sender; once the
+ *   action is past its send window it is refused, and the executor closes the row.
+ * - "Mark sent" logs no sent activity, and Izzy is told that the admin marked it: nothing confirmed a
+ *   send.
+ * - The click holds the card on the {@link ApprovalCardEditGate} while it reads, decides and redraws.
+ *   An escalation edit that waits then finds the row changed, and the outcome always lands after.
  */
 export class ApprovedActionEscalationHandler {
     private readonly cardEdits: ApprovalCardEditGate;

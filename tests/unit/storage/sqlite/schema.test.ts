@@ -40,7 +40,7 @@ interface IndexDefinition {
     where:   string | null
 }
 
-/** Every index of design §5.1-§5.10, by name. */
+/** Every index, by name. */
 const EXPECTED_INDEXES: Record<string, IndexDefinition> = {
     approved_actions_state:      { table: 'approved_actions', unique: false, columns: ['state'], where: null },
     contact_identifiers_lookup:  { table: 'contact_identifiers', unique: false, columns: ['platform', 'normalized_value'], where: null },
@@ -88,7 +88,7 @@ describe('the current schema (version 4)', () => {
         expect(readUserVersion(db)).toBe(SCHEMA_VERSION);
     });
 
-    test('creates every table of design §5.1-§5.10 with its columns, and no other', () => {
+    test('creates every table with its columns, and no other', () => {
         const byName = (a: string, b: string): number => (a < b ? -1 : 1);
         const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name);
         expect(tables.toSorted(byName)).toEqual(Object.keys(EXPECTED_COLUMNS).toSorted(byName));
@@ -98,7 +98,7 @@ describe('the current schema (version 4)', () => {
         }
     });
 
-    test('creates every index of design §5.1-§5.10, with its table, columns, order, uniqueness and condition, and no other', () => {
+    test('creates every index, with its table, columns, order, uniqueness and condition, and no other', () => {
         const rows = db.query<{ name: string, tbl: string, uniq: number, sql: string }, []>(
             "SELECT s.name, s.tbl_name AS tbl, l.\"unique\" AS uniq, s.sql FROM sqlite_schema s JOIN pragma_index_list(s.tbl_name) l ON l.name = s.name WHERE s.type = 'index' AND s.name NOT LIKE 'sqlite_%' ORDER BY s.name"
         ).all();

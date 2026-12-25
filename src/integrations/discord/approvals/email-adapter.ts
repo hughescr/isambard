@@ -38,34 +38,17 @@ function tooManyToAllowlist(count: number): string {
 }
 
 /**
- * Discord adapter for the outbound email approval card: turns button/modal/select-menu
- * interactions into calls on {@link EmailOutboundApprovals}.
+ * Handles the approval card of an outbound email draft.
  *
- * Supports button customIds:
- * - email-send-approve:{uid}
- * - email-send-approveallowlist:{uid}
- * - email-send-reject:{uid}
+ * Every decision holds the card on the {@link ApprovalCardEditGate} and first reads it fresh from
+ * Discord. Nothing proceeds unless the card's live controls act on the clicked uid now (#158), so a
+ * button or a form left over from a card that is grey or decided does nothing. The decision then
+ * runs under the draft's own key (always the card first, then the draft), which refuses a draft that
+ * is gone, superseded or decided: the card of an amended draft's old version can keep its buttons
+ * for a time. A refusal is explained to the admin privately and leaves the card as it is, except
+ * that the card of a vanished draft is marked so.
  *
- * Supports modal customIds:
- * - email-send-reject-reason:{uid}
- *
- * Supports select menu customIds:
- * - email-allowlist-select:{uid}
- *
- * Every decision (approve, opening approve + allowlist, the allowlist select, the reject modal)
- * runs holding the card exclusively on the {@link ApprovalCardEditGate}, and first reads the
- * card fresh from Discord: nothing proceeds unless the clicked uid is the one the card's live
- * controls act on now (#158), so a button or a form left over from a card that is grey or already
- * decided can never approve or reject anything. The decision then runs under the
- * draft's own key (card key first, draft key second), which refuses a draft that is gone,
- * superseded or already decided: the card of an amended draft's old version can keep its buttons
- * for a time, and this check makes them harmless. A refusal is explained to the admin privately
- * and leaves the card as it is — except a vanished draft, whose card is marked so.
- *
- * **Authorization**: Delegated to Discord channel permissions on the admin review channel
- * (top-level `config.adminDiscordChannelId`).
- * No in-code user ID check is needed because only admins have access to that channel.
- * Discord channel-level ACL is the enforcement boundary.
+ * Who clicked is not checked here: the bot's click routing lets only the admin's clicks through.
  */
 export class EmailApprovalInteractionAdapter extends DiscordOutboundApprovalInteractionHandler<number> {
     private readonly approvals: EmailOutboundApprovals;

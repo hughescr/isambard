@@ -9,20 +9,9 @@ import { InvalidSnowflakeError, InvariantViolationError } from '@/errors';
 export const DISCORD_EPOCH = DiscordSnowflake.epoch;
 
 /**
- * Converts a Discord snowflake ID to a Date timestamp.
+ * The creation time that a Discord snowflake ID holds, to the millisecond.
  *
- * Discord snowflakes encode the creation timestamp in the upper 42 bits.
- * The timestamp is extracted by right-shifting 22 bits and adding the Discord epoch.
- *
- * @param snowflake - The Discord snowflake ID as a string
- * @returns Date object representing when the snowflake was created
  * @throws {InvalidSnowflakeError} If the snowflake is not a valid non-negative integer string
- *
- * @example
- * ```typescript
- * const timestamp = snowflakeToTimestamp('175928847299117063');
- * // Returns Date for April 30, 2016
- * ```
  */
 export function snowflakeToTimestamp(snowflake: string): Date {
     const validation = discordSnowflakeSchema.safeParse(snowflake);
@@ -37,20 +26,10 @@ export function snowflakeToTimestamp(snowflake: string): Date {
 }
 
 /**
- * Converts a Date to a Discord snowflake ID.
+ * The LOWEST Discord snowflake ID of a millisecond. So every message of that millisecond has an ID
+ * that is equal or higher, and a search with this ID as its end leaves them out.
  *
- * Creates a snowflake with the timestamp bits set and all other bits (worker, process, sequence) set to 0.
- * This produces the minimum snowflake ID for the given timestamp.
- *
- * @param date - The Date to convert to a snowflake
- * @returns A Discord snowflake ID string representing the given timestamp
  * @throws {InvariantViolationError} If the date is before the Discord epoch (January 1, 2015)
- *
- * @example
- * ```typescript
- * const snowflake = timestampToSnowflake(new Date('2024-06-15T12:30:45.123Z'));
- * // Returns a snowflake ID string like '1251234567890'
- * ```
  */
 export function timestampToSnowflake(date: Date): string {
     const unixTimestamp = BigInt(date.getTime());

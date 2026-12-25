@@ -1,6 +1,6 @@
 /* eslint-disable n/no-sync -- real filesystem fixtures: node:fs/promises is globally mocked in tests/setup.ts, and these tests exercise real syscalls */
 /**
- * Real-syscall tests for the handle-relative, no-follow file helpers (#157, design §6.5).
+ * Real-syscall tests for the handle-relative, no-follow file helpers (#157).
  * One tmp dir per file (mkdtemp under $TMPDIR), a fresh root per test, and no mocks of bun:ffi.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';

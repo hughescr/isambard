@@ -14,14 +14,8 @@ import { generateTextWithSystemPrompt, type Signal } from '@/agent';
  */
 export interface IdleStatusGenerator {
     /**
-   * Generate a creative idle phrase using Claude Haiku.
-   * This is async and may fail - returns no text on error, so the prefix is shown alone.
-   *
-   * A generation that is empty, multiline, over 80 characters, or shaped like reasoning/planning
-   * narration rather than a status (see {@link rejectIdleStatusText}) is refused outright and
-   * replaced with the last known-good status (itself re-validated) or `'Idle'` — never truncated
-   * to fit, since truncating a runaway narration is how it would reach Discord looking like a
-   * status.
+   * Has Haiku write an idle phrase. It never rejects: on an error there is no text, so the prefix is
+   * shown alone, and an answer that is not a status is replaced (see {@link rejectIdleStatusText}).
    *
    * @returns The phrase without any prefix; `PresenceManager` draws it under the composed one
    */
@@ -165,14 +159,10 @@ const THIRD_PERSON_PATTERN = /\b(?:Isambard|Izzy|They) (?:is|are|was|needs|wants
 
 /**
  * Judge a non-empty Haiku response: is this an idle status, or a comment about the job of writing
- * one? Mirrors `synopsis-generator.ts`'s `rejectSynopsis` — checked in this order so the reported
- * reason is the first thing wrong: a multiline narration is `multiline`, not `too_long`.
- *
- * Only ever called on non-empty text — an empty generation is its own `resolveIdleText` branch,
- * reported as `'empty'`, not routed through here.
+ * one (#122)? The order of the checks decides which reason is logged.
  *
  * @internal Exported for direct unit testing; production reaches it through resolveIdleText.
- * @param text - The trimmed generated text (or a previously cached status being re-validated)
+ * @param text - Not empty; an empty generation is handled in resolveIdleText
  * @returns The reason to reject, or null when the text is usable as-is
  */
 export function rejectIdleStatusText(text: string): string | null {
@@ -200,30 +190,8 @@ function renderSignalMenu(signals: readonly Signal[]): string {
 }
 
 /**
- * Creates an idle status generator.
- *
- * The generator uses Claude Haiku to create personality-driven idle status messages.
- * When getLiveSignals is provided, builds a numbered signal menu as the user prompt
- * and uses the SYSTEM_PROMPT_DYNAMIC_BOUNDARY array form for cross-session caching.
- * Falls back to the legacy taskContext/recentContext/thinkingContext path when
- * getLiveSignals is absent.
- * On failure (API error, etc.), it returns no text.
- *
- * @param deps - Dependencies including logger and identity context
- * @returns IdleStatusGenerator instance
- *
- * @example
- * ```typescript
- * const generator = createIdleStatusGenerator({
- *   logger: myLogger,
- *   activityType: ActivityType.Custom,
- *   identityContext: 'I am a helpful AI assistant',
- *   getLiveSignals: () => liveSignals.snapshot(),
- * });
- *
- * const phrase = await generator.generate();
- * // Returns: { text: 'Pondering the nature of being', type: ActivityType.Custom }
- * ```
+ * Creates the generator of idle phrases. With `getLiveSignals` the prompt is a menu of those signals;
+ * without it (a bot without perch), it is made from the task, conversation and thinking context.
  */
 export function createIdleStatusGenerator(
     deps: IdleStatusGeneratorDeps
@@ -302,26 +270,10 @@ export function createIdleStatusGenerator(
     }
 
     /**
-     * The text to actually compose into the status.
-     *
-     * An empty generation (the deadline firing, an abort, or a model that returned nothing), or a
-     * non-empty one that is refused by {@link rejectIdleStatusText} (multiline, over the 80-char
-     * hard max, or reasoning/planning narration such as #122's "I need to pick one or two
-     * signals..." leak), must never be applied: composing either produces a status that is not a
-     * thought. Instead the last status this generator produced keeps standing — the same "refuse
-     * it rather than cache it" stance the session core's turn synopsis generator (`rejectSynopsis`
-     * in `src/agent/session/synopsis-generator.ts`) takes for a response it would not want to show,
-     * reached here by keeping the previous value rather than by returning null (this generator has
-     * no caller-side skip to return into: it must produce a phrase every time).
-     *
-     * The cached previous status is itself re-validated with {@link rejectIdleStatusText} before
-     * being reused: without this, a previously-cached bad status (e.g. one cached in-memory just
-     * before this fix deployed, or from any future regression) would be reused, truncated to fit
-     * under the prefix, and reintroduce the exact same bug via the fallback path instead of the
-     * primary path.
-     *
-     * @param rawText - The trimmed generated text
-     * @returns `rawText` when it is usable as-is, else the re-validated cached previous status, else {@link DEFAULT_IDLE_TEXT}
+     * `rawText` when it is a status, else the previous status, else {@link DEFAULT_IDLE_TEXT}. An
+     * empty answer (the deadline, or a model that returned nothing) or a refused one is never shown,
+     * and never cut to fit: that is how a narration reached Discord (#122). The previous status is
+     * checked again too, so that a bad one cannot come back this way.
      */
     function resolveIdleText(rawText: string): string {
         const reason = rawText === '' ? 'empty' : rejectIdleStatusText(rawText);

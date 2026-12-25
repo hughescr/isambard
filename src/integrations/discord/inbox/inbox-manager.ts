@@ -1,19 +1,3 @@
-/**
- * Inbox Manager
- *
- * Core manager for tracking and managing unread Discord messages.
- * Maintains an in-memory queue of unread messages, loaded on startup by fetching
- * messages since the last checkpoint. Provides methods for MCP tools to query and
- * manage unread state.
- *
- * Architecture:
- * - In-memory storage: Map<channelId, UnreadMessage[]>
- * - Persistence: CheckpointManager for saving read positions
- * - Message fetching: MessageSearchService for historical messages
- * - Startup: loadUnread() fetches messages since last checkpoint
- * - Runtime: trackChannel() registers new channels, recordActivity() updates checkpoints
- */
-
 import { logger } from '@hughescr/logger';
 import { lastSeenPosition, unansweredStretch, type CheckpointManager } from './checkpoint-manager';
 import { type InboxConfig, DEFAULT_INBOX_CONFIG  } from './config';
@@ -91,33 +75,8 @@ function newestMessage(messages: readonly UnreadMessage[]): UnreadMessage | unde
 }
 
 /**
- * Manages the in-memory unread message queue.
- * Coordinates with CheckpointManager for persistence and MessageSearchService for fetching.
- *
- * @example
- * ```typescript
- * const inboxManager = new InboxManager({
- *   checkpointManager,
- *   messageSearchService,
- *   channelRegistry,
- *   config: { maxCatchUpMessages: 50 },
- * });
- *
- * // Load unread messages on startup (automatically initializes checkpoints)
- * const unreadCount = await inboxManager.loadUnread();
- * console.log(`Loaded ${unreadCount} unread messages`);
- *
- * // Query unread messages
- * const overview = inboxManager.getUnreadOverview();
- * const channelMessages = inboxManager.getChannelMessages(channelId);
- *
- * // Mark messages as read
- * await inboxManager.markAsRead(channelId, ['msgId1', 'msgId2']);
- * await inboxManager.markChannelRead(channelId);
- *
- * // Record new activity
- * await inboxManager.recordActivity(channelId, guildId, messageId, timestamp);
- * ```
+ * Finds the Discord messages that Izzy missed, and records which ones they got. The unread mail is in
+ * memory only: {@link loadUnread} searches it again after each start, from the checkpoints on.
  */
 export class InboxManager {
     private readonly checkpointManager:    CheckpointManager;
@@ -176,16 +135,8 @@ export class InboxManager {
     }
 
     /**
-     * Sets the bot user ID for filtering bot messages from the inbox.
-     * Should be called after the Discord client is ready and user ID is available.
-     *
-     * @param botUserId - The bot's Discord user ID
-     *
-     * @example
-     * ```typescript
-     * // After Discord client is ready
-     * inboxManager.setBotUserId(client.user.id);
-     * ```
+     * Sets the bot's own user ID, which the client knows once it is ready. Call it before a search:
+     * without the ID, a search also returns the bot's own messages, and a replay ignores mutes.
      */
     setBotUserId(botUserId: string): void {
         this.botUserId = botUserId;
@@ -289,28 +240,14 @@ export class InboxManager {
     }
 
     /**
-     * Loads unread messages for all monitored channels since their last checkpoint.
-     * Call this on bot startup after clientReady to populate the inbox with messages
-     * that arrived while the bot was offline, and after a new connection to Discord.
+     * Searches the unmuted channels for missed messages, and adds them to the unread mail, each once.
+     * Call it at the start, after `clientReady`, and after each new connection to Discord.
      *
-     * Algorithm:
-     * 1. Get the unmuted channels from ChannelRegistryManager, also those whose name is not known yet
-     * 2. Load or initialize checkpoint for each channel (if missing, sets lastSeenAt to the time
-     *    since when messages can be missing)
-     * 3. Search in the unread stretches of the checkpoint, and from the last-seen message on
-     * 4. Limit catch-up to maxCatchUpAgeDays to avoid overwhelming the inbox
-     * 5. Fetch messages using MessageSearchService, for at most 15 seconds per channel
-     * 6. Add messages in memory as UnreadMessage objects, each once
-     * 7. Log errors but continue processing other channels (resilient to failures)
+     * In each channel it searches the unread stretches of the checkpoint and everything after the
+     * last-seen message, but nothing older than `maxCatchUpAgeDays`, and for at most 15 seconds. A
+     * failure in one channel is logged and does not stop the others.
      *
      * @returns Number of unread messages added across all channels
-     *
-     * @example
-     * ```typescript
-     * // On bot startup
-     * const totalUnread = await inboxManager.loadUnread();
-     * console.log(`Loaded ${totalUnread} unread messages across ${inboxManager.unreadMessages.size} channels`);
-     * ```
      */
     async loadUnread(): Promise<number> {
         this.unsearched.clear();
@@ -470,21 +407,7 @@ export class InboxManager {
         return found.flat().filter(msg => !this.botUserId || msg.author.id !== this.botUserId);
     }
 
-    /**
-     * Returns high-level overview of all unread messages.
-     * Provides summary data for the getUnreadOverview MCP tool.
-     *
-     * @returns Overview containing total unread count and per-channel summaries
-     *
-     * @example
-     * ```typescript
-     * const overview = inboxManager.getUnreadOverview();
-     * console.log(`Total unread: ${overview.totalUnread}`);
-     * for (const channel of overview.channels) {
-     *   console.log(`${channel.channelName}: ${channel.messageCount} messages`);
-     * }
-     * ```
-     */
+    /** How many unread messages there are, in total and per channel. */
     getUnreadOverview(): UnreadOverview {
         let totalUnread = 0;
         const channels: UnreadOverview['channels'] = [];
@@ -505,41 +428,12 @@ export class InboxManager {
         return { totalUnread, channels };
     }
 
-    /**
-     * Gets unread messages for a specific channel.
-     * Used by MCP tools to retrieve full message content for a channel.
-     *
-     * @param channelId - Discord channel ID
-     * @returns Array of unread messages (empty if channel has no unread messages)
-     *
-     * @example
-     * ```typescript
-     * const messages = inboxManager.getChannelMessages(channelId);
-     * for (const msg of messages) {
-     *   console.log(`${msg.author}: ${msg.content}`);
-     * }
-     * ```
-     */
+    /** The unread messages of one channel. */
     getChannelMessages(channelId: ChannelId): UnreadMessage[] {
         return (this.unreadMessages.get(channelId) ?? []).filter(m => !m.isRead);
     }
 
-    /**
-     * Gets a specific message by ID.
-     * Used to retrieve individual message details.
-     *
-     * @param channelId - Discord channel ID
-     * @param messageId - Discord message ID
-     * @returns The message if found, undefined otherwise
-     *
-     * @example
-     * ```typescript
-     * const message = inboxManager.getMessage(channelId, messageId);
-     * if (message) {
-     *   console.log(`Found: ${message.author}: ${message.content}`);
-     * }
-     * ```
-     */
+    /** A message that a search listed as unread mail, also when it is read by now. */
     getMessage(channelId: ChannelId, messageId: string): UnreadMessage | undefined {
         return (this.unreadMessages.get(channelId) ?? []).find(msg => msg.id === messageId);
     }
@@ -553,19 +447,9 @@ export class InboxManager {
     }
 
     /**
-     * Marks specific messages as read and updates checkpoint.
-     * Updates both in-memory state and persistent checkpoint storage: `loadUnread` does not list
-     * them again, and `replayUnhandled` does not submit them again unless an older received
-     * message is still unhandled (see {@link CheckpointManager.recordRead}).
-     *
-     * @param channelId - Discord channel ID
-     * @param messageIds - Array of message IDs to mark as read
-     *
-     * @example
-     * ```typescript
-     * // Mark specific messages as read after processing
-     * await inboxManager.markAsRead(channelId, ['msg1', 'msg2', 'msg3']);
-     * ```
+     * Marks messages as read, in memory and in the checkpoint: `loadUnread` does not list them again,
+     * and `replayUnhandled` does not submit them again unless an older received message is still
+     * unhandled (see {@link CheckpointManager.recordRead}).
      */
     async markAsRead(channelId: ChannelId, messageIds: string[]): Promise<void> {
         // Stryker disable next-line llm: the map is only written at loadUnread with non-empty arrays, so `|| []` is unreachable and a missing channel falls through to a zero-iteration loop with no checkpoint write, log or state change either way
@@ -597,9 +481,6 @@ export class InboxManager {
      * mail, in memory only: a receipt can be recorded between `loadUnread` and the replay, and the
      * message is then in both. A later catch-up does not list them again either. The replay itself
      * moves the HANDLED watermark.
-     *
-     * @param channelId - Discord channel ID
-     * @param messageIds - IDs of the replayed messages
      */
     markReplayed(channelId: ChannelId, messageIds: ReadonlySet<string>): void {
         for(const messageId of messageIds) {
@@ -607,19 +488,7 @@ export class InboxManager {
         }
     }
 
-    /**
-     * Marks all messages in a channel as read and updates checkpoint.
-     * Convenience method for clearing all unread messages in a channel.
-     *
-     * @param channelId - Discord channel ID
-     *
-     * @example
-     * ```typescript
-     * // Mark entire channel as read
-     * await inboxManager.markChannelRead(channelId);
-     * console.log('Channel marked as read');
-     * ```
-     */
+    /** Marks all messages of a channel as read, as {@link markAsRead} does. */
     async markChannelRead(channelId: ChannelId): Promise<void> {
         const messages = this.unreadMessages.get(channelId) ?? [];
         this.setRead(messages);
@@ -649,21 +518,7 @@ export class InboxManager {
      * channel in this process; and the messages that can be missing before this one, at the first
      * receipt after the start and after each loss of the connection, unless Izzy already knows of them.
      *
-     * @param channelId - Discord channel ID
-     * @param guildId - Channel scope where the channel exists
-     * @param messageId - Discord message ID received
-     * @param timestamp - ISO 8601 timestamp of the message
-     *
-     * @example
-     * ```typescript
-     * // On receipt of a new message
-     * await inboxManager.recordActivity(
-     *   channelId,
-     *   guildId,
-     *   message.id,
-     *   message.timestamp
-     * );
-     * ```
+     * @param timestamp - ISO 8601 creation time of the message
      */
     async recordActivity(channelId: ChannelId, guildId: ChannelScope, messageId: string, timestamp: string): Promise<void> {
         // The connection can be lost between the arrival of a message and its receipt.
@@ -707,19 +562,11 @@ export class InboxManager {
     }
 
     /**
-     * Advances the per-channel HANDLED watermark once a batch's envelope has finished being
-     * handled (sent, `@@NO_RESPONSE@@` skip, or outbox-queued). Delegates to
-     * {@link CheckpointManager.updateHandled}, which is a no-op when the existing watermark is
-     * already at or ahead of `messageId` and throws if the channel has no checkpoint yet.
+     * Records that a batch of messages was handled, up to `messageId`. Call it only after the
+     * message's receipt was recorded: see {@link CheckpointManager.updateHandled}, which throws
+     * otherwise.
      *
-     * @param channelId - Discord channel ID
-     * @param messageId - Discord message ID (snowflake) of the newest message in the handled batch
      * @param at - ISO 8601 creation time of that message
-     *
-     * @example
-     * ```typescript
-     * await inboxManager.recordHandled(channelId, newestBatchMessage.id, newestBatchMessage.createdAt.toISOString());
-     * ```
      */
     async recordHandled(channelId: ChannelId, messageId: string, at: string): Promise<void> {
         await this.checkpointManager.updateHandled(channelId, messageId, at);
@@ -771,33 +618,21 @@ export class InboxManager {
     }
 
     /**
-     * Replays messages that a former process received (checkpointed via
-     * `recordActivity`/`updateLastSeen`) but never handled before its stop or crash — everything
-     * after each channel's HANDLED watermark, up to and including its last-seen message, and the
-     * unanswered stretches that earlier starts could not finish. Used by the boot sequence (P10) to
-     * answer the received-but-unhandled messages, via a dedicated Discord search per channel rather
-     * than the in-memory unread map (`loadUnread`/`unreadMessages` are untouched by this method).
-     * Messages that arrived live in this process are not replayed: the ingress gate holds them.
+     * Finds the messages that a former process received but did not handle: those after each channel's
+     * HANDLED watermark, up to and including its last-seen message, and the unanswered stretches that
+     * earlier starts could not finish. Messages that arrived live in this process are not among them:
+     * the ingress gate holds those. The unread mail does not change.
      *
-     * The watermark is one position per channel, not a state per message: within one process, a
-     * message whose turn failed is passed over once a later message of its channel is handled.
+     * - The watermark is one position per channel, not a state per message: within one process, a
+     *   message whose turn failed is passed over once a later message of its channel is handled.
+     * - A channel without a watermark has no known baseline, and nothing of it is replayed.
+     * - A message older than `maxCatchUpAgeDays` is not replayed.
+     * - A channel whose search fails, or does not end within 15 seconds, is logged and skipped, so
+     *   that it cannot keep the others from being replayed; the next start tries it again.
+     *   {@link listUnsearched} then names it, unless Discord says that it is deleted or that the bot
+     *   cannot see it.
      *
-     * A channel with no `handled` field has no known replay baseline and replays nothing. A channel
-     * whose last-seen message is not newer than its watermark has nothing unhandled, and one whose
-     * last-seen message is older than `maxCatchUpAgeDays` (the limit of `loadUnread`) is too old;
-     * both are skipped without querying Discord. No replay goes back further than that limit,
-     * so an older unanswered message is not replayed. A channel whose search fails, or does not end
-     * within 15 seconds, is logged and skipped, so that it cannot keep the others from being
-     * replayed; the next start tries it again. {@link listUnsearched} then names it, unless Discord
-     * says that it is deleted or that the bot cannot see it.
-     *
-     * @returns Unread messages for every unhandled channel, channel-major (grouped per channel,
-     * each channel's messages in ascending snowflake/id order)
-     *
-     * @example
-     * ```typescript
-     * const replayed = await inboxManager.replayUnhandled();
-     * ```
+     * @returns The messages, grouped by channel and oldest first in each
      */
     async replayUnhandled(): Promise<UnreadMessage[]> {
         const checkpoints = await this.checkpointManager.listAll();

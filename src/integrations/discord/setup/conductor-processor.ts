@@ -1,22 +1,7 @@
 /**
- * Bridges the long-lived conversation {@link Conductor} onto Discord's `MessageProcessor`
- * contract (P9, design section 3.1/6): every call builds one envelope from its batch (attachments
- * fetched, names resolved, the per-turn channel list, the author's own timezone for the stamp
- * and time header), submits it to the conductor with the coordinator's own `AbortSignal` (so the
- * existing debounce/withdraw/interrupt contract at message-coordinator.ts is preserved
- * unmodified), and maps the settled `TurnResult` back onto `ProcessResult`, with what the conductor
- * recorded of an interrupted turn's partial work. It wires NO turn synopsis handler: that lives in
- * the session core (`src/agent/session/turn-synopsis.ts`), attached once per session by
- * `src/app/sessions.ts`, so every turn kind gets one — not only a human Discord envelope.
- * The coordinator's own continuation-context handling
- * (message-coordinator.ts) turns that captured progress into a `ContinuationContext` on the NEXT
- * processor call; this module renders its `partialWork` into a `[RESUME NOTE]` block (via
- * `buildContinuationNote`) on the resubmitted envelope, so the interruption's progress still reaches
- * Claude even though the interrupting messages arrive as a fresh envelope.
- *
- * It writes no state-machine state at all: presence and activity-phase transitions are read
- * directly off the conductor's own ledger (composed by `presence-setup.ts`'s
- * `setupConductorPresence`), never written by this processor.
+ * Runs one batch of Discord messages as one turn of the conversation session. The coordinator's
+ * `AbortSignal` goes with the submit, so that it can withdraw or interrupt the turn. What an
+ * interrupted turn had done comes back in `ProcessResult`, and the coordinator hands it to the next call.
  *
  * @module integrations/discord/setup/conductor-processor
  */
@@ -148,17 +133,11 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             envelopeId: envelope.id, contextUsagePercent: result.contextUsagePercent, status: result.status,
         }, 'Conductor turn settled');
 
-        // Gap 2 (post-compaction reset inputs): only mark when the envelope actually reached the
-        // SDK — a withdrawn envelope's memory block/events delta/state-top-set delta were never
-        // shown to Claude, so marking them seen would wrongly skip the real injection next time
-        // (Q9: `markStateTopSetSeen` gated here exactly like `markEventsSeen`). Every mark takes the
-        // read that this envelope was built from, not the present state (#270): what the perch
-        // session, or Izzy, wrote during the turn is new to the next one. `markInjected` is
-        // unconditional on a non-withdrawn submit (R1) — not further gated on `shouldInjectMemory`
-        // — because the fingerprint recorded is always the block actually loaded this turn: when
-        // `shouldInjectMemory` was false the block was unchanged, so re-recording the same
-        // fingerprint is a no-op; when it was true, this is exactly the mark the next turn's
-        // comparison needs.
+        // A withdrawn envelope never reached the SDK, so nothing in it was seen, and the next turn must
+        // carry it. Every mark takes the read that this envelope was built from, not the present state
+        // (#270): what the perch session, or Izzy, wrote during the turn is new to the next one.
+        // `markInjected` needs no test of `shouldInjectMemory`: without an injection the block is the
+        // one that was marked before.
         if(result.status !== 'withdrawn') {
             // All synchronous, in-memory marks: none can throw and take the completed reply down.
             contextPolicy.markEventsSeen(eventsRead.readAtMs);

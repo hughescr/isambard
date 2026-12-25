@@ -80,14 +80,9 @@ export interface SubmitConductorEnvelopeDeps extends Pick<ConversationSession, '
 }
 
 /**
- * Submits `envelope` to `deps.conductor` and, when it produced a response, delivers
- * that response exactly once via `conductor.deliver` + {@link sendEnvelopeResponse} —
- * the same idempotent path the live coordinator uses (`setup/coordinator-setup.ts`), so this
- * submission and a live one can never double-deliver the same envelope id. A delivery failure
- * (no well-known channel, or a send that neither sent nor queued) is logged and swallowed; only a
- * rejected `submit` rejects.
- * @param envelope The envelope to submit — see {@link QueryEnvelope}.
- * @param deps See {@link SubmitConductorEnvelopeDeps}.
+ * Submits `envelope` and delivers its response, if there is one, through `conductor.deliver`, so that
+ * no response is posted twice for one envelope id. A delivery failure (no well-known channel, or a
+ * send that neither sent nor queued) is logged and swallowed; only a rejected `submit` rejects.
  * @returns How the turn ended. A turn that ran out of retries, was interrupted or was withdrawn
  * resolves too, so a caller that records the work as done must check for `status: 'completed'`.
  */
@@ -169,36 +164,17 @@ export interface RunConductorInboxInitParams extends SubmitConductorCatchUpParam
 }
 
 /**
- * The Discord side of boot-time crash recovery (P10), run once through the bot's recovery adapter
- * when the session supervisor (`src/app/runtime.ts`) runs recovery: loads unread mail, loads the
- * recovery through `recoveryRuntime.loadRecovery()`, then runs the runtime's boot sequence
- * (`recoveryRuntime.runBoot`) exactly once to redeliver anything a crash left undelivered and
- * replay anything received-but-unhandled, opening the ingress gate always (even with nothing to
- * replay — a boot with no crash-recovery work still needs its live-message buffer drained). Once
- * that sequence resolves, this function builds and submits ONE merged boot envelope (R1: the boot
- * bundle and the Discord catch-up merge into a single envelope on the Discord side) via
- * {@link submitMergedBootEnvelope} — unread overview, events since the journal-derived
- * `lastKnownAt` mark, recovery's lost tasks, and separate lists of replies this boot sent or
- * queued again — submitted with a turn or appended without one per the envelope's own contract
- * (see `buildCatchupEnvelope`'s doc).
+ * The Discord side of the recovery at a start, run once after the conversation session has opened. It
+ * loads the unread mail, delivers the replies that a crash left undelivered, replays the messages
+ * that were received but not handled, opens the ingress gate, and then tells Izzy about the unread
+ * mail, the lost tasks, the recent events and those replies in ONE merged envelope.
  *
- * Perch's `triggerOnStartup` test mode means perch handles everything this boot: recovery
- * (undelivered redelivery, replay, the gate opening) still runs unconditionally below so a crash
- * is never silently dropped, but the merged boot envelope itself is suppressed entirely —
- * mirroring the oneshot branch's own "perch scheduler handles presence, no action needed here"
- * comment.
- *
- * `Conductor.open()` (already awaited by the session supervisor before this runs) read the journal
- * itself and found the lost tasks, which `loadRecovery()` passes on. The replies to deliver come
- * from a fresh read, because a reply can finish between that open and this function.
- *
- * `submitReplay` (composed here, since the boot sequence itself never builds an envelope — see
- * `agent/session/boot-sequence.ts`'s module doc) and the merged boot envelope both submit through
- * `conductor.submit` and then deliver any response through the SAME
- * `conductor.deliver` + {@link sendEnvelopeResponse} idempotency path the live
- * coordinator uses (`setup/coordinator-setup.ts`), so a boot-time submission and a live one can
- * never double-deliver the same envelope id.
- * @param params See {@link RunConductorInboxInitParams}.
+ * - The gate opens in every case, also with nothing to recover and after a failure, or the live
+ *   messages in its buffer would never be answered.
+ * - The lost tasks are those that `Conductor.open()` found. The replies to deliver come from a fresh
+ *   read of the journal, because a reply can finish between that open and this function.
+ * - In perch's `triggerOnStartup` test mode there is no merged envelope. The recovery still runs, so
+ *   that nothing from a crash is dropped silently.
  */
 export async function runConductorInboxInit(params: RunConductorInboxInitParams): Promise<void> {
     const {
@@ -259,8 +235,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * channel's HANDLED watermark to its newest replayed message. A completed turn with no reply
      * counts: Izzy saw the messages and chose not to answer. A failed, interrupted or withdrawn
      * turn, or a rejected submission, must NOT advance the watermark, or a later boot could never
-     * replay the unanswered messages (see the sibling `catch` in {@link submitReplay}, which keeps
-     * one channel's failure from blocking the rest).
+     * replay the unanswered messages.
      *
      * Adds the message ids of a completed turn to `completedIds` and takes them out of the unread
      * mail before it records the watermark: even if that write fails, Izzy has seen them.
@@ -325,25 +300,15 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
     }
 
     /**
-     * Builds and submits the R1 merged boot envelope: reads `contextPolicy.eventsDelta()` against
-     * the mark {@link seedEventsMark} already seeded (BEFORE the ingress gate opened — see that
-     * function's own doc for the concurrency hazard seeding here, after the gate is open, used to
-     * create); submits with a turn (`submitAndDeliverConductorEnvelope`, `{ priority: 'normal' }`)
-     * when the envelope is a query envelope (unread mail or a lost task), or appends it
-     * without opening one (`conductor.appendWithoutTurn`) otherwise; advances the
-     * mark to the time of the read via `markEventsSeen()` only AFTER submission, so neither a
-     * failure partway through, a withdrawn turn nor a refused append marks events seen that were
-     * never actually surfaced.
+     * Submits the merged envelope, or nothing at all when there is nothing to report. Unread mail or a
+     * lost task opens a turn; anything else, such as a channel that could not be searched, is
+     * appended without one.
      *
-     * Submits NOTHING at all — never calls `submit` nor `appendWithoutTurn` — when there is
-     * genuinely nothing to report (no unread mail, no channel that could not be searched, no lost
-     * task, no events delta, and no reply sent or queued again): the acceptance criterion is "a
-     * resume boot with nothing to report ... submits no envelope", not an envelope containing only a header and a time stamp. The events mark is
-     * still advanced via `markEventsSeen()` in this case too — the delta was computed (and found
-     * empty) either way, so there is nothing lost by moving the mark forward.
-     *
-     * Records the unread mail as reported, unless the turn that had to report it did not complete:
-     * the next boot then looks for the same mail again.
+     * The events mark moves to the time of the read, also when there was nothing to report. It stays
+     * after a rejected submission, a withdrawn turn or a refused append, because Izzy never saw those
+     * events. A turn that failed or was interrupted counts as having shown them, so the mark moves.
+     * The unread mail counts as reported unless the turn that had to report it did not complete: the
+     * next boot then looks for the same mail again.
      */
     async function submitMergedBootEnvelope(lostTasks: string[]): Promise<void> {
         const eventsRead = await contextPolicy.eventsDelta();
@@ -395,16 +360,9 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
     }
 
     /**
-     * Seeds `contextPolicy`'s events mark from `knownAt` (or the `bootEventsWindowMs` fallback)
-     * — called BEFORE the boot sequence opens the ingress gate, not from inside
-     * `submitMergedBootEnvelope` after it already has. A Discord message buffered during boot is
-     * released the moment the gate opens; if the mark were seeded only later (inside
-     * `submitMergedBootEnvelope`, which runs AFTER the boot sequence resolves), a live turn
-     * released by that gate could call `contextPolicy.eventsDelta()` — and, on a non-withdrawn
-     * submit, its own `markEventsSeen()` — concurrently with this boot sequence moving the mark
-     * backwards to `knownAt`, an order-dependent race with no single correct outcome. Seeding
-     * here, before any live traffic can possibly observe or advance the mark, removes the window
-     * entirely: by the time the gate opens, the mark already holds its boot-time value.
+     * Sets the events mark to `knownAt`, or to the start of the fallback window. Call it BEFORE the
+     * ingress gate opens: from then on a live turn can read and move the mark, and setting it back
+     * later would race with that turn.
      */
     function seedEventsMark(knownAt: Date | undefined): void {
         const seedMs = knownAt?.getTime() ?? (Date.now() - (bootEventsWindowMs ?? DEFAULT_BOOT_EVENTS_WINDOW_MS));
@@ -428,10 +386,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
 
         const { recovery, lostTasks, knownAt } = await recoveryRuntime.loadRecovery();
 
-        // R1 concurrency fix: seed BEFORE the boot sequence opens the ingress gate — see
-        // seedEventsMark's own doc for the race this ordering removes. Skipped entirely when
-        // this boot's merged envelope is suppressed (perch testMode), matching
-        // submitMergedBootEnvelope's own skipCatchUp gate below.
+        // The mark belongs to the merged envelope, so it is left alone when there is none.
         if(!skipCatchUp) {
             seedEventsMark(knownAt);
         }

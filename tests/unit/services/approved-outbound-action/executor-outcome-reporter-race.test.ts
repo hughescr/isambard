@@ -17,7 +17,7 @@ import type { ServiceHealthRegistry } from '@/services/health-registry';
 /**
  * Drives the real {@link ApprovedOutboundActionBackend} on an in-memory SQLite database through
  * the real executor, outcome reporter, outcome delivery and escalation handler, so every guard of
- * the store (design §5.9: claim, settle, resolve, escalate, outcome markers) is exercised
+ * the store (claim, settle, resolve, escalate, outcome markers) is exercised
  * where production meets it, not assumed. The store's methods are async wrappers over synchronous
  * transactions, so an interleaving of two actors is driven by ordering the awaited calls: a
  * wrapper around one method lets a rival write land between the listing and the guarded write.

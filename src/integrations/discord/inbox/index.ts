@@ -1,15 +1,4 @@
-/**
- * Discord Inbox Module
- *
- * Provides session gap tracking functionality for the Discord bot.
- * Tracks unread messages when the bot is offline and provides them
- * to the agent via MCP tools.
- *
- * Key components:
- * - CheckpointManager: Persists last-seen timestamps per channel
- * - InboxManager: Manages in-memory unread message queue
- * - Types: Zod schemas for checkpoints, messages, and summaries
- */
+/** The Discord inbox: finds the messages that Izzy missed, and remembers how far each channel was handled. */
 
 // Checkpoint Manager
 export { CheckpointManager } from './checkpoint-manager';

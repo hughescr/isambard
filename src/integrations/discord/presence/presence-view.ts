@@ -1,15 +1,7 @@
 /**
- * Presence composed from ledgers.
- *
- * A pure composer over the conversation and perch session ledgers that renders design doc
- * section 8's presence text: `((💬🦉){1,2}|💤) • 2 🔬 1 🪾 1 ⌚ • <turn synopsis or status>`. The prefix —
- * session indicators, task/workflow/monitor counts (zeros omitted), and a compacting marker —
- * is a fixed prefix that is NEVER truncated; the digest fills the remaining budget of Discord's
- * 128-code-unit custom-status limit, cut at a word boundary and dropped when fewer than 12
- * characters remain.
- *
- * Every export here is pure over its inputs (or an injected clock): no `Date.now()`, no I/O.
- * These are the units that carry the 100% mutation requirement for this package.
+ * Composes the bot's Discord status from the ledgers of both sessions:
+ * `💬🦉 • 2 🔬 1 🪾 1 ⌚ • <turn synopsis or status>`, with `💤` when neither session has a turn. Everything
+ * here is pure over its inputs or an injected clock.
  *
  * @module integrations/discord/presence/presence-view
  */

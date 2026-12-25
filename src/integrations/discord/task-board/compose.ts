@@ -1,13 +1,9 @@
 /**
- * Board composition: turns the session ledgers' task lists into one {@link TaskBoardView} per
- * board — the tasks a single turn launched in a single channel.
- *
- * Pure over its inputs and the injected `now`: no clock, no I/O, no LLM. A task with no `turnId`
- * (one made outside a turn) has nowhere to post and produces no board. A task with a turn but no
- * `channelId` — launched from a turn the SDK started on its own, such as a bare `notification`
- * turn or a background-work wake whose launch record was never found — posts to the caller's
- * fallback channel for its ledger role (the same rule wake delivery applies to such a turn's
- * reply), and is dropped when that role has no fallback.
+ * Composes one board for the tasks that one turn started in one channel. A task with no `turnId` has
+ * no board. A task with a turn but no `channelId` comes from a turn that the SDK started by itself (a
+ * bare `notification` turn, or a wake whose launch record was not found). It goes to the fallback
+ * channel of its ledger role, as wake delivery does with the reply of such a turn, and has no board
+ * when the role has no fallback.
  *
  * @module integrations/discord/task-board/compose
  */

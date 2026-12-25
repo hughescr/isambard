@@ -140,52 +140,34 @@ function givesUpPing(err: unknown, actionId: string): boolean {
 }
 
 /**
- * Deliver one approved action's outcome through Discord: tell Izzy through the shared
- * notification bridge, and write the outcome over the approval card the admin clicked. The card
- * is edited through its channel (interaction tokens expire after 15 minutes; the bot authored
- * the card, so it may edit it), after any pending-card edit still in flight from the approve
- * click (see {@link ApprovalCardEditGate}). Resolves false — so the outcome reporter retries on
- * a later pass — when the notice could not be recorded or the card
- * could not be reached yet (Discord not connected, or the channel lookup or edit failed in any
- * way that is not a final refusal). A card that can never be edited (its channel gone or not a text
- * channel, or Discord answered 400, 403 or 404: {@link isFinalRefusal}) is logged and given up on,
- * so it cannot hold Izzy's report hostage. The notice and its outcome marker commit together before the card edit;
- * a later pass (including after restart) retries only the card. If that
- * conditional write finds a newer revision, the stale card edit is skipped. A notice survives
- * the card edit until its turn succeeds; a crash before acknowledgement may repeat it.
+ * Tells Izzy the outcome of an approved action, and writes it over the approval card. Resolves false
+ * when a later pass must try again: the row has changed, Discord is not connected, or a lookup or an
+ * edit failed without a final refusal ({@link isFinalRefusal}). A card that can never be edited is
+ * given up on, so that it does not keep the report open for ever.
  *
- * An escalated unknown outcome (#125) is delivered the same way, on the same reporter loop, so
- * its card edit is ordered with every other outcome of the row: the card gains the admin's
- * controls, and Izzy is not told again (unless they have not yet taken the interim report). Once
- * the card shows the controls (or can never be edited), the admin is pinged in the admin channel,
- * mentioning only the admin and linking the card; a row whose card cannot be edited gets the
- * controls on the ping itself — whether or not Izzy has been told. The ping is sent only while the
- * row has no admin-ping record, and recorded (in its own item, see the backend) once Discord
- * accepted it, so it goes out once per row: a later unknown episode only regains the controls,
- * and a ping that carried them stands in for the card in every later outcome of the row (an
- * ordinary one removes its buttons and its alert). A ping whose result is unclear (any of its
- * tries timed out or met a network or server error, even if a later one was refused) is neither
- * recorded nor given up: a later pass looks for it among the bot's own messages in the newest 100
- * of the admin channel before sending, and records it if it is there. The same look finds a ping
- * whose separate database write a crash prevented. Such a ping can still be sent twice when it has
- * scrolled past those 100 messages by then, when Discord refuses to show the history, or when it
- * carried the controls of an earlier unknown episode.
+ * - The card is edited through its channel, since an interaction token expires after 15 minutes.
+ * - The notice and its marker are stored together before the card edit, so a later pass, also after
+ *   a restart, retries only the card. The notice stays stored until its turn succeeds; a crash
+ *   before that is acknowledged may repeat it.
+ * - Every edit holds the card on the {@link ApprovalCardEditGate}. An escalated card is redrawn only
+ *   if a re-read during the hold finds the row still unknown at the escalated revision: old controls
+ *   must never cover a decision or a later outcome. The row's next report then draws the card.
  *
- * If the row's outcome becomes known before its ping is recorded, the report of that outcome looks
- * for a ping that carries the row's controls, once Izzy has the notice and the card is done with.
- * It records the ping as the stand-in and resolves false, so that the next pass draws the outcome
- * on it like on any stand-in. The look is made only for a row without a ping record that
- * {@link mayHaveBeenEscalated}, so an ordinary report costs no extra request, and not while the
- * row is unknown again. It is cosmetic (the controls of a past episode do nothing), so it is tried
- * once: when the look or the record fails, or the ping has scrolled past those 100 messages, the
- * report completes and the ping keeps its alert and its buttons.
+ * An outcome that is unknown for 24 hours (#125) puts the admin's controls on the card. Izzy is not
+ * told again, unless they have not yet taken the interim report. Then the admin is pinged, once per
+ * row:
  *
- * Every card edit holds the card exclusively on the {@link ApprovalCardEditGate}, as the admin's
- * escalation buttons do, and an escalated card is redrawn only if a consistent re-read, taken
- * while holding it, finds the row still unknown at the escalated revision: so an escalation
- * waiting behind the admin's Resend or Mark sent (or one a check or late success overtook) never
- * paints stale controls over the card that records the decision. It is left instead to the row's
- * own next report.
+ * - The ping links the card. When the card cannot be edited, the ping carries the controls itself and
+ *   stands in for the card in every later outcome; an ordinary one removes its buttons and alert.
+ * - The ping is recorded only once Discord accepted it. After an unclear result (any try timed out or
+ *   met a network or server error, even if a later one was refused), or a crash before the record, a
+ *   later pass looks for it among the bot's own messages in the newest 100 of the admin channel
+ *   before it sends. It can still go out twice: when it has scrolled past those 100, when Discord
+ *   refuses to show the history, or when it carried the controls of an earlier unknown episode.
+ * - When the outcome becomes known before the ping is recorded, that report looks once for a ping
+ *   with the row's controls, records it as the stand-in and resolves false, so the next pass draws
+ *   on it. It looks only for a row that {@link mayHaveBeenEscalated}, so an ordinary report costs no
+ *   extra request. When the look fails, the ping keeps its buttons, which then do nothing.
  */
 export function createApprovedActionOutcomeDelivery(deps: ApprovedActionOutcomeDeliveryDeps): ApprovedActionOutcomeDelivery {
     const cardEdits = deps.cardEdits ?? approvalCardEditGate;

@@ -114,38 +114,8 @@ export interface MessageSearchService {
 }
 
 /**
- * Creates a message search service that orchestrates fetcher and summarizer.
- *
- * The service fetches messages directly from Discord API and applies filtering:
- * - Messages are fetched from Discord API in the specified time range
- * - Results are filtered by text query and author if provided
- * - Overflow messages beyond the limit are summarized using Haiku, unless the caller declines
- *
- * @param options - Configuration options
- * @returns MessageSearchService instance
- *
- * @example
- * ```typescript
- * const searchService = createMessageSearchService({
- *   fetcher: createMessageFetcher(discordClient),
- *   summarizer: createMessageSummarizer({ anthropicClient }),
- * });
- *
- * // Search with time range and query
- * const results = await searchService.searchMessages({
- *   channelId: createChannelId('123456789012345678'),
- *   query: 'deployment',
- *   startTime: new Date('2025-01-01'),
- *   endTime: new Date('2025-01-15'),
- *   limit: 20,
- * });
- *
- * // Get recent messages
- * const recent = await searchService.getRecentMessages('123456789012345678', 50);
- *
- * // Get specific message
- * const message = await searchService.getMessageById('123456789012345678', '987654321098765432');
- * ```
+ * Creates the message search. Discord is asked only for a time range; the text and the author are
+ * filtered here, among the messages that were fetched.
  */
 export function createMessageSearchService(options: MessageSearchServiceOptions): MessageSearchService {
     const {
