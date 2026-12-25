@@ -91,7 +91,7 @@ describe('CheckpointManager', () => {
 
         test.each<[string, () => Promise<unknown>]>([
             ['load', () => manager.load(channelId)],
-            ['initializeIfMissing', () => manager.initializeIfMissing(channelId, guildId)],
+            ['initializeIfMissing', () => manager.initializeIfMissing(channelId, guildId, now)],
             ['updateLastSeen', () => manager.updateLastSeen(channelId, guildId, now, '300')],
             ['recordRead', () => manager.recordRead(channelId, guildId, '300', now)],
             ['updateHandled', () => manager.updateHandled(channelId, '300', now)],
@@ -116,17 +116,6 @@ describe('CheckpointManager', () => {
     });
 
     describe('initializeIfMissing', () => {
-        test('puts a fresh checkpoint stamped with the current time when none exists', async () => {
-            jest.useFakeTimers();
-            jest.setSystemTime(new Date(now));
-
-            const result = await manager.initializeIfMissing(channelId, guildId);
-
-            expect(result).toEqual(checkpoint());
-            expect(store.put).toHaveBeenCalledTimes(1);
-            expect(store.put).toHaveBeenCalledWith(key, checkpoint());
-        });
-
         test('starts a fresh checkpoint at the time since when messages can be missing', async () => {
             jest.useFakeTimers();
             jest.setSystemTime(new Date(now));
@@ -134,19 +123,19 @@ describe('CheckpointManager', () => {
             const result = await manager.initializeIfMissing(channelId, guildId, '2025-01-24T09:00:00.000Z');
 
             expect(result).toEqual(checkpoint({ lastSeenAt: '2025-01-24T09:00:00.000Z' }));
-            expect(store.stored(key)).toEqual(result);
+            expect(store.put.mock.calls).toEqual([[key, result]]);
         });
 
         test('returns an existing checkpoint without putting', async () => {
             const existing = checkpoint({ lastSeenMessageId: '111222333' });
             store.seed(key, existing);
 
-            await expect(manager.initializeIfMissing(channelId, guildId)).resolves.toEqual(existing);
+            await expect(manager.initializeIfMissing(channelId, guildId, now)).resolves.toEqual(existing);
             expect(store.put).not.toHaveBeenCalled();
         });
 
         test('initializes a checkpoint with DM as guildId', async () => {
-            const result = await manager.initializeIfMissing(channelId, 'DM');
+            const result = await manager.initializeIfMissing(channelId, 'DM', now);
             expect(result.guildId).toBe('DM');
             expect(store.put).toHaveBeenCalledTimes(1);
         });
@@ -155,8 +144,8 @@ describe('CheckpointManager', () => {
             const initial = { messageId: '111222332', at: '2025-01-24T09:59:59.999Z' };
 
             await Promise.all([
-                manager.initializeIfMissing(channelId, guildId),
-                manager.updateLastSeen(channelId, guildId, now, '111222333', { justBefore: initial, unreadPending: true, oldestAt: '2025-01-17T10:00:00.000Z' }),
+                manager.initializeIfMissing(channelId, guildId, now),
+                manager.updateLastSeen(channelId, guildId, now, '111222333', { justBefore: initial, unreadPending: true, missingSince: now, oldestAt: '2025-01-17T10:00:00.000Z' }),
             ]);
 
             expect(store.stored(key)).toMatchObject({ lastSeenAt: now, lastSeenMessageId: '111222333', handled: initial });
@@ -278,7 +267,7 @@ describe('CheckpointManager', () => {
 
         test('stores the initial handled watermark only when the channel has none', async () => {
             const initial = { messageId: '111222332', at: '2025-01-24T09:59:59.999Z' };
-            const receipt = { unreadPending: false, oldestAt: '2025-01-17T10:00:00.000Z' };
+            const receipt = { unreadPending: false, missingSince: now, oldestAt: '2025-01-17T10:00:00.000Z' };
             store.seed(key, checkpoint());
             const first = await manager.updateLastSeen(channelId, guildId, now, '111222333', { justBefore: initial, ...receipt });
             expect(first.handled).toEqual(initial);
@@ -293,7 +282,8 @@ describe('CheckpointManager', () => {
             const before = '2025-01-24T09:00:00.000Z';
             const oldestAt = '2025-01-17T10:00:00.000Z';
             const justBefore = { messageId: '299', at: '2025-01-24T09:59:59.999Z' };
-            const receipt = { justBefore, unreadPending: true, oldestAt };
+            // Before the position of each stored checkpoint, so that a mix-up of the two shows.
+            const receipt = { justBefore, unreadPending: true, missingSince: '2025-01-24T07:00:00.000Z', oldestAt };
             const unread = { kind: 'unread' as const, after: { messageId: '200', at: before }, through: { messageId: '299', at: now } };
             const unanswered = { kind: 'unanswered' as const, after: { messageId: '100', at: before }, through: { messageId: '200', at: before } };
             const answeredTo = (messageId: string): Partial<DiscordChannelCheckpoint> => ({ lastSeenAt: before, lastSeenMessageId: '200', handled: { messageId, at: before } });
@@ -335,8 +325,8 @@ describe('CheckpointManager', () => {
                 expect(await manager.updateLastSeen(channelId, guildId, now, '300', receipt)).toMatchObject({ handled });
             });
 
-            test('a new channel has nothing to keep', async () => {
-                const result = await manager.updateLastSeen(channelId, guildId, now, '300', receipt);
+            test('a new channel has nothing to keep when Izzy knows of everything before the message', async () => {
+                const result = await manager.updateLastSeen(channelId, guildId, now, '300', { ...receipt, unreadPending: false });
 
                 expect(result.handled).toEqual(justBefore);
                 expect(result.unrecovered).toBeUndefined();
@@ -395,14 +385,14 @@ describe('CheckpointManager', () => {
                 ['earlier than the message', before, [{ kind: 'unread' as const, after: { at: before }, through: { messageId: '299', at: now } }]],
                 ['at the time of the message', now, [{ kind: 'unread' as const, after: { at: now }, through: { messageId: '299', at: now } }]],
                 ['later than the message', '2025-01-24T10:00:00.001Z', undefined],
-            ])('a new channel keeps the unread mail since a loss of the connection that was %s', async (_name, missingSince, unrecovered) => {
+            ])('a new channel keeps the unread mail since a time that is %s', async (_name, missingSince, unrecovered) => {
                 const result = await manager.updateLastSeen(channelId, guildId, now, '300', { ...receipt, missingSince });
 
                 expect(result.handled).toEqual(justBefore);
                 expect(result.unrecovered).toEqual(unrecovered);
             });
 
-            test('a known channel keeps the unread mail since its last-seen message, not since the loss of the connection', async () => {
+            test('a known channel keeps the unread mail since its last-seen message, not since that time', async () => {
                 store.seed(key, checkpoint(answeredTo('200')));
 
                 expect(await manager.updateLastSeen(channelId, guildId, now, '300', { ...receipt, missingSince: now })).toMatchObject({ unrecovered: [unread] });

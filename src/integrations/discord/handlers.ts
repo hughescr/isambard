@@ -664,11 +664,7 @@ export function createMessageHandler(options: MessageHandlerOptions): (message: 
         // Track DM channel if this is a DM message
         if(dmTracker && isDM) {
             try {
-                await dmTracker.trackFromMessage(
-                    createUserId(message.author.id),
-                    createChannelId(message.channel.id),
-                    message.author.username
-                );
+                dmTracker.trackFromMessage(createUserId(message.author.id), createChannelId(message.channel.id));
             } catch (error) {
                 // Log tracking failure but continue processing message
                 logger.warn({

@@ -120,7 +120,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -136,7 +136,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       botId as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -152,7 +152,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '99999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -168,7 +168,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -190,13 +190,13 @@ describe('Discord Event Handlers', () => {
 
         it('should log warning and continue processing when DM tracking fails', async () => {
             const mockDmTracker = {
-                trackFromMessage: mock(() => Promise.reject(new Error('database write failed'))),
+                trackFromMessage: mock(() => { throw new Error('database write failed'); }),
             };
 
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
                 dmTracker:       mockDmTracker as unknown as DMTracker,
@@ -231,15 +231,15 @@ describe('Discord Event Handlers', () => {
             expect(context.userId).toBe('111111111111111111');
         });
 
-        it('should track a DM with the author id, the channel id and the author username', async () => {
+        it('should track a DM with the author id and the channel id', async () => {
             const mockDmTracker = {
-                trackFromMessage: mock(async () => undefined),
+                trackFromMessage: mock(() => undefined),
             };
 
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
                 dmTracker:       mockDmTracker as unknown as DMTracker,
@@ -254,13 +254,12 @@ describe('Discord Event Handlers', () => {
 
             await handler(dmMessage);
 
-            // The tracker keys the DM on the AUTHOR's user id + the CHANNEL's id + the author's
-            // username — passing the channel id where a user id belongs (or vice versa) would
-            // file the DM under the wrong contact, silently, since the tracker resolves ids.
+            // The tracker keys the DM on the AUTHOR's user id + the CHANNEL's id — passing the
+            // channel id where a user id belongs (or vice versa) would file the DM under the wrong
+            // contact, silently, since the tracker resolves ids.
             expect(mockDmTracker.trackFromMessage).toHaveBeenCalledWith(
                 '111111111111111111',
-                '444444444444444444',
-                'testuser'
+                '444444444444444444'
             );
         });
 
@@ -269,7 +268,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       botId as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -286,7 +285,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -300,7 +299,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => false), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => false) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -314,7 +313,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -336,7 +335,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -356,7 +355,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -380,7 +379,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       '999999999999999999' as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -403,7 +402,7 @@ describe('Discord Event Handlers', () => {
             const mockCoordinator = createMockCoordinator();
             const handler = createMessageHandler({
                 ingressGate:     createPassingIngressGate(),
-                channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                 botUserId:       botId as UserId,
                 coordinator:     mockCoordinator,
             });
@@ -423,13 +422,9 @@ describe('Discord Event Handlers', () => {
             function createMentionOnlyHandler(mockCoordinator: ReturnType<typeof createMockCoordinator>) {
                 return createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: {
-                        shouldProcess: mock((_channelId: ChannelId, _isDM: boolean, isMention: boolean) => isMention),
-                        getChannel:    mock(() => null),
-                        warmCache:     mock(() => Promise.resolve()),
-                    } as unknown as ChannelRegistryManager,
-                    botUserId:   '999999999999999999' as UserId,
-                    coordinator: mockCoordinator,
+                    channelRegistry: { shouldProcess: mock((_channelId: ChannelId, _isDM: boolean, isMention: boolean) => isMention) } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     mockCoordinator,
                 });
             }
 
@@ -465,13 +460,9 @@ describe('Discord Event Handlers', () => {
                 const shouldProcess = mock(async (_channelId: ChannelId, _isDM: boolean, isMention: boolean) => isMention);
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: {
-                        shouldProcess,
-                        getChannel: mock(() => null),
-                        warmCache:  mock(() => Promise.resolve()),
-                    } as unknown as ChannelRegistryManager,
-                    botUserId:   '999999999999999999' as UserId,
-                    coordinator: mockCoordinator,
+                    channelRegistry: { shouldProcess } as unknown as ChannelRegistryManager,
+                    botUserId:       '999999999999999999' as UserId,
+                    coordinator:     mockCoordinator,
                 });
 
                 mockMessage.content = content;
@@ -495,7 +486,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -518,7 +509,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -552,7 +543,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -593,7 +584,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -626,7 +617,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -646,7 +637,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       botId as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -686,7 +677,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       botId as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -709,7 +700,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       botId as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -732,7 +723,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -793,7 +784,7 @@ describe('Discord Event Handlers', () => {
                     mockCoordinator = createMockCoordinator();
                     handler = createMessageHandler({
                         ingressGate:      createPassingIngressGate(),
-                        channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                        channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                         botUserId:        '999999999999999999' as UserId,
                         coordinator:      mockCoordinator,
                         questionRegistry: mockQuestionRegistry,
@@ -830,7 +821,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -889,7 +880,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -927,7 +918,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -974,7 +965,7 @@ describe('Discord Event Handlers', () => {
 
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      createMockCoordinator(),
                     questionRegistry: mockQuestionRegistry,
@@ -1001,7 +992,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => shouldProcess), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => shouldProcess) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -1033,7 +1024,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -1092,7 +1083,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -1114,7 +1105,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -1134,7 +1125,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                     // No questionRegistry or answerClassifier
@@ -1165,7 +1156,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -1193,7 +1184,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -1227,7 +1218,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:      createPassingIngressGate(),
-                    channelRegistry:  { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry:  { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:        '999999999999999999' as UserId,
                     coordinator:      mockCoordinator,
                     questionRegistry: mockQuestionRegistry,
@@ -1266,7 +1257,7 @@ describe('Discord Event Handlers', () => {
             function handlerWith(shouldProcess: ReturnType<typeof mock>): (message: Message) => Promise<void> {
                 return createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess, getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess } as unknown as ChannelRegistryManager,
                     botUserId:       botId as UserId,
                     coordinator:     createMockCoordinator(),
                 });
@@ -1322,21 +1313,17 @@ describe('Discord Event Handlers', () => {
                 } as unknown as Message;
 
                 // Mock channelRegistry to return false for muted parent channel
-                const mockChannelRegistry = {
-                    shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
-                        // Thread itself is not muted, but parent is
-                        if(channelId === threadChannelId && !isMention && !isReplyToBot) {
-                            return true;
-                        }
-                        // Parent channel is muted
-                        if(channelId === parentChannelId && !isDM && !isMention && !isReplyToBot) {
-                            return false;
-                        }
+                const mockChannelRegistry = { shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
+                    // Thread itself is not muted, but parent is
+                    if(channelId === threadChannelId && !isMention && !isReplyToBot) {
                         return true;
-                    }),
-                    getChannel: mock(() => null),
-                    warmCache:  mock(() => Promise.resolve()),
-                };
+                    }
+                    // Parent channel is muted
+                    if(channelId === parentChannelId && !isDM && !isMention && !isReplyToBot) {
+                        return false;
+                    }
+                    return true;
+                }) };
 
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
@@ -1375,11 +1362,7 @@ describe('Discord Event Handlers', () => {
                 } as unknown as Message;
 
                 // Mock channelRegistry to return true for unmuted parent
-                const mockChannelRegistry = {
-                    shouldProcess: mock(() => true),
-                    getChannel:    mock(() => null),
-                    warmCache:     mock(() => Promise.resolve()),
-                };
+                const mockChannelRegistry = { shouldProcess: mock(() => true) };
 
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
@@ -1419,21 +1402,17 @@ describe('Discord Event Handlers', () => {
                 } as unknown as Message;
 
                 // Mock channelRegistry to return false for muted parent channel (without overrides)
-                const mockChannelRegistry = {
-                    shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
-                        // Mentions always override
-                        if(isMention) {
-                            return true;
-                        }
-                        // Parent channel is muted
-                        if(channelId === parentChannelId && !isDM && !isReplyToBot) {
-                            return false;
-                        }
+                const mockChannelRegistry = { shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
+                    // Mentions always override
+                    if(isMention) {
                         return true;
-                    }),
-                    getChannel: mock(() => null),
-                    warmCache:  mock(() => Promise.resolve()),
-                };
+                    }
+                    // Parent channel is muted
+                    if(channelId === parentChannelId && !isDM && !isReplyToBot) {
+                        return false;
+                    }
+                    return true;
+                }) };
 
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
@@ -1484,21 +1463,17 @@ describe('Discord Event Handlers', () => {
                 } as unknown as Message;
 
                 // Mock channelRegistry to return false for muted parent channel (without overrides)
-                const mockChannelRegistry = {
-                    shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
-                        // Replies to bot always override
-                        if(isReplyToBot) {
-                            return true;
-                        }
-                        // Parent channel is muted
-                        if(channelId === parentChannelId && !isDM && !isMention) {
-                            return false;
-                        }
+                const mockChannelRegistry = { shouldProcess: mock(async (channelId: ChannelId, isDM: boolean, isMention: boolean, isReplyToBot: boolean) => {
+                    // Replies to bot always override
+                    if(isReplyToBot) {
                         return true;
-                    }),
-                    getChannel: mock(() => null),
-                    warmCache:  mock(() => Promise.resolve()),
-                };
+                    }
+                    // Parent channel is muted
+                    if(channelId === parentChannelId && !isDM && !isMention) {
+                        return false;
+                    }
+                    return true;
+                }) };
 
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
@@ -1535,11 +1510,7 @@ describe('Discord Event Handlers', () => {
                     channelId:    threadChannelId,
                 } as unknown as Message;
 
-                const mockChannelRegistry = {
-                    shouldProcess: mock(() => true),
-                    getChannel:    mock(() => null),
-                    warmCache:     mock(() => Promise.resolve()),
-                };
+                const mockChannelRegistry = { shouldProcess: mock(() => true) };
 
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
@@ -1623,7 +1594,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                     inboxManager:    mockInboxManager,
@@ -1646,7 +1617,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -1675,7 +1646,7 @@ describe('Discord Event Handlers', () => {
                 const mockCoordinator = createMockCoordinator();
                 const handler = createMessageHandler({
                     ingressGate:     createPassingIngressGate(),
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                 });
@@ -1705,7 +1676,7 @@ describe('Discord Event Handlers', () => {
                 const dmMessage = { ...mockMessage, guild: null, channel: mockDMChannel, channelId: mockDMChannel.id } as unknown as Message;
 
                 const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                     inboxManager:    mockInboxManager,
@@ -1725,7 +1696,7 @@ describe('Discord Event Handlers', () => {
             it('records the message id and the ISO creation time of the message as the activity checkpoint', async () => {
                 const mockInboxManager = createMockInboxManager();
                 const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     createMockCoordinator(),
                     inboxManager:    mockInboxManager,
@@ -1745,7 +1716,7 @@ describe('Discord Event Handlers', () => {
             it('checkpoints nothing for a message that does not warrant a response', async () => {
                 const mockInboxManager = createMockInboxManager();
                 const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => false), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => false) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     createMockCoordinator(),
                     inboxManager:    mockInboxManager,
@@ -1763,7 +1734,7 @@ describe('Discord Event Handlers', () => {
                 const ingressGate = createMockIngressGate(() => 'buffered');
 
                 const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                     inboxManager:    mockInboxManager,
@@ -1783,7 +1754,7 @@ describe('Discord Event Handlers', () => {
                 const ingressGate = createMockIngressGate(() => 'pass');
 
                 const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                     inboxManager:    mockInboxManager,
@@ -1802,7 +1773,7 @@ describe('Discord Event Handlers', () => {
                 const ingressGate = createMockIngressGate(() => 'dropped');
 
                 const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                     inboxManager:    mockInboxManager,
@@ -1828,7 +1799,7 @@ describe('Discord Event Handlers', () => {
                 });
 
                 const handler = createMessageHandler({
-                    channelRegistry: { shouldProcess: mock(() => true), getChannel: mock(() => null), warmCache: mock(() => Promise.resolve()) } as unknown as ChannelRegistryManager,
+                    channelRegistry: { shouldProcess: mock(() => true) } as unknown as ChannelRegistryManager,
                     botUserId:       '999999999999999999' as UserId,
                     coordinator:     mockCoordinator,
                     inboxManager:    mockInboxManager,
@@ -1849,7 +1820,7 @@ describe('Discord Event Handlers', () => {
             ) => ({
                 noteSeen, recordActivity, recordHandled: mock(async () => undefined),
             } as unknown as InboxManager);
-            const registry = { shouldProcess: mock(() => true), getChannel: mock(() => null), wellKnownChannelId: mock(() => '333333333333333333') } as unknown as ChannelRegistryManager;
+            const registry = { shouldProcess: mock(() => true), wellKnownChannelId: mock(() => '333333333333333333') } as unknown as ChannelRegistryManager;
             const say = (id: string, content = 'hello'): Message => ({ ...mockMessage, id, content } as unknown as Message);
             const dispatchedIds = (coordinator: ReturnType<typeof createMockCoordinator>) => (coordinator.handleMessage.mock.calls as [unknown, Message][]).map(([, message]) => message.id);
 
@@ -2145,8 +2116,6 @@ describe('Discord Event Handlers', () => {
             function createMockChannelRegistry(wellKnownChannelId: string | null) {
                 return {
                     shouldProcess:      mock(() => true),
-                    getChannel:         mock(() => null),
-                    warmCache:          mock(() => Promise.resolve()),
                     wellKnownChannelId: mock((type: string) => (type === 'perch-time' ? wellKnownChannelId ?? undefined : undefined)),
                 } as unknown as ChannelRegistryManager;
             }
@@ -2509,8 +2478,6 @@ describe('Discord Event Handlers', () => {
                 const ingressGate = createMockIngressGate(() => 'pass');
                 const channelRegistry = {
                     shouldProcess:      mock(() => true),
-                    getChannel:         mock(() => null),
-                    warmCache:          mock(() => Promise.resolve()),
                     wellKnownChannelId: mock(() => { throw failure; }),
                 } as unknown as ChannelRegistryManager;
 

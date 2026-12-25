@@ -37,7 +37,7 @@ afterEach(() => {
 
 describe('CheckpointManager mutation gap contracts', () => {
     test('initialization rejects when the put fails', async () => {
-        await expect(new CheckpointManager({ store: failingPutStore() }).initializeIfMissing(channelId, guildId)).rejects.toThrow('storage unavailable');
+        await expect(new CheckpointManager({ store: failingPutStore() }).initializeIfMissing(channelId, guildId, '2025-01-24T09:00:00.000Z')).rejects.toThrow('storage unavailable');
     });
 
     test('updating last seen rejects when the put fails', async () => {

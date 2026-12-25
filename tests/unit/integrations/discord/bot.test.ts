@@ -194,20 +194,11 @@ describe('createDiscordBot', () => {
     };
 
     const mockChannelRegistry = {
-        shouldProcess:      mock(() => true),
-        getChannel:         mock(() => Promise.resolve(null)),
-        warmCache:          mock(() => Promise.resolve()),
-        startHydration:     mock(() => undefined),
-        stop:               mock(() => undefined),
-        // ready resolves immediately so the post-hydration callback fires (discovery is spied on in each test)
-        ready:              Promise.resolve(),
-        // onReady mirrors the real implementation: attach callback to the current ready promise
-        // eslint-disable-next-line promise/no-callback-in-promise -- intentional: cb is a registered lifecycle callback, not a Node-style errback
-        onReady:            mock((cb: () => void | Promise<void>) => { void Promise.resolve().then(() => cb()); }),
-        getUnmutedChannels: mock(() => Promise.resolve([])),
-        upsertChannel:      mock(() => Promise.resolve()),
-        getAllChannels:     mock(() => []),
-        ensureMuted:        mock(() => undefined),
+        shouldProcess:        mock(() => true),
+        lookUpDirectChannels: mock(async () => undefined),
+        getUnmutedChannels:   mock(() => Promise.resolve([])),
+        channelIdsInScope:    mock(() => []),
+        ensureMuted:          mock(() => undefined),
     } as unknown as ChannelRegistryManager;
 
     const mockLogger: Logger = {
@@ -217,22 +208,10 @@ describe('createDiscordBot', () => {
         debug: (..._args: unknown[]) => mockLogger,
     } as unknown as Logger;
 
-    // Most tests here build a one-off, minimal client mock (no `guilds`) and never care
-    // about channel discovery at all. clientReady wires up initializeChannelRegistry(),
-    // whose post-hydration channelRegistry.onReady() callback is fire-and-forget from
-    // production code's perspective: it runs the real (unmocked, unless a test spies it
-    // below) discoverAllChannels(), which throws on a client missing `guilds`. That throw
-    // is caught internally and reaches the real ResponseRouter (bot.ts always constructs
-    // one over whatever channelRegistry the test supplied), which itself throws because
-    // mockChannelRegistry has no getWellKnownChannel() — logging 'Failed to send channel
-    // registry error notification to owner' on a delay this test never observes. Left
-    // undrained, that logger.error can settle during a LATER, unrelated test's own
-    // microtask-flush and trip an assertion there. Defaulting discovery to a trivial
-    // success keeps that fire-and-forget chain from ever reaching the notification path
-    // for the many tests that don't care about it; a test that specifically exercises
-    // discovery failure overrides this with its own spyOn(...).mockRejectedValue(...).
+    // Most tests here build a minimal client mock without `guilds` and `ws`, on which channel discovery would throw.
     beforeEach(() => {
-        spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 0, updated: 0, errors: [] });
+        spyOn(channelRegistryModule, 'discoverAllChannels').mockReturnValue(undefined);
+        spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined);
     });
 
     afterEach(() => {
@@ -259,14 +238,7 @@ describe('createDiscordBot', () => {
             user:               { id: '999999999999999999', tag: 'TestBot#1234' },
             rest:               mockRest(),
             ws:                 { on: mock(() => undefined) },
-            // `size` and `entries()` are populated so the REAL discoverAllChannels()
-            // (unmocked by most tests here) resolves with zero guilds instead of throwing
-            // ('entries is not a function' / reading `.size` of undefined). An empty,
-            // successful discovery keeps clientReady's fire-and-forget onReady() callback
-            // from reaching the operator-notification path and logging 'Failed to send
-            // channel registry error notification to owner' on a delay that can otherwise
-            // leak past this test's own assertions into a later, unrelated test.
-            guilds:             { cache: { get: mock(() => undefined), size: 0, entries: mock(() => [].entries()) } },
+            guilds:             { cache: { get: mock(() => undefined) } },
         } as unknown as Client;
         return client;
     }
@@ -462,11 +434,7 @@ describe('createDiscordBot', () => {
 
             // Mock channel registry functions
             spies.push(
-                spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({
-                    discovered: 0,
-                    updated:    0,
-                    errors:     [],
-                }),
+                spyOn(channelRegistryModule, 'discoverAllChannels').mockReturnValue(undefined),
                 spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
             );
 
@@ -847,12 +815,6 @@ describe('createDiscordBot', () => {
                 stopOrder.push('question');
                 throw teardownError;
             }) };
-            const channelRegistry = {
-                ...mockChannelRegistry,
-                stop: mock(() => {
-                    stopOrder.push('channel hydration');
-                }),
-            } as unknown as ChannelRegistryManager;
             const destroyStarted = Promise.withResolvers<void>();
             const destroyGate = Promise.withResolvers<void>();
             client.destroy = mock(() => {
@@ -862,7 +824,7 @@ describe('createDiscordBot', () => {
             });
             const bot = createDiscordBot({
                 config:           mockConfig,
-                channelRegistry,
+                channelRegistry:  mockChannelRegistry,
                 client,
                 questionRegistry: questionRegistry as never,
             });
@@ -876,8 +838,7 @@ describe('createDiscordBot', () => {
             await Promise.resolve();
             expect(settled).toBe(false);
             expect(client.removeAllListeners).toHaveBeenCalledTimes(1);
-            expect(channelRegistry.stop).toHaveBeenCalledTimes(1);
-            expect(stopOrder).toEqual(['question', 'channel hydration', 'client']);
+            expect(stopOrder).toEqual(['question', 'client']);
             destroyGate.resolve();
             await expect(stopping).rejects.toBe(teardownError);
             expect(client.destroy).toHaveBeenCalledTimes(1);
@@ -947,12 +908,11 @@ describe('createDiscordBot', () => {
                 spyOn(taskBoardSetupModule, 'setupTaskBoard').mockReturnValue({ stop: failure('task board') }),
                 spyOn(perchSetupModule, 'setupPerchDriverAndScheduler').mockReturnValue({ driver, scheduler })
             );
-            const channelRegistry = { ...mockChannelRegistry, stop: failure('channel registry') } as unknown as ChannelRegistryManager;
             const perchConductor = makeFakeConductor();
             const deps = conductorDeps({ ledgerStore, perchConductor, perchLedgerStore, perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
             const bot = createDiscordBot({
                 config:           { ...mockConfig, presence: { updateThrottleMs: 12_000, idleRefreshIntervalMs: 300_000 } },
-                client, channelRegistry, identityContext:  async () => 'Test identity',
+                client, channelRegistry:  mockChannelRegistry, identityContext:  async () => 'Test identity',
                 perchConfig:      { enabled: true, timezone: 'America/Los_Angeles', slotWindowMinutes: 45 },
                 questionRegistry: { stop: failure('question registry') } as unknown as DiscordBotOptions['questionRegistry'],
                 ...deps,
@@ -961,239 +921,9 @@ describe('createDiscordBot', () => {
             await expect(bot.stop()).rejects.toBe(firstError);
             const messages = warn.mock.calls.map(call => (call[0] as { msg?: string }).msg);
             expect(messages).toContain('Coordinator stop failed during bot shutdown');
-            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Tool tracking unsubscribe', 'Channel tracking unsubscribe', 'Presence manager stop', 'Channel registry stop']) {
+            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Tool tracking unsubscribe', 'Channel tracking unsubscribe', 'Presence manager stop']) {
                 expect(messages).toContain(`${phase} failed after an earlier bot shutdown error`);
             }
-        });
-    });
-
-    describe('Channel Registry Hydration Lifecycle', () => {
-        // Builds a minimal channel registry mock where startHydration is a spy and
-        // `ready` resolves/rejects based on the provided promise.
-        function makeHydrationRegistry(readyPromise: Promise<void>): ChannelRegistryManager {
-            return {
-                shouldProcess:       mock(() => true),
-                getChannel:          mock(() => Promise.resolve(null)),
-                warmCache:           mock(() => Promise.resolve()),
-                startHydration:      mock(() => undefined),
-                stop:                mock(() => undefined),
-                ready:               readyPromise,
-                // onReady mirrors the real implementation: attach callback to the current ready promise
-                // eslint-disable-next-line promise/no-callback-in-promise -- intentional: cb is a registered lifecycle callback, not a Node-style errback
-                onReady:             mock((cb: () => void | Promise<void>) => { void readyPromise.then(() => cb()); }),
-                getAllChannels:      mock(() => []),
-                ensureMuted:         mock(() => undefined),
-                // createDiscordBot() always constructs a real ResponseRouter over this manager
-                // (bot.ts's own responseRouter, independent of anything a test mocks). Without
-                // this, a discovery-failure test's fire-and-forget notification path throws
-                // 'getWellKnownChannel is not a function' instead of exercising the failure mode
-                // the test actually names — and, undrained, that stray rejection can settle late
-                // enough to log past this test's own boundary.
-                getWellKnownChannel: mock(async () => ({ channelId: 'fallback-channel-id', channelName: 'fallback' })),
-            } as unknown as ChannelRegistryManager;
-        }
-
-        function makeMinimalClient(): Client {
-            const c = {
-                on:                 mock(() => c),
-                once:               mock(() => c),
-                login:              mock(async () => 'mock-token'),
-                destroy:            mock(async () => undefined),
-                removeAllListeners: mock(() => undefined),
-                user:               { id: '999999999999999999', tag: 'TestBot#1234' },
-                rest:               mockRest(),
-                channels:           {
-                    fetch: mock(async () => ({
-                        send: mock(async () => ({})),
-                    })),
-                },
-            };
-            return c as unknown as Client;
-        }
-
-        test('startHydration is called during clientReady (not warmCache directly)', async () => {
-            const pendingReady = new Promise<void>((_resolve) => { /* intentionally pending — never resolves */ });
-            const registry = makeHydrationRegistry(pendingReady);
-            const mockClient = makeMinimalClient();
-
-            spies.push(
-                spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 0, updated: 0, errors: [] }),
-                spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
-            );
-
-            createDiscordBot({ config: mockConfig, client: mockClient, channelRegistry: registry });
-
-            const calls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
-            const readyHandler = calls.find(([event]) => event === 'clientReady')?.[1];
-            if(readyHandler) {
-                await Promise.resolve(readyHandler(mockClient));
-            }
-
-            // startHydration should have been called; warmCache should NOT have been called directly
-            expect((registry.startHydration as ReturnType<typeof mock>).mock.calls).toHaveLength(1);
-            expect((registry.warmCache as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
-        });
-
-        test('channelRegistry.stop() is called during bot shutdown', async () => {
-            const pendingReady = new Promise<void>((_resolve) => { /* intentionally pending */ });
-            const registry = makeHydrationRegistry(pendingReady);
-            const mockClient = makeMinimalClient();
-
-            const bot = createDiscordBot({ config: mockConfig, client: mockClient, channelRegistry: registry });
-
-            await bot.stop();
-
-            expect((registry.stop as ReturnType<typeof mock>).mock.calls).toHaveLength(1);
-        });
-
-        test('discovery runs and logs info after hydration succeeds', async () => {
-            // ready resolves immediately = hydration succeeded
-            const registry = makeHydrationRegistry(Promise.resolve());
-            const mockClient = makeMinimalClient();
-
-            const discoverSpy = spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({
-                discovered: 3,
-                updated:    1,
-                errors:     [],
-            });
-            const loggerInfoSpy = spyOn(loggerModule.logger, 'info');
-            spies.push(
-                discoverSpy,
-                spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined),
-                loggerInfoSpy
-            );
-
-            createDiscordBot({ config: mockConfig, client: mockClient, channelRegistry: registry });
-
-            const calls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
-            const readyHandler = calls.find(([event]) => event === 'clientReady')?.[1];
-            if(readyHandler) {
-                await Promise.resolve(readyHandler(mockClient));
-            }
-            // Flush the .then() microtask so post-ready branch executes
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(discoverSpy).toHaveBeenCalled();
-            expect(loggerInfoSpy).toHaveBeenCalledWith({
-                discovered: 3,
-                updated:    1,
-                errors:     0,
-                msg:        'Channel discovery completed: 3 new, 1 updated',
-            });
-        });
-
-        test('discovery failure logs error after hydration succeeds', async () => {
-            const registry = makeHydrationRegistry(Promise.resolve());
-            const mockClient = makeMinimalClient();
-
-            const loggerErrorSpy = spyOn(loggerModule.logger, 'error');
-            spies.push(
-                spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('Discord API unavailable')),
-                spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined),
-                loggerErrorSpy
-            );
-
-            createDiscordBot({ config: mockConfig, client: mockClient, channelRegistry: registry });
-
-            const calls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
-            const readyHandler = calls.find(([event]) => event === 'clientReady')?.[1];
-            if(readyHandler) {
-                await Promise.resolve(readyHandler(mockClient));
-            }
-            // Flush microtasks so .then() branch and catch block complete
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(loggerErrorSpy).toHaveBeenCalledWith(expect.objectContaining({
-                error: new Error('Discord API unavailable'),
-                msg:   'Channel discovery failed after registry hydration',
-            }));
-        });
-
-        test('bot continues running even when hydration is pending (fail-open)', async () => {
-            const pendingReady = new Promise<void>((_resolve) => { /* intentionally pending */ });
-            const registry = makeHydrationRegistry(pendingReady);
-            const mockClient = makeMinimalClient();
-
-            spies.push(
-                spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 0, updated: 0, errors: [] }),
-                spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
-            );
-
-            const bot = createDiscordBot({ config: mockConfig, client: mockClient, channelRegistry: registry });
-
-            const calls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
-            const readyHandler = calls.find(([event]) => event === 'clientReady')?.[1];
-            if(readyHandler) {
-                await Promise.resolve(readyHandler(mockClient));
-            }
-
-            // Bot should still be stoppable without error, and stop() should actually
-            // run its client cleanup (removeAllListeners + destroy) rather than short-circuit.
-            await bot.stop();
-            expect(mockClient.destroy).toHaveBeenCalledTimes(1);
-        });
-
-        test('should handle notification send failure gracefully', async () => {
-            const mockClient = {
-                on:                 mock(() => mockClient),
-                once:               mock(() => mockClient),
-                login:              mock(async () => 'mock-token'),
-                destroy:            mock(async () => undefined),
-                removeAllListeners: mock(() => undefined),
-                user:               { id: '999999999999999999', tag: 'TestBot#1234' },
-                rest:               mockRest(),
-                channels:           {
-                    fetch: mock(async () => {
-                        throw new Error('Channel fetch failed');
-                    }),
-                },
-            } as unknown as Client;
-
-            // ready resolves immediately so discovery runs and can fail
-            const registry = makeHydrationRegistry(Promise.resolve());
-
-            spies.push(
-                spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('database connection failed')),
-                spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
-            );
-
-            const loggerErrorSpy = spyOn(loggerModule.logger, 'error');
-            spies.push(loggerErrorSpy);
-
-            const bot = createDiscordBot({
-                config:          mockConfig,
-                client:          mockClient,
-                channelRegistry: registry,
-            });
-
-            loggerErrorSpy.mockClear();
-
-            const calls = (mockClient.on as unknown as { mock: { calls: unknown[][] } }).mock.calls as [string, (client: Client) => void | Promise<void>][];
-            const readyHandler = calls.find(([event]) => event === 'clientReady')?.[1];
-            if(readyHandler) {
-                await Promise.resolve(readyHandler(mockClient));
-            }
-            // Flush microtasks so .then() branch and catch complete
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Verify discovery failure was logged and notification send failure was logged
-            expect(loggerErrorSpy).toHaveBeenCalledWith(expect.objectContaining({
-                msg: 'Channel discovery failed after registry hydration',
-            }));
-
-            expect(loggerErrorSpy).toHaveBeenCalledWith(expect.objectContaining({
-                msg: 'Failed to send channel registry error notification to owner',
-            }));
-
-            // Bot should still be running, and stop() should complete its client cleanup.
-            await bot.stop();
-            expect(mockClient.destroy).toHaveBeenCalledTimes(1);
         });
     });
 
@@ -1257,7 +987,6 @@ describe('createDiscordBot', () => {
             }));
             const channelRegistry = {
                 ...mockChannelRegistry,
-                isReady:            mock(() => true),
                 getUnmutedChannels: mock(async () => [{ channelId: 'c1', channelName: 'general', guildId: 'g1' }]),
             } as unknown as ChannelRegistryManager;
             const timeHeader = mock(() => 'header');
@@ -1422,11 +1151,10 @@ describe('createDiscordBot', () => {
             expect(warn).toHaveBeenCalledWith({ error: 'plain string failure', msg: 'Coordinator stop failed during bot shutdown' });
         });
 
-        test.each(['coordinator', 'ingress', 'ledgerPresence', 'taskBoard', 'presence', 'channelRegistry'] as const)('stop() waits for asynchronous %s teardown', async (phase) => {
+        test.each(['coordinator', 'ingress', 'ledgerPresence', 'taskBoard', 'presence'] as const)('stop() waits for asynchronous %s teardown', async (phase) => {
             const client = makeMockClientForConductor();
             const completion = deferredPromise<void>();
             const stopFor = (candidate: typeof phase): void | Promise<void> => (candidate === phase ? completion.promise : undefined);
-            const channelRegistry = { ...mockChannelRegistry, stop: mock(() => stopFor('channelRegistry')) } as unknown as ChannelRegistryManager;
             const coordinator = { stop: mock(() => stopFor('coordinator')) } as unknown as MessageCoordinator;
             const ingressGate = { admit: mock(() => 'pass'), open: mock(() => undefined), state: mock(() => 'buffering'), stop: mock(() => stopFor('ingress')) };
             const presenceManager = { start: mock(() => undefined), stop: mock(() => stopFor('presence')) } as unknown as PresenceManager;
@@ -1441,7 +1169,7 @@ describe('createDiscordBot', () => {
             const bot = createDiscordBot({
                 config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                 client,
-                channelRegistry,
+                channelRegistry: mockChannelRegistry,
                 identityContext: async () => 'Test identity',
                 ...conductorDeps(),
             });
@@ -2046,22 +1774,14 @@ describe('createDiscordBot', () => {
 
                 stubCoordinator();
                 const { spy } = stubTaskBoard();
-                const getWellKnownChannel = mock(async (name: string) => {
-                    if(name === 'fallback') {
-                        return { channelId: 'fallback-chan' };
-                    }
-                    if(name === 'perch-time') {
-                        return { channelId: 'perch-chan' };
-                    }
-                    return null;
-                });
+                const wellKnownChannelId = mock((name: string) => ({ fallback: 'fallback-chan', 'perch-time': 'perch-chan' })[name]);
 
                 const deps = conductorDeps({ ledgerStore: makeFakeLedgerStore() });
 
                 createDiscordBot({
                     config:          mockConfig,
                     client,
-                    channelRegistry: { ...mockChannelRegistry, getWellKnownChannel } as unknown as typeof mockChannelRegistry,
+                    channelRegistry: { ...mockChannelRegistry, wellKnownChannelId } as unknown as typeof mockChannelRegistry,
                     ...deps,
                 });
 
@@ -2070,9 +1790,7 @@ describe('createDiscordBot', () => {
                 const call = spy.mock.calls[0]?.[0] as { resolveFallbackChannelId?: (role: string) => Promise<string | undefined> } | undefined;
                 expect(call?.resolveFallbackChannelId).toBeDefined();
                 await expect(call?.resolveFallbackChannelId?.('conversation')).resolves.toBe('fallback-chan');
-                expect(getWellKnownChannel).toHaveBeenCalledWith('fallback');
                 await expect(call?.resolveFallbackChannelId?.('perch')).resolves.toBe('perch-chan');
-                expect(getWellKnownChannel).toHaveBeenCalledWith('perch-time');
                 await expect(call?.resolveFallbackChannelId?.('other')).resolves.toBeUndefined();
             });
 
@@ -2087,7 +1805,7 @@ describe('createDiscordBot', () => {
                 createDiscordBot({
                     config:          mockConfig,
                     client,
-                    channelRegistry: { ...mockChannelRegistry, getWellKnownChannel: mock(async () => null) } as unknown as typeof mockChannelRegistry,
+                    channelRegistry: { ...mockChannelRegistry, wellKnownChannelId: mock(() => undefined) } as unknown as typeof mockChannelRegistry,
                     ...deps,
                 });
 
@@ -2312,7 +2030,7 @@ describe('createDiscordBot', () => {
                     perchConfig:       minimalPerchConfig,
                     perchTimeHeader:   () => 'test time',
                     discordCapability: capability,
-                    channelRegistry:   { ...mockChannelRegistry, getWellKnownChannel: async () => ({ channelId: 'channel' }) } as unknown as ChannelRegistryManager,
+                    channelRegistry:   { ...mockChannelRegistry, wellKnownChannelId: () => 'channel' } as unknown as ChannelRegistryManager,
                 });
                 const ready = triggerReady(client);
                 await flushMicrotasks(50);
@@ -2606,7 +2324,7 @@ describe('createDiscordBot', () => {
                 spyOn(eventHandlerSetupModule, 'setupMessageProcessing').mockImplementation(push('messageProcessing')),
                 spyOn(eventHandlerSetupModule, 'setupChannelCleanupHandlers').mockImplementation(push('cleanup'))
             );
-            const channelRegistry = { ...mockChannelRegistry, ensureMuted: mock(push('mute')), startHydration: mock(push('registry')) } as unknown as ChannelRegistryManager;
+            const channelRegistry = { ...mockChannelRegistry, ensureMuted: mock(push('mute')), lookUpDirectChannels: mock(push('registry')) } as unknown as ChannelRegistryManager;
             const bot = buildBot({
                 config:               { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                 client,
@@ -2739,7 +2457,7 @@ describe('createDiscordBot', () => {
                 config:                 mockConfig,
                 adminDiscordUserId:     ADMIN_USER.id,
                 client,
-                channelRegistry:        { ...mockChannelRegistry, getWellKnownChannel: async () => ({ channelId }) } as unknown as ChannelRegistryManager,
+                channelRegistry:        { ...mockChannelRegistry, wellKnownChannelId: () => channelId } as unknown as ChannelRegistryManager,
                 contactApprovalHandler: { handleButton } as unknown as DiscordBotOptions['contactApprovalHandler'],
                 clock, producerDrain, discordCapability, notificationBridge,
             };
@@ -2966,11 +2684,7 @@ describe('createDiscordBot', () => {
             spies.push(
                 // @ts-expect-error - Mocking constructor
                 spyOn(messageCoordinatorModule, 'MessageCoordinator').mockImplementation((): MessageCoordinator => mockCoordinator as unknown as MessageCoordinator),
-                spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({
-                    discovered: 0,
-                    updated:    0,
-                    errors:     [],
-                }),
+                spyOn(channelRegistryModule, 'discoverAllChannels').mockReturnValue(undefined),
                 spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
             );
 
@@ -2979,7 +2693,7 @@ describe('createDiscordBot', () => {
             createDiscordBot({
                 config:          mockConfig,
                 client:          mockClient,
-                channelRegistry: { ...mockChannelRegistry, getAllChannels: () => [{ channelId: 'channel-1', guildId: '222333444555666777' }] } as unknown as ChannelRegistryManager,
+                channelRegistry: { ...mockChannelRegistry, channelIdsInScope: (scope: string) => (scope === '222333444555666777' ? ['channel-1'] : []) } as unknown as ChannelRegistryManager,
                 ...deps,
             });
 

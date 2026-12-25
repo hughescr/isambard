@@ -57,6 +57,15 @@ export class ResponseRouter {
         return channel === undefined ? { kind: 'fallback' } : { kind: 'well-known', channel };
     }
 
+    /** The channel that holds a role now; throws {@link WellKnownChannelNotFoundError} when none does. */
+    private wellKnownChannelId(role: WellKnownChannel): ChannelId {
+        const channelId = this.config.manager.wellKnownChannelId(role);
+        if(channelId === undefined) {
+            throw new WellKnownChannelNotFoundError(role);
+        }
+        return channelId;
+    }
+
     /**
      * Resolves a conductor response with origin-first precedence. Missing mapped channels throw
      * {@link WellKnownChannelNotFoundError}; caller-managed fallback is never implicit here.
@@ -79,11 +88,7 @@ export class ResponseRouter {
                 return { targetChannelId: target.channelId, shouldSend, content };
             }
             case 'well-known': {
-                const channel = await this.config.manager.getWellKnownChannel(target.channel);
-                if(!channel) {
-                    throw new WellKnownChannelNotFoundError(target.channel);
-                }
-                return { targetChannelId: channel.channelId, shouldSend, content };
+                return { targetChannelId: this.wellKnownChannelId(target.channel), shouldSend, content };
             }
             case 'fallback': {
                 throw new InvariantViolationError('resolveEnvelopeTarget', `originChannelId is required for envelope kind: ${kind}`);
@@ -93,7 +98,6 @@ export class ResponseRouter {
 
     /**
      * Routes an operator notification directly to the configured fallback channel.
-     * Use this for startup or registry errors that have no associated origin channel.
      *
      * @param content - The notification content to send
      * @returns Routing result targeting the fallback channel, or throws WellKnownChannelNotFoundError
@@ -102,13 +106,8 @@ export class ResponseRouter {
     async routeToFallback(content: string): Promise<RoutingResult> {
         const { shouldSend, content: processedContent } = processResponse(content);
 
-        const fallbackChannel = await this.config.manager.getWellKnownChannel('fallback');
-        if(!fallbackChannel) {
-            throw new WellKnownChannelNotFoundError('fallback');
-        }
-
         return {
-            targetChannelId: fallbackChannel.channelId,
+            targetChannelId: this.wellKnownChannelId('fallback'),
             shouldSend,
             content:         processedContent,
             isFallback:      true,

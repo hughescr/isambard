@@ -96,6 +96,13 @@ function recoveryRuntimeFor(journal: ReturnType<typeof makeFakeJournal>): BootRe
     return createBootRecoveryRuntime(journal, systemClock, loggerModule.logger, new Date(8.64e15));
 }
 
+/** A recovery runtime that cannot read the journal, so that the initialization fails before the boot sequence. */
+function failingRecovery(failure: unknown): BootRecoveryRuntime {
+    return recoveryRuntimeFor(makeFakeJournal({ readSince: mock(() => {
+        throw failure;
+    }) }));
+}
+
 /** `journal` is test-only: it builds `recoveryRuntime` unless the caller supplies one directly. */
 function conductorParams(overrides: Partial<RunConductorInboxInitParams> & { journal?: ReturnType<typeof makeFakeJournal> } = {}): RunConductorInboxInitParams {
     const { journal = makeFakeJournal(), ...rest } = overrides;
@@ -563,7 +570,7 @@ describe('runConductorInboxInit', () => {
     });
 
     test('missing catch-up channel yields a skipped recovery delivery instead of throwing', async () => {
-        const registry = { getWellKnownChannel: mock(async () => null) };
+        const registry = { wellKnownChannelId: mock(() => undefined) };
         const router = new ResponseRouter({ manager: registry as never });
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
@@ -585,7 +592,7 @@ describe('runConductorInboxInit', () => {
         await runConductorInboxInit(conductorParams({ conversationConductor: conductor as never, journal, responseRouter: router }));
 
         expect(conductor.deliver).toHaveBeenCalledWith('env-missing-channel', expect.any(Function));
-        expect(registry.getWellKnownChannel).toHaveBeenCalledWith('catch-up');
+        expect(registry.wellKnownChannelId).toHaveBeenCalledWith('catch-up');
         expect(delivered).toEqual({ kind: 'skipped', reason: 'Well-known channel #catch-up not configured' });
         expect(warnSpy).not.toHaveBeenCalled();
     });
@@ -1352,28 +1359,16 @@ describe('setupInboxAndCatchUp', () => {
     });
 
     test('a failure that is not an Error is logged as it is', async () => {
-        const inboxManager = makeFakeInboxManager({
-            loadUnread: mock(async () => {
-                throw 'discord search unavailable';
-            }),
-        });
-
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
-        await expect(setupInboxAndCatchUp(conductorInboxParams({ inboxManager }) as never)).resolves.toBeUndefined();
-        expect(warnSpy).toHaveBeenCalledWith({ error: 'discord search unavailable', msg: 'Failed to load inbox on startup' });
+        await expect(setupInboxAndCatchUp(conductorInboxParams({ recoveryRuntime: failingRecovery('journal unavailable') }) as never)).resolves.toBeUndefined();
+        expect(warnSpy).toHaveBeenCalledWith({ error: 'journal unavailable', msg: 'Failed to load inbox on startup' });
     });
 
     test('a failure is caught and logged, never rejecting the returned promise', async () => {
-        const inboxManager = makeFakeInboxManager({
-            loadUnread: mock(async () => {
-                throw new Error('boom');
-            }),
-        });
-
         const warnSpy = spyOn(loggerModule.logger, 'warn');
         spies.push(warnSpy);
-        await expect(setupInboxAndCatchUp(conductorInboxParams({ inboxManager }) as never)).resolves.toBeUndefined();
+        await expect(setupInboxAndCatchUp(conductorInboxParams({ recoveryRuntime: failingRecovery(new Error('boom')) }) as never)).resolves.toBeUndefined();
         expect(warnSpy).toHaveBeenCalledWith({ error: new Error('boom'), msg: 'Failed to load inbox on startup' });
     });
 
@@ -1386,18 +1381,13 @@ describe('setupInboxAndCatchUp', () => {
                 return mock(() => undefined);
             }),
         };
-        const inboxManager = makeFakeInboxManager({
-            loadUnread: mock(async () => {
-                throw new Error('load failed');
-            }),
-        });
         const warnSpy = spyOn(loggerModule.logger, 'warn').mockImplementation(() => {
             throw new Error('logger sink failed');
         });
         const errorSpy = spyOn(loggerModule.logger, 'error');
         spies.push(warnSpy, errorSpy);
 
-        const setup = setupInboxAndCatchUp(conductorInboxParams({ healthRegistry, inboxManager }) as never);
+        const setup = setupInboxAndCatchUp(conductorInboxParams({ healthRegistry, recoveryRuntime: failingRecovery(new Error('load failed')) }) as never);
         changeListener?.({ service: 'discord', newState: 'online' });
         await setup;
 
@@ -1408,18 +1398,13 @@ describe('setupInboxAndCatchUp', () => {
     });
 
     test('contains a logging failure while reporting an inbox initialization failure', async () => {
-        const inboxManager = makeFakeInboxManager({
-            loadUnread: mock(async () => {
-                throw new Error('load failed');
-            }),
-        });
         const warnSpy = spyOn(loggerModule.logger, 'warn').mockImplementation(() => {
             throw new Error('logger sink failed');
         });
         const errorSpy = spyOn(loggerModule.logger, 'error');
         spies.push(warnSpy, errorSpy);
 
-        await expect(setupInboxAndCatchUp(conductorInboxParams({ inboxManager }) as never)).resolves.toBeUndefined();
+        await expect(setupInboxAndCatchUp(conductorInboxParams({ recoveryRuntime: failingRecovery(new Error('load failed')) }) as never)).resolves.toBeUndefined();
 
         expect(errorSpy).toHaveBeenCalledWith({
             error: new Error('logger sink failed'),
@@ -1427,17 +1412,28 @@ describe('setupInboxAndCatchUp', () => {
         });
     });
 
-    test('a failure that happens BEFORE the boot sequence (loadUnread rejects) still opens the ingress gate, so live messages are not buffered forever', async () => {
+    test('a failure that happens BEFORE the boot sequence still opens the ingress gate, so live messages are not buffered forever', async () => {
         const ingressGate = makeFakeIngressGate();
-        const inboxManager = makeFakeInboxManager({
-            loadUnread: mock(async () => {
-                throw new Error('Discord search 500');
-            }),
-        });
 
-        await setupInboxAndCatchUp(conductorInboxParams({ inboxManager, ingressGate }) as never);
+        await setupInboxAndCatchUp(conductorInboxParams({ recoveryRuntime: failingRecovery(new Error('journal unavailable')), ingressGate }) as never);
 
         expect(ingressGate.open).toHaveBeenCalledWith(new Set());
+    });
+
+    test('a failed search for missed messages is logged, and the unanswered ones are replayed all the same', async () => {
+        const err = new Error('database is locked');
+        const inboxManager = makeFakeInboxManager({
+            loadUnread: mock(async () => {
+                throw err;
+            }),
+        });
+        const errorSpy = spyOn(loggerModule.logger, 'error');
+        spies.push(errorSpy);
+
+        await setupInboxAndCatchUp(conductorInboxParams({ inboxManager }) as never);
+
+        expect(errorSpy).toHaveBeenCalledWith({ err, msg: 'Cannot search for missed messages at the start: the next search has to find them' });
+        expect(inboxManager.replayUnhandled).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -1616,11 +1612,6 @@ describe('catchup setup mutation witnesses', () => {
         ['an Error', new Error('sink exploded')],
         ['a non-Error value', 'sink exploded'],
     ])('reports %s thrown while logging a failed inbox initialization', async (_name, thrown) => {
-        const inboxManager = makeFakeInboxManager({
-            loadUnread: mock(async () => {
-                throw new Error('load failed');
-            }),
-        });
         const warnSpy = spyOn(loggerModule.logger, 'warn').mockImplementation(() => {
             throw thrown;
         });
@@ -1628,11 +1619,11 @@ describe('catchup setup mutation witnesses', () => {
         spies.push(warnSpy, errorSpy);
 
         await expect(setupInboxAndCatchUp({
-            inboxManager,
+            inboxManager:          makeFakeInboxManager(),
             readyClient:           makeFakeClient(),
             perchConfig:           undefined,
             conversationConductor: makeFakeConductor(),
-            recoveryRuntime:       recoveryRuntimeFor(makeFakeJournal()),
+            recoveryRuntime:       failingRecovery(new Error('load failed')),
             responseRouter:        {},
             ingressGate:           makeFakeIngressGate(),
         } as never)).resolves.toBeUndefined();
@@ -1655,11 +1646,6 @@ describe('catchup setup mutation witnesses', () => {
                 return mock(() => undefined);
             }),
         };
-        const inboxManager = makeFakeInboxManager({
-            loadUnread: mock(async () => {
-                throw new Error('load failed');
-            }),
-        });
         const warnSpy = spyOn(loggerModule.logger, 'warn').mockImplementation(() => {
             throw thrown;
         });
@@ -1667,11 +1653,11 @@ describe('catchup setup mutation witnesses', () => {
         spies.push(warnSpy, errorSpy);
 
         const setup = setupInboxAndCatchUp({
-            inboxManager,
+            inboxManager:          makeFakeInboxManager(),
             readyClient:           makeFakeClient(),
             perchConfig:           undefined,
             conversationConductor: makeFakeConductor(),
-            recoveryRuntime:       recoveryRuntimeFor(makeFakeJournal()),
+            recoveryRuntime:       failingRecovery(new Error('load failed')),
             responseRouter:        {},
             ingressGate:           makeFakeIngressGate(),
             healthRegistry,

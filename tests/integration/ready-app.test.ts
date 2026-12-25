@@ -7,7 +7,7 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
-import type { Client } from 'discord.js';
+import { Collection, type Client } from 'discord.js';
 import { writeChannel } from '../helpers/channel-rows';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import { networkGuard } from '../helpers/network-guard';
@@ -20,6 +20,7 @@ import * as configLoader from '@/config/loader';
 import { perchConfigSchema, sessionConfigSchema, type Config } from '@/config/schemas';
 import { ChannelNotAccessibleError } from '@/errors';
 import { createApp, type App } from '@/index';
+import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
 import * as discordClientModule from '@/integrations/discord/client';
 import { CheckpointManager, InboxManager } from '@/integrations/discord/inbox';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
@@ -131,7 +132,9 @@ function fakeDiscord(history: { id: string, channelId: string }[] = []) {
     });
     const channels = new Map<string, ReturnType<typeof channelOf>>([DM, ADMIN].map(id => [String(id), channelOf(id)]));
     const server = { id: HOME, name: 'Home' };
-    const garden = { ...channelOf(GARDEN), type: 0, name: 'garden', guildId: server.id, isDMBased: () => false };
+    /** A channel of a server; each has the same name. */
+    const serverChannel = (id: string, guildId: string) => ({ ...channelOf(id), type: 0, name: 'garden', guildId, isDMBased: () => false });
+    const garden = serverChannel(GARDEN, server.id);
     channels.set(GARDEN, garden);
     const thread = { ...garden, id: '800000000000000005', name: 'roses', parentId: GARDEN, isThread: () => true };
     // The channels whose lookup never ends.
@@ -145,7 +148,7 @@ function fakeDiscord(history: { id: string, channelId: string }[] = []) {
         rest:     emitter(),
         ws:       emitter(),
         user:     { id: BOT, tag: 'Izzy#1', setPresence: () => undefined, setActivity: () => undefined },
-        guilds:   { cache: new Map() },
+        guilds:   { cache: new Map<string, { id: string, name: string, available: boolean, channels: { cache: Map<string, object> } }>() },
         channels: { cache: channels, fetch: async (id: string) => (hanging.has(id) ? Promise.withResolvers<never>().promise : channels.get(id)) },
         users:    { fetch: async () => ({ createDM: async () => channels.get(DM) }) },
     });
@@ -178,7 +181,18 @@ function fakeDiscord(history: { id: string, channelId: string }[] = []) {
         return message;
     };
     /** Discord starts a new session. It can deliver messages from here on, before `shardReady`. */
-    const startSession = () => client.ws.emit('READY', {}, 0);
+    const startSession = () => client.ws.emit('READY', { guilds: [...client.guilds.cache.keys()].map(id => ({ id, unavailable: true })) }, 0);
+    /** Discord sends the client a server, with all its channels. */
+    const sendServer = (id: string, ...channelIds: ChannelId[]) => {
+        const cache = new Collection(channelIds.map(channelId => [channelId, channels.get(channelId) ?? serverChannel(channelId, id)]));
+        for(const [channelId, channel] of cache) {
+            channels.set(channelId, channel);
+        }
+        const sent = { id, name: `server ${id}`, available: true, channels: { cache } };
+        client.ws.emit('GUILD_CREATE', { id }, 0);
+        client.guilds.cache.set(id, sent);
+        client.emit('guildAvailable', sent);
+    };
     return {
         client:         client as unknown as Client, // boundary cast: only the parts of a client that the application uses exist
         events:         client as EventEmitter,
@@ -192,6 +206,7 @@ function fakeDiscord(history: { id: string, channelId: string }[] = []) {
         /** Craig writes `content`, and Izzy receives it at once. */
         say:            (...what: Parameters<typeof write>) => client.emit('messageCreate', write(...what)),
         startSession,
+        sendServer,
         /** Discord starts a new session, and the client has all of it at once. */
         replaceSession: () => {
             startSession();
@@ -648,8 +663,46 @@ describe('an application whose bot becomes ready', () => {
         await sessionsAttached();
         discord.say('Hello Izzy');
 
-        await until('the message reaches the session', () => prompts(conversation).length === 1);
+        // The search of the slow channel ends after 15 seconds.
+        await until('the message reaches the session', () => prompts(conversation).length === 1, 1000);
         expect(prompts(conversation)).toEqual([expect.stringContaining('Hello Izzy')]);
+    });
+
+    test('unanswered messages and undelivered replies are recovered at a start that cannot read the list of the channels', async () => {
+        await build();
+        await becomeReady();
+        discord.say('Hello Izzy');
+        await settle();
+        await rebuild();
+        const at = new Date(Date.now() - 60_000);
+        const before = new SessionJournalBackend(db);
+        await before.append('conversation', { type: 'envelope_submitted', envelopeId: 'env-lost', kind: 'discord', channelId: DM, at });
+        await before.append('conversation', { type: 'turn_completed', envelopeId: 'env-lost', kind: 'discord', responseText: 'The photos are ready', at });
+        const err = new Error('disk I/O error');
+        jest.spyOn(ChannelRegistryBackend.prototype, 'getAllChannels').mockImplementation(() => {
+            throw err;
+        });
+
+        expect(await answerAll(await becomeReady())).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining('Replies redelivered for you')]);
+        expect(discord.posts).toEqual([{ channel: DM, content: 'The photos are ready' }]);
+        expect(mockLogger.error.mock.calls).toContainEqual([{ err, msg: 'Cannot search for missed messages at the start: the next search has to find them' }]);
+    });
+
+    test.each([
+        ['is created while the start is under way', 1000],
+        ['was created while Izzy was off', -60_000],
+    ])('the first message of a channel that %s is unread mail, although it came before Discord sent the channel', async (_when, offset) => {
+        await build();
+        const start = Date.now();
+        jest.setSystemTime(start + offset);
+        const created = createChannelId(timestampToSnowflake(new Date()));
+        jest.setSystemTime(start + offset + 1000);
+        discord.write('The roses are out', 'garden', { channelId: created });
+        jest.setSystemTime(start + 5000);
+        discord.sendServer(HOME, created);
+
+        expect(await answerAll(await becomeReady())).toEqual([expect.stringContaining('You have 1 unread message across 1 channel.')]);
+        expect(await restart()).toEqual([]);
     });
 
     describe('while the lookup of one stored channel hangs', () => {
@@ -671,6 +724,43 @@ describe('an application whose bot becomes ready', () => {
 
             expect(prompts(session)).toEqual([expect.stringContaining('Hello Izzy')]);
             expect(discord.posts).toEqual([{ channel: DM, content: 'Hello Craig' }]);
+        });
+
+        test('Izzy mutes a new channel of the home server by its name, although a stored one of another server has that name, and only a mention there is read from then on', async () => {
+            await buildSlow(DM_SCOPE);
+            const elsewhere = createChannelId('700000000000000001');
+            const other = createGuildId('100000000000000001');
+            writeChannel(db, { channelId: elsewhere, guildId: other, isMuted: false, createdAt: AT, updatedAt: AT });
+            discord.sendServer(other, elsewhere);
+            discord.sendServer(HOME, GARDEN);
+            const session = await becomeReady();
+            const tools = session.receivedParams!.options.mcpServers!.discord as McpSdkServerConfigWithInstance;
+            const { content: [muted] } = await callSdkTool(tools, 'muteChannel', { channelId: '#garden' });
+            expect(JSON.parse(textContent(muted))).toEqual({ success: true, channelId: GARDEN, muted: true });
+            discord.say('The roses are out', 'garden');
+            discord.say(`<@${BOT}> water them`, 'garden');
+
+            expect(await answerAll(session)).toEqual([expect.stringContaining('water them')]);
+            expect(prompts(session)[0]).not.toContain('roses');
+        });
+
+        test('Izzy cannot send to or mute a channel by its name while the home server, which can have one of that name, is not there; the refusal says why', async () => {
+            await buildSlow(DM_SCOPE);
+            const elsewhere = createChannelId('700000000000000001');
+            discord.sendServer(HOME);
+            discord.startSession();
+            discord.sendServer(createGuildId('100000000000000001'), elsewhere);
+            const session = await becomeReady();
+            const tools = session.receivedParams!.options.mcpServers!.discord as McpSdkServerConfigWithInstance;
+            const reason = expect.stringContaining('Discord has not sent the home server yet, so the name #garden can mean a wrong channel: give the channel ID instead');
+
+            for(const [name, args] of [['muteChannel', {}], ['sendDiscordMessage', { content: 'The roses are out' }]] as const) {
+                // eslint-disable-next-line no-await-in-loop -- one tool after the other
+                expect(await callSdkTool(tools, name, { channelId: '#garden', ...args })).toMatchObject({ isError: true, content: [{ text: reason }] });
+            }
+            expect(discord.posts).toEqual([]);
+            const { content: [muted] } = await callSdkTool(tools, 'muteChannel', { channelId: elsewhere });
+            expect(JSON.parse(textContent(muted))).toEqual({ success: true, channelId: elsewhere, muted: true });
         });
 
         test('a muted server channel and a thread in it stay quiet, and a mention there is still read', async () => {
@@ -727,6 +817,76 @@ describe('an application whose bot becomes ready', () => {
             const session = await loseConnection(() => storeChannel(GARDEN, false));
             discord.write('The roses are out', 'garden');
             expect(await reconnect(session)).toContain(ONE_UNREAD);
+        });
+
+        test('a missed message is found in a channel that was not stored when Izzy started', async () => {
+            await build();
+            discord.sendServer(HOME, GARDEN);
+            const session = await becomeReady();
+            await ask(session, 'Hello Izzy');
+            session.emit(frames.resultSuccess({ result: 'Hello Craig' }));
+            await until('the answer is posted', () => discord.posts.length === 1);
+            discord.events.emit('shardReconnecting', 0);
+            jest.advanceTimersByTime(1000);
+            discord.write('The roses are out', 'garden');
+            expect(await reconnect(session)).toContain(ONE_UNREAD);
+        });
+
+        test('a missed message is found in a channel that was created while the connection was lost', async () => {
+            const session = await loseConnection();
+            const created = createChannelId(timestampToSnowflake(new Date()));
+            jest.advanceTimersByTime(1000);
+            discord.write('The roses are out', 'garden', { channelId: created });
+            jest.advanceTimersByTime(1000);
+            discord.startSession();
+            discord.sendServer(HOME, created);
+            discord.events.emit('shardReady', 0);
+            expect(await answerAll(session)).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining(ONE_UNREAD)]);
+        });
+
+        test('a missed message is found in a new channel whose server becomes available only after the new session is ready', async () => {
+            const session = await loseConnection();
+            discord.write('The roses are out', 'garden');
+            discord.replaceSession();
+            expect(await answerAll(session)).toEqual([expect.stringContaining('Hello Izzy')]);
+
+            discord.sendServer(HOME, GARDEN);
+            expect(await answerAll(session)).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining(ONE_UNREAD)]);
+        });
+
+        test.each([
+            ['is not there yet in the new session', () => {
+                discord.events.emit('shardReconnecting', 0);
+                discord.replaceSession();
+            }],
+            ['is not available for a while', () => {
+                discord.events.emit('guildUnavailable', discord.client.guilds.cache.get(HOME));
+            }],
+        ])('a message that is missed while its server %s is reported once, although a newer one comes before the next search', async (_why, loseServer) => {
+            await build();
+            discord.sendServer(HOME, GARDEN);
+            const session = await becomeReady();
+            discord.say('Good morning', 'garden');
+            loseServer();
+            expect(await answerAll(session)).toEqual([expect.stringContaining('Good morning')]);
+            discord.write('The roses are out', 'garden');
+            jest.advanceTimersByTime(1000);
+            const begin = Promise.withResolvers<void>();
+            const initialize = CheckpointManager.prototype.initializeIfMissing;
+            const starting = jest.spyOn(CheckpointManager.prototype, 'initializeIfMissing').mockImplementationOnce(async function(this: CheckpointManager, ...args) {
+                await begin.promise;
+                return initialize.apply(this, args);
+            });
+            discord.sendServer(HOME, GARDEN);
+            await until('the search is about to begin', () => starting.mock.calls.length === 1);
+            discord.say('So are the tulips', 'garden');
+            await until('the new message reaches the session', () => prompts(session).length === 2);
+            begin.resolve();
+
+            expect(await answerAll(session)).toEqual([
+                expect.stringContaining('Good morning'), expect.stringContaining('So are the tulips'), expect.stringContaining(ONE_UNREAD),
+            ]);
+            expect(await restart()).toEqual([]);
         });
 
         test('a live message whose receipt cannot be saved is answered once, also when Izzy marks the channel read meanwhile, and the search does not list it', async () => {
@@ -795,17 +955,21 @@ describe('an application whose bot becomes ready', () => {
         });
 
         test('a live message that arrives between the new connection and the search is answered once, and the missed one is unread mail once', async () => {
-            const session = await loseConnection(async () => {
-                discord.hanging.add(SLOW);
-                await storeChannel(SLOW, true);
-            });
+            const session = await loseConnection();
             discord.write('Are you there?');
             jest.advanceTimersByTime(1000);
-            // The search waits for the lookup of the slow channel.
+            const begin = Promise.withResolvers<void>();
+            const initialize = CheckpointManager.prototype.initializeIfMissing;
+            const starting = jest.spyOn(CheckpointManager.prototype, 'initializeIfMissing').mockImplementationOnce(async function(this: CheckpointManager, ...args) {
+                await begin.promise;
+                return initialize.apply(this, args);
+            });
             discord.replaceSession();
-            await settle();
+            await until('the search is about to begin', () => starting.mock.calls.length === 1);
+            jest.advanceTimersByTime(1000);
             discord.say('Back again');
             await until('the new message reaches the session', () => session.consumedPrompts.length === 3);
+            begin.resolve();
 
             expect(await answerAll(session)).toEqual([
                 expect.stringContaining('Hello Izzy'), expect.stringContaining('Back again'), expect.stringContaining(ONE_UNREAD),
@@ -947,7 +1111,7 @@ describe('an application whose bot becomes ready', () => {
         test('a message that is missed while Izzy hears of the unread mail of the start is reported after the new connection', async () => {
             await build();
             await storeChannel(GARDEN, false);
-            await new CheckpointManager({ store: new OperationalStateBackend(db) }).initializeIfMissing(GARDEN, HOME);
+            await new CheckpointManager({ store: new OperationalStateBackend(db) }).initializeIfMissing(GARDEN, HOME, new Date().toISOString());
             jest.advanceTimersByTime(1000);
             discord.write('The roses are out', 'garden');
             jest.advanceTimersByTime(1000);
@@ -974,22 +1138,20 @@ describe('an application whose bot becomes ready', () => {
         });
     });
 
-    test.each([['has no checkpoint yet', false], ['is new to a search that begins now', true]])('a first direct message whose receipt cannot be saved while the session opens is answered once when its channel %s', async (_state, isInitialized) => {
+    test('a first direct message whose receipt cannot be saved while the session opens is answered once, and the next start lists it as unread mail', async () => {
         await build();
         const session = await startOpening();
         const receipt = jest.spyOn(CheckpointManager.prototype, 'updateLastSeen').mockRejectedValueOnce(new Error('database is locked'));
         discord.say('Hello Izzy');
         await until('the receipt fails', () => receipt.mock.calls.length === 1);
         jest.advanceTimersByTime(1000);
-        if(isInitialized) {
-            await new CheckpointManager({ store: new OperationalStateBackend(db) }).initializeIfMissing(DM, DM_SCOPE);
-        }
         session.emit(frames.init(SESSION));
         session.emitAck(session.consumedPrompts[0]);
         await sessionsAttached();
 
         expect(await answerAll(session)).toEqual([expect.stringContaining('Hello Izzy')]);
-        expect(await restart()).toEqual([]);
+        // Nothing stored says that Izzy got it, and a missed message must not be lost.
+        expect(await restart()).toEqual([expect.stringContaining('You have 1 unread message across 1 channel.')]);
     });
 
     test('a reply to Izzy in a muted channel, whose original message is slow to come, reaches the session before a later mention', async () => {

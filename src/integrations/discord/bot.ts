@@ -868,9 +868,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 }
             }
 
-            // Starts to load the channel registry in the background: one slow lookup must not hold back
-            // the messages, so nothing waits for it.
-            initializeChannelRegistry(readyClient, channelRegistry, responseRouter, healthRegistry);
+            // Stores the channels that the client has already, so nothing waits for Discord here.
+            initializeChannelRegistry(readyClient, channelRegistry);
 
             // The perch conductor's own delivery surface for a live perch-channel Discord message
             // — built lazily (read at CALL time, like `onDrain`'s own `coordinator` read below) so
@@ -1017,12 +1016,10 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     // channel, the same place the perch reply already goes.
                     resolveFallbackChannelId: async (role: string): Promise<string | undefined> => {
                         if(role === 'conversation') {
-                            const fallback = await channelRegistry.getWellKnownChannel('fallback');
-                            return fallback?.channelId;
+                            return channelRegistry.wellKnownChannelId('fallback');
                         }
                         if(role === 'perch') {
-                            const perch = await channelRegistry.getWellKnownChannel('perch-time');
-                            return perch?.channelId;
+                            return channelRegistry.wellKnownChannelId('perch-time');
                         }
                         return undefined;
                     },
@@ -1202,8 +1199,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // that comment.
             // Stop presence manager if it exists
             await runBotStopStep('Presence manager stop', () => presenceManager?.stop(), recordFailure);
-            // Stop channel registry hydration loop (safe to call if startHydration was never called)
-            await runBotStopStep('Channel registry stop', () => channelRegistry.stop(), recordFailure);
             await destroyDiscordClient(client, recordFailure);
             if(primaryError) {
                 throw primaryError;

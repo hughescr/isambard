@@ -3,9 +3,8 @@
  *
  * Writes to the existing SQLite database at the configured storage path (`ISAMBARD_DB_PATH`, or the
  * default under ~/Library/Application Support/Isambard); it never creates one and refuses a missing
- * file. It may run while Izzy runs. A running Izzy keeps its cached copy of the channels until its
- * channel-registry cache is next warmed (at start, or after a Discord reconnect). A channel that
- * is already stored keeps its mute setting; a role has one holder, so the previous holder loses it.
+ * file. It may run while Izzy runs, and a running Izzy uses the new role at once. A channel that is
+ * already stored keeps its mute setting; a role has one holder, so the previous holder loses it.
  *
  * Usage:
  *   bun run scripts/mark-well-known-channels.ts <channelId> <guildId> <type>

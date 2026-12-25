@@ -22,6 +22,7 @@ import type { ChannelPosition, DiscordChannelCheckpoint, UnreadMessage, UnreadOv
 import { ChannelNotAccessibleError, MessageFetchError, readerText } from '@/errors';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
+import { snowflakeToTimestamp } from '@/integrations/discord/message-history/snowflake';
 import type { DiscordSearchResult } from '@/integrations/discord/message-history/types';
 import { isDmScope, type ChannelId, type ChannelScope } from '@/integrations/discord/types';
 import { mapBounded } from '@/utils';
@@ -143,11 +144,11 @@ export class InboxManager {
     /** Per channel, the connection of its last recorded live message: nothing after that message was missed on the same connection. */
     private readonly receivedOn = new Map<ChannelId, number>();
 
-    /** When the connection was lost; undefined while there is one. */
-    private lostAt: Date | undefined;
+    /** Whether there is no connection: it was lost, and neither resumed nor replaced yet. */
+    private isLost = false;
 
-    /** When the connection was first lost and then replaced. In a channel that no search has reached, messages can be missing since then. */
-    private missedSince: Date | undefined;
+    /** When this process started, in epoch milliseconds: it is built before the first connection. */
+    private readonly startedMs = Date.now();
 
     /**
      * The channels whose search has begun since the start, or since the last new connection, and has
@@ -189,19 +190,12 @@ export class InboxManager {
     }
 
     /**
-     * The name of a channel that was just searched, or its ID when the registry does not know it or
-     * cannot be read: a name is only for display, so its failure must not lose the messages found.
-     * Call it only after the search: that made the channel known to the Discord client, so the registry has
-     * its real name by then, without a request of its own, also while it still loads its channels.
+     * The name of a channel that was just searched, or its ID when the registry does not know it.
+     * Call it only after the search: that made the channel known to the Discord client, where the
+     * registry gets its names.
      */
-    private async channelName(channelId: ChannelId): Promise<string> {
-        try {
-            const channel = await this.channelRegistry.getChannel(channelId);
-            return channel?.channelName ?? channelId;
-        } catch (err) {
-            logger.warn({ err, channelId, msg: 'Cannot read the name of a channel: showing its ID' });
-            return channelId;
-        }
+    private channelName(channelId: ChannelId): string {
+        return this.channelRegistry.channelName(channelId) ?? channelId;
     }
 
     /**
@@ -211,7 +205,7 @@ export class InboxManager {
      */
     noteConnectionLost(): void {
         this.connection += 1;
-        this.lostAt ??= new Date();
+        this.isLost = true;
     }
 
     /**
@@ -220,7 +214,7 @@ export class InboxManager {
      * stays missing until a {@link loadUnread} has found it.
      */
     async noteConnectionResumed(): Promise<void> {
-        this.lostAt = undefined;
+        this.isLost = false;
         await this.dropReportedStretches();
     }
 
@@ -229,14 +223,27 @@ export class InboxManager {
      * sent in between. Call it before the first live message of the new connection.
      */
     noteConnectionReplaced(): void {
-        if(!this.lostAt) {
+        if(!this.isLost) {
             // discord.js replaces a socket that was already closing without a loss event.
             this.noteConnectionLost();
         }
-        this.missedSince ??= this.lostAt;
-        this.lostAt = undefined;
+        this.isLost = false;
         this.searched.clear();
         this.caughtUp.clear();
+    }
+
+    /**
+     * Records that Discord sent the channels of a server that was not available until now. It does
+     * not send what was written there meanwhile, and a search from before this can have missed that:
+     * a later {@link loadUnread} has to find it. Call it before the first live message from there.
+     */
+    noteServerAvailable(channelIds: readonly ChannelId[]): void {
+        // As for a loss: the earlier live messages say nothing about what came after them.
+        this.connection += 1;
+        for(const channelId of channelIds) {
+            this.searched.delete(channelId);
+            this.caughtUp.delete(channelId);
+        }
     }
 
     /**
@@ -280,9 +287,9 @@ export class InboxManager {
      * that arrived while the bot was offline, and after a new connection to Discord.
      *
      * Algorithm:
-     * 1. Get unmuted channels from ChannelRegistryManager
-     * 2. Load or initialize checkpoint for each channel (sets lastSeenAt to now if missing, or to
-     *    the time since when messages can be missing)
+     * 1. Get the unmuted channels from ChannelRegistryManager, also those whose name is not known yet
+     * 2. Load or initialize checkpoint for each channel (if missing, sets lastSeenAt to the time
+     *    since when messages can be missing)
      * 3. Search in the unread stretches of the checkpoint, and from the last-seen message on
      * 4. Limit catch-up to maxCatchUpAgeDays to avoid overwhelming the inbox
      * 5. Fetch messages using MessageSearchService, for at most 15 seconds per channel
@@ -299,8 +306,7 @@ export class InboxManager {
      * ```
      */
     async loadUnread(): Promise<number> {
-        // Get unmuted channels from registry instead of static list
-        const channels = await this.channelRegistry.getUnmutedChannels();
+        const channels = this.channelRegistry.getChannelsToSearch();
         const startMs = Date.now();
 
         logger.info({
@@ -320,7 +326,7 @@ export class InboxManager {
             // Before the search, so that a new connection during it takes the channel out again.
             this.searched.add(channelId);
             try {
-                await this.checkpointManager.initializeIfMissing(channelId, channel.guildId, this.missingSince());
+                await this.checkpointManager.initializeIfMissing(channelId, channel.guildId, this.missingSince(channelId));
 
                 // Load the checkpoint (now guaranteed to exist)
                 const checkpoint = await this.checkpointManager.load(channelId);
@@ -335,7 +341,7 @@ export class InboxManager {
                 }
 
                 const stretches: SearchedStretch[] = this.unfinishedStretches(checkpoint, 'unread');
-                // Nothing can be missing after a position of now: a new checkpoint, for example.
+                // Nothing can be missing after a position of now.
                 if(Date.parse(checkpoint.lastSeenAt) < startMs) {
                     stretches.push({ after: lastSeenPosition(checkpoint) });
                 }
@@ -344,7 +350,7 @@ export class InboxManager {
                 if(foundMessages.length === 0) {
                     return { status: 'success' as const, channelId, messages: [] as UnreadMessage[] };
                 }
-                const channelName = await this.channelName(channelId);
+                const channelName = this.channelName(channelId);
                 const unreadMessages = foundMessages.map(msg => ({
                     id:        msg.id,
                     channelId,
@@ -404,9 +410,13 @@ export class InboxManager {
         return nowMs - (this.config.maxCatchUpAgeDays * DAY_MS);
     }
 
-    /** Since when messages can be missing in a channel if it has no checkpoint; undefined when none can. */
-    private missingSince(): string | undefined {
-        return (this.missedSince ?? this.lostAt)?.toISOString();
+    /**
+     * Since when messages can be missing in a channel if it has no checkpoint: since it was created,
+     * or since the start of this process if it is older than `maxCatchUpAgeDays`.
+     */
+    private missingSince(channelId: ChannelId): string {
+        const createdMs = snowflakeToTimestamp(channelId).getTime();
+        return new Date(createdMs < this.oldestCatchUpMs(Date.now()) ? this.startedMs : createdMs).toISOString();
     }
 
     /** Whether the last-seen message of a checkpoint came live to this process: what is unanswered up to there then came live too. */
@@ -647,14 +657,14 @@ export class InboxManager {
     async recordActivity(channelId: ChannelId, guildId: ChannelScope, messageId: string, timestamp: string): Promise<void> {
         // The connection can be lost between the arrival of a message and its receipt.
         const connection = this.seen.connectionOf(messageId) ?? this.connection;
-        const isCaughtUp = !this.lostAt && this.caughtUp.has(channelId);
+        const isCaughtUp = !this.isLost && this.caughtUp.has(channelId);
         await this.checkpointManager.updateLastSeen(channelId, guildId, timestamp, messageId, {
             justBefore: {
                 messageId: (BigInt(messageId) - 1n).toString(),
                 at:        new Date(Date.parse(timestamp) - 1).toISOString(),
             },
             unreadPending: !isCaughtUp && this.receivedOn.get(channelId) !== connection,
-            missingSince:  this.missingSince(),
+            missingSince:  this.missingSince(channelId),
             oldestAt:      new Date(this.oldestCatchUpMs(Date.now())).toISOString(),
         });
         this.receivedOn.set(channelId, connection);
@@ -729,7 +739,7 @@ export class InboxManager {
             this.caughtUp.add(channelId);
         }
         // While the connection is lost, the stretches can hold messages from after that search.
-        if(!this.lostAt) {
+        if(!this.isLost) {
             await this.dropReportedStretches();
         }
     }
@@ -811,7 +821,7 @@ export class InboxManager {
      */
     private async findUnhandled({ channelId, guildId }: DiscordChannelCheckpoint, stretches: readonly SearchedStretch[]): Promise<UnreadMessage[]> {
         const unhandled = await this.searchStretches(channelId, stretches, 'replay');
-        const channelName = await this.channelName(channelId);
+        const channelName = this.channelName(channelId);
         const processed = await this.withoutMuted(channelId, guildId, unhandled);
         return processed
             .toSorted(bySnowflake)

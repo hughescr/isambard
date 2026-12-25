@@ -229,7 +229,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
         function replyWith(session: Process, sendText: DiscordCapability['sendText']) {
             return createWakeTurnDelivery({
                 conductor:         session.conductor,
-                responseRouter:    new ResponseRouter({ manager: { getWellKnownChannel: async () => null } as never }),
+                responseRouter:    new ResponseRouter({ manager: { wellKnownChannelId: () => undefined } as never }),
                 discordCapability: { sendText } as DiscordCapability,
                 logger:            { warn: jest.fn(), error: jest.fn() },
             });

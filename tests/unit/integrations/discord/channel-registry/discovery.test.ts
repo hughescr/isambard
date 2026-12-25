@@ -1,840 +1,280 @@
-import { describe, it, expect, beforeEach, mock, type Mock, afterEach, spyOn, jest } from 'bun:test';
-import type { Client, Guild, GuildChannel } from 'discord.js';
+/**
+ * What the registry stores of the channels that Discord reports. The client is the real one of
+ * `discord.js`, without a connection: what it keeps after a new session is its own behaviour, which
+ * a fake would have to guess.
+ */
+import type { Database } from 'bun:sqlite';
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import { ChannelType, Client, Status, type Message } from 'discord.js';
+import { writeChannel } from '../../../../helpers/channel-rows';
+import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
-import {
-    discoverAllChannels,
-    setupChannelEventHandlers
-} from '@/integrations/discord/channel-registry/discovery';
-import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
-import type { ChannelMetadata } from '@/integrations/discord/channel-registry/types';
-import { createChannelId, createGuildId } from '@/integrations/discord/types';
+import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
+import { discoverAllChannels, setupChannelEventHandlers } from '@/integrations/discord/channel-registry/discovery';
+import { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
+import { createMessageHandler, dispatchAdmittedMessage } from '@/integrations/discord/handlers';
+import { createIngressGate } from '@/integrations/discord/ingress-gate';
+import type { MessageCoordinator } from '@/integrations/discord/message-coordinator';
+import { createChannelId, createGuildId, createUserId, DM_SCOPE } from '@/integrations/discord/types';
 
-const noop = (): undefined => undefined;
+const AT = '2026-01-01T00:00:00.000Z';
+const HOME = createGuildId('500');
+const OTHER = createGuildId('600');
 
-async function drainMicrotasks(ticks = 10): Promise<void> {
-    for(let i = 0; i < ticks; i++) {
-        // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
-        await Promise.resolve();
-    }
-}
+/** A channel as Discord sends it: one that takes messages unless `type` says otherwise. */
+const channel = (id: string, name = `channel-${id}`, type = ChannelType.GuildText) => ({ id, name, type });
 
-describe('discovery', () => {
-    let mockManager: ChannelRegistryManager;
-    let mockClient: Client;
-    let mockGuild: Guild;
+describe('channel discovery', () => {
+    let db: Database;
+    let client: Client;
+    let manager: ChannelRegistryManager;
 
     beforeEach(() => {
+        db = createTestDatabase();
+        client = new Client({ intents: [] });
+        manager = new ChannelRegistryManager({ backend: new ChannelRegistryBackend(db), homeGuildId: HOME, client });
         mockLogger.info.mockClear();
-        // Mock manager
-        mockManager = {
-            getChannel:    mock(() => Promise.resolve(null)),
-            upsertChannel: mock(noop),
-            deleteChannel: mock(noop),
-        } as unknown as ChannelRegistryManager;
-
-        // Mock guild
-        mockGuild = {
-            id:       '111222333444555666',
-            channels: {
-                fetch: mock(async () => new Map()),
-            },
-        } as unknown as Guild;
-
-        // Mock client
-        mockClient = {
-            guilds: {
-                cache: new Map(),
-            },
-            on: mock(noop),
-        } as unknown as Client;
+        mockLogger.error.mockClear();
     });
 
-    afterEach(() => {
-        jest.useRealTimers();
-        // Clear all mocks
-        (mockManager.getChannel as Mock<() => Promise<ChannelMetadata | null>>).mockClear();
-        (mockManager.upsertChannel as Mock<(metadata: ChannelMetadata) => Promise<void>>).mockClear();
-        (mockManager.deleteChannel as Mock<(channelId: string) => Promise<void>>).mockClear();
+    afterEach(async () => {
+        // Stops the timers that clean its caches.
+        await client.destroy();
+        db.close();
+        jest.restoreAllMocks();
     });
+
+    const rows = () => db.query('SELECT channel_id AS id, scope, is_muted AS muted, well_known AS role FROM discord_channels ORDER BY channel_id').all();
+    /** The channels that Izzy can name, with their ids. */
+    const named = () => manager.getAllChannels().map(({ channelId, channelName }) => [channelId, channelName]);
+
+    /** The client receives one packet of the gateway, first its listeners and then its own handler, as in `WebSocketManager`. */
+    function receive(t: string, d: object): void {
+        client.ws.emit(t, d, 0);
+        const { ws } = client as unknown as { ws: { handlePacket: (packet: object, shard: object) => void } }; // boundary cast: the method is private, and there is no public way in without a connection
+        ws.handlePacket({ t, d }, { id: 0, checkReady: () => undefined });
+    }
+
+    /** Discord starts a session, and names the servers that Izzy is in. */
+    function startSession(...guildIds: string[]): void {
+        receive('READY', { user: { id: '9', username: 'izzy' }, application: { id: '9', flags: 0 }, guilds: guildIds.map(id => ({ id, unavailable: true })) });
+    }
+
+    /** Discord sends a server with all its channels. */
+    function sendServer(id: string, channels: object[], threads: object[] = []): void {
+        receive('GUILD_CREATE', { id, name: `server-${id}`, unavailable: false, channels, threads });
+    }
 
     describe('discoverAllChannels', () => {
-        it('should return empty result when no guilds', async () => {
-            const result = await discoverAllChannels(mockClient, mockManager);
+        test('stores at once the new channels of every server that take messages, but no thread, and changes no setting of a stored one', () => {
+            writeChannel(db, { channelId: createChannelId('1'), guildId: HOME, isMuted: true, isWellKnown: 'general', createdAt: AT, updatedAt: AT });
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1'), channel('2', 'plants', ChannelType.GuildCategory), channel('3')], [{ ...channel('5', 'roses', ChannelType.PublicThread), parent_id: '1' }]);
+            sendServer(OTHER, [channel('4')]);
 
-            expect(result).toEqual({
-                discovered: 0,
-                updated:    0,
-                errors:     [],
-            });
-            expect(mockLogger.info).toHaveBeenCalledTimes(2);
-        });
+            discoverAllChannels(client, manager);
 
-        it('logs discovery boundaries with the measured elapsed time', async () => {
-            const now = spyOn(Date, 'now')
-                .mockReturnValueOnce(1000)
-                .mockReturnValueOnce(1025);
-            try {
-                await discoverAllChannels(mockClient, mockManager);
-
-                expect(mockLogger.info).toHaveBeenNthCalledWith(1, {
-                    guildCount: 0,
-                    msg:        'Discovering channels across guilds...',
-                });
-                expect(mockLogger.info).toHaveBeenNthCalledWith(2, {
-                    discovered: 0,
-                    updated:    0,
-                    elapsedMs:  25,
-                    msg:        'Channel discovery complete',
-                });
-            } finally {
-                now.mockRestore();
-            }
-        });
-
-        it('should discover channels from single guild', async () => {
-            // Create mock text channel
-            const mockChannel = {
-                id:   'channel-1',
-                name: 'general',
-                send: mock(noop), // Makes it text-based
-            } as unknown as GuildChannel;
-
-            mockGuild.channels.fetch = mock(async () => {
-                return new Map([['channel-1', mockChannel]]);
-            }) as unknown as typeof mockGuild.channels.fetch;
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.discovered).toBe(1);
-            expect(result.updated).toBe(0);
-            expect(result.errors).toHaveLength(0);
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
-        });
-
-        it('should update channels already in registry', async () => {
-            const mockChannel = {
-                id:   'channel-1',
-                name: 'general-renamed',
-                send: mock(noop),
-            } as unknown as GuildChannel;
-
-            mockGuild.channels.fetch = mock(async () => {
-                return new Map([['channel-1', mockChannel]]);
-            }) as unknown as typeof mockGuild.channels.fetch;
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            // Mock existing channel with old name
-            (mockManager.getChannel as Mock<() => Promise<ChannelMetadata | null>>).mockResolvedValue({
-                channelId:    createChannelId('channel-1'),
-                guildId:      createGuildId('111222333444555666'),
-                channelName:  'general',
-                isMuted:      false,
-                discoveredAt: '2025-01-01T00:00:00.000Z',
-                lastSeenAt:   '2025-01-01T00:00:00.000Z',
-                updatedAt:    '2025-01-01T00:00:00.000Z',
-            });
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.discovered).toBe(0);
-            expect(result.updated).toBe(1);
-            expect(result.errors).toHaveLength(0);
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
-
-            // Verify the updated metadata
-            const call = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0];
-            const metadata = call[0] as ChannelMetadata;
-
-            expect(metadata.channelName).toBe('general-renamed');
-            expect(metadata.isMuted).toBe(false);
-            expect(metadata.discoveredAt).toBe('2025-01-01T00:00:00.000Z');
-            expect(metadata.lastSeenAt).not.toBe('2025-01-01T00:00:00.000Z');
-            expect(metadata.updatedAt).not.toBe('2025-01-01T00:00:00.000Z');
-        });
-
-        it('records failures while refreshing existing channel metadata', async () => {
-            const mockChannel = {
-                id:   'channel-1',
-                name: 'general-renamed',
-                send: mock(noop),
-            } as unknown as GuildChannel;
-            mockGuild.channels.fetch = mock(async () => new Map([['channel-1', mockChannel]])) as unknown as typeof mockGuild.channels.fetch;
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-            (mockManager.getChannel as Mock<() => Promise<ChannelMetadata | null>>).mockResolvedValue({
-                channelId:    createChannelId('channel-1'),
-                guildId:      createGuildId('111222333444555666'),
-                channelName:  'general',
-                isMuted:      false,
-                discoveredAt: '2025-01-01T00:00:00.000Z',
-                lastSeenAt:   '2025-01-01T00:00:00.000Z',
-                updatedAt:    '2025-01-01T00:00:00.000Z',
-            });
-            mockManager.upsertChannel = mock(async () => {
-                throw new Error('metadata write failed');
-            });
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result).toEqual({
-                discovered: 0,
-                updated:    0,
-                errors:     [{ guildId: '111222333444555666', error: 'metadata write failed' }],
-            });
-        });
-
-        it('should preserve user settings when updating channels', async () => {
-            const mockChannel = {
-                id:   'channel-1',
-                name: 'general-renamed',
-                send: mock(noop),
-            } as unknown as GuildChannel;
-
-            mockGuild.channels.fetch = mock(async () => {
-                return new Map([['channel-1', mockChannel]]);
-            }) as unknown as typeof mockGuild.channels.fetch;
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            // Mock existing channel with user settings
-            (mockManager.getChannel as Mock<() => Promise<ChannelMetadata | null>>).mockResolvedValue({
-                channelId:    createChannelId('channel-1'),
-                guildId:      createGuildId('111222333444555666'),
-                channelName:  'general',
-                isMuted:      true,  // User muted this channel
-                isWellKnown:  'general' as const,  // Admin marked as well-known
-                discoveredAt: '2025-01-01T00:00:00.000Z',
-                lastSeenAt:   '2025-01-01T00:00:00.000Z',
-                updatedAt:    '2025-01-01T00:00:00.000Z',
-            });
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.discovered).toBe(0);
-            expect(result.updated).toBe(1);
-
-            // Verify user settings are preserved
-            const call = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0];
-            const metadata = call[0] as ChannelMetadata;
-
-            expect(metadata.channelName).toBe('general-renamed');  // Updated from Discord
-            expect(metadata.isMuted).toBe(true);  // Preserved user setting
-            expect(metadata.isWellKnown).toBe('general');  // Preserved admin setting
-            expect(metadata.discoveredAt).toBe('2025-01-01T00:00:00.000Z');  // Preserved
-            expect(metadata.lastSeenAt).not.toBe('2025-01-01T00:00:00.000Z');  // Updated
-            expect(metadata.updatedAt).not.toBe('2025-01-01T00:00:00.000Z');  // Updated
-        });
-
-        it('should skip non-text channels', async () => {
-            // Category channel (no send method)
-            const mockCategory = {
-                id:   'category-1',
-                name: 'category',
-                type: 4, // CategoryChannel type
-            } as unknown as GuildChannel;
-
-            mockGuild.channels.fetch = mock(async () => {
-                return new Map([['category-1', mockCategory]]);
-            }) as unknown as typeof mockGuild.channels.fetch;
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.discovered).toBe(0);
-            expect(result.updated).toBe(0);
-            expect(result.errors).toHaveLength(0);
-            expect(mockManager.upsertChannel).not.toHaveBeenCalled();
-        });
-
-        it('should skip null channels', async () => {
-            mockGuild.channels.fetch = mock(async () => {
-                return new Map([['channel-1', null]]);
-            }) as unknown as typeof mockGuild.channels.fetch;
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.discovered).toBe(0);
-            expect(result.updated).toBe(0);
-            expect(result.errors).toHaveLength(0);
-        });
-
-        it('should handle multiple guilds', async () => {
-            const mockGuild1 = {
-                id:       '111222333444555666',
-                channels: {
-                    fetch: mock(async () => new Map([
-                        ['channel-1', {
-                            id:   'channel-1',
-                            name: 'general',
-                            send: mock(noop),
-                        }],
-                    ])),
-                },
-            } as unknown as Guild;
-
-            const mockGuild2 = {
-                id:       '222333444555666777',
-                channels: {
-                    fetch: mock(async () => new Map([
-                        ['channel-2', {
-                            id:   'channel-2',
-                            name: 'announcements',
-                            send: mock(noop),
-                        }],
-                    ])),
-                },
-            } as unknown as Guild;
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild1);
-            mockClient.guilds.cache.set('222333444555666777', mockGuild2);
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.discovered).toBe(2);
-            expect(result.updated).toBe(0);
-            expect(result.errors).toHaveLength(0);
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(2);
-        });
-
-        it('should capture errors from guild discovery', async () => {
-            mockGuild.channels.fetch = mock(async () => {
-                throw new Error('Network error');
-            });
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.discovered).toBe(0);
-            expect(result.updated).toBe(0);
-            expect(result.errors).toHaveLength(1);
-            expect(result.errors[0]).toEqual({
-                guildId: '111222333444555666',
-                error:   'Network error',
-            });
-        });
-
-        it('preserves cache order when collecting guild discovery errors', async () => {
-            const firstGuild = {
-                id:       'guild-first',
-                channels: {
-                    fetch: mock(async () => {
-                        throw new Error('first failure');
-                    }),
-                },
-            } as unknown as Guild;
-            const secondGuild = {
-                id:       'guild-second',
-                channels: {
-                    fetch: mock(async () => {
-                        throw new Error('second failure');
-                    }),
-                },
-            } as unknown as Guild;
-            mockClient.guilds.cache.set('guild-first', firstGuild);
-            mockClient.guilds.cache.set('guild-second', secondGuild);
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.errors).toEqual([
-                { guildId: 'guild-first', error: 'first failure' },
-                { guildId: 'guild-second', error: 'second failure' },
+            expect(rows()).toEqual([
+                { id: '1', scope: HOME, muted: 1, role: 'general' },
+                { id: '3', scope: HOME, muted: 0, role: null },
+                { id: '4', scope: OTHER, muted: 0, role: null },
             ]);
+            expect(mockLogger.info.mock.calls).toEqual([
+                [{ guildId: HOME, found: 2, added: 1, msg: 'Channel discovery completed for a server: 2 channels, 1 of them new' }],
+                [{ guildId: OTHER, found: 1, added: 1, msg: 'Channel discovery completed for a server: 1 channels, 1 of them new' }],
+            ]);
+            expect(mockLogger.error).not.toHaveBeenCalled();
         });
 
-        it('limits concurrent guild channel fetches to three', async () => {
-            let releaseFetches!: () => void;
-            const fetchesReleased = new Promise<void>((resolve) => {
-                releaseFetches = resolve;
+        test('logs a server whose channels cannot be stored, and goes on with the others', () => {
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1')]);
+            sendServer(OTHER, [channel('4')]);
+            const err = new Error('database is locked');
+            spyOn(manager, 'storeChannels').mockImplementationOnce(() => {
+                throw err;
             });
-            let fetchesStarted = 0;
-            const createBlockedGuild = (id: string): Guild => ({
-                id,
-                channels: {
-                    fetch: mock(async () => {
-                        fetchesStarted++;
-                        await fetchesReleased;
-                        return new Map();
-                    }),
-                },
-            }) as unknown as Guild;
 
-            for(let index = 1; index <= 4; index++) {
-                mockClient.guilds.cache.set(`guild-${index}`, createBlockedGuild(`guild-${index}`));
+            discoverAllChannels(client, manager);
+
+            expect(rows()).toEqual([{ id: '4', scope: OTHER, muted: 0, role: null }]);
+            expect(mockLogger.error.mock.calls).toEqual([[{ err, guildId: HOME, msg: 'Channel discovery failed for a server: its new channels are not in the list of channels' }]]);
+        });
+    });
+
+    describe('names while the start is under way', () => {
+        test('a name does not lead to a server that only an earlier session listed', () => {
+            startSession(HOME, OTHER);
+            sendServer(OTHER, [channel('4', 'garden')]);
+            startSession(HOME);
+            sendServer(HOME, [channel('1', 'kitchen')]);
+            discoverAllChannels(client, manager);
+
+            expect(named()).toEqual([['1', 'kitchen']]);
+            expect(() => manager.resolveChannelId('#garden')).toThrow('Channel not found: garden');
+        });
+
+        test.each([['is stored', false], ['cannot be stored', true]])('a name that only another server has is refused until the home server is there, whose channel it then means, also when that one %s', (_how, isStoreBroken) => {
+            startSession(HOME, OTHER);
+            sendServer(OTHER, [channel('4', 'garden')]);
+            client.ws.status = Status.Ready;
+            discoverAllChannels(client, manager);
+            setupChannelEventHandlers(client, manager);
+            expect(() => manager.resolveChannelId('#garden')).toThrow('Discord has not sent the home server yet, so the name #garden can mean a wrong channel: give the channel ID instead');
+            expect(manager.resolveChannelId('4')).toBe(createChannelId('4'));
+
+            if(isStoreBroken) {
+                spyOn(manager, 'storeChannels').mockImplementation(() => {
+                    throw new Error('database is locked');
+                });
             }
-
-            const pending = discoverAllChannels(mockClient, mockManager);
-
-            expect(fetchesStarted).toBe(3);
-            releaseFetches();
-            await pending;
+            sendServer(HOME, [channel('2', 'garden', ChannelType.GuildCategory), channel('1', 'garden')], [{ ...channel('5', 'roses', ChannelType.PublicThread), parent_id: '1' }]);
+            expect(manager.resolveChannelId('#garden')).toBe(createChannelId('1'));
+            expect(() => manager.resolveChannelId('#roses')).toThrow('Channel not found: roses');
         });
 
-        it('stringifies null failures from guild discovery', async () => {
-            mockGuild.channels.fetch = mock(async () => {
-                throw null;
-            });
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
+        test('while the home server is not available, a name still means its channel, and one that only another server has is refused', () => {
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden')]);
+            sendServer(OTHER, [channel('3', 'garden'), channel('4', 'attic')]);
+            discoverAllChannels(client, manager);
+            expect(manager.resolveChannelId('#attic')).toBe(createChannelId('4'));
 
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.errors).toEqual([{ guildId: '111222333444555666', error: 'null' }]);
-        });
-
-        it('waits for admitted upserts after failure and starts no queued write', async () => {
-            const channels = new Map<string, GuildChannel>();
-            for(let index = 1; index <= 6; index++) {
-                channels.set(`channel-${index}`, {
-                    id:   `channel-${index}`,
-                    name: `channel-${index}`,
-                    send: mock(noop),
-                } as unknown as GuildChannel);
-            }
-            mockGuild.channels.fetch = mock(async () => channels) as unknown as typeof mockGuild.channels.fetch;
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            let rejectFirst!: (error: Error) => void;
-            const firstWrite = new Promise<void>((_resolve, reject) => {
-                rejectFirst = reject;
-            });
-            let releaseOthers!: () => void;
-            const heldWrite = new Promise<void>((resolve) => {
-                releaseOthers = resolve;
-            });
-            let signalFiveStarted!: () => void;
-            const fiveStarted = new Promise<void>((resolve) => {
-                signalFiveStarted = resolve;
-            });
-            const started: string[] = [];
-            mockManager.upsertChannel = mock((metadata: ChannelMetadata) => {
-                started.push(metadata.channelId);
-                if(started.length === 5) {
-                    signalFiveStarted();
-                }
-                return metadata.channelId === 'channel-1' ? firstWrite : heldWrite;
-            });
-
-            const pending = discoverAllChannels(mockClient, mockManager);
-            let completed = false;
-            const observed = pending.then((result) => {
-                completed = true;
-                return result;
-            });
-            await fiveStarted;
-            rejectFirst(new Error('upsert failed'));
-            await drainMicrotasks();
-
-            expect(started).toEqual(['channel-1', 'channel-2', 'channel-3', 'channel-4', 'channel-5']);
-            expect(completed).toBe(false);
-            expect(mockLogger.info).toHaveBeenCalledTimes(1);
-
-            releaseOthers();
-            const result = await observed;
-            expect(completed).toBe(true);
-            expect(result.errors).toEqual([{ guildId: '111222333444555666', error: 'upsert failed' }]);
-            expect(started).toHaveLength(5);
-            expect(mockLogger.info).toHaveBeenCalledTimes(2);
-        });
-
-        it('should handle non-Error exceptions', async () => {
-            mockGuild.channels.fetch = mock(async () => {
-                throw 'String error';
-            });
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            const result = await discoverAllChannels(mockClient, mockManager);
-
-            expect(result.errors).toHaveLength(1);
-            expect(result.errors[0]).toEqual({
-                guildId: '111222333444555666',
-                error:   'String error',
-            });
-        });
-
-        it('should create correct channel metadata', async () => {
-            const mockChannel = {
-                id:   'channel-1',
-                name: 'general',
-                send: mock(noop),
-            } as unknown as GuildChannel;
-
-            mockGuild.channels.fetch = mock(async () => {
-                return new Map([['channel-1', mockChannel]]);
-            }) as unknown as typeof mockGuild.channels.fetch;
-
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-
-            await discoverAllChannels(mockClient, mockManager);
-
-            expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
-            const call = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0];
-            const metadata = call[0] as ChannelMetadata;
-
-            expect(metadata.channelId).toBe(createChannelId('channel-1'));
-            expect(metadata.guildId).toBe(createGuildId('111222333444555666'));
-            expect(metadata.channelName).toBe('general');
-            expect(metadata.isMuted).toBe(false);
-            expect(metadata.discoveredAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-            expect(metadata.lastSeenAt).toBe(metadata.discoveredAt);
-            expect(metadata.updatedAt).toBe(metadata.discoveredAt);
+            receive('GUILD_DELETE', { id: HOME, unavailable: true });
+            expect(manager.resolveChannelId('#garden')).toBe(createChannelId('1'));
+            expect(() => manager.resolveChannelId('#attic')).toThrow('Discord has not sent the home server yet');
         });
     });
 
     describe('setupChannelEventHandlers', () => {
-        it('should register event handlers on client', () => {
-            setupChannelEventHandlers(mockClient, mockManager);
-
-            expect(mockClient.on).toHaveBeenCalledTimes(3);
-            expect(mockClient.on).toHaveBeenCalledWith('channelCreate', expect.any(Function));
-            expect(mockClient.on).toHaveBeenCalledWith('channelUpdate', expect.any(Function));
-            expect(mockClient.on).toHaveBeenCalledWith('channelDelete', expect.any(Function));
+        beforeEach(() => {
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden'), channel('3', 'kitchen')], [{ ...channel('5', 'roses', ChannelType.PublicThread), parent_id: '3' }]);
+            sendServer(OTHER, [channel('4', 'garden')]);
+            client.ws.status = Status.Ready;
+            discoverAllChannels(client, manager);
+            setupChannelEventHandlers(client, manager);
         });
 
-        describe('channelCreate handler', () => {
-            it('should upsert new text channel', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
+        test('a new session without a server and a channel takes both out of the names, and keeps their settings', async () => {
+            await manager.muteChannel(createChannelId('1'));
+            expect(named()).toEqual([['1', 'garden'], ['3', 'kitchen'], ['4', 'garden']]);
+            const stored = rows();
 
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelCreate')?.[1];
+            startSession(HOME);
+            expect(named()).toEqual([['1', 'garden'], ['3', 'kitchen']]);
+            expect(manager.getChannelsToSearch().map(({ channelId }) => channelId)).toEqual([createChannelId('3')]);
+            sendServer(HOME, [channel('3', 'kitchen')]);
 
-                const mockChannel = {
-                    id:    'channel-1',
-                    name:  'new-channel',
-                    guild: mockGuild,
-                    send:  mock(noop),
-                } as unknown as GuildChannel;
-
-                await handler(mockChannel);
-
-                expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
-
-                const metadata = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0]?.[0] as ChannelMetadata;
-                expect(metadata.channelId).toBe(createChannelId('channel-1'));
-                expect(metadata.channelName).toBe('new-channel');
-            });
-
-            it('should ignore channels without guild', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelCreate')?.[1];
-
-                const mockChannel = {
-                    id:   'channel-1',
-                    name: 'dm-channel',
-                } as unknown as GuildChannel;
-
-                await handler(mockChannel);
-
-                expect(mockManager.upsertChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore non-text channels', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelCreate')?.[1];
-
-                const mockChannel = {
-                    id:    'category-1',
-                    name:  'category',
-                    guild: mockGuild,
-                    type:  4,
-                } as unknown as GuildChannel;
-
-                await handler(mockChannel);
-
-                expect(mockManager.upsertChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore a string value (hasGuild type guard — non-object)', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelCreate')?.[1];
-
-                await handler('not-a-channel');
-
-                expect(mockManager.upsertChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore a number value (hasGuild type guard — non-object)', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelCreate')?.[1];
-
-                await handler(42);
-
-                expect(mockManager.upsertChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore undefined (hasGuild type guard — non-object)', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelCreate')?.[1];
-
-                await handler(undefined);
-
-                expect(mockManager.upsertChannel).not.toHaveBeenCalled();
-            });
+            expect(named()).toEqual([['3', 'kitchen']]);
+            expect(() => manager.resolveChannelId('#garden')).toThrow();
+            expect(rows()).toEqual(stored);
         });
 
-        describe('channelUpdate handler', () => {
-            it('should update existing channel name', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
+        test('a server that is not available in the new session keeps its channels, also for the search', () => {
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden'), channel('3', 'kitchen')]);
 
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
-
-                const oldChannel = {
-                    id:    'channel-1',
-                    name:  'old-name',
-                    guild: mockGuild,
-                    send:  mock(noop),
-                } as unknown as GuildChannel;
-
-                const newChannel = {
-                    id:    'channel-1',
-                    name:  'new-name',
-                    guild: mockGuild,
-                    send:  mock(noop),
-                } as unknown as GuildChannel;
-
-                const existingMetadata: ChannelMetadata = {
-                    channelId:    createChannelId('channel-1'),
-                    guildId:      createGuildId('111222333444555666'),
-                    channelName:  'old-name',
-                    isMuted:      false,
-                    discoveredAt: '2025-01-01T00:00:00.000Z',
-                    lastSeenAt:   '2025-01-01T00:00:00.000Z',
-                    updatedAt:    '2025-01-01T00:00:00.000Z',
-                };
-
-                (mockManager.getChannel as ReturnType<typeof mock>).mockResolvedValue(existingMetadata);
-
-                await handler(oldChannel, newChannel);
-
-                expect(mockManager.upsertChannel).toHaveBeenCalledTimes(1);
-
-                const metadata = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0]?.[0] as ChannelMetadata;
-                expect(metadata.channelName).toBe('new-name');
-                expect(metadata.updatedAt).not.toBe(existingMetadata.updatedAt);
-            });
-
-            it('looks the channel up by its own id and stamps the update with the current full ISO timestamp', async () => {
-                jest.useFakeTimers();
-                jest.setSystemTime(new Date('2025-06-07T08:09:10.123Z'));
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
-                const newChannel = {
-                    id:    'channel-1',
-                    name:  'new-name',
-                    guild: mockGuild,
-                    send:  mock(noop),
-                } as unknown as GuildChannel;
-                (mockManager.getChannel as ReturnType<typeof mock>).mockResolvedValue({
-                    channelId:    createChannelId('channel-1'),
-                    guildId:      createGuildId('111222333444555666'),
-                    channelName:  'old-name',
-                    isMuted:      false,
-                    discoveredAt: '2025-01-01T00:00:00.000Z',
-                    lastSeenAt:   '2025-01-01T00:00:00.000Z',
-                    updatedAt:    '2025-01-01T00:00:00.000Z',
-                });
-
-                await handler({}, newChannel);
-
-                expect(mockManager.getChannel).toHaveBeenCalledWith(createChannelId('channel-1'));
-                expect(mockManager.getChannel).not.toHaveBeenCalledWith(createChannelId('111222333444555666'));
-                const metadata = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0]?.[0] as ChannelMetadata;
-                expect(metadata.updatedAt).toBe('2025-06-07T08:09:10.123Z');
-            });
-
-            it('should ignore updates to non-existing channels', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
-
-                const oldChannel = {
-                    id:    'channel-1',
-                    name:  'old-name',
-                    guild: mockGuild,
-                    send:  mock(noop),
-                } as unknown as GuildChannel;
-
-                const newChannel = {
-                    id:    'channel-1',
-                    name:  'new-name',
-                    guild: mockGuild,
-                    send:  mock(noop),
-                } as unknown as GuildChannel;
-
-                (mockManager.getChannel as Mock<() => Promise<ChannelMetadata | null>>).mockResolvedValue(null);
-
-                await handler(oldChannel, newChannel);
-
-                expect(mockManager.upsertChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore channels without guild', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
-
-                const oldChannel = {
-                    id:   'channel-1',
-                    name: 'old-name',
-                } as unknown as GuildChannel;
-
-                const newChannel = {
-                    id:   'channel-1',
-                    name: 'new-name',
-                } as unknown as GuildChannel;
-
-                await handler(oldChannel, newChannel);
-
-                expect(mockManager.getChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore non-text channels', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
-
-                const oldChannel = {
-                    id:    'category-1',
-                    name:  'old-category',
-                    guild: mockGuild,
-                    type:  4,
-                } as unknown as GuildChannel;
-
-                const newChannel = {
-                    id:    'category-1',
-                    name:  'new-category',
-                    guild: mockGuild,
-                    type:  4,
-                } as unknown as GuildChannel;
-
-                await handler(oldChannel, newChannel);
-
-                expect(mockManager.getChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore string newChannel (hasGuild type guard — non-object)', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
-
-                await handler({}, 'not-a-channel');
-
-                expect(mockManager.getChannel).not.toHaveBeenCalled();
-            });
-
-            it('should ignore undefined newChannel (hasGuild type guard — non-object)', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelUpdate')?.[1];
-
-                await handler({}, undefined);
-
-                expect(mockManager.getChannel).not.toHaveBeenCalled();
-            });
+            expect(named()).toEqual([['1', 'garden'], ['3', 'kitchen'], ['4', 'garden']]);
+            expect(manager.getChannelsToSearch().map(({ channelId }) => channelId)).toEqual([createChannelId('1'), createChannelId('3'), createChannelId('4')]);
         });
 
-        describe('channelDelete handler', () => {
-            it('should delete channel from registry', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
+        test('a server that is sent again leaves direct messages, threads and the channels of other servers alone', () => {
+            receive('CHANNEL_CREATE', { id: '7', type: ChannelType.DM, recipients: [{ id: '8', username: 'alice' }] });
+            manager.storeChannels(DM_SCOPE, [createChannelId('7')]);
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden'), channel('3', 'kitchen')]);
 
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelDelete')?.[1];
-
-                const mockChannel = {
-                    id: 'channel-1',
-                } as unknown as GuildChannel;
-
-                await handler(mockChannel);
-
-                expect(mockManager.deleteChannel).toHaveBeenCalledTimes(1);
-                expect(mockManager.deleteChannel).toHaveBeenCalledWith(createChannelId('channel-1'));
-            });
-
-            it('should ignore channels without id', async () => {
-                setupChannelEventHandlers(mockClient, mockManager);
-
-                const handler = (mockClient.on as ReturnType<typeof mock>).mock.calls.find(call => call[0] === 'channelDelete')?.[1];
-
-                const mockChannel = {} as unknown as GuildChannel;
-
-                await handler(mockChannel);
-
-                expect(mockManager.deleteChannel).not.toHaveBeenCalled();
-            });
+            expect(named()).toEqual([['1', 'garden'], ['3', 'kitchen'], ['7', '@alice'], ['4', 'garden']]);
+            expect(client.channels.cache.has('5')).toBe(true);
         });
 
-        describe('Fix 2: idempotency — calling twice registers handlers only once', () => {
-            it('calling setupChannelEventHandlers twice with the same client does not double-register handlers', () => {
-                // Create a fresh client so the WeakSet state does not bleed from other tests
-                const freshClient = {
-                    guilds: { cache: new Map() },
-                    on:     mock(noop),
-                } as unknown as Client;
-
-                setupChannelEventHandlers(freshClient, mockManager);
-                setupChannelEventHandlers(freshClient, mockManager); // second call — must be no-op
-
-                // client.on must have been called exactly 3 times (channelCreate, channelUpdate, channelDelete)
-                // NOT 6 (which would happen if both calls registered handlers)
-                expect(freshClient.on).toHaveBeenCalledTimes(3);
-                expect(freshClient.on).toHaveBeenCalledWith('channelCreate', expect.any(Function));
-                expect(freshClient.on).toHaveBeenCalledWith('channelUpdate', expect.any(Function));
-                expect(freshClient.on).toHaveBeenCalledWith('channelDelete', expect.any(Function));
-            });
-
-            it('calling setupChannelEventHandlers with two different clients registers handlers on both', () => {
-                const client1 = {
-                    guilds: { cache: new Map() },
-                    on:     mock(noop),
-                } as unknown as Client;
-                const client2 = {
-                    guilds: { cache: new Map() },
-                    on:     mock(noop),
-                } as unknown as Client;
-
-                setupChannelEventHandlers(client1, mockManager);
-                setupChannelEventHandlers(client2, mockManager);
-
-                // Each client gets 3 handlers
-                expect(client1.on).toHaveBeenCalledTimes(3);
-                expect(client2.on).toHaveBeenCalledTimes(3);
-            });
+        test('stores a channel that is new in the next session as soon as its server is sent', () => {
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden'), channel('2', 'attic')]);
+            expect(named()).toEqual([['1', 'garden'], ['2', 'attic'], ['4', 'garden']]);
         });
-    });
 
-    it('records refreshed channel timestamps as ISO datetimes', async () => {
-        jest.useFakeTimers();
-        jest.setSystemTime(new Date('2025-02-03T04:05:06.789Z'));
-        try {
-            const channel = { id: 'channel-1', name: 'general', send: mock(noop) } as unknown as GuildChannel;
-            mockGuild.channels.fetch = mock(async () => new Map([['channel-1', channel]])) as unknown as typeof mockGuild.channels.fetch;
-            mockClient.guilds.cache.set('111222333444555666', mockGuild);
-            (mockManager.getChannel as Mock<() => Promise<ChannelMetadata | null>>).mockResolvedValue({
-                channelId:    createChannelId('channel-1'),
-                guildId:      createGuildId('111222333444555666'),
-                channelName:  'old-name',
-                isMuted:      false,
-                discoveredAt: '2025-01-01T00:00:00.000Z',
-                lastSeenAt:   '2025-01-01T00:00:00.000Z',
-                updatedAt:    '2025-01-01T00:00:00.000Z',
+        test('a server that Izzy left and joined again has the channels that it has then', () => {
+            startSession(HOME);
+            sendServer(HOME, [channel('1', 'garden')]);
+            sendServer(OTHER, [channel('6', 'attic')]);
+            expect(named()).toEqual([['1', 'garden'], ['6', 'attic']]);
+        });
+
+        /** Craig writes in a server channel, as Discord sends it. */
+        const say = (id: string, channelId: string, guildId: string) => receive('MESSAGE_CREATE', {
+            id, channel_id: channelId, guild_id: guildId, channel_type: ChannelType.GuildText, content: 'The roses are out', author: { id: '8', username: 'craig' }, timestamp: AT, type: 0, mentions: [], attachments: [], embeds: [],
+        });
+
+        test.each([
+            ['server', OTHER, '4', () => startSession(HOME)],
+            ['channel', HOME, '1', () => {
+                startSession(HOME, OTHER);
+                sendServer(HOME, [channel('3', 'kitchen')]);
+            }],
+        ] as const)('a message that waits at the start is dispatched with its text and channel, although its %s is gone in the next session', async (_what, guildId, channelId, replaceSession) => {
+            const handleMessage = mock();
+            const coordinator = { handleMessage } as unknown as MessageCoordinator;
+            const botUserId = createUserId('9');
+            const ingressGate = createIngressGate<Message>({ onDrain: message => void dispatchAdmittedMessage(message, botUserId, coordinator, { channelRegistry: manager }) });
+            const handled: Promise<void>[] = [];
+            const handle = createMessageHandler({ botUserId, channelRegistry: manager, coordinator, ingressGate });
+            client.on('messageCreate', message => handled.push(handle(message)));
+            say('70', channelId, guildId);
+            await Promise.all(handled);
+            expect(handleMessage).not.toHaveBeenCalled();
+
+            replaceSession();
+            ingressGate.open(new Set());
+
+            expect(handleMessage.mock.calls.map(([context]) => context)).toEqual([expect.objectContaining({ messageId: '70', channelId, guildId, content: 'The roses are out' })]);
+            expect(manager.channelName(createChannelId(channelId))).toBe('garden');
+        });
+
+        test('messages in a new channel still arrive after its server was sent without it', () => {
+            receive('CHANNEL_CREATE', { ...channel('6'), guild_id: HOME });
+            startSession(HOME, OTHER);
+            sendServer(HOME, [channel('1', 'garden'), channel('3', 'kitchen')]);
+            const arrived: string[] = [];
+            client.on('messageCreate', message => arrived.push(message.channel.id));
+
+            say('70', '6', HOME);
+            expect(arrived).toEqual(['6']);
+        });
+
+        test('stores the channels of a server that Izzy joins', () => {
+            sendServer('700', [channel('6', 'lobby')]);
+            expect(rows()).toContainEqual({ id: '6', scope: '700', muted: 0, role: null });
+        });
+
+        test('stores a created channel that takes messages, in its own server', () => {
+            receive('CHANNEL_CREATE', { ...channel('6'), guild_id: OTHER });
+            receive('CHANNEL_CREATE', { ...channel('7', 'plants', ChannelType.GuildCategory), guild_id: OTHER });
+            expect(rows()).toEqual([
+                { id: '1', scope: HOME, muted: 0, role: null },
+                { id: '3', scope: HOME, muted: 0, role: null },
+                { id: '4', scope: OTHER, muted: 0, role: null },
+                { id: '6', scope: OTHER, muted: 0, role: null },
+            ]);
+        });
+
+        test('forgets a deleted channel only', () => {
+            receive('CHANNEL_DELETE', { ...channel('1'), guild_id: HOME });
+            expect(rows()).toEqual([{ id: '3', scope: HOME, muted: 0, role: null }, { id: '4', scope: OTHER, muted: 0, role: null }]);
+        });
+
+        test.each([
+            ['channelCreate', 'CHANNEL_CREATE', '6', 'storeChannels'],
+            ['channelDelete', 'CHANNEL_DELETE', '1', 'deleteChannel'],
+        ] as const)('logs a %s event that cannot be stored', async (event, packet, id, method) => {
+            const error = new Error('database is locked');
+            spyOn(manager, method).mockImplementation(() => {
+                throw error;
             });
-
-            await discoverAllChannels(mockClient, mockManager);
-
-            const metadata = (mockManager.upsertChannel as ReturnType<typeof mock>).mock.calls[0]?.[0] as ChannelMetadata;
-            expect(metadata.lastSeenAt).toBe('2025-02-03T04:05:06.789Z');
-            expect(metadata.updatedAt).toBe('2025-02-03T04:05:06.789Z');
-        } finally {
-            jest.useRealTimers();
-        }
+            receive(packet, { ...channel(id), guild_id: HOME });
+            await Promise.resolve();
+            expect(mockLogger.error.mock.calls).toEqual([[`${event} handler`, { error }]]);
+        });
     });
 });

@@ -22,7 +22,7 @@ describe('setupReconnectCatchUp', () => {
     let gateway: EventEmitter;
     /** What the bot did, in order. */
     let steps: string[];
-    let warmCache: ReturnType<typeof mock>;
+    let lookUpDirectChannels: ReturnType<typeof mock>;
     let submitCatchUp: ReturnType<typeof mock>;
 
     /** Records `step`. */
@@ -37,7 +37,10 @@ describe('setupReconnectCatchUp', () => {
         noteConnectionLost:     notes('lost'),
         noteConnectionResumed:  does('resumed'),
         noteConnectionReplaced: notes('replaced'),
-        loadUnread:             mock(async () => {
+        noteServerAvailable:    mock((channelIds: readonly string[]) => {
+            steps.push(`available ${channelIds.join(' ')}`);
+        }),
+        loadUnread: mock(async () => {
             steps.push('search');
             return 0;
         }),
@@ -55,7 +58,7 @@ describe('setupReconnectCatchUp', () => {
         gateway = new EventEmitter();
         steps = [];
         inbox = createInbox();
-        warmCache = does('channels');
+        lookUpDirectChannels = does('channels');
         submitCatchUp = does('submit');
     });
 
@@ -67,7 +70,7 @@ describe('setupReconnectCatchUp', () => {
         setupReconnectCatchUp({
             client:          Object.assign(discord, { ws: gateway }) as unknown as Client, // boundary cast: only its events are used
             inboxManager:    inbox,
-            channelRegistry: { warmCache },
+            channelRegistry: { lookUpDirectChannels },
             recovered,
             submitCatchUp,
         });
@@ -112,6 +115,24 @@ describe('setupReconnectCatchUp', () => {
         discord.emit('shardReady', 0);
         await settle();
         expect(steps).toEqual(['replaced', 'channels', 'search', 'submit']);
+    });
+
+    test('tells the inbox at once of the channels of each server that becomes available, and searches again for one after the session is ready, but not for each before that', async () => {
+        setup();
+        const sendServer = (...ids: string[]) => discord.emit('guildAvailable', { channels: { cache: new Map(ids.map(id => [id, {}])) } });
+        gateway.emit('READY', {}, 0);
+        sendServer('1', '2');
+        sendServer('3');
+        discord.emit('shardReady', 0);
+        const start = ['replaced', 'available 1 2', 'available 3'];
+        expect(steps).toEqual(start);
+        await settle();
+        expect(steps).toEqual([...start, 'channels', 'search', 'submit']);
+
+        sendServer('4');
+        expect(steps.at(-1)).toBe('available 4');
+        await settle();
+        expect(steps).toEqual([...start, 'channels', 'search', 'submit', 'available 4', 'channels', 'search', 'submit']);
     });
 
     test('searches once when a new session is lost before it is ready and then resumes, also when it is called ready later', async () => {
@@ -207,31 +228,13 @@ describe('setupReconnectCatchUp', () => {
         expect(steps.at(-1)).toBe('submit');
     });
 
-    test('searches the known channels when the channel list cannot be refreshed', async () => {
-        warmCache.mockRejectedValueOnce(failure);
+    test('does not wait for the names of the direct channels', async () => {
+        lookUpDirectChannels.mockImplementationOnce(() => Promise.withResolvers<never>().promise);
         setup();
         discord.emit('shardReconnecting');
         replaceSession();
         await settle();
-
-        expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Cannot refresh the channel list after a new connection to Discord: searching the known channels' }]]);
         expect(steps).toEqual(['lost', 'replaced', 'search', 'submit']);
-    });
-
-    test('searches the known channels when the channel list is not refreshed within 15 seconds', async () => {
-        warmCache.mockImplementationOnce(() => Promise.withResolvers<never>().promise);
-        setup();
-        discord.emit('shardReconnecting');
-        replaceSession();
-        await settle();
-        jest.advanceTimersByTime(14_999);
-        await settle();
-        expect(steps).toEqual(['lost', 'replaced']);
-
-        jest.advanceTimersByTime(1);
-        await settle();
-        expect(steps).toEqual(['lost', 'replaced', 'search', 'submit']);
-        expect(mockLogger.warn.mock.calls).toEqual([[{ limitMs: 15_000, msg: 'The refresh of the channel list after a new connection to Discord is slow: searching the known channels' }]]);
     });
 
     test.each([

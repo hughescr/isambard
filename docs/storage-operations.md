@@ -515,7 +515,7 @@ Known gaps (issue #219): a few producers do not yet wait for work that is alread
 ISAMBARD_DB_PATH="$DB" bun --no-env-file scripts/mark-well-known-channels.ts <channelId> <guildId> <type>
 ```
 
-Both ids must be Discord snowflakes of 17 to 20 decimal digits. A role has one holder, so marking a channel takes the role from the previous holder. A channel that is already stored keeps its mute setting. A running Izzy keeps its cached copy of the channels until the channel registry's cache is next warmed (at start, or after a Discord reconnect).
+Both ids must be Discord snowflakes of 17 to 20 decimal digits. A role has one holder, so marking a channel takes the role from the previous holder. A channel that is already stored keeps its mute setting. A running Izzy uses the new role at once, because every use reads it from the database. The exception is the task board of work that has no channel: it takes its channel at the start.
 
 | Exit | Output | Meaning |
 |---|---|---|

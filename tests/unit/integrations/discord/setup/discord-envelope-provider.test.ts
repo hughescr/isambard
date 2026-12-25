@@ -5,6 +5,7 @@
  */
 import { describe, expect, it, mock } from 'bun:test';
 import type { Client } from 'discord.js';
+import { mockLogger } from '../../../../setup';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
 import type { ChannelMetadata } from '@/integrations/discord/channel-registry/types';
 import {
@@ -16,9 +17,8 @@ import { DM_SCOPE, createChannelId, createGuildId, createUserId, type DiscordMes
 
 function makeRegistry(overrides: Partial<ChannelRegistryManager> = {}): ChannelRegistryManager {
     return {
-        isReady:            mock(() => true),
         getUnmutedChannels: mock(() => Promise.resolve([])),
-        getChannel:         mock(() => Promise.resolve(null)),
+        channelName:        mock(() => undefined),
         ...overrides,
     } as unknown as ChannelRegistryManager;
 }
@@ -34,15 +34,11 @@ function makeClient(guildNames: Record<string, string> = {}): Client {
 }
 
 function makeChannel(overrides: Partial<ChannelMetadata> = {}): ChannelMetadata {
-    const now = new Date(0).toISOString();
     return {
-        channelId:    createChannelId('chan-1'),
-        guildId:      createGuildId('111222333444555666'),
-        channelName:  'general',
-        isMuted:      false,
-        discoveredAt: now,
-        lastSeenAt:   now,
-        updatedAt:    now,
+        channelId:   createChannelId('chan-1'),
+        guildId:     createGuildId('111222333444555666'),
+        channelName: 'general',
+        isMuted:     false,
         ...overrides,
     };
 }
@@ -62,16 +58,6 @@ function makeContext(overrides: Partial<DiscordMessageContext> = {}): DiscordMes
 }
 
 describe('channelListProvider', () => {
-    it('exposes the exact hydrating marker from a fresh module evaluation', async () => {
-        const moduleSpecifier = `@/integrations/discord/setup/discord-envelope-provider?hydrating-marker-${Bun.env.__STRYKER_ACTIVE_MUTANT__ ?? 'control'}`;
-        // ast-grep-ignore: no-test-dynamic-await-import -- Stryker activates static mutants after the ordinary module cache is populated; a query-string import re-evaluates this module under the active mutant.
-        const freshModule = await import(moduleSpecifier) as { CHANNEL_LIST_HYDRATING_MARKER: string };
-
-        expect(freshModule.CHANNEL_LIST_HYDRATING_MARKER).toBe(
-            '(channel list still hydrating — registry not ready yet)'
-        );
-    });
-
     it('formats unmuted channels only, with a guild suffix and a well-known annotation', async () => {
         const registry = makeRegistry({
             getUnmutedChannels: mock(() => Promise.resolve([
@@ -95,15 +81,14 @@ describe('channelListProvider', () => {
         expect(client.guilds.cache.get).not.toHaveBeenCalledWith('DM');
     });
 
-    it('returns a single hydrating-marker entry when the registry is not ready, without calling getUnmutedChannels', async () => {
-        const getUnmutedChannels = mock(() => Promise.resolve([]));
-        const registry = makeRegistry({ isReady: mock(() => false), getUnmutedChannels });
-        const client = makeClient();
+    it('says so when the list cannot be read, and logs why', async () => {
+        const err = new Error('disk I/O error');
+        mockLogger.error.mockClear();
+        const registry = makeRegistry({ getUnmutedChannels: mock(() => Promise.reject(err)) });
 
-        const list = await channelListProvider(registry, client)();
+        await expect(channelListProvider(registry, makeClient())()).resolves.toEqual(['(the list of channels cannot be read at the moment)']);
 
-        expect(list).toEqual(['(channel list still hydrating — registry not ready yet)']);
-        expect(getUnmutedChannels).not.toHaveBeenCalled();
+        expect(mockLogger.error.mock.calls).toEqual([[{ err, msg: 'Cannot read the list of channels: Izzy is told so instead' }]]);
     });
 
     it('omits the guild suffix when the client has no cached guild for that id', async () => {
@@ -120,9 +105,7 @@ describe('channelListProvider', () => {
 
 describe('resolveNames', () => {
     it('resolves channel name from the registry and guild name from the client for a guild message', async () => {
-        const registry = makeRegistry({
-            getChannel: mock(() => Promise.resolve(makeChannel({ channelName: 'general', guildId: createGuildId('222333444555666777') }))),
-        });
+        const registry = makeRegistry({ channelName: mock(() => 'general') });
         const client = makeClient({ '222333444555666777': 'My Guild' });
 
         const names = await resolveNames(registry, client)(makeContext({ guildId: createGuildId('222333444555666777') }));
@@ -133,9 +116,7 @@ describe('resolveNames', () => {
     });
 
     it('reports isDM and skips guild lookup when the context guildId is the DM sentinel', async () => {
-        const registry = makeRegistry({
-            getChannel: mock(() => Promise.resolve(makeChannel({ channelName: 'DM with Bob', guildId: DM_SCOPE }))),
-        });
+        const registry = makeRegistry({ channelName: mock(() => 'DM with Bob') });
         const client = makeClient();
 
         const names = await resolveNames(registry, client)(makeContext({ guildId: DM_SCOPE }));
@@ -147,7 +128,7 @@ describe('resolveNames', () => {
     });
 
     it('falls back to the raw channel id and the userId when the registry has no record and no username', async () => {
-        const registry = makeRegistry({ getChannel: mock(() => Promise.resolve(null)) });
+        const registry = makeRegistry();
         const client = makeClient();
 
         const names = await resolveNames(registry, client)(makeContext({ channelId: createChannelId('chan-unknown'), username: undefined }));

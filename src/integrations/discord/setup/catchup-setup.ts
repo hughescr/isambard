@@ -462,7 +462,12 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
     let bootSequenceStarted = false;
     try {
         inboxManager.setBotUserId(readyClient.user!.id);
-        await inboxManager.loadUnread();
+        try {
+            await inboxManager.loadUnread();
+        } catch (err) {
+            // The recovery below needs no list of the channels.
+            logger.error({ err, msg: 'Cannot search for missed messages at the start: the next search has to find them' });
+        }
 
         const { recovery, knownAt } = await recoveryRuntime.loadRecovery();
 

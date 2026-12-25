@@ -74,8 +74,8 @@ describe('sendEnvelopeResponse', () => {
     });
 
     test('a mapped kind with an origin sends to its start channel without well-known lookup', async () => {
-        const getWellKnownChannel = mock(async () => null);
-        const responseRouter = new ResponseRouter({ manager: { getWellKnownChannel } as never });
+        const wellKnownChannelId = mock(() => undefined);
+        const responseRouter = new ResponseRouter({ manager: { wellKnownChannelId } as never });
         const result = await sendEnvelopeResponse({
             envelopeId: 'origin-catchup',
             kind:       'catchup',
@@ -85,7 +85,7 @@ describe('sendEnvelopeResponse', () => {
             discordCapability,
         });
         expect(result).toStrictEqual({ kind: 'committed', disposition: 'sent', channelId: TARGET, messageIds: ['msg-123'] });
-        expect(getWellKnownChannel).not.toHaveBeenCalled();
+        expect(wellKnownChannelId).not.toHaveBeenCalled();
         expect(mockSendText).toHaveBeenCalledTimes(1);
     });
 

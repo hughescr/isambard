@@ -2,8 +2,7 @@ import { describe, it, expect, beforeEach, mock } from 'bun:test';
 import type { ChannelRegistryManager } from '../../../../../src/integrations/discord/channel-registry/manager';
 import { ENVELOPE_KIND_TO_CHANNEL, ResponseRouter } from '../../../../../src/integrations/discord/channel-registry/response-router';
 import { NO_RESPONSE_SENTINEL } from '../../../../../src/integrations/discord/channel-registry/sentinel';
-import type { ChannelMetadata } from '../../../../../src/integrations/discord/channel-registry/types';
-import { createChannelId, createGuildId } from '../../../../../src/integrations/discord/types';
+import { createChannelId } from '../../../../../src/integrations/discord/types';
 import { EVERY_ENVELOPE_KIND } from '../../../../helpers/envelope-kinds';
 import { WellKnownChannelNotFoundError } from '@/errors';
 
@@ -19,7 +18,7 @@ describe('ResponseRouter', () => {
     beforeEach(() => {
         // Create minimal mocks with just the methods we need
         mockManager = {
-            getWellKnownChannel: mock(() => Promise.resolve(null)),
+            wellKnownChannelId: mock(() => undefined),
         } as unknown as ChannelRegistryManager;
 
         router = new ResponseRouter({
@@ -28,23 +27,12 @@ describe('ResponseRouter', () => {
     });
 
     describe('routeToFallback', () => {
-        const FALLBACK_META: ChannelMetadata = {
-            channelId:    FALLBACK_CHANNEL,
-            guildId:      createGuildId('111222333444555666'),
-            channelName:  'fallback',
-            isMuted:      false,
-            isWellKnown:  'fallback',
-            discoveredAt: new Date().toISOString(),
-            lastSeenAt:   new Date().toISOString(),
-            updatedAt:    new Date().toISOString(),
-        };
-
         it('should route to the fallback channel and set isFallback=true', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(FALLBACK_META));
+            mockManager.wellKnownChannelId = mock(() => FALLBACK_CHANNEL);
 
             const result = await router.routeToFallback('Operator notification');
 
-            expect(mockManager.getWellKnownChannel).toHaveBeenCalledWith('fallback');
+            expect(mockManager.wellKnownChannelId).toHaveBeenCalledWith('fallback');
             expect(result.targetChannelId).toBe(FALLBACK_CHANNEL);
             expect(result.shouldSend).toBe(true);
             expect(result.content).toBe('Operator notification');
@@ -52,7 +40,7 @@ describe('ResponseRouter', () => {
         });
 
         it('should pass sentinel-free content through without trimming it', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(FALLBACK_META));
+            mockManager.wellKnownChannelId = mock(() => FALLBACK_CHANNEL);
 
             const result = await router.routeToFallback('  padded notice \n');
 
@@ -61,7 +49,7 @@ describe('ResponseRouter', () => {
         });
 
         it('should process sentinel in content', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(FALLBACK_META));
+            mockManager.wellKnownChannelId = mock(() => FALLBACK_CHANNEL);
 
             const result = await router.routeToFallback(`${NO_RESPONSE_SENTINEL} Silent`);
 
@@ -71,7 +59,7 @@ describe('ResponseRouter', () => {
         });
 
         it('should throw WellKnownChannelNotFoundError when no fallback channel is configured', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(null));
+            mockManager.wellKnownChannelId = mock(() => undefined);
 
             await expect(router.routeToFallback('Notification')).rejects.toThrow(WellKnownChannelNotFoundError);
         });
@@ -92,7 +80,7 @@ describe('ResponseRouter', () => {
             for(const kind of ['catchup', 'perch', 'wrapup'] as const) {
                 expect(router.resolveDeliveryTarget({ kind, channelId: ORIGIN_CHANNEL })).toEqual({ kind: 'origin', channelId: ORIGIN_CHANNEL });
             }
-            expect(mockManager.getWellKnownChannel).not.toHaveBeenCalled();
+            expect(mockManager.wellKnownChannelId).not.toHaveBeenCalled();
         });
 
         it('classifies every kind without an origin explicitly', () => {
@@ -102,7 +90,7 @@ describe('ResponseRouter', () => {
                     ? { kind: 'fallback' }
                     : { kind: 'well-known', channel });
             }
-            expect(mockManager.getWellKnownChannel).not.toHaveBeenCalled();
+            expect(mockManager.wellKnownChannelId).not.toHaveBeenCalled();
         });
     });
 
@@ -110,60 +98,39 @@ describe('ResponseRouter', () => {
         it('routes a mapped kind with an origin to the origin, not the well-known channel', async () => {
             const result = await router.resolveEnvelopeTarget('catchup', 'Reply', ORIGIN_CHANNEL);
             expect(result).toEqual({ targetChannelId: ORIGIN_CHANNEL, shouldSend: true, content: 'Reply' });
-            expect(mockManager.getWellKnownChannel).not.toHaveBeenCalled();
+            expect(mockManager.wellKnownChannelId).not.toHaveBeenCalled();
         });
 
         it('routes a channel-less wrapup to perch-time', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve({ channelId: PERCH_CHANNEL } as ChannelMetadata));
+            mockManager.wellKnownChannelId = mock(() => PERCH_CHANNEL);
             const result = await router.resolveEnvelopeTarget('wrapup', 'Wrapup');
-            expect(mockManager.getWellKnownChannel).toHaveBeenCalledWith('perch-time');
+            expect(mockManager.wellKnownChannelId).toHaveBeenCalledWith('perch-time');
             expect(result.targetChannelId).toBe(PERCH_CHANNEL);
         });
-        const CATCHUP_META: ChannelMetadata = {
-            channelId:    CATCHUP_CHANNEL,
-            guildId:      createGuildId('111222333444555666'),
-            channelName:  'catch-up',
-            isMuted:      false,
-            isWellKnown:  'catch-up',
-            discoveredAt: new Date().toISOString(),
-            lastSeenAt:   new Date().toISOString(),
-            updatedAt:    new Date().toISOString(),
-        };
-
-        const PERCH_META: ChannelMetadata = {
-            channelId:    PERCH_CHANNEL,
-            guildId:      createGuildId('111222333444555666'),
-            channelName:  'perch-time',
-            isMuted:      false,
-            isWellKnown:  'perch-time',
-            discoveredAt: new Date().toISOString(),
-            lastSeenAt:   new Date().toISOString(),
-            updatedAt:    new Date().toISOString(),
-        };
 
         it('resolves a catchup envelope to the catch-up well-known channel', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(CATCHUP_META));
+            mockManager.wellKnownChannelId = mock(() => CATCHUP_CHANNEL);
 
             const result = await router.resolveEnvelopeTarget('catchup', 'Here is the digest');
 
-            expect(mockManager.getWellKnownChannel).toHaveBeenCalledWith('catch-up');
+            expect(mockManager.wellKnownChannelId).toHaveBeenCalledWith('catch-up');
             expect(result.targetChannelId).toBe(CATCHUP_CHANNEL);
             expect(result.shouldSend).toBe(true);
             expect(result.content).toBe('Here is the digest');
         });
 
         it('resolves a perch envelope to the perch-time well-known channel', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(PERCH_META));
+            mockManager.wellKnownChannelId = mock(() => PERCH_CHANNEL);
 
             const result = await router.resolveEnvelopeTarget('perch', 'Perch report');
 
-            expect(mockManager.getWellKnownChannel).toHaveBeenCalledWith('perch-time');
+            expect(mockManager.wellKnownChannelId).toHaveBeenCalledWith('perch-time');
             expect(result.targetChannelId).toBe(PERCH_CHANNEL);
             expect(result.content).toBe('Perch report');
         });
 
         it('applies @@NO_RESPONSE@@ sentinel processing exactly like routeResponse', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(CATCHUP_META));
+            mockManager.wellKnownChannelId = mock(() => CATCHUP_CHANNEL);
 
             const result = await router.resolveEnvelopeTarget('catchup', `Nothing new. ${NO_RESPONSE_SENTINEL}`);
 
@@ -172,15 +139,15 @@ describe('ResponseRouter', () => {
         });
 
         it('throws WellKnownChannelNotFoundError when the catchup channel is missing, with no fallback attempt', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(null));
+            mockManager.wellKnownChannelId = mock(() => undefined);
 
             await expect(router.resolveEnvelopeTarget('catchup', 'text')).rejects.toThrow(WellKnownChannelNotFoundError);
-            expect(mockManager.getWellKnownChannel).toHaveBeenCalledTimes(1);
-            expect(mockManager.getWellKnownChannel).toHaveBeenCalledWith('catch-up');
+            expect(mockManager.wellKnownChannelId).toHaveBeenCalledTimes(1);
+            expect(mockManager.wellKnownChannelId).toHaveBeenCalledWith('catch-up');
         });
 
         it('throws WellKnownChannelNotFoundError when the perch channel is missing', async () => {
-            mockManager.getWellKnownChannel = mock(() => Promise.resolve(null));
+            mockManager.wellKnownChannelId = mock(() => undefined);
 
             await expect(router.resolveEnvelopeTarget('perch', 'text')).rejects.toThrow(WellKnownChannelNotFoundError);
         });
@@ -188,7 +155,7 @@ describe('ResponseRouter', () => {
         it('routes a discord-kind envelope to the given originChannelId', async () => {
             const result = await router.resolveEnvelopeTarget('discord', 'reply text', ORIGIN_CHANNEL);
 
-            expect(mockManager.getWellKnownChannel).not.toHaveBeenCalled();
+            expect(mockManager.wellKnownChannelId).not.toHaveBeenCalled();
             expect(result.targetChannelId).toBe(ORIGIN_CHANNEL);
             expect(result.shouldSend).toBe(true);
             expect(result.content).toBe('reply text');

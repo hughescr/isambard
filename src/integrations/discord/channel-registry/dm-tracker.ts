@@ -4,14 +4,6 @@ import type { ChannelRegistryManager } from './manager';
 import type { ResolvedUser, UserResolveResult } from '@/agent';
 
 /**
- * Formats a DM channel name from a username.
- * @example formatDMChannelName("alice") → "@alice"
- */
-export function formatDMChannelName(username: string): string {
-    return `@${username}`;
-}
-
-/**
  * DM channel tracker with on-demand channel creation.
  */
 export class DMTracker {
@@ -38,21 +30,7 @@ export class DMTracker {
         const dmChannel = await user.createDM();
         const channelId = createChannelId(dmChannel.id);
 
-        // Track the new DM channel
-        this.dmUserMap.set(userId, channelId);
-
-        // Also upsert to registry for persistence
-        await this.manager.upsertChannel({
-            channelId,
-            guildId:      DM_SCOPE,
-            channelName:  formatDMChannelName(user.username),
-            recipientId:  userId,
-            isMuted:      false,
-            discoveredAt: new Date().toISOString(),
-            lastSeenAt:   new Date().toISOString(),
-            updatedAt:    new Date().toISOString(),
-        });
-
+        this.trackFromMessage(userId, channelId);
         return channelId;
     }
 
@@ -140,21 +118,11 @@ export class DMTracker {
     }
 
     /**
-     * Tracks a DM channel from an incoming message.
+     * Tracks the DM channel of a user, and stores the channel when it is new.
      * Call this when receiving a DM to ensure it's in the registry.
      */
-    async trackFromMessage(userId: UserId, channelId: ChannelId, username: string): Promise<void> {
+    trackFromMessage(userId: UserId, channelId: ChannelId): void {
         this.dmUserMap.set(userId, channelId);
-
-        await this.manager.upsertChannel({
-            channelId,
-            guildId:      DM_SCOPE,
-            channelName:  formatDMChannelName(username),
-            recipientId:  userId,
-            isMuted:      false,
-            discoveredAt: new Date().toISOString(),
-            lastSeenAt:   new Date().toISOString(),
-            updatedAt:    new Date().toISOString(),
-        });
+        this.manager.storeChannels(DM_SCOPE, [channelId]);
     }
 }
