@@ -3937,7 +3937,7 @@ describe('createConductor', () => {
     });
 
     describe('the record of what an interrupted envelope had done (#312)', () => {
-        const FIRST_WORK = { thinking: '', text: 'half an answer', pendingToolUse: null, sessionId: undefined };
+        const FIRST_WORK = { thinking: '', text: 'half an answer', pendingToolUse: null };
 
         /** Submits an envelope whose first attempt wrote `half an answer` and failed, so that it waits out its backoff. */
         async function failedFirstAttempt(options: { canStart?: () => boolean } = {}): Promise<{ h: Harness, controller: AbortController, result: Promise<TurnResult> }> {
@@ -4855,7 +4855,7 @@ describe('createConductor', () => {
                     response:            null,
                     sessionId:           'sess-1',
                     contextUsagePercent: 42,
-                    partialWork:         { thinking: '', text: 'half an answer', pendingToolUse: null, sessionId: undefined },
+                    partialWork:         { thinking: '', text: 'half an answer', pendingToolUse: null },
                     cancellationSource:  'shutdown',
                 });
                 expect(h.journal.byKind('turn_completed').filter(entry => entry.envelopeId === envelope.id)).toEqual([

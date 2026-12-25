@@ -3,12 +3,7 @@ import { buildContinuationNote } from '../../../src/agent/continuation-prompt-bu
 import type { StreamProgress } from '../../../src/agent/stream-tracker';
 
 describe('buildContinuationNote', () => {
-    const emptyProgress: StreamProgress = {
-        thinking:       '',
-        text:           '',
-        pendingToolUse: null,
-        sessionId:      undefined,
-    };
+    const emptyProgress: StreamProgress = { thinking: '', text: '', pendingToolUse: null };
 
     test('thinking only produces [RESUME NOTE] plus the thinking block, no text/tool lines', () => {
         const note = buildContinuationNote({ ...emptyProgress, thinking: 'Pondering...' });

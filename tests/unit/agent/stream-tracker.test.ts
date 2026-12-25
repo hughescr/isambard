@@ -24,11 +24,6 @@ describe('StreamTracker', () => {
             const progress = tracker.getProgress();
             expect(progress.pendingToolUse).toBeNull();
         });
-
-        test('should start with undefined sessionId', () => {
-            const progress = tracker.getProgress();
-            expect(progress.sessionId).toBeUndefined();
-        });
     });
 
     describe('update with assistant events', () => {
@@ -178,31 +173,6 @@ describe('StreamTracker', () => {
         });
     });
 
-    describe('update with system events', () => {
-        test('should extract sessionId from system init event', () => {
-            const event: SystemEvent = {
-                type:       'system',
-                subtype:    'init',
-                session_id: 'session_abc123',
-            };
-
-            tracker.update(event);
-            const progress = tracker.getProgress();
-            expect(progress.sessionId).toBe('session_abc123');
-        });
-
-        test('should not update sessionId for non-init system events', () => {
-            const event: SystemEvent = {
-                type:    'system',
-                subtype: 'status',
-            };
-
-            tracker.update(event);
-            const progress = tracker.getProgress();
-            expect(progress.sessionId).toBeUndefined();
-        });
-    });
-
     describe('Multiple updates (accumulation)', () => {
         test('should replace thinking with latest thinking content', () => {
             const event1: AssistantEvent = {
@@ -283,25 +253,6 @@ describe('StreamTracker', () => {
             });
         });
 
-        test('should persist sessionId after initial capture', () => {
-            const systemEvent: SystemEvent = {
-                type:       'system',
-                subtype:    'init',
-                session_id: 'session_persistent',
-            };
-            const assistantEvent: AssistantEvent = {
-                type:    'assistant',
-                message: {
-                    content: [{ type: 'text', text: 'Some text' }],
-                },
-            };
-
-            tracker.update(systemEvent);
-            tracker.update(assistantEvent);
-            const progress = tracker.getProgress();
-            expect(progress.sessionId).toBe('session_persistent');
-        });
-
         test('should handle empty assistant event (no content to extract)', () => {
             const event: AssistantEvent = {
                 type:    'assistant',
@@ -352,13 +303,11 @@ describe('StreamTracker', () => {
             // Mutate the returned object
             progress.text = 'Mutated text';
             progress.thinking = 'Mutated thinking';
-            progress.sessionId = 'mutated_session';
 
             // Internal state should remain unchanged
             const freshProgress = tracker.getProgress();
             expect(freshProgress.text).toBe('Original text');
             expect(freshProgress.thinking).toBe('');
-            expect(freshProgress.sessionId).toBeUndefined();
         });
     });
 
@@ -665,7 +614,7 @@ describe('StreamTracker', () => {
     });
 
     describe('getLastWork()', () => {
-        const NOTHING = { thinking: '', text: '', pendingToolUse: null, sessionId: undefined };
+        const NOTHING = { thinking: '', text: '', pendingToolUse: null };
         const TOOL_USE = { type: 'tool_use' as const, id: 'tool_123', name: 'memory_view', input: { path: '/memories/test' } };
 
         test('should return undefined for a fresh tracker', () => {

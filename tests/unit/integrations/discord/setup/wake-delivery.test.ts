@@ -28,7 +28,7 @@ function makeTurnResult(overrides: { response?: string } = {}): TurnResult {
 const NOT_COMPLETED_RESULTS: [string, TurnResult][] = [
     ['failed', { ...RESULT_BASE, status: 'failed', response: null, error: new Error('turn failed') }],
     ['interrupted (human_preempt)', {
-        ...RESULT_BASE, status: 'interrupted', response: null, partialWork: { thinking: '', text: 'partial', pendingToolUse: null, sessionId: undefined }, cancellationSource: 'human_preempt',
+        ...RESULT_BASE, status: 'interrupted', response: null, partialWork: { thinking: '', text: 'partial', pendingToolUse: null }, cancellationSource: 'human_preempt',
     }],
     ['withdrawn', { ...RESULT_BASE, status: 'withdrawn', response: null, cancellationSource: 'caller_signal' }],
 ];

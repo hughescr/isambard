@@ -24,7 +24,7 @@ function makeTurnResult(): TurnResult {
 /** A TurnResult for a turn that the slot's own signal interrupted. */
 function makeInterruptedTurnResult(): TurnResult {
     return {
-        ...RESULT_BASE, status: 'interrupted', response: null, partialWork: { thinking: '', text: '', pendingToolUse: null, sessionId: undefined }, cancellationSource: 'caller_signal',
+        ...RESULT_BASE, status: 'interrupted', response: null, partialWork: { thinking: '', text: '', pendingToolUse: null }, cancellationSource: 'caller_signal',
     };
 }
 

@@ -3,11 +3,9 @@
  *
  * Tracks partial work during agent streaming so that when processing is interrupted
  * by a new message, we can capture what work was in progress: the latest thinking/text
- * content, the last pending tool_use block, and the session id captured from the
- * system/init event.
+ * content and the last pending tool_use block.
  */
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { extractSessionId } from './session-cleanup';
 import { type ToolUseBlock } from './stream-extractors';
 import type { AgentStreamEvent } from './types';
 
@@ -21,8 +19,6 @@ export interface StreamProgress {
     text:           string
     /** The last tool_use block from the most recent assistant event that had tool_use blocks */
     pendingToolUse: ToolUseBlock | null
-    /** Session ID captured from system init event */
-    sessionId:      string | undefined
 }
 
 /**
@@ -32,7 +28,6 @@ export class StreamTracker {
     private thinking = '';
     private text = '';
     private pendingToolUse: ToolUseBlock | null = null;
-    private sessionId:      string | undefined;
     private lastWork:       StreamProgress | undefined;
 
     /**
@@ -40,12 +35,6 @@ export class StreamTracker {
      * @param message The stream event to process
      */
     update(message: SDKMessage | AgentStreamEvent): void {
-        // Extract session ID from system init events
-        const extractedSessionId = extractSessionId(message);
-        if(extractedSessionId) {
-            this.sessionId = extractedSessionId;
-        }
-
         // Without content there is no new progress; the last one can still be a subagent's.
         if(message.type !== 'assistant' || message.message?.content === undefined) {
             return;
@@ -108,7 +97,6 @@ export class StreamTracker {
             thinking:       this.thinking,
             text:           this.text,
             pendingToolUse: this.pendingToolUse,
-            sessionId:      this.sessionId,
         };
     }
 }

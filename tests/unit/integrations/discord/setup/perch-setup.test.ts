@@ -36,7 +36,7 @@ function makeTurnResult(overrides: { envelopeId?: string, response?: string } = 
 /** A `TurnResult` for a turn the perch driver's own `interruptCurrent` cut short. */
 function makeInterruptedTurnResult(envelopeId: string): TurnResult {
     return {
-        envelopeId, sessionId: 'session-id', contextUsagePercent: 0, status: 'interrupted', response: null, partialWork: { thinking: '', text: '', pendingToolUse: null, sessionId: undefined }, cancellationSource: 'interrupt_current',
+        envelopeId, sessionId: 'session-id', contextUsagePercent: 0, status: 'interrupted', response: null, partialWork: { thinking: '', text: '', pendingToolUse: null }, cancellationSource: 'interrupt_current',
     };
 }
 

@@ -103,7 +103,7 @@ class FakeConductor implements Conductor {
 }
 
 /** What an interrupted turn had done. */
-const PARTIAL_WORK: StreamProgress = { thinking: '', text: 'partial reply', pendingToolUse: null, sessionId: undefined };
+const PARTIAL_WORK: StreamProgress = { thinking: '', text: 'partial reply', pendingToolUse: null };
 
 /** When {@link makeContextPolicy}'s `eventsDelta` read the events. */
 const EVENTS_READ_AT_MS = 777;

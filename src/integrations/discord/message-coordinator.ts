@@ -71,8 +71,6 @@ export interface TypingChannel {
 interface QueuedMessage {
     context:        DiscordMessageContext
     discordMessage: Message
-    /** Whether an interrupted run already had this message. */
-    isRequeued?:    boolean
 }
 
 /** Internal state per channel */
@@ -227,12 +225,7 @@ export class MessageCoordinator {
         const batch = messages.map(({ discordMessage }) => discordMessage);
 
         // Build the continuation context up front — nothing below needs to resolve anything async.
-        const continuationContext: ContinuationContext | null = state.partialWork
-            ? {
-                partialWork: state.partialWork,
-                newMessages: messages.filter(({ isRequeued }) => !isRequeued).map(({ context }) => ({ messageId: context.messageId, content: context.content })),
-            }
-            : null;
+        const continuationContext: ContinuationContext | null = state.partialWork ? { partialWork: state.partialWork } : null;
         state.partialWork = undefined;
 
         this.startTypingIndicator(state);
@@ -268,7 +261,7 @@ export class MessageCoordinator {
                 this.stopTypingIndicator(state);
                 if(abortController.signal.aborted && !activeQuery.resultCompleted) {
                     // Izzy did not answer these: the next run gets them again, before the newer ones.
-                    state.pendingMessages.unshift(...messages.map(message => ({ ...message, isRequeued: true })));
+                    state.pendingMessages.unshift(...messages);
                 }
                 state.activeQuery = undefined;
                 this.processPending(channelId, state);

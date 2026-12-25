@@ -24,7 +24,7 @@ function createDelayedProcessor(delayMs: number): MessageProcessor {
 
 /** The partial work of a run that had written `text` when it was interrupted. */
 function wrote(text: string): StreamProgress {
-    return { thinking: '', text, pendingToolUse: null, sessionId: undefined };
+    return { thinking: '', text, pendingToolUse: null };
 }
 
 describe('MessageCoordinator', () => {
@@ -225,10 +225,7 @@ describe('MessageCoordinator', () => {
 
             expect(callCount).toBe(2);
             expect(resumedContinuations).toHaveLength(1);
-            expect(resumedContinuations[0]).toEqual({
-                partialWork: interruptedWork,
-                newMessages: [{ messageId: 'msg-002', content: 'New message' }],
-            });
+            expect(resumedContinuations[0]).toEqual({ partialWork: interruptedWork });
         });
 
         it('should NOT pass continuationContext to the resumed call when interrupted stream had zero progress', async () => {
@@ -538,7 +535,7 @@ describe('MessageCoordinator', () => {
             currentProcessor = processorMock;
         });
 
-        it('should include original messages and new messages in resume context', async () => {
+        it('should include only the interrupted work in resume context', async () => {
             const interruptedWork = wrote('Original response');
 
             const continuationContextsReceived: (ContinuationContext | null)[] = [];
@@ -567,12 +564,9 @@ describe('MessageCoordinator', () => {
             // Wait for debounce + processing
             await jest.advanceTimersByTimeAsync(300);
 
-            // Check resume context includes the interrupted partial work and the new message
+            // Check resume context includes the interrupted partial work
             expect(continuationContextsReceived).toHaveLength(2);
-            expect(continuationContextsReceived[1]).toEqual({
-                partialWork: expect.objectContaining({ text: 'Original response' }),
-                newMessages: [{ messageId: 'msg-002', content: 'New info' }],
-            });
+            expect(continuationContextsReceived[1]).toEqual({ partialWork: wrote('Original response') });
         });
     });
 
@@ -1154,25 +1148,17 @@ describe('MessageCoordinator', () => {
             currentProcessor = processorMock;
         });
 
-        it('should correctly separate original and new messages in processWithContinuation', async () => {
+        it('should give the interrupted message and then the new one to the next run', async () => {
             let receivedContexts: DiscordMessageContext[] = [];
-            let continuationContextReceived: ContinuationContext | null = null;
-            let filterCallCount = 0;
 
-            // First interrupted call needs meaningful progress so partialWork is captured and continuationContext is non-null
-            const interruptedWork = wrote('Partial response');
-
-            const filteringProcessor: MessageProcessor = async (contexts: DiscordMessageContext[], continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                filterCallCount++;
+            const filteringProcessor: MessageProcessor = async (contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
                 receivedContexts = contexts;
-                continuationContextReceived = continuationContext;
                 await new Promise((resolve) => {
                     setTimeout(resolve, 150);
                 });
                 return {
                     response:       'Response',
                     wasInterrupted: abortSignal.aborted,
-                    partialWork:    filterCallCount === 1 ? interruptedWork : undefined,
                 };
             };
             processorMock.mockImplementation(filteringProcessor);
@@ -1197,9 +1183,6 @@ describe('MessageCoordinator', () => {
             expect(receivedContexts).toHaveLength(2);
             expect(receivedContexts[0].messageId).toBe('msg-001'); // Original
             expect(receivedContexts[1].messageId).toBe('msg-002'); // New
-
-            // Resume context should have only the new message
-            expect(continuationContextReceived!.newMessages).toEqual([{ messageId: 'msg-002', content: 'Second' }]);
         });
 
         it('should correctly build contexts from lodash map operations', async () => {
@@ -1424,63 +1407,6 @@ describe('MessageCoordinator', () => {
             expect(allCalls[1][1] as ContinuationContext | null).toBeNull();
             expect(allCalls[2][1] as ContinuationContext | null).toBeNull();
             expect(JSON.stringify(allCalls)).not.toContain('session-123');
-        });
-    });
-
-    describe('Mutant Testing - Optional Chaining on newMessages[0]', () => {
-        beforeEach(() => {
-            coordinator = new MessageCoordinator({ processor: runProcessor, debounceMs: 100 });
-            currentProcessor = processorMock;
-        });
-
-        it('should safely access newMessages[0] with optional chaining (line 203)', async () => {
-            // This test verifies that line 203 uses optional chaining: newMessages[0]?.discordMessage
-            // The mutant removes the ?. operator, which would crash if newMessages is empty
-            // While the normal flow ensures newMessages has at least one entry when there are
-            // NEW messages, the optional chaining is defensive programming for edge cases
-
-            let callCount = 0;
-
-            const optionalChainingProcessor: MessageProcessor = async (_contexts: DiscordMessageContext[], _continuationContext: ContinuationContext | null, abortSignal: AbortSignal) => {
-                callCount++;
-
-                if(callCount === 1) {
-                    // First call - interrupted
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, 200);
-                    });
-                    return {
-                        response:       null,
-                        wasInterrupted: abortSignal.aborted,
-                    };
-                } else {
-                    // Second call (resume) - should not crash even if newMessages[0] is accessed
-                    return {
-                        response:       'Resume response',
-                        wasInterrupted: false,
-                    };
-                }
-            };
-            processorMock.mockImplementation(optionalChainingProcessor);
-
-            // First message
-            coordinator.handleMessage(mockContext, mockMessage);
-            await jest.advanceTimersByTimeAsync(10);
-            await Promise.resolve(); // Flush microtasks
-            await Promise.resolve(); // Flush again to ensure completion
-
-            // Interrupt with second message
-            const msg2Context = { ...mockContext, messageId: 'msg-002' };
-            const msg2 = { ...mockMessage, id: 'msg-002' } as unknown as Message;
-            coordinator.handleMessage(msg2Context, msg2);
-
-            // Wait for debounce + first processing + resume
-            await jest.advanceTimersByTimeAsync(350);
-            await Promise.resolve(); // Flush microtasks
-            await Promise.resolve();
-
-            // Should complete without crashing (optional chaining protects against undefined)
-            expect(callCount).toBe(2);
         });
     });
 
