@@ -5,7 +5,7 @@
  * the P3/P7 in-memory port doubles ({@link FakeJournal}, {@link FakeResumeStore}).
  */
 import { afterEach, describe, expect, it, jest } from 'bun:test';
-import type { SDKMessage, SDKNotificationMessage, SDKResultSuccess, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKMessage, SDKNotificationMessage, SDKResultMessage, SDKResultSuccess, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { eventLoopTurn, flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { FakeJournal } from '../../../helpers/fake-journal';
@@ -8498,6 +8498,94 @@ describe('createConductor', () => {
             });
         });
 
+        /** The question for the report of a has been due since the turn of another channel: it comes once, and only its answer goes out. */
+        function expectOneReport(h: Harness, sent: [string, string][]): void {
+            waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            expect(questions(h)[0]).toContain('channelId=chan-a · taskId=task-a');
+            answer(h, 'The photos are indexed.');
+            waitOut(h);
+            expect(questions(h)).toHaveLength(1);
+            expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        }
+
+        describe.each([
+            ['alone', false],
+            ['ahead of a person\'s message', true],
+        ])('a notice seemed to go into a person\'s turn, but the task\'s own turn came, %s', (_name, messageWaits) => {
+            async function ownTurnEndsWith(result: SDKResultMessage): Promise<ReportHarness> {
+                const { h, sent } = await openWithTasks();
+                await noticeInTurnOf(h);
+                if(messageWaits) {
+                    void say(h);
+                    flushMicrotasks();
+                }
+                h.instances[0].emit(frames.init('sess-1'));
+                h.instances[0].emit(frames.assistantText('I have looked at half'));
+                h.instances[0].emit({ ...result, ...frames.taskOrigin('run-a') });
+                flushMicrotasks();
+                if(messageWaits) {
+                    answer(h, 'hello');
+                }
+                return { h, sent };
+            }
+
+            it('and failed: the report is still asked for, once', async () => {
+                const { h, sent } = await ownTurnEndsWith(frames.resultInterrupted());
+
+                expect(sent).toEqual([]);
+                expectOneReport(h, sent);
+            });
+
+            it('and gave its report: the question is withdrawn', async () => {
+                const { h, sent } = await ownTurnEndsWith(frames.resultSuccess({ result: 'All are indexed.' }));
+
+                expectNoQuestion(h);
+                expect(sent).toEqual([[channelOf.a, 'All are indexed.']]);
+            });
+        });
+
+        it('still asks for the report, once, when the notice was handed on to a turn of the same channel that failed', async () => {
+            const { h, sent } = await openWithTasks({ channelId: channelOf.a });
+            await noticeInTurnOf(h);
+            endTask(h, 'b');
+            flushMicrotasks();
+            announce(h, 'b');
+            h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, ...frames.taskOrigin('run-a') }));
+            h.instances[0].emit(frames.resultInterrupted(frames.taskOrigin('run-b')));
+            flushMicrotasks();
+
+            expect(sent).toEqual([]);
+            expectOneReport(h, sent);
+        });
+
+        it('still asks for the report, once, when a subscriber interrupts the turn on its very result, so that its reply reaches nobody', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            const reply = say(h, channelOf.a);
+            flushMicrotasks();
+            const names = ownTurnTakesIn(h);
+            const unsubscribe = h.conductor.subscribeTurn(() => void h.conductor.interruptCurrent({ requestingChannelId: channelOf.a }));
+            h.instances[0].emit(frames.resultSuccess({ result: 'both', ...names }));
+
+            await expect(reply).resolves.toMatchObject({ status: 'interrupted', response: null });
+            unsubscribe();
+            expectOneReport(h, sent);
+        });
+
+        it('asks nothing when nobody recorded the start of the task whose turn took in a message', async () => {
+            const { h, sent } = await openWithTasks({ taskId: 'task-x', toolUseId: 'tool-x' });
+            endTask(h, 'a');
+            flushMicrotasks();
+            const reply = say(h);
+            flushMicrotasks();
+            messageIntoTaskTurn(h);
+
+            await expect(reply).resolves.toMatchObject({ status: 'completed', response: 'both' });
+            expectNoQuestion(h);
+            expect(sent).toEqual([]);
+        });
+
         it('asks nothing when the message that was put into the task\'s turn was for the same channel', async () => {
             const { h, sent } = await openWithTasks();
             endTask(h, 'a');
@@ -10892,6 +10980,34 @@ describe('createConductor', () => {
 
                 expect(settled).toHaveBeenCalledWith(expect.objectContaining({ text: 'archive indexed' }), expect.objectContaining({ response: 'The archive is indexed.' }));
                 expect(h.instances).toHaveLength(2);
+            });
+
+            it('reopens at once when the process was paused past the end of the wait while it worked out the time that is left', async () => {
+                const timers = new FakeClock(0);
+                let late = 0;
+                let pausesAfterNextRead = false;
+                const now = (): number => {
+                    const at = timers.now() + late;
+                    if(pausesAfterNextRead) {
+                        late = 2;
+                    }
+                    return at;
+                };
+                const h = build({ clock: { now, setTimer: timers.setTimer, clearTimer: timers.clearTimer } });
+                await openWithBackgroundTask(h);
+                h.conductor.requestReopen('an identity change');
+                timers.advance(WAIT_MS - 1);
+                // Its end makes the conductor work out the wait again, on a timer that is due now.
+                emitTaskCompleted(h);
+                flushMicrotasks();
+                expect(h.instances).toHaveLength(1);
+
+                pausesAfterNextRead = true;
+                timers.advance(0);
+                flushMicrotasks();
+
+                expect(h.instances).toHaveLength(2);
+                expect(callsWithMessage(h.logger.warn, UNDELIVERED_MESSAGE)).toHaveLength(1);
             });
 
             it('a pending wake that would run past the deadline is clamped to it, and logged as undelivered', async () => {

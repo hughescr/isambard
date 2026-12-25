@@ -189,22 +189,24 @@ function isSdkAtWork(frame: SDKMessage): boolean {
  * that turn (#263).
  */
 interface PendingAnnouncement {
-    setAt:       number
+    setAt:          number
     /**
      * Set once the announced turn runs AHEAD of the host's current turn: the host pushed a message
      * after the SDK had started the announced turn, so `currentTurn` is the message's while the
      * frames are still the announced turn's. Holds the announced turn, with its progress.
      */
-    ahead?:      EnvelopeTurn
+    ahead?:         EnvelopeTurn
     /**
      * Set once no turn is opened for the announcement any more, but its turn can still end: the
      * hook that announces a turn can overtake frames that the host has not read yet. Only a result
      * that names exactly its run is then its result. Says when that happened, because
      * {@link forgetPassedOver} keeps it until the end of the turn after that.
      */
-    passedOver?: 'in-this-turn' | 'in-the-last-turn'
+    passedOver?:    'in-this-turn' | 'in-the-last-turn'
     /** The envelope id of the latest question for the task's report. Only that one may start, so a newer one replaces it, and clearing it withdraws it. */
-    question?:   string
+    question?:      string
+    /** Set once a result has named the announcement as part of the turn that it ends or that comes next, so that turn's reply covers it. Without that, the notice only seems to have gone into a turn. */
+    namedByResult?: boolean
 }
 
 interface PendingWakeAdoption extends PendingAnnouncement {
@@ -1420,6 +1422,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     function afterResult(frame: ResultFrame): void {
         const turn = endTurn();
+        withdrawAnsweredQuestions(turn, frame);
         if(wakeSettleFrom !== undefined) {
             // The SDK delivers a wake it deferred behind a running turn right after that turn
             // ends, so a background finish seen earlier in this session makes every turn end a
@@ -1516,7 +1519,6 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Consumes `entry`: the turn that it announces, not opened yet, or the one that runs ahead already. */
     function announcedTurn(entry: PendingAdoption): EnvelopeTurn {
         pendingAdoptions = pendingAdoptions.filter(other => other !== entry);
-        entry.question = undefined;
         return entry.ahead ?? buildAnnouncedTurn(entry);
     }
 
@@ -1722,7 +1724,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const namesTurn = turn?.wireUuid !== undefined && echoed.includes(turn.wireUuid);
         if(origin !== undefined && !namesTurn && isHandedOn(frame)) {
             // It goes into a turn that is still to come, whatever an earlier turn seemed to do with it.
-            passOverNoticeOf(origin, true);
+            passOverNoticeOf(origin);
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
             return undefined;
         }
@@ -1742,23 +1744,41 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return undefined;
         }
         if(origin !== undefined) {
-            // A reply is the report, also one that asks not to be sent. Without one, the question of
-            // an earlier turn, or the retry of the question that this turn ran, must still come. A
-            // reply to another channel leads to a new question.
-            passOverNoticeOf(origin, givesReply(turn, frame));
+            passOverNoticeOf(origin);
         }
         passOver(pendingAdoptions.filter(entry => entry.ahead !== undefined));
         return turn;
     }
 
-    /** Passes over the notice that `origin` names, and withdraws the question that was already due for it when `withdrawQuestion` is set. */
-    function passOverNoticeOf(origin: SdkStartedOrigin, withdrawQuestion: boolean): void {
+    /** Passes over the notice that `origin`, of a result, names. A question that is already due for it stays until the turn that has it gives a reply ({@link withdrawAnsweredQuestions}). */
+    function passOverNoticeOf(origin: SdkStartedOrigin): void {
         const notice = announcedBy(origin);
         if(notice !== undefined) {
-            if(withdrawQuestion) {
-                notice.question = undefined;
-            }
+            notice.namedByResult = true;
             passOver([notice]);
+        }
+    }
+
+    /**
+     * After `turn` has ended with `frame`: withdraws the questions that its reply answers, that is
+     * for the task whose turn it was, and for those whose notices the SDK put into it, when they
+     * are of its channel. The reply is the report, also one that asks not to be sent. Without a
+     * reply, the question of an earlier turn, or the retry of the question that `turn` ran, must
+     * still come. Call it after {@link forgetPassedOver}, which leaves only the notices of `turn`.
+     */
+    function withdrawAnsweredQuestions(turn: ActiveTurn | null, frame: ResultFrame): void {
+        if(turn === null || !givesReply(turn, frame)) {
+            return;
+        }
+        const own = turn.item?.announcement;
+        if(own !== undefined) {
+            own.question = undefined;
+        }
+        // No peer message among them: passing one over forgets it.
+        for(const entry of pendingAdoptions.filter((other): other is PendingWakeAdoption => other.namedByResult === true)) {
+            if(entry.launch?.channelId === turn.channelId) {
+                entry.question = undefined;
+            }
         }
     }
 
@@ -1886,6 +1906,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
             consumeNamedQuiet(frame, endsCurrent ? currentTurn : null);
             if(ended !== undefined) {
                 forgetPassedOver(ended);
+                if(!endsCurrent) {
+                    // For the current turn it waits for afterResult: a subscriber can still interrupt that turn on this result.
+                    withdrawAnsweredQuestions(ended, frame);
+                }
             }
             if(!endsCurrent) {
                 return;
@@ -2708,7 +2732,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         const holdUntil = reopenHoldUntil(pending);
         if(holdUntil !== undefined) {
-            armReopenRecheck(holdUntil - clock.now());
+            // The end can have passed since it was worked out, when the process was paused.
+            armReopenRecheck(Math.max(0, holdUntil - clock.now()));
             if(!pending.deferralLogged) {
                 pending.deferralLogged = true;
                 logger.info(
