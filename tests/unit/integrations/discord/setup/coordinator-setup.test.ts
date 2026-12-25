@@ -1,10 +1,4 @@
-/**
- * Tests for coordinator-setup.ts — response-send path channel tracking (FIX A).
- *
- * Verifies that when a response is successfully sent to a Discord channel,
- * that channel ID is pushed into the recent-channels ring buffer.
- * The error path (send fails, i.e. sent: false) must NOT push the channel ID.
- */
+/** Tests for coordinator-setup.ts — the response-send path. */
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import type { Message } from 'discord.js';
 import { createFakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
@@ -142,14 +136,13 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
 
     test('onResponse delivers through conductor.deliver keyed on the CONDUCTOR'
       + "'s envelope id (not the triggering Discord message id), sending via sendEnvelopeResponse to the origin channel", async () => {
-        const addRecentChannel = mock(() => undefined);
         const deliveredPayloads: SendOutcome[] = [];
         const deliver = mock(async (_envelopeId: string, send: () => Promise<SendOutcome>) => {
             const payload = await send();
             deliveredPayloads.push(payload);
             return { outcome: 'committed' as const, disposition: 'sent' as const };
         });
-        const params = makeConductorParams({ addRecentChannel, conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver } });
+        const params = makeConductorParams({ conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver } });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
@@ -167,7 +160,6 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         }));
         expect(deliver).toHaveBeenCalledWith('env-999', expect.any(Function));
         expect(deliveredPayloads).toEqual([{ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] }]);
-        expect(addRecentChannel).toHaveBeenCalledWith('123');
     });
 
     test('onResponse forwards params.discordCapability to sendEnvelopeResponse so a Discord outage queues to the real outbox instead of losing the response', async () => {
@@ -208,9 +200,8 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         expect(responseSenderModule.sendEnvelopeResponse).not.toHaveBeenCalled();
     });
 
-    test('does not send an envelope-less response, but still records the returned session id', async () => {
-        const setLastSessionId = mock(() => undefined);
-        const params = makeConductorParams({ setLastSessionId });
+    test('does not send an envelope-less response', async () => {
+        const params = makeConductorParams();
         const sendEnvelopeResponse = spyOn(responseSenderModule, 'sendEnvelopeResponse');
         spies.push(sendEnvelopeResponse);
         const config = captureConfig(params);
@@ -222,16 +213,11 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
 
         expect(sendEnvelopeResponse).not.toHaveBeenCalled();
         expect(mockLogger.warn).toHaveBeenCalledWith({ msg: 'Conductor response has no envelopeId — cannot deliver idempotently, skipping send' });
-        expect(setLastSessionId).toHaveBeenCalledWith('sess-without-envelope');
     });
 
-    test('adds a channel only after a conductor-confirmed delivery and logs unexpected delivery failures', async () => {
-        const addRecentChannel = mock(() => undefined);
+    test('logs an unexpected delivery failure', async () => {
         const deliveryError = new Error('journal unavailable');
-        const params = makeConductorParams({
-            addRecentChannel,
-            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(() => Promise.reject(deliveryError)) },
-        });
+        const params = makeConductorParams({ conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(() => Promise.reject(deliveryError)) } });
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
 
@@ -239,24 +225,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
             response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
-        expect(addRecentChannel).not.toHaveBeenCalled();
         expect(mockLogger.error).toHaveBeenCalledWith({ err: deliveryError, envelopeId: 'env-1', msg: 'Conductor response delivery failed' });
-    });
-
-    test('does not add a channel when the conductor rejects a duplicate delivery without invoking its send callback', async () => {
-        const addRecentChannel = mock(() => undefined);
-        const params = makeConductorParams({
-            addRecentChannel,
-            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(async () => ({ outcome: 'already-committed' as const })) },
-        });
-        const config = captureConfig(params);
-        const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
-
-        await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-duplicate',
-        }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
-
-        expect(addRecentChannel).not.toHaveBeenCalled();
     });
 
     test('onResponse keeps addRecentMessage(\'izzy\') and the discord-exchange activity-log write (folded idle-status-inputs gap)', async () => {

@@ -35,8 +35,8 @@ function makeDefaultDeps(overrides: Partial<LiveSignalsDepsInternal> = {}): Live
     return {
         timezone:           TIMEZONE,
         now:                makeClock(10),
-        getRecentTools:     () => [],
-        getRecentChannels:  () => [],
+        getLastTool:        () => undefined,
+        getLastChannel:     () => undefined,
         resolveChannelName: () => undefined,
         getPreviousStatus:  () => undefined,
         ...overrides,
@@ -239,18 +239,15 @@ describe('LiveSignals.snapshot()', () => {
     // tool signal
     // -------------------------------------------------------------------------
     describe('tool signal', () => {
-        test('returns undefined (signal omitted) when ring buffer is empty', async () => {
-            const signals = await new LiveSignals(makeDefaultDeps({ getRecentTools: () => [] })).snapshot();
+        test('returns undefined (signal omitted) when no tool has run', async () => {
+            const signals = await new LiveSignals(makeDefaultDeps({ getLastTool: () => undefined })).snapshot();
             expect(signals.find(s => s.kind === 'tool')).toBeUndefined();
         });
 
-        test('returns the most recent tool with relative time', async () => {
+        test('returns the last tool with relative time', async () => {
             const now = Date.now();
-            const tools: RecentTool[] = [
-                { toolName: 'memory.recall',  timestamp: now - 22 * 60 * 1000 },
-                { toolName: 'bsky.getFeed',   timestamp: now - 11 * 60 * 1000 },
-            ];
-            const signals = await new LiveSignals(makeDefaultDeps({ getRecentTools: () => tools })).snapshot();
+            const lastTool: RecentTool = { toolName: 'bsky.getFeed',   timestamp: now - 11 * 60 * 1000 };
+            const signals = await new LiveSignals(makeDefaultDeps({ getLastTool: () => lastTool })).snapshot();
             const tool = signals.find(s => s.kind === 'tool');
             expect(tool).toBeDefined();
             expect(tool!.label).toBe('tool');
@@ -258,37 +255,29 @@ describe('LiveSignals.snapshot()', () => {
         });
 
         test('shows "just now" when timestamp is very recent (< 60s)', async () => {
-            const tools: RecentTool[] = [
-                { toolName: 'wikipedia.get', timestamp: Date.now() - 30 * 1000 },
-            ];
-            const signals = await new LiveSignals(makeDefaultDeps({ getRecentTools: () => tools })).snapshot();
+            const lastTool: RecentTool = { toolName: 'wikipedia.get', timestamp: Date.now() - 30 * 1000 };
+            const signals = await new LiveSignals(makeDefaultDeps({ getLastTool: () => lastTool })).snapshot();
             const tool = signals.find(s => s.kind === 'tool');
             expect(tool!.content).toBe('just now: wikipedia.get');
         });
 
         test('shows "1m ago" when timestamp is exactly 60 seconds ago (boundary)', async () => {
-            const tools: RecentTool[] = [
-                { toolName: 'search.query', timestamp: Date.now() - 60 * 1000 },
-            ];
-            const signals = await new LiveSignals(makeDefaultDeps({ getRecentTools: () => tools })).snapshot();
+            const lastTool: RecentTool = { toolName: 'search.query', timestamp: Date.now() - 60 * 1000 };
+            const signals = await new LiveSignals(makeDefaultDeps({ getLastTool: () => lastTool })).snapshot();
             const tool = signals.find(s => s.kind === 'tool');
             expect(tool!.content).toBe('1m ago: search.query');
         });
 
         test('shows "1h ago" when timestamp is exactly 60 minutes ago (boundary)', async () => {
-            const tools: RecentTool[] = [
-                { toolName: 'memory.store', timestamp: Date.now() - 60 * 60 * 1000 },
-            ];
-            const signals = await new LiveSignals(makeDefaultDeps({ getRecentTools: () => tools })).snapshot();
+            const lastTool: RecentTool = { toolName: 'memory.store', timestamp: Date.now() - 60 * 60 * 1000 };
+            const signals = await new LiveSignals(makeDefaultDeps({ getLastTool: () => lastTool })).snapshot();
             const tool = signals.find(s => s.kind === 'tool');
             expect(tool!.content).toBe('1h ago: memory.store');
         });
 
         test('shows hours for old entries', async () => {
-            const tools: RecentTool[] = [
-                { toolName: 'calendar.list', timestamp: Date.now() - 2 * 60 * 60 * 1000 },
-            ];
-            const signals = await new LiveSignals(makeDefaultDeps({ getRecentTools: () => tools })).snapshot();
+            const lastTool: RecentTool = { toolName: 'calendar.list', timestamp: Date.now() - 2 * 60 * 60 * 1000 };
+            const signals = await new LiveSignals(makeDefaultDeps({ getLastTool: () => lastTool })).snapshot();
             const tool = signals.find(s => s.kind === 'tool');
             expect(tool!.content).toBe('2h ago: calendar.list');
         });
@@ -299,12 +288,10 @@ describe('LiveSignals.snapshot()', () => {
             const fixedNowMs = 1_000_000_000;
             // Tool timestamp is exactly 11 minutes before fixedNowMs
             const toolTimestamp = fixedNowMs - 11 * 60 * 1000;
-            const tools: RecentTool[] = [
-                { toolName: 'memory.recall', timestamp: toolTimestamp },
-            ];
+            const lastTool: RecentTool = { toolName: 'memory.recall', timestamp: toolTimestamp };
             const signals = await new LiveSignals(makeDefaultDeps({
-                getRecentTools: () => tools,
-                nowMs:          () => fixedNowMs,
+                getLastTool: () => lastTool,
+                nowMs:       () => fixedNowMs,
             })).snapshot();
             const tool = signals.find(s => s.kind === 'tool');
             // With injectable clock, relative time is exactly 11m ago
@@ -319,19 +306,17 @@ describe('LiveSignals.snapshot()', () => {
     describe('channel signal', () => {
         const chanId = createChannelId('123456789');
 
-        test('returns undefined when ring buffer is empty', async () => {
-            const signals = await new LiveSignals(makeDefaultDeps({ getRecentChannels: () => [] })).snapshot();
+        test('returns undefined when no Discord turn has run', async () => {
+            const signals = await new LiveSignals(makeDefaultDeps({ getLastChannel: () => undefined })).snapshot();
             expect(signals.find(s => s.kind === 'channel')).toBeUndefined();
         });
 
         test('resolves channel name from callback', async () => {
             const now = Date.now();
-            const channels: RecentChannel[] = [
-                { channelId: chanId, timestamp: now - 5 * 60 * 1000 },
-            ];
+            const lastChannel: RecentChannel = { channelId: chanId, timestamp: now - 5 * 60 * 1000 };
             const signals = await new LiveSignals(makeDefaultDeps({
-                getRecentChannels:  () => channels,
-                resolveChannelName: () => 'general',
+                getLastChannel:     () => lastChannel,
+                resolveChannelName: id => (id === chanId ? 'general' : undefined),
             })).snapshot();
             const channel = signals.find(s => s.kind === 'channel');
             expect(channel).toBeDefined();
@@ -341,30 +326,13 @@ describe('LiveSignals.snapshot()', () => {
 
         test('falls back to raw ID with #? prefix when resolver returns undefined', async () => {
             const now = Date.now();
-            const channels: RecentChannel[] = [
-                { channelId: chanId, timestamp: now - 3 * 60 * 1000 },
-            ];
+            const lastChannel: RecentChannel = { channelId: chanId, timestamp: now - 3 * 60 * 1000 };
             const signals = await new LiveSignals(makeDefaultDeps({
-                getRecentChannels:  () => channels,
+                getLastChannel:     () => lastChannel,
                 resolveChannelName: () => undefined,
             })).snapshot();
             const channel = signals.find(s => s.kind === 'channel');
             expect(channel!.content).toBe(`3m ago: #?${chanId}`);
-        });
-
-        test('uses most-recent entry when multiple channels in buffer', async () => {
-            const now = Date.now();
-            const chanId2 = createChannelId('999888777');
-            const channels: RecentChannel[] = [
-                { channelId: chanId,  timestamp: now - 10 * 60 * 1000 },
-                { channelId: chanId2, timestamp: now - 2 * 60 * 1000 },
-            ];
-            const signals = await new LiveSignals(makeDefaultDeps({
-                getRecentChannels:  () => channels,
-                resolveChannelName: id => (id === chanId2 ? 'private' : undefined),
-            })).snapshot();
-            const channel = signals.find(s => s.kind === 'channel');
-            expect(channel!.content).toBe('2m ago: #private');
         });
 
         // FIX C: channelSignal must use this.getNowMs() so injected clock is respected
@@ -373,11 +341,9 @@ describe('LiveSignals.snapshot()', () => {
             const fixedNowMs = 2_000_000_000;
             // Channel timestamp is exactly 7 minutes before fixedNowMs
             const channelTimestamp = fixedNowMs - 7 * 60 * 1000;
-            const channels: RecentChannel[] = [
-                { channelId: chanId, timestamp: channelTimestamp },
-            ];
+            const lastChannel: RecentChannel = { channelId: chanId, timestamp: channelTimestamp };
             const signals = await new LiveSignals(makeDefaultDeps({
-                getRecentChannels:  () => channels,
+                getLastChannel:     () => lastChannel,
                 resolveChannelName: () => 'test-chan',
                 nowMs:              () => fixedNowMs,
             })).snapshot();
@@ -425,10 +391,8 @@ describe('LiveSignals.snapshot()', () => {
                 // perch-next would call getNextSlot which can throw for bad hour,
                 // but getSlotConfig can also return undefined which would short-circuit.
                 // To test fail-soft, we override `now` to return something non-throwing
-                // but inject a bad getRecentTools that throws.
-                getRecentTools: () => {
-                    throw new Error('ring buffer exploded');
-                },
+                // but inject a bad getLastTool that throws.
+                getLastTool: () => { throw new Error('last tool exploded'); },
             });
 
             const signals = await new LiveSignals(deps).snapshot();
@@ -444,7 +408,7 @@ describe('LiveSignals.snapshot()', () => {
 
             // debug log carries the thrown error's message (not its stack or "Error: ..." prefix)
             expect(debugSpy).toHaveBeenCalledWith({
-                error: new Error('ring buffer exploded'), msg: 'LiveSignals: signal source threw, omitting',
+                error: new Error('last tool exploded'), msg: 'LiveSignals: signal source threw, omitting',
             });
         });
 
@@ -453,12 +417,8 @@ describe('LiveSignals.snapshot()', () => {
             spies.push(debugSpy);
 
             const deps = makeDefaultDeps({
-                getRecentTools: () => {
-                    throw new Error('tools broken');
-                },
-                getRecentChannels: () => {
-                    throw new Error('channels broken');
-                },
+                getLastTool:    () => { throw new Error('tools broken'); },
+                getLastChannel: () => { throw new Error('channels broken'); },
             });
 
             const signals = await new LiveSignals(deps).snapshot();
@@ -489,7 +449,7 @@ describe('LiveSignals.snapshot()', () => {
     // overall snapshot shape
     // -------------------------------------------------------------------------
     describe('snapshot shape', () => {
-        test('with no ring-buffer entries or previous status, returns exactly perch+perch-next+time+day', async () => {
+        test('with no last tool, last channel or previous status, returns exactly perch+perch-next+time+day', async () => {
             const signals = await new LiveSignals(makeDefaultDeps()).snapshot();
             const kinds = signals.map(s => s.kind);
             expect(kinds).toContain('perch');
@@ -504,8 +464,8 @@ describe('LiveSignals.snapshot()', () => {
         test('with all deps populated, returns all 7 signal kinds', async () => {
             const now = Date.now();
             const deps = makeDefaultDeps({
-                getRecentTools:     () => [{ toolName: 'search', timestamp: now - 1000 }],
-                getRecentChannels:  () => [{ channelId: createChannelId('111'), timestamp: now - 2000 }],
+                getLastTool:        () => ({ toolName: 'search', timestamp: now - 1000 }),
+                getLastChannel:     () => ({ channelId: createChannelId('111'), timestamp: now - 2000 }),
                 resolveChannelName: () => 'general',
                 getPreviousStatus:  () => 'previous text',
             });
@@ -523,8 +483,8 @@ describe('LiveSignals.snapshot()', () => {
         test('every signal has non-empty kind, label, and content', async () => {
             const now = Date.now();
             const deps = makeDefaultDeps({
-                getRecentTools:     () => [{ toolName: 'search', timestamp: now - 1000 }],
-                getRecentChannels:  () => [{ channelId: createChannelId('222'), timestamp: now - 2000 }],
+                getLastTool:        () => ({ toolName: 'search', timestamp: now - 1000 }),
+                getLastChannel:     () => ({ channelId: createChannelId('222'), timestamp: now - 2000 }),
                 resolveChannelName: () => 'general',
                 getPreviousStatus:  () => 'prev',
             });
@@ -1620,8 +1580,8 @@ describe('LiveSignals.snapshot()', () => {
         ])('formats %d ms at the documented relative-time boundary', async (elapsed, expected) => {
             const nowMs = 10_000_000;
             const signals = await new LiveSignals(makeDefaultDeps({
-                nowMs:          () => nowMs,
-                getRecentTools: () => [{ toolName: 'boundary', timestamp: nowMs - elapsed }],
+                nowMs:       () => nowMs,
+                getLastTool: () => ({ toolName: 'boundary', timestamp: nowMs - elapsed }),
             })).snapshot();
             expect(signals.find(signal => signal.kind === 'tool')?.content).toBe(`${expected}: boundary`);
         });
@@ -1633,8 +1593,8 @@ describe('LiveSignals.snapshot()', () => {
 
         test('retains a recent tool whose public tool name is empty', async () => {
             const signals = await new LiveSignals(makeDefaultDeps({
-                nowMs:          () => 10_000,
-                getRecentTools: () => [{ toolName: '', timestamp: 10_000 }],
+                nowMs:       () => 10_000,
+                getLastTool: () => ({ toolName: '', timestamp: 10_000 }),
             })).snapshot();
             expect(signals.find(signal => signal.kind === 'tool')).toEqual({
                 kind: 'tool', label: 'tool', content: 'just now: ',

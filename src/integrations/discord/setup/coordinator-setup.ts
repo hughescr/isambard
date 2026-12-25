@@ -5,7 +5,7 @@ import type { ResponseRouter } from '../channel-registry';
 import type { InboxManager } from '../inbox';
 import { MessageCoordinator } from '../message-coordinator';
 import { sendEnvelopeResponse } from '../response-sender';
-import { createChannelId, type ChannelId, type ExchangeSpeaker } from '../types';
+import { createChannelId, type ExchangeSpeaker } from '../types';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from './conductor-processor';
 import {
     type ActivityLogger, type ContextBuilder, type ConversationSession, generateText
@@ -20,10 +20,7 @@ import { resolveTimezone } from '@/utils';
  */
 interface SetupCoordinatorParams extends Pick<ConversationSession, 'conductor' | 'contextPolicy' | 'timeHeader'> {
     responseRouter:    ResponseRouter
-    setLastSessionId?: (sessionId: string | undefined) => void
     addRecentMessage?: (content: string, author: ExchangeSpeaker) => void
-    /** Push a channel into the recent-channels ring buffer on successful response send. */
-    addRecentChannel?: (channelId: ChannelId) => void
     activityLogger?:   ActivityLogger
     discordCapability: DiscordCapability
     /**
@@ -98,7 +95,7 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
         }
 
         try {
-            const deliverResult = await conductor.deliver(envelopeId, () => sendEnvelopeResponse({
+            await conductor.deliver(envelopeId, () => sendEnvelopeResponse({
                 envelopeId,
                 kind:      'discord',
                 channelId: createChannelId(discordMessage.channelId),
@@ -106,9 +103,6 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
                 responseRouter,
                 discordCapability,
             }));
-            if(deliverResult.outcome === 'committed') {
-                params.addRecentChannel?.(createChannelId(discordMessage.channelId));
-            }
         } catch (err) {
             logger.error({ err, envelopeId, msg: 'Conductor response delivery failed' });
         }
@@ -166,7 +160,6 @@ export function setupCoordinatorIntegration(params: SetupCoordinatorParams): Mes
                 await deliverAndMark(result.response, result.envelopeId, discordMessage, batch);
                 logExchange(result.response, discordMessage);
             }
-            params.setLastSessionId?.(result.sessionId);
         },
     });
 }

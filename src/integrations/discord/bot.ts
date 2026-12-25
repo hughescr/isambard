@@ -293,9 +293,9 @@ export interface DiscordBot {
      * Stops ingress and shuts the sessions down before closing outbound sends and the owned client.
      * A live Discord turn is interrupted at once and its reply is dropped; the next start replays
      * the messages it was answering. Other turns get the shutdown's turn-wait to finish.
-     * @param fallbackShutdown - The supervisor's shutdown when startup stopped before attachment.
+     * @param shutdown - The supervisor's cross-session shutdown; omitted when no session opened.
      */
-    stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void>
+    stop(shutdown?: Pick<Shutdown, 'run'>): Promise<void>
 
     /**
      * Resolves once, on the first `clientReady`, after the wake-turn delivery binding and
@@ -308,11 +308,9 @@ export interface DiscordBot {
     /**
      * Runs the post-open Discord wiring for the session supervisor's `outcome`, in this order:
      * presence, the live task board, the perch driver/scheduler, the message coordinator, then the
-     * channel cleanup handlers. Keeps
-     * `shutdown` (the supervisor's cross-session shutdown) for {@link stop}. Throws an
-     * `InvariantViolationError` before {@link ready} has resolved.
+     * channel cleanup handlers. Throws an `InvariantViolationError` before {@link ready} has resolved.
      */
-    attachSessions(outcome: SessionOpenOutcome, shutdown: Pick<Shutdown, 'run'> | undefined): Promise<void>
+    attachSessions(outcome: SessionOpenOutcome): Promise<void>
 
     /** Stops the live-message ingress gate, once {@link ready} has resolved; otherwise a no-op. The supervisor's shutdown calls this first. */
     stopIngress(): void
@@ -413,7 +411,7 @@ function buildInteractionRoutes(deps: {
  * void startSessions({ host: bot, supervisor, logger });
  * await bot.start();
  * // ...
- * await bot.stop();
+ * await bot.stop(supervisor.shutdown);
  * ```
  */
 export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
@@ -438,7 +436,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // P11: the ONE process-wide presence DISPLAY throttle (design doc section 8: "at most one
     // non-idle presence update per 12s", with the synopsis-arrival bypass as its one documented
     // exception — see presence-setup.ts). It limits display only: turn synopsis generation has
-    // its own per-session `SynopsisBudget` in the session core.
+    // its own interval per session (`SYNOPSIS_INTERVAL_MS`) in the session core.
     const presenceThrottle = createPresenceThrottle(config.presence?.updateThrottleMs, () => Date.now());
 
     // True once attachSessions has been told the conversation session opened — gates whether
@@ -446,10 +444,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // then never lets a message pass.
     let conductorOpened = false;
     // The ingress gate (buffers live messages during boot) — created by the first clientReady.
-    // The supervisor's cross-session shutdown,
-    // handed over by attachSessions, `undefined` until then (and when no session opened).
     let ingressGate: IngressGate<Message> | undefined;
-    let sessionShutdown: Pick<Shutdown, 'run'> | undefined;
     // Resolves when the boot recovery has ended; pending for ever when the conversation session never opens.
     const recovered = Promise.withResolvers<void>();
     // What the first clientReady built for attachSessions and the recovery adapter; `ready`
@@ -487,15 +482,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         });
     }
 
-    // Track last session ID for task context
-    let lastSessionId: string | undefined;
-    const setLastSessionId = (sessionId: string | undefined): void => {
-        if(sessionId) {
-            lastSessionId = sessionId;
-        }
-    };
-    const getLastSessionId = (): string | undefined => lastSessionId;
-
     // Track recent messages (user + bot) for context-aware idle status generation
     const MAX_RECENT_MESSAGES = 10; // Increased from 5 since we track both sides
     const recentMessages: RecentMessage[] = [];
@@ -508,27 +494,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         }
     };
 
-    // Recent-tools ring buffer for LiveSignals aggregator
-    const MAX_RECENT_TOOLS = 10;
-    const recentTools: RecentTool[] = [];
-    const addRecentTool = (toolName: string): void => {
-        recentTools.push({ toolName, timestamp: Date.now() });
-        if(recentTools.length > MAX_RECENT_TOOLS) {
-            recentTools.shift();
-        }
-    };
-    const getRecentTools = (): readonly RecentTool[] => recentTools;
-
-    // Recent-channels ring buffer for LiveSignals aggregator
-    const MAX_RECENT_CHANNELS = 10;
-    const recentChannels: RecentChannel[] = [];
-    const addRecentChannel = (channelId: RecentChannel['channelId']): void => {
-        recentChannels.push({ channelId, timestamp: Date.now() });
-        if(recentChannels.length > MAX_RECENT_CHANNELS) {
-            recentChannels.shift();
-        }
-    };
-    const getRecentChannels = (): readonly RecentChannel[] => recentChannels;
+    // What the sessions last did, for LiveSignals; the ledger subscription below keeps both.
+    let lastTool: RecentTool | undefined;
+    let lastChannel: RecentChannel | undefined;
 
     // Previous idle status holder — populated by Step 3; read by LiveSignals
     let lastIdleText: string | undefined;
@@ -539,7 +507,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
 
     // Create task list reader for idle status context
     const taskListReader = createTaskListReader({
-        getCurrentSessionId: getLastSessionId,
+        getCurrentSessionId: () => conversation.ledgerStore.get().sessionId,
         logger,
     });
 
@@ -662,32 +630,19 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     // eslint-disable-next-line @typescript-eslint/no-misused-promises -- asynchronous Discord event listener
     client.on('interactionCreate', onInteractionCreate);
 
-    // P11/P14: the ring buffers are fed exclusively from the session ledger(s) — there is no
-    // other source of activity-phase/turn data. P12: the perch session's own ledger folds in here
-    // whenever the session was built, whether or not its open later succeeds (an untouched ledger
-    // simply never emits, contributing nothing rather than something wrong).
-    //
-    // The same `[conversation, perch]` ledgers are what presence composes from. Presence no
-    // longer needs the conductors: the turn synopsis producer is paired with each conductor and
-    // ledger structurally, in `src/app/sessions.ts`, which builds all three together.
+    // The perch ledger counts whenever that session was built, whether or not its open later
+    // succeeds: an untouched ledger never emits. Presence composes from the same ledgers.
     const ledgers: readonly LedgerStore[] = perch ? [conversation.ledgerStore, perch.ledgerStore] : [conversation.ledgerStore];
-    const lastToolNameByLedger = new Map<LedgerStore, string | undefined>();
-    const lastTurnIdByLedger = new Map<LedgerStore, string | undefined>();
-    const unsubscribes = ledgers.map(store => store.subscribe((ledger) => {
-        const { turn } = ledger;
-        if(turn?.phase?.type === 'using_tool' && turn.phase.toolName !== lastToolNameByLedger.get(store)) {
-            lastToolNameByLedger.set(store, turn.phase.toolName);
-            addRecentTool(turn.phase.toolName);
-        } else if(turn?.phase?.type !== 'using_tool') {
-            lastToolNameByLedger.set(store, undefined);
+    const unsubscribes = ledgers.map(store => store.subscribe(({ turn }) => {
+        if(turn?.phase?.type === 'using_tool') {
+            lastTool = { toolName: turn.phase.toolName, timestamp: Date.now() };
         }
-        if(turn?.kind === 'discord' && turn.channelId !== undefined && turn.id !== lastTurnIdByLedger.get(store)) {
-            lastTurnIdByLedger.set(store, turn.id);
-            addRecentChannel(turn.channelId);
+        if(turn?.kind === 'discord' && turn.channelId !== undefined) {
+            lastChannel = { channelId: turn.channelId, timestamp: Date.now() };
         }
     }));
     const unsubscribeTracking = (): void => {
-        // Stryker disable next-line LlmMethod: unsubscribes holds the return values of ledgerStore.subscribe(), which always returns an unsubscribe function (truthy), so filter(Boolean) keeps every element. Other LlmMethod mutants of this line are observable and are pinned by bot.test.ts "stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order" and "stop order: coordinator.stop -> conductor.shutdown -> ring-buffer unsubscribe".
+        // Stryker disable next-line LlmMethod: unsubscribes holds the return values of ledgerStore.subscribe(), which always returns an unsubscribe function (truthy), so filter(Boolean) keeps every element. Other LlmMethod mutants of this line are observable and are pinned by bot.test.ts "stop() releases the activity tracking subscription of every ledger, conversation first" and "stop order: coordinator.stop -> conductor.shutdown -> ledger unsubscribe".
         for(const unsubscribe of unsubscribes) {
             unsubscribe();
         }
@@ -717,8 +672,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             const liveSignals = options.perchConfig
                 ? new LiveSignals({
                     timezone:           options.perchConfig.timezone,
-                    getRecentTools,
-                    getRecentChannels,
+                    getLastTool:        () => lastTool,
+                    getLastChannel:     () => lastChannel,
                     resolveChannelName: (id) => {
                         const ch = readyClient.channels.cache.get(id);
                         // A group DM's name is null at runtime although typed string; null and '' fall back like a nameless channel.
@@ -851,17 +806,13 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
     };
 
     /** See {@link DiscordBot.attachSessions}. */
-    async function attachSessions(outcome: SessionOpenOutcome, shutdown: Pick<Shutdown, 'run'> | undefined): Promise<void> {
+    async function attachSessions(outcome: SessionOpenOutcome): Promise<void> {
         if(!readyContext) {
             throw new InvariantViolationError('bot.attachSessions', 'called before the Discord client signalled readiness (bot.ready)');
         }
         const { readyClient, liveSignals, responseRouter } = readyContext;
-        sessionShutdown = shutdown;
 
-        if(outcome.conversation === 'open') {
-            setLastSessionId(conversation.ledgerStore.get().sessionId);
-            conductorOpened = true;
-        }
+        conductorOpened = outcome.conversation === 'open';
         perchConductorOpened = outcome.perch === 'open';
 
         function configurePresence(): void {
@@ -970,9 +921,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 coordinator = setupCoordinatorIntegration({
                     ...conversation,
                     responseRouter,
-                    setLastSessionId,
                     addRecentMessage,
-                    addRecentChannel,
                     activityLogger,
                     discordCapability,
                     envelopeProvider,
@@ -1025,7 +974,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             await client.login(config.botToken);
         },
 
-        async stop(fallbackShutdown?: Pick<Shutdown, 'run'>): Promise<void> {
+        async stop(shutdown?: Pick<Shutdown, 'run'>): Promise<void> {
             acceptingInteractions = false;
             let primaryError: Error | undefined;
             const recordFailure = (error: unknown, phase: string): void => {
@@ -1047,7 +996,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 logger.info({ msg: 'Coordinator stopped' });
             }
             // Stop the perch driver's time limit and pending trigger, and the scheduler,
-            // BEFORE sessionShutdown.run() below waits out the shared turn-wait budget — otherwise the
+            // BEFORE shutdown.run() below waits out the shared turn-wait budget — otherwise the
             // time limit can still fire while shutdown is politely waiting for the
             // very turn it is about to interrupt anyway, re-submitting a fresh slot envelope
             // (onSlotSettled's `pending` resolution) into a conductor that is mid-shutdown and
@@ -1055,7 +1004,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // its conductor never opened (perchDriver/perchScheduler stay undefined).
             await runBotStopStep('Perch scheduler stop', () => perchScheduler?.stop(), recordFailure);
             // stop() clears the timers synchronously. Don't await the slot here: the
-            // conductor may only settle its submit() when sessionShutdown closes the handle.
+            // conductor may only settle its submit() when the shutdown closes the handle.
             const currentPerchDriver = perchDriver;
             const stopDriver = async (): Promise<void> => {
                 if(currentPerchDriver && await runBotStopStep('Perch driver stop', () => currentPerchDriver.stop(), recordFailure)) {
@@ -1066,9 +1015,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             // Register accepted host work before the supervisor's shutdown can call finish().
             options.producerDrain?.begin(work);
             // Stop the coordinator, perch timers and ingress gate before running the supervisor's
-            // shutdown, whether attached or supplied at stop. It waits for all opened sessions under
-            // one shared turn-wait and shutdown budget, then joins producers before flushing journals.
-            const shutdown = sessionShutdown ?? fallbackShutdown;
+            // shutdown. It waits for all opened sessions under one shared turn-wait and shutdown
+            // budget, then joins producers before flushing journals.
             if(shutdown) {
                 // Stryker disable next-line AwaitDrop: IngressGate.stop() is synchronous, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
                 await runBotStopStep('Ingress gate stop', () => ingressGate?.stop(), recordFailure);
@@ -1092,10 +1040,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             await runBotStopStep('Ledger presence unsubscribe', () => unsubscribeLedgerPresence?.(), recordFailure);
             await runBotStopStep('Task board stop', () => stopTaskBoard?.(), recordFailure);
             // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Tool tracking unsubscribe', unsubscribeTracking, recordFailure);
-            // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Channel tracking unsubscribe', unsubscribeTracking, recordFailure);
-            // Perch scheduler/driver are already stopped above, before sessionShutdown.run() — see
+            await runBotStopStep('Activity tracking unsubscribe', unsubscribeTracking, recordFailure);
+            // Perch scheduler/driver are already stopped above, before shutdown.run() — see
             // that comment.
             // Stop presence manager if it exists
             await runBotStopStep('Presence manager stop', () => presenceManager?.stop(), recordFailure);

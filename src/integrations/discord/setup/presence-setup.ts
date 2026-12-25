@@ -57,7 +57,7 @@ export function setupConductorPresence(params: {
      * are live).
      */
     ledgers:                 readonly LedgerStore[]
-    /** The display rate limit only: turn synopsis generation has its own per-session `SynopsisBudget`. */
+    /** The display rate limit only: turn synopsis generation has its own interval per session. */
     throttle:                PresenceThrottle
     getTaskContext?:         () => Promise<string | undefined>
     getRecentContext:        () => Promise<string | undefined>
@@ -144,9 +144,9 @@ export function setupConductorPresence(params: {
     // the session that is NOT winning never reaches the view at all.
     //
     // The bypass is therefore the one deliberate exception to "at most one non-idle update per
-    // throttle window". Its bound comes from the producer: each session's `SynopsisBudget` lets
-    // at most one generation START per 12 s, and its generator's cancel-and-replace aborts any
-    // call still in flight when the next starts, so one session's synopses ARRIVE at most twice in
+    // throttle window". Its bound comes from the producer: at most one model
+    // call per session STARTS in 12 s (`SYNOPSIS_INTERVAL_MS`), and a start stops any
+    // call still in flight, so one session's synopses ARRIVE at most twice in
     // any 12 s span (two consecutive arrivals can sit close together; the third is ≥ 12 s after
     // the first). A bypass also records the throttle, so the ordinary path stays held after it.
     let lastSeenSignature: string | null = null;

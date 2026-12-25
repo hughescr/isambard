@@ -25,10 +25,8 @@ import type { Conductor } from './conductor';
 import type { LedgerStore, LedgerTurn } from './ledger';
 import { sdkFrameToAgentStreamEvent } from './session';
 import type { SynopsisGenerator } from './synopsis-generator';
-import { buildSeedSynopsis, createSynopsisStreamHandler, type SynopsisBudget, type SynopsisStreamHandler } from './synopsis-stream-handler';
+import { createSynopsisStreamHandler, type SynopsisHistory, type SynopsisStreamHandler } from './synopsis-stream-handler';
 import type { Clock, TurnKind } from './types';
-
-export type { SynopsisBudget } from './synopsis-stream-handler';
 
 /**
  * Turn kinds that deliberately get NO synopsis handler. `compact` is the only member:
@@ -41,55 +39,17 @@ export type { SynopsisBudget } from './synopsis-stream-handler';
  */
 const SYNOPSIS_EXCLUDED_KINDS: ReadonlySet<TurnKind> = new Set<TurnKind>(['compact']);
 
-/** The default {@link SynopsisBudget} window: at most one synopsis generation may START per session per 12 s. */
-export const SYNOPSIS_BUDGET_MS = 12_000;
-
-/**
- * Creates a session's {@link SynopsisBudget}: a leading-edge gate that SPENDS itself. It answers
- * true — and records `now()` — when it has never been spent, or when at least `intervalMs` have
- * passed since it last answered true; a false answer records nothing.
- *
- * It spends itself because nothing else will: the old gate was the Discord presence throttle,
- * peeked here and recorded by the display side. Every caller asks it exactly when it would start a
- * generation, so "spent" means "a generation started".
- * @param params `now` returns milliseconds; `intervalMs` defaults to {@link SYNOPSIS_BUDGET_MS}.
- * @param params.now The clock, in milliseconds.
- * @param params.intervalMs The minimum spacing between two generation starts.
- * @returns A fresh, unspent budget.
- */
-export function createSynopsisBudget(params: { now: () => number, intervalMs?: number }): SynopsisBudget {
-    const { now, intervalMs = SYNOPSIS_BUDGET_MS } = params;
-    let lastSpentAt: number | null = null;
-    return {
-        shouldGenerate(): boolean {
-            const at = now();
-            if(lastSpentAt !== null && at - lastSpentAt < intervalMs) {
-                return false;
-            }
-            lastSpentAt = at;
-            return true;
-        },
-    };
-}
-
 /** Dependencies for {@link attachTurnSynopsis}. */
 export interface AttachTurnSynopsisDeps {
     /** The conductor whose frames feed the live handler — only `subscribeTurn` is used. */
     conductor:                Pick<Conductor, 'subscribeTurn'>
     /** The ledger this conductor writes to: `get`/`subscribe` drive attachment, `dispatch` is the handler's synopsis sink. */
     ledgerStore:              Pick<LedgerStore, 'get' | 'subscribe' | 'dispatch'>
-    /** This session's own per-instance generator (P14). */
     generator:                SynopsisGenerator
-    /** This session's own generation budget — never shared with the other session or with Discord presence. */
-    budget:                   SynopsisBudget
-    /** Stamps each dispatched `turn_synopsis` event. */
+    /** Times the model calls and stamps each dispatched `turn_synopsis` event. */
     clock:                    Pick<Clock, 'now'>
     /** Forwarded verbatim to every handler (the idle Discord status's last-thinking-content buffer, held by `src/index.ts`). */
     onThinkingContentUpdate?: (content: string) => void
-    /** Test seam: the handler factory, defaulting to the real {@link createSynopsisStreamHandler}. */
-    createHandler?:           typeof createSynopsisStreamHandler
-    /** Test seam: the seed pre-generator, defaulting to the real {@link buildSeedSynopsis}. */
-    buildSeed?:               typeof buildSeedSynopsis
 }
 
 /**
@@ -97,20 +57,15 @@ export interface AttachTurnSynopsisDeps {
  * pair, from the composition root (`src/app/sessions.ts`).
  *
  * Adopts a turn that is already open at attach time via `ledgerStore.get()`, because
- * `LedgerStore.subscribe` does not replay the current value. Every seeded turn's handler —
- * adopted or not — dispatches its seed as soon as it resolves (see the handler's
- * `thinkingSynopsis` doc), so an adopted turn whose remaining frames never include a `thinking`
- * transition still gets its seed.
+ * `LedgerStore.subscribe` does not replay the current value.
  * @param deps See {@link AttachTurnSynopsisDeps}.
  * @returns A detach function: completes the live handler and unsubscribes from both sources.
  */
 export function attachTurnSynopsis(deps: AttachTurnSynopsisDeps): () => void {
-    const {
-        conductor, ledgerStore, generator, budget, clock, onThinkingContentUpdate,
-        createHandler = createSynopsisStreamHandler,
-        buildSeed = buildSeedSynopsis,
-    } = deps;
+    const { conductor, ledgerStore, generator, clock, onThinkingContentUpdate } = deps;
 
+    /** This session's own: with a shared one, a busy session would starve the other's "working on …" line. */
+    const history: SynopsisHistory = { lastStartAt: Number.NEGATIVE_INFINITY };
     /** The id of the ledger turn currently attached to — tracked separately from `handler` so an EXCLUDED kind is skipped once per turn rather than re-evaluated on every one of its ledger events. */
     let openTurnId: string | undefined;
     let handler: SynopsisStreamHandler | undefined;
@@ -127,19 +82,14 @@ export function attachTurnSynopsis(deps: AttachTurnSynopsisDeps): () => void {
         if(SYNOPSIS_EXCLUDED_KINDS.has(turn.kind)) {
             return;
         }
-        const { seed } = turn;
-        handler = createHandler({
-            turnId:           turn.id,
-            sink:             ledgerStore,
-            budget,
+        handler = createSynopsisStreamHandler({
+            turnId:      turn.id,
+            sink:        ledgerStore,
+            history,
             generator,
             clock,
             // Stryker disable next-line llm: seed is string | undefined and the empty string maps to the empty string either way, so ?? and || coincide
-            userMessage:      seed ?? '',
-            // A seedless turn (a bare notification: no envelope, so no seed) gets no
-            // pre-generation at all — `buildUserPrompt` would just omit its "Question being
-            // answered" section, and the synopsis comes from the turn's thinking summaries instead.
-            thinkingSynopsis: seed === undefined ? undefined : buildSeed(generator, budget, seed),
+            userMessage: turn.seed ?? '',
             onThinkingContentUpdate,
         });
     }

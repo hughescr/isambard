@@ -128,7 +128,9 @@ interface SessionHarnessOptions {
 type SuppliedOption = 'questionRegistry' | 'discordCapability' | 'conversation';
 type TestBotOptions = Omit<DiscordBotOptions, SuppliedOption> & Partial<Pick<DiscordBotOptions, SuppliedOption>> & SessionHarnessOptions;
 
-const harnessedBots = new Map<Client, { bot: DiscordBot, options: TestBotOptions, started: boolean }>();
+/** A bot of {@link createDiscordBot}; it has a supervisor once its sessions were started. */
+interface HarnessedBot { bot: DiscordBot, options: TestBotOptions, supervisor?: SessionSupervisor }
+const harnessedBots = new Map<Client, HarnessedBot>();
 
 /** Builds the real bot. Unless a test passes its own capability, every send succeeds. */
 function buildBot(options: TestBotOptions): DiscordBot {
@@ -149,11 +151,15 @@ function buildBot(options: TestBotOptions): DiscordBot {
     });
 }
 
-/** Builds the real bot and records it against its Discord client, for {@link startHarnessedSessions}. */
+/**
+ * Builds the real bot and records it against its Discord client, for {@link startHarnessedSessions}.
+ * Its `stop()` hands over the supervisor's shutdown, as `stopSessions` does.
+ */
 function createDiscordBot(options: TestBotOptions): DiscordBot {
     const bot = buildBot(options);
-    harnessedBots.set(options.client, { bot, options, started: false });
-    return bot;
+    const harnessed: HarnessedBot = { bot, options };
+    harnessedBots.set(options.client, harnessed);
+    return { ...bot, stop: () => bot.stop(harnessed.supervisor?.shutdown) };
 }
 
 /** A real session supervisor over the sessions that the test gave to the bot. */
@@ -180,9 +186,10 @@ function supervisorFor(bot: DiscordBot, options: TestBotOptions): SessionSupervi
 /** Runs `startSessions` once for the bot built on `client` — what `src/index.ts`'s app.start() does. */
 async function startHarnessedSessions(client: Client): Promise<void> {
     const harnessed = harnessedBots.get(client);
-    if(harnessed && !harnessed.started) {
-        harnessed.started = true;
-        await startSessions({ host: harnessed.bot, supervisor: supervisorFor(harnessed.bot, harnessed.options), logger: loggerModule.logger });
+    if(harnessed && !harnessed.supervisor) {
+        const supervisor = supervisorFor(harnessed.bot, harnessed.options);
+        harnessed.supervisor = supervisor;
+        await startSessions({ host: harnessed.bot, supervisor, logger: loggerModule.logger });
     }
 }
 
@@ -263,7 +270,7 @@ describe('createDiscordBot', () => {
     /**
      * `emit` is test-only (not part of `LedgerStore`): it invokes every listener `subscribe()`
      * was ever called with, letting a test simulate a ledger change without a real
-     * `createLedgerStore` reducer. `unsubscribe` (bot.ts's own ring-buffer mirror, plus the
+     * `createLedgerStore` reducer. `unsubscribe` (bot.ts's own activity tracking, plus the
      * presence and task-board setups — the legacy ledger-shim subscriber was removed in P14) is
      * returned to every `subscribe()` call. `finishedTasks` is present because the task board
      * composes over it on every tick.
@@ -934,7 +941,7 @@ describe('createDiscordBot', () => {
             await expect(bot.stop()).rejects.toBe(firstError);
             const messages = warn.mock.calls.map(call => (call[0] as { msg?: string }).msg);
             expect(messages).toContain('Coordinator stop failed during bot shutdown');
-            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Tool tracking unsubscribe', 'Channel tracking unsubscribe', 'Presence manager stop']) {
+            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Activity tracking unsubscribe', 'Presence manager stop']) {
                 expect(messages).toContain(`${phase} failed after an earlier bot shutdown error`);
             }
         });
@@ -1037,7 +1044,7 @@ describe('createDiscordBot', () => {
             expect((client.on as ReturnType<typeof mock>).mock.calls.filter(([event]) => event === 'interactionCreate')).toHaveLength(1);
         });
 
-        test('seeds lastSessionId from the ledger after a successful open()', async () => {
+        test('the task list follows the session id in the conversation ledger', async () => {
             const client = makeMockClientForConductor();
 
             stubCoordinator();
@@ -1045,15 +1052,10 @@ describe('createDiscordBot', () => {
             const ledgerStore = makeFakeLedgerStore('from-the-ledger');
             const deps = conductorDeps({ conversation: { ledgerStore } });
             let capturedGetCurrentSessionId: (() => string | undefined) | undefined;
-            let updateSessionId: ((id: string | undefined) => void) | undefined;
             spies.push(
                 spyOn(agentModule, 'createTaskListReader').mockImplementation((params: { getCurrentSessionId: () => string | undefined }) => {
                     capturedGetCurrentSessionId = params.getCurrentSessionId;
                     return { buildTaskListSummary: mock(() => Promise.resolve(undefined)) };
-                }),
-                spyOn(coordinatorSetupModule, 'setupCoordinatorIntegration').mockImplementation((params: { setLastSessionId?: (id: string | undefined) => void }) => {
-                    updateSessionId = params.setLastSessionId;
-                    return { stop: mock(() => undefined) } as unknown as MessageCoordinator;
                 })
             );
 
@@ -1066,15 +1068,12 @@ describe('createDiscordBot', () => {
 
             await triggerReady(client);
 
-            // createTaskListReader's getCurrentSessionId is the SAME closure bot.ts calls
-            // setLastSessionId(ledgerStore.get().sessionId) through — reading it after open()
-            // resolves proves the ledger's actual value was seeded, not merely that get() ran.
             expect(capturedGetCurrentSessionId?.()).toBe('from-the-ledger');
-            updateSessionId?.(undefined);
-            expect(capturedGetCurrentSessionId?.()).toBe('from-the-ledger');
+            ledgerStore.get.mockReturnValue({ sessionId: 'after-a-new-session', tasks: [], finishedTasks: [] });
+            expect(capturedGetCurrentSessionId?.()).toBe('after-a-new-session');
         });
 
-        test('stop order: coordinator.stop -> conductor.shutdown -> ring-buffer unsubscribe', async () => {
+        test('stop order: coordinator.stop -> conductor.shutdown -> ledger unsubscribe', async () => {
             const info = spyOn(loggerModule.logger, 'info');
             spies.push(info);
             const client = makeMockClientForConductor();
@@ -1093,7 +1092,7 @@ describe('createDiscordBot', () => {
                 }),
             });
             const ledgerUnsubscribe = mock(() => {
-                callOrder.push('ring-buffer unsubscribe');
+                callOrder.push('ledger unsubscribe');
             });
             const ledgerStore = makeFakeLedgerStore('ledger-sess-1', ledgerUnsubscribe);
             const deps = conductorDeps({ conversation: { conductor, ledgerStore } });
@@ -1108,15 +1107,14 @@ describe('createDiscordBot', () => {
             await triggerReady(client);
             await bot.stop();
 
-            // The tool-tracking ring buffer, the channel-tracking ring buffer and the task board
-            // all subscribe to the same underlying ledger store, so the fake's shared unsubscribe
-            // fires three times — after conductor.shutdown in every case.
-            expect(callOrder).toEqual(['coordinator.stop', 'conductor.shutdown', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe']);
+            // The bot's own tracking and the task board both subscribe to the same ledger store, so
+            // the fake's shared unsubscribe fires twice — after conductor.shutdown in both cases.
+            expect(callOrder).toEqual(['coordinator.stop', 'conductor.shutdown', 'ledger unsubscribe', 'ledger unsubscribe']);
             expect(info).toHaveBeenCalledWith({ msg: 'Coordinator stopped' });
-            expect(ledgerUnsubscribe).toHaveBeenCalledTimes(3);
+            expect(ledgerUnsubscribe).toHaveBeenCalledTimes(2);
         });
 
-        test('stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order', async () => {
+        test('stop() releases the activity tracking subscription of every ledger, conversation first', async () => {
             const client = makeMockClientForConductor();
 
             stubCoordinator();
@@ -1140,7 +1138,7 @@ describe('createDiscordBot', () => {
 
             await bot.stop();
 
-            expect(callOrder).toEqual(['conversation', 'perch', 'conversation', 'perch']);
+            expect(callOrder).toEqual(['conversation', 'perch']);
         });
 
         test('stop() throws a ShutdownError for a failure that is not an Error, and logs what failed', async () => {
@@ -1388,14 +1386,14 @@ describe('createDiscordBot', () => {
             });
         });
 
-        describe('P11: ledger-driven ring buffers', () => {
+        describe('P11: ledger-driven last tool and last channel', () => {
             const minimalPerchConfig = {
                 enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45,
             };
 
-            /** Spies on `agentModule.LiveSignals`'s constructor and captures the `getRecentTools`/`getRecentChannels` closures it was built with. */
+            /** Spies on `agentModule.LiveSignals`'s constructor and captures the `getLastTool`/`getLastChannel` closures it was built with. */
             function captureLiveSignalsGetters() {
-                let captured: { getRecentTools?: () => readonly unknown[], getRecentChannels?: () => readonly unknown[] } = {};
+                let captured: Partial<Pick<agentModule.LiveSignalsDeps, 'getLastTool' | 'getLastChannel'>> = {};
                 spies.push(
                     // @ts-expect-error — Mocking constructor
                     spyOn(agentModule, 'LiveSignals').mockImplementation((params: typeof captured) => {
@@ -1447,117 +1445,67 @@ describe('createDiscordBot', () => {
                 expect(resolveChannelName?.('missing')).toBeUndefined();
             });
 
-            test('feeds recentTools from a using_tool phase change on either ledger, deduped by toolName', async () => {
+            /** A ready bot over both ledgers, at a fixed time, with the getters that it gave to LiveSignals. */
+            async function readyWithLedgers() {
                 jest.useFakeTimers();
-                jest.setSystemTime(new Date('2026-01-02T03:04:05.678Z'));
+                jest.setSystemTime(1000);
                 const client = makeMockClientForConductor();
-
                 stubCoordinator();
                 const { getCaptured } = captureLiveSignalsGetters();
-
                 const ledgerStore = makeFakeLedgerStore();
-                const deps = conductorDeps({ conversation: { ledgerStore } });
-
-                createDiscordBot({
-                    config:          mockConfig,
-                    client,
-                    channelRegistry: mockChannelRegistry,
-                    perchConfig:     minimalPerchConfig,
-                    ...deps,
-                });
-
+                const perchLedgerStore = makeFakeLedgerStore('perch');
+                const deps = conductorDeps({ conversation: { ledgerStore }, perch: { ledgerStore: perchLedgerStore } });
+                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...deps });
                 await triggerReady(client);
+                return { ledgerStore, perchLedgerStore, lastTool: () => getCaptured().getLastTool!(), lastChannel: () => getCaptured().getLastChannel!() };
+            }
 
-                const frameEvent = { type: 'sdk_frame', at: new Date(0) };
-                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, frameEvent);
-                // A second event naming the SAME tool must not duplicate the ring-buffer entry.
-                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, frameEvent);
-                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } }, frameEvent);
+            test('the last tool is the one that a ledger last showed running, with the time of that event', async () => {
+                const { ledgerStore, perchLedgerStore, lastTool } = await readyWithLedgers();
+                expect(lastTool()).toBeUndefined();
 
-                const tools = getCaptured().getRecentTools?.() as { toolName: string, timestamp: number }[];
-                expect(tools).toHaveLength(1);
-                expect(tools[0]).toEqual({ toolName: 'Bash', timestamp: Date.parse('2026-01-02T03:04:05.678Z') });
+                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } });
+                expect(lastTool()).toEqual({ toolName: 'Bash', timestamp: 1000 });
+
+                jest.setSystemTime(2000);
+                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } });
+                expect(lastTool()).toEqual({ toolName: 'Bash', timestamp: 2000 });
+
+                jest.setSystemTime(3000);
+                perchLedgerStore.emit({ turn: { kind: 'perch', phase: { type: 'using_tool', toolName: 'Read' } } });
+                expect(lastTool()).toEqual({ toolName: 'Read', timestamp: 3000 });
             });
 
-            test('feeds recentChannels from a new discord turn carrying a channelId', async () => {
-                jest.useFakeTimers();
-                jest.setSystemTime(new Date('2026-02-03T04:05:06.789Z'));
-                const client = makeMockClientForConductor();
+            test.each([null, { kind: 'discord', phase: null }, { kind: 'discord', phase: { type: 'thinking' } }])('a ledger event with turn %j keeps the last tool', async (turn) => {
+                const { ledgerStore, lastTool } = await readyWithLedgers();
+                ledgerStore.emit({ turn: { kind: 'discord', phase: { type: 'using_tool', toolName: 'Bash' } } });
 
-                stubCoordinator();
-                const { getCaptured } = captureLiveSignalsGetters();
+                jest.setSystemTime(2000);
+                ledgerStore.emit({ turn });
 
-                const ledgerStore = makeFakeLedgerStore();
-                const deps = conductorDeps({ conversation: { ledgerStore } });
-
-                createDiscordBot({
-                    config:          mockConfig,
-                    client,
-                    channelRegistry: mockChannelRegistry,
-                    perchConfig:     minimalPerchConfig,
-                    ...deps,
-                });
-
-                await triggerReady(client);
-
-                ledgerStore.emit({ turn: { id: 'turn-1', kind: 'discord', channelId: 'chan-1', phase: null } }, { type: 'sdk_frame', at: new Date(0) });
-
-                const channels = getCaptured().getRecentChannels?.() as { channelId: string, timestamp: number }[];
-                expect(channels).toHaveLength(1);
-                expect(channels[0]).toEqual({ channelId: 'chan-1', timestamp: Date.parse('2026-02-03T04:05:06.789Z') });
+                expect(lastTool()).toEqual({ toolName: 'Bash', timestamp: 1000 });
             });
 
-            test('resets tool dedupe after leaving a tool phase and retains only the newest ten entries', async () => {
-                const client = makeMockClientForConductor();
+            test('the last channel is that of the Discord turn that a ledger last showed, with the time of that event', async () => {
+                const { ledgerStore, lastChannel } = await readyWithLedgers();
+                expect(lastChannel()).toBeUndefined();
 
-                stubCoordinator();
-                const { getCaptured } = captureLiveSignalsGetters();
-                const ledgerStore = makeFakeLedgerStore();
-                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ conversation: { ledgerStore } }) });
-                await triggerReady(client);
+                ledgerStore.emit({ turn: { kind: 'discord', channelId: 'chan-1', phase: null } });
+                expect(lastChannel()).toEqual({ channelId: createChannelId('chan-1'), timestamp: 1000 });
 
-                ledgerStore.emit({ turn: { phase: { type: 'using_tool', toolName: 'Bash' } } });
-                ledgerStore.emit({ turn: { phase: { type: 'thinking' } } });
-                ledgerStore.emit({ turn: { phase: { type: 'using_tool', toolName: 'Bash' } } });
-                expect((getCaptured().getRecentTools!() as { toolName: string }[]).map(tool => tool.toolName)).toEqual(['Bash', 'Bash']);
-                for(let i = 0; i < 10; i += 1) {
-                    ledgerStore.emit({ turn: { phase: { type: 'using_tool', toolName: `tool-${i}` } } });
-                }
-                expect((getCaptured().getRecentTools!() as { toolName: string }[]).map(tool => tool.toolName)).toEqual(Array.from({ length: 10 }, (_, i) => `tool-${i}`));
+                jest.setSystemTime(2000);
+                ledgerStore.emit({ turn: { kind: 'discord', channelId: 'chan-2', phase: null } });
+                expect(lastChannel()).toEqual({ channelId: createChannelId('chan-2'), timestamp: 2000 });
             });
 
-            test('removes exactly one oldest tool when the ring buffer overflows', async () => {
-                const client = makeMockClientForConductor();
+            test.each([null, { kind: 'discord', phase: null }, { kind: 'wake', channelId: 'chan-2', phase: null }])('a ledger event with turn %j keeps the last channel', async (turn) => {
+                const { ledgerStore, lastChannel } = await readyWithLedgers();
+                ledgerStore.emit({ turn: { kind: 'discord', channelId: 'chan-1', phase: null } });
 
-                stubCoordinator();
-                const { getCaptured } = captureLiveSignalsGetters();
-                const ledgerStore = makeFakeLedgerStore();
-                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ conversation: { ledgerStore } }) });
-                await triggerReady(client);
+                jest.setSystemTime(2000);
+                ledgerStore.emit({ turn });
 
-                for(let i = 0; i < 11; i += 1) {
-                    ledgerStore.emit({ turn: { phase: { type: 'using_tool', toolName: `tool-${i}` } } });
-                }
-
-                expect((getCaptured().getRecentTools!() as { toolName: string }[]).map(tool => tool.toolName)).toEqual(Array.from({ length: 10 }, (_, i) => `tool-${i + 1}`));
-            });
-
-            test('dedupes a repeated turn, records a new turn, and retains only the newest ten channels', async () => {
-                const client = makeMockClientForConductor();
-
-                stubCoordinator();
-                const { getCaptured } = captureLiveSignalsGetters();
-                const ledgerStore = makeFakeLedgerStore();
-                createDiscordBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: minimalPerchConfig, ...conductorDeps({ conversation: { ledgerStore } }) });
-                await triggerReady(client);
-
-                ledgerStore.emit({ turn: { id: 'first', kind: 'discord', channelId: 'first-channel' } });
-                ledgerStore.emit({ turn: { id: 'first', kind: 'discord', channelId: 'first-channel' } });
-                expect(getCaptured().getRecentChannels?.()).toHaveLength(1);
-                for(let i = 0; i < 10; i += 1) {
-                    ledgerStore.emit({ turn: { id: `turn-${i}`, kind: 'discord', channelId: `channel-${i}` } });
-                }
-                expect((getCaptured().getRecentChannels!() as { channelId: string }[]).map(channel => channel.channelId)).toEqual(Array.from({ length: 10 }, (_, i) => `channel-${i}`));
+                expect(lastChannel()).toEqual({ channelId: createChannelId('chan-1'), timestamp: 1000 });
             });
         });
 
@@ -2273,7 +2221,7 @@ describe('createDiscordBot', () => {
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps({ conversation: { conductor: conversationConductor }, perch: { conductor: perchConductor } }) });
 
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'open', perch: 'open' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'open' });
             await bot.stop();
 
             expect(conversationConductor.open).not.toHaveBeenCalled();
@@ -2285,7 +2233,7 @@ describe('createDiscordBot', () => {
         test('attachSessions before ready throws an InvariantViolationError', async () => {
             const bot = buildBot({ config: mockConfig, client: makeMockClientForConductor(), channelRegistry: mockChannelRegistry, ...conductorDeps() });
 
-            const attaching = bot.attachSessions({ conversation: 'open', perch: 'absent' }, undefined);
+            const attaching = bot.attachSessions({ conversation: 'open', perch: 'absent' });
             await expect(attaching).rejects.toBeInstanceOf(InvariantViolationError);
             await expect(attaching).rejects.toThrow('Invariant violated in bot.attachSessions: called before the Discord client signalled readiness (bot.ready)');
         });
@@ -2330,7 +2278,7 @@ describe('createDiscordBot', () => {
             expect(order).toEqual(['mute', 'registry', 'messageProcessing']);
             order.length = 0;
 
-            await bot.attachSessions({ conversation: 'open', perch: 'open' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'open' });
 
             expect(order).toEqual(['presence', 'taskBoard', 'perch', 'coordinator', 'cleanup']);
         });
@@ -2352,7 +2300,7 @@ describe('createDiscordBot', () => {
             expect(params.coordinator).toBeUndefined();
             expect(params.perch).toBeUndefined();
 
-            await bot.attachSessions({ conversation: 'open', perch: 'open' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'open' });
 
             expect(params.coordinator).toBe(coordinator);
             expect(params.perch?.conductor).toBe(perchConductor);
@@ -2367,7 +2315,7 @@ describe('createDiscordBot', () => {
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps() });
             await fireReady(client, bot);
 
-            await bot.attachSessions({ conversation: 'failed', perch: 'absent' }, undefined);
+            await bot.attachSessions({ conversation: 'failed', perch: 'absent' });
 
             expect(coordinatorSpy).not.toHaveBeenCalled();
             expect(gate.open).not.toHaveBeenCalled();
@@ -2387,7 +2335,7 @@ describe('createDiscordBot', () => {
             });
             await fireReady(client, bot);
 
-            await bot.attachSessions({ conversation: 'open', perch: 'disabled' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'disabled' });
 
             expect(perchSpy).not.toHaveBeenCalled();
         });
@@ -2481,7 +2429,7 @@ describe('createDiscordBot', () => {
             await expect(discordCapability.sendToChannel(channelId, 'late')).resolves.toEqual({ status: 'unavailable' });
         });
 
-        test('stop() stops the ingress gate, prefers the attached shutdown, then closes sends', async () => {
+        test('stop() stops the ingress gate, runs the shutdown that it is given, then closes sends', async () => {
             jest.useFakeTimers();
             const client = makeMockClientForConductor();
             stubCoordinator();
@@ -2495,7 +2443,6 @@ describe('createDiscordBot', () => {
                 order.push('shutdown.run');
                 return { forced: false };
             }) };
-            const fallback = { run: mock(async () => ({ forced: false })) };
             const producerDrain = {
                 begin:  mock(),
                 finish: mock(async () => {
@@ -2504,12 +2451,11 @@ describe('createDiscordBot', () => {
             };
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps(), producerDrain });
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'open', perch: 'absent' }, shutdown);
+            await bot.attachSessions({ conversation: 'open', perch: 'absent' });
 
-            await bot.stop(fallback);
+            await bot.stop(shutdown);
 
             expect(order).toEqual(['gate.stop', 'shutdown.run', 'sends.close']);
-            expect(fallback.run).not.toHaveBeenCalled();
         });
 
         test('stop before Discord is ready closes sends without any session to wait for', async () => {
@@ -2533,30 +2479,30 @@ describe('createDiscordBot', () => {
             expect(closeSends).toHaveBeenCalledTimes(1);
         });
 
-        test('stop() with no shutdown attached neither stops the gate nor runs a shutdown', async () => {
+        test('stop() without a shutdown neither stops the gate nor runs one', async () => {
             const client = makeMockClientForConductor();
             stubCoordinator();
             const gate = fakeGate();
             spies.push(spyOn(ingressGateModule, 'createIngressGate').mockReturnValue(gate as unknown as ReturnType<typeof ingressGateModule.createIngressGate>));
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps() });
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'open', perch: 'absent' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'absent' });
 
             await bot.stop();
 
             expect(gate.stop).not.toHaveBeenCalled();
         });
 
-        test('a rejected attached shutdown is logged with the existing warning and stop() continues', async () => {
+        test('a rejected shutdown is logged with the existing warning and stop() continues', async () => {
             const client = makeMockClientForConductor();
             stubCoordinator();
             const warn = spyOn(loggerModule.logger, 'warn');
             spies.push(warn);
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps() });
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'open', perch: 'absent' }, { run: mock(() => Promise.reject(new Error('shutdown boom'))) });
+            await bot.attachSessions({ conversation: 'open', perch: 'absent' });
 
-            await expect(bot.stop()).resolves.toBeUndefined();
+            await expect(bot.stop({ run: mock(() => Promise.reject(new Error('shutdown boom'))) })).resolves.toBeUndefined();
 
             expect(warn).toHaveBeenCalledWith({ error: new Error('shutdown boom'), msg: 'Conductor shutdown() failed — continuing with the rest of stop()' });
             expect(client.destroy).toHaveBeenCalledTimes(1);
@@ -2569,7 +2515,7 @@ describe('createDiscordBot', () => {
             spies.push(spyOn(ingressGateModule, 'createIngressGate').mockReturnValue(gate as unknown as ReturnType<typeof ingressGateModule.createIngressGate>));
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps() });
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'open', perch: 'absent' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'absent' });
 
             bot.stopIngress();
 
@@ -2592,7 +2538,7 @@ describe('createDiscordBot', () => {
             spies.push(setupSpy);
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, inboxManager: {} as unknown as InboxManager, ...conductorDeps() });
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'open', perch: 'absent' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'absent' });
             const runtime = { loadRecovery: mock(), runBoot: mock() } as unknown as agentModule.BootRecoveryRuntime;
 
             const recovering = bot.recoveryAdapter.recover(runtime);
@@ -2610,7 +2556,7 @@ describe('createDiscordBot', () => {
             spies.push(setupSpy);
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, inboxManager: {} as unknown as InboxManager, ...conductorDeps() });
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'failed', perch: 'absent' }, undefined);
+            await bot.attachSessions({ conversation: 'failed', perch: 'absent' });
 
             await bot.recoveryAdapter.recover({} as agentModule.BootRecoveryRuntime);
 
@@ -2624,7 +2570,7 @@ describe('createDiscordBot', () => {
             spies.push(setupSpy);
             const bot = buildBot({ config: mockConfig, client, channelRegistry: mockChannelRegistry, ...conductorDeps() });
             await fireReady(client, bot);
-            await bot.attachSessions({ conversation: 'open', perch: 'absent' }, undefined);
+            await bot.attachSessions({ conversation: 'open', perch: 'absent' });
 
             await bot.recoveryAdapter.recover({} as agentModule.BootRecoveryRuntime);
 

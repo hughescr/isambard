@@ -29,13 +29,13 @@ export interface Signal {
     content: string
 }
 
-/** A recent tool invocation entry. */
+/** The tool that ran last, and when it was last seen running. */
 export interface RecentTool {
     toolName:  string
     timestamp: number
 }
 
-/** A recent channel post entry. */
+/** The channel of the last Discord turn, and when that turn was last seen running. */
 export interface RecentChannel {
     channelId: ChannelId
     timestamp: number
@@ -53,10 +53,10 @@ export interface LiveSignalsDeps {
     timezone:           string
     /** Injectable clock for tests; defaults to () => DateTime.now().setZone(timezone) */
     now?:               () => DateTime
-    /** Ring-buffer reader for recent tool invocations */
-    getRecentTools:     () => readonly RecentTool[]
-    /** Ring-buffer reader for recent channel posts */
-    getRecentChannels:  () => readonly RecentChannel[]
+    /** Undefined until a tool has run */
+    getLastTool:        () => RecentTool | undefined
+    /** Undefined until a Discord turn has run */
+    getLastChannel:     () => RecentChannel | undefined
     /** Resolve a channel ID to a human name (e.g. '#general'); may return undefined */
     resolveChannelName: (id: ChannelId) => string | undefined
     /** Read the previous idle status text; undefined on cold start */
@@ -456,10 +456,7 @@ export class LiveSignals {
     }
 
     private toolSignal(): Signal | undefined {
-        // Stryker disable next-line llm: the dependency contract requires an array, and the runtime producer always returns its array buffer, so `|| []` is inert.
-        const tools = this.deps.getRecentTools();
-        // Stryker disable next-line NumberLiteralValue: the producer is a dense push/shift buffer, so this fallback only runs when empty and every index reads undefined.
-        const latest = tools[tools.length - 1] ?? tools[0];
+        const latest = this.deps.getLastTool();
         if(!latest) {
             return undefined;
         }
@@ -472,9 +469,7 @@ export class LiveSignals {
     }
 
     private channelSignal(): Signal | undefined {
-        const channels = this.deps.getRecentChannels();
-        // Stryker disable next-line llm,NumberLiteralValue: the producer is a dense push/shift buffer, so this fallback only runs when empty and every index reads undefined.
-        const latest = channels[channels.length - 1] ?? channels[0];
+        const latest = this.deps.getLastChannel();
         if(!latest) {
             return undefined;
         }

@@ -1,33 +1,33 @@
 /**
- * The turn synopsis stream handler: one per open ledger turn (opened by `turn-synopsis.ts`).
+ * The turn synopsis stream handler: one per open ledger turn (opened by `turn-synopsis.ts`). It owns
+ * everything about the synopses of its turn: when a model call may start, the call under way, and
+ * what reaches the session's `LedgerStore`, as a `turn_synopsis` event.
  *
  * It follows the turn's stream events — thinking, tool usage, responding — only to decide WHEN a
- * fresh turn synopsis is worth generating and with WHAT context, and dispatches each resolved
- * synopsis into the session's own `LedgerStore` as a `turn_synopsis` event. It never writes a
- * phase: the ledger reducer is the sole source of `turn.phase` (from the raw SDK frames).
- *
- * - Phase transition tracking (currentPhase, lastToolName)
- * - State accumulation (pendingToolInputs, accumulatedText, etc.)
- * - Synopsis generation with rich context, gated by the session's {@link SynopsisBudget}
- * - Duplicate transition prevention
+ * fresh synopsis is worth generating and with WHAT context. It never writes a phase: the ledger
+ * reducer is the sole source of `turn.phase` (from the raw SDK frames).
  *
  * @module agent/session/synopsis-stream-handler
  */
 
 import { redactSensitiveArgs } from '../stream-extractors';
 import type { AgentStreamEvent } from '../types';
-import type { LedgerEvent, LedgerStore } from './ledger';
+import type { LedgerStore } from './ledger';
 import { getToolDescription, type SynopsisContext, type SynopsisGenerator } from './synopsis-generator';
 import type { Clock } from './types';
 
 /**
- * The per-session gate deciding whether a turn synopsis is worth generating right now. Every
- * `true` answer SPENDS it (see `createSynopsisBudget` in `turn-synopsis.ts`), so a caller asks
- * only at the moment it would start a generation.
+ * The least time between the STARTS of two model calls of one session, also across its turns. A
+ * call that may not start is dropped, not delayed.
  */
-export interface SynopsisBudget {
-    /** True — and the budget is spent — when a generation may start now. */
-    shouldGenerate(): boolean
+export const SYNOPSIS_INTERVAL_MS = 12_000;
+
+/** What outlasts a turn: the handlers of one session's turns share one of these, and update it. */
+export interface SynopsisHistory {
+    /** When the last model call started, in milliseconds; `-Infinity` before the first. */
+    lastStartAt:     number
+    /** The last synopsis that reached the ledger; the next one has to differ from it. */
+    previousStatus?: string
 }
 
 /**
@@ -36,92 +36,40 @@ export interface SynopsisBudget {
 export interface SynopsisStreamHandler {
     /** Handler function to be called for each stream event */
     onStreamEvent: (event: AgentStreamEvent) => void
-    /** Call when the turn closes: no synopsis is dispatched after this */
+    /** Call when the turn closes: stops the model call under way, so no synopsis is dispatched after this. */
     complete:      () => void
 }
 
 /** Dependencies for {@link createSynopsisStreamHandler}. */
 export interface CreateSynopsisStreamHandlerDeps {
-    /** The id of the ledger turn this handler's synopses belong to — carried on every dispatched `turn_synopsis` event so the reducer can drop a stale one (design doc section 8). */
+    /** The id of the ledger turn this handler's synopses belong to — carried on every dispatched `turn_synopsis` event, so that the reducer can drop one that is not for the open turn. */
     turnId:                   string
-    /** Where a resolved synopsis is dispatched — normally the conductor's own `LedgerStore`. */
+    /** Where a synopsis is dispatched — normally the conductor's own `LedgerStore`. */
     sink:                     Pick<LedgerStore, 'dispatch'>
-    /** This session's generation budget: asked (and so spent) only when a generation would start. */
-    budget:                   SynopsisBudget
-    /** This session's own per-instance generator (P14). */
+    history:                  SynopsisHistory
     generator:                SynopsisGenerator
-    /** Stamps each dispatched event's `at`: the session core never reads the wall clock directly. */
+    /** Times the calls and stamps each dispatched event's `at`: the session core never reads the wall clock directly. */
     clock:                    Pick<Clock, 'now'>
+    /** The message that the turn answers, or `''` when there is none. */
     userMessage:              string
-    /**
-     * The seed synopsis (via {@link buildSeedSynopsis}) whose generation started when this
-     * handler's turn opened. A PROMISE rather than a resolved string because generation starts at
-     * turn-open: awaiting it first would leave the turn's opening frames unhandled. It is
-     * dispatched as soon as it settles — whatever the turn's first frames turn out to be (a
-     * tool call, reply text, thinking, or the `result` that closes it) — unless the turn has
-     * completed, it resolved to `undefined` (no seed, skipped, or failed), or something fresher
-     * has already been dispatched. Resolving to `undefined`, or rejecting, simply means no seed.
-     */
-    thinkingSynopsis?:        Promise<string | undefined>
     onThinkingContentUpdate?: (content: string) => void
 }
 
 /**
- * Pre-generates the seed synopsis from the turn's seed (the user's raw message) the moment the
- * turn opens, before its first stream event arrives. Asks `budget` first, so a seed generation
- * spends the session's window like any other.
- * @param generator This session's synopsis generator.
- * @param budget This session's {@link SynopsisBudget} — generation is skipped when it says no.
- * @param userMessage The turn's seed, used as synopsis context.
- * @returns The seed synopsis, or `undefined` if skipped / errored.
- */
-export async function buildSeedSynopsis(
-    generator:   SynopsisGenerator,
-    budget:      SynopsisBudget,
-    userMessage: string
-): Promise<string | undefined> {
-    if(!budget.shouldGenerate()) {
-        return undefined;
-    }
-    try {
-        return await generator.generateSynopsis({
-            phase: 'thinking',
-            userMessage,
-        }) ?? undefined;
-    } catch{
-        // No seed — the ledger's turn simply has no synopsis yet; empty catch is intentional
-    }
-    return undefined;
-}
-
-/**
- * Creates a stream event handler that publishes turn synopses into the long-lived session's
- * ledger (design doc section 8) instead of writing phases directly: the reducer is the sole
- * source of `turn.phase.type` (set from the raw SDK frames the conductor already folds into the
- * ledger via `sdk_frame` events), so this handler only ever dispatches
- * `turn_synopsis { turnId, text, at }` — and only once a synopsis has actually resolved to a
- * non-null string. A dispatch is dropped by two independent guards: `completed` (checked here,
- * before dispatching) and `turnId` matching the still-open turn (checked by the reducer, in case
- * this turn already ended by the time an async synopsis resolves).
+ * Creates the handler of one turn. A turn with a message gets its first model call here, before any
+ * frame arrives, because a turn can take long to send its first one.
  * @param deps See {@link CreateSynopsisStreamHandlerDeps}.
  * @returns A {@link SynopsisStreamHandler}.
  */
 export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDeps): SynopsisStreamHandler {
-    const { turnId, sink, budget, generator, clock, userMessage, thinkingSynopsis, onThinkingContentUpdate } = deps;
+    const { turnId, sink, history, generator, clock, userMessage, onThinkingContentUpdate } = deps;
 
     let currentPhase: 'thinking' | 'using_tool' | 'responding' | null = null;
     /** True while the current thinking phase has not yet had its one synopsis generation (see handleThinkingTransition); set on every phase change, so it is unset until the first frame. */
     let thinkingTransitionPending: boolean | undefined;
     let lastToolName: string | undefined;
-    let completed = false;
-    /**
-     * Whether this handler has dispatched ANY synopsis yet. Gates the seed: the pre-generated text
-     * is a placeholder for the start of the turn, so once anything fresher has gone out it must
-     * never be dispatched — a stale "Audit trail…" overwrote two later, fresher synopses minutes
-     * into a production turn, each overwrite reaching Discord immediately via presence-setup's
-     * synopsis-arrival bypass.
-     */
-    let anySynopsisDispatched = false;
+    /** Cancels the turn's last model call. */
+    let lastCall: AbortController | undefined;
 
     const pendingToolInputs = new Map<string, unknown>();
     let accumulatedText = '';
@@ -132,36 +80,34 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
     const MAX_THINKING_CONTENT_LENGTH = 1500;
     const MAX_RECENT_TOOLS = 3;
 
-    /** Dispatches a `turn_synopsis` after the async caller has checked this turn is still live. */
-    function dispatchSynopsis(text: string): void {
-        anySynopsisDispatched = true;
-        const event: LedgerEvent = {
-            type: 'turn_synopsis', turnId, text, at: new Date(clock.now()),
-        };
-        sink.dispatch(event);
-    }
-
     /**
-     * Generates a synopsis for `context` and dispatches it once resolved — only on success (a
-     * non-null result while still not `completed`). No fallback dispatch: a skipped or failed
-     * generation simply leaves the turn's current synopsis (if any) in place.
+     * Generates a synopsis, unless the session's last call started too recently, and dispatches it.
+     * A call that is still under way is replaced. Without a synopsis to dispatch, the turn keeps the
+     * one that it has.
      */
-    function generateAndDispatch(context: SynopsisContext): void {
-        if(!budget.shouldGenerate()) {
+    function generateAndDispatch(context: Omit<SynopsisContext, 'userMessage' | 'subagentSummary' | 'previousStatus'>): void {
+        const startAt = clock.now();
+        if(startAt - history.lastStartAt < SYNOPSIS_INTERVAL_MS) {
             return;
         }
+        history.lastStartAt = startAt;
+        lastCall?.abort();
+        const call = new AbortController();
+        lastCall = call;
         void (async () => {
-            try {
-                const synopsis = await generator.generateSynopsis(context);
-                // Stryker disable next-line llm: generateSynopsis is typed Promise<string | null>, so == null and === null accept the same values.
-                if(completed || synopsis === null) {
-                    return;
-                }
-                dispatchSynopsis(synopsis);
-            } catch{
-                // Live generation failed — no fallback dispatch (see doc comment above).
+            const text = await generator.generateSynopsis({
+                ...context, userMessage, subagentSummary: latestSubagentSummary, previousStatus: history.previousStatus,
+            }, call);
+            // Stryker disable next-line llm: generateSynopsis is typed Promise<string | null>, so == null and === null accept the same values.
+            if(text !== null && !call.signal.aborted) {
+                publish(text);
             }
         })();
+    }
+
+    function publish(text: string): void {
+        history.previousStatus = text;
+        sink.dispatch({ type: 'turn_synopsis', turnId, text, at: new Date(clock.now()) });
     }
 
     const handleToolPhaseTransition = (toolName: string): boolean => {
@@ -182,7 +128,6 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
 
         generateAndDispatch({
             phase:           'using_tool',
-            userMessage,
             toolName,
             // Stryker disable next-line llm: lastToolName was just assigned toolName, so both Map keys are identical here.
             toolInput:       pendingToolInputs.get(toolName),
@@ -190,7 +135,6 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
             toolDescription: getToolDescription(toolName),
             accumulatedText: capturedAccumulatedText || undefined,
             recentToolCalls: capturedRecentToolCalls,
-            subagentSummary: latestSubagentSummary,
         });
 
         return true;
@@ -200,11 +144,9 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
      * Handles the transition into the `thinking` phase: generates a fresh synopsis when there is
      * context worth generating from (accumulated thinking content with a non-whitespace character,
      * or prior tool history). The
-     * context check comes first, so the budget is never spent on a transition with nothing to
-     * say. With no context there is nothing to do here: the seed is already dispatched as soon as
-     * it settles (see {@link CreateSynopsisStreamHandlerDeps.thinkingSynopsis}).
+     * context check comes first, so no call is spent on a transition with nothing to say.
      * @returns True once the transition is settled (a generation was attempted, whether or not
-     * the budget allowed it); false when there was no context yet, so the caller keeps the
+     * the interval allowed it); false when there was no context yet, so the caller keeps the
      * transition pending for a later frame of the same phase.
      */
     function handleThinkingTransition(): boolean {
@@ -213,10 +155,8 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
         }
         generateAndDispatch({
             phase:           'thinking',
-            userMessage,
             thinkingContent: accumulatedThinkingContent || undefined,
             recentToolCalls: [...recentToolCalls],
-            subagentSummary: latestSubagentSummary,
         });
         return true;
     }
@@ -275,11 +215,8 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
 
             if(newPhase === 'responding') {
                 generateAndDispatch({
-                    phase:           'responding',
-                    userMessage,
-                    // Stryker disable next-line llm: this branch requires nonempty responseText just appended to accumulatedText, so the fallback is unreachable.
-                    accumulatedText: accumulatedText || undefined,
-                    subagentSummary: latestSubagentSummary,
+                    phase: 'responding',
+                    accumulatedText,
                 });
             }
         }
@@ -301,8 +238,6 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
 
             generateAndDispatch({
                 phase:           currentPhase === 'responding' ? 'responding' : 'thinking',
-                userMessage,
-                subagentSummary: event.summary,
                 thinkingContent: accumulatedThinkingContent || undefined,
                 recentToolCalls: [...recentToolCalls],
             });
@@ -335,42 +270,14 @@ export function createSynopsisStreamHandler(deps: CreateSynopsisStreamHandlerDep
         }
     };
 
-    const complete = (): void => {
-        completed = true;
-    };
-
-    /**
-     * Awaits the seed and dispatches it, unless the turn has since completed, the seed yielded
-     * nothing, or something fresher already went out. Started once, at construction.
-     *
-     * No `thinkingSynopsis === undefined` fast path: `await undefined` is `undefined`, which the
-     * `text === undefined` guard below already handles, so such a guard would be an equivalent
-     * mutant rather than behaviour.
-     */
-    function dispatchSeedWhenSettled(): void {
-        void (async () => {
-            try {
-                const text = await thinkingSynopsis;
-                // Stryker disable next-line llm: thinkingSynopsis is typed Promise<string | undefined>, so == undefined and === undefined accept the same values.
-                if(completed || text === undefined || anySynopsisDispatched) {
-                    return;
-                }
-                dispatchSynopsis(text);
-            } catch{
-                // No seed — the turn simply has no synopsis until a live one lands.
-            }
-        })();
+    if(userMessage !== '') {
+        generateAndDispatch({ phase: 'thinking' });
     }
-
-    // The seed is dispatched as soon as it settles, whatever the turn's first frames are: waiting
-    // for a `thinking` transition instead left a tool-first or text-first turn's seed generated,
-    // paid for and discarded — and, since the seed spends the session's budget, left that turn
-    // with no synopsis at all for a whole window. `anySynopsisDispatched` keeps it from ever
-    // overwriting something fresher; `completed` keeps it off a turn that already closed.
-    dispatchSeedWhenSettled();
 
     return {
         onStreamEvent,
-        complete,
+        complete(): void {
+            lastCall?.abort();
+        },
     };
 }
