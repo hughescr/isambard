@@ -20,7 +20,7 @@ import { buildSdkEnvironment, type EnvSource } from '@/config';
  * `mcpServers`/`allowedTools` entries (`'user-context'` included verbatim, matching the SDK
  * tool-name segment `mcp__user-context__*`).
  */
-export type SessionMcpServerName
+type SessionMcpServerName
     = | 'memory'
       | 'discord'
       | 'inbox'

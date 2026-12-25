@@ -41,7 +41,7 @@ export interface CreateShutdownParams {
 }
 
 /** Outcome of {@link Shutdown.run}. */
-export interface ShutdownResult {
+interface ShutdownResult {
     /** `true` when `deadlineMs` elapsed before every session's shutdown (and the producers) had settled. */
     forced: boolean
 }

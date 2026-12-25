@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach } from 'bun:test';
 import { StreamTracker } from '../../../src/agent/stream-tracker';
 import type { AgentStreamEvent, AssistantEvent, SystemEvent } from '../../../src/agent/types';
+import * as frames from '../../helpers/sdk-frames';
 
 describe('StreamTracker', () => {
     let tracker: StreamTracker;
@@ -650,6 +651,51 @@ describe('StreamTracker', () => {
 
             expect(tracker.getProgress()).toMatchObject({ text: '', pendingToolUse: TOOL_USE });
             expect(tracker.getLastWork()).toMatchObject({ text: 'My own words', pendingToolUse: null });
+        });
+
+        /** The three frames of one message, as SDK 0.3.354 sends its content blocks. */
+        const ONE_MESSAGE = frames.oneMessage(
+            frames.assistantText('Let me look'), frames.assistantText('at the test'), frames.assistantToolUse('memory_view', { path: '/memories/test' }, 'tool_123')
+        );
+        const WHOLE = { ...NOTHING, text: 'Let me look\nat the test', pendingToolUse: expect.objectContaining({ id: 'tool_123' }) };
+
+        test('should join the content blocks of one message, which come in frames of their own', () => {
+            for(const frame of ONE_MESSAGE) {
+                tracker.update(frame);
+            }
+
+            expect(tracker.getLastWork()).toEqual(WHOLE);
+            expect(tracker.getProgress()).toEqual(WHOLE);
+        });
+
+        test('should keep a tool call pending when text of the same message follows it', () => {
+            for(const frame of frames.oneMessage(frames.assistantToolUse('Bash', {}, 'tool_123'), frames.assistantText('Meanwhile'))) {
+                tracker.update(frame);
+            }
+
+            expect(tracker.getProgress()).toMatchObject({ text: 'Meanwhile', pendingToolUse: { id: 'tool_123' } });
+        });
+
+        test('should not lose the start of a message to the frames of a subagent between its own', () => {
+            const [first, second, tool] = ONE_MESSAGE;
+            tracker.update(first);
+            tracker.update(frames.assistantText('The subagent speaks', { parent_tool_use_id: 'tool-1' }));
+            expect(tracker.getProgress()).toMatchObject({ text: 'The subagent speaks' });
+            tracker.update(second);
+            tracker.update(tool);
+
+            expect(tracker.getLastWork()).toEqual(WHOLE);
+        });
+
+        test('should replace a message by the next one, but not by an empty one', () => {
+            for(const frame of [...ONE_MESSAGE, frames.assistantText('Done')]) {
+                tracker.update(frame);
+            }
+            expect(tracker.getLastWork()).toEqual({ ...NOTHING, text: 'Done' });
+
+            tracker.update(frames.assistantText(''));
+            expect(tracker.getProgress()).toEqual(NOTHING);
+            expect(tracker.getLastWork()).toEqual({ ...NOTHING, text: 'Done' });
         });
 
         test('should return undefined after only receiving system events (no assistant content)', () => {

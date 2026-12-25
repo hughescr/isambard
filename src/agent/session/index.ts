@@ -8,56 +8,36 @@ export type {
     SessionRole,
     TimerHandle,
     Clock,
-    ContextUsageSummary,
-    SessionQuery,
     SessionQueryFn,
-    SessionOpenCause,
     EnvelopeKind,
-    EnvelopeOrigin,
     Envelope,
     QueryEnvelope,
     DiscordQueryEnvelope,
     TaskQueryEnvelope,
-    AccumulationEnvelope,
-    AdoptedPeerEnvelope,
     DeliverableEnvelope,
-    EnvelopeMeta,
-    TurnKind,
     JournalEntry
 } from './types';
 
 export { systemClock } from './clock';
 
-export { type ActivityPhase, phaseFromFrame } from './activity-phase';
+export type { ActivityPhase } from './activity-phase';
 
 export {
     type Ledger,
     type LedgerEvent,
-    type LedgerQuota,
     type LedgerStore,
-    type LedgerStoreDeps,
     type LedgerTask,
     type LedgerTaskProgress,
-    type LedgerTaskWorkflow,
-    type LedgerTurn,
     type LedgerWorkflowAgent,
     type LedgerWorkflowPhase,
-    type QuotaWindow,
-    type QuotaWindowObservation,
     initialLedger,
     reduceLedger,
     createLedgerStore
 } from './ledger';
 
-export {
-    type ComposeAmbientLinesParams,
-    type TimeHeaderProvider,
-    composeAmbientLines,
-    withAmbientLines
-} from './ambient-lines';
+export { type TimeHeaderProvider, composeAmbientLines, withAmbientLines } from './ambient-lines';
 
 export type {
-    VendorScopeLabel,
     VendorQuotaKind,
     VendorSnapshot,
     VendorStatus,
@@ -73,180 +53,77 @@ export type {
     VendorReferencePrices
 } from './provider-snapshot';
 
-export {
-    buildSessionQueryOptions,
-    buildMcpServers,
-    buildAllowedTools,
-    EXPLICIT_TOOLS,
-    buildSubagentAgents,
-    LAUNCH_RESTRICTED_EFFORTS,
-    SUBAGENT_EFFORTS,
-    SUBAGENT_LAUNCH_TOOLS,
-    CROSS_VENDOR_SUBAGENTS,
-    SESSION_PEER_NAMES,
-    type SessionMcpServers,
-    type SessionMcpServerName,
-    type BuildSessionQueryOptionsParams
-} from './query-options';
-
-export { InputQueue } from './input-queue';
+export { buildSessionQueryOptions, type SessionMcpServers } from './query-options';
 
 export { attachTurnSynopsis, type AttachTurnSynopsisDeps } from './turn-synopsis';
 
-export { createSynopsisGenerator, type SynopsisContext, type SynopsisGenerator } from './synopsis-generator';
-
-export {
-    openSession,
-    sdkFrameToAgentStreamEvent,
-    type SessionHandle,
-    type SessionState,
-    type OpenSessionParams
-} from './session';
+export { createSynopsisGenerator } from './synopsis-generator';
 
 export {
     buildDiscordEnvelope,
     buildPerchEnvelope,
-    buildNotificationEnvelope,
     buildPeerEnvelope,
-    buildCatchupEnvelope,
-    buildContinuationEnvelope,
-    buildBootEnvelope,
-    buildCompactEnvelope,
-    toSdkUserMessage,
-    toSynopsisSeed,
-    SYNOPSIS_SEED_CAP,
-    type BuildDiscordEnvelopeParams,
-    type BuildPerchEnvelopeParams,
-    type BuildNotificationEnvelopeParams,
-    type BuildPeerEnvelopeParams,
-    type BuildCatchupEnvelopeParams
+    buildCatchupEnvelope
 } from './envelope';
-
-export { buildCatchupText, type CatchupSummary } from './catchup-text';
 
 export type { SessionJournal, ResumeStore, SessionOpenOutcome } from './ports';
 
 export type { BuiltSession, ConversationSession, PerchSession, WakeTurnDelivery } from './built-session';
 
-export { createSessionJournal, type CreateSessionJournalParams } from './journal';
+export { createSessionJournal } from './journal';
 
-export {
-    createCostCeiling,
-    type CostCeiling,
-    type CostCeilingSnapshot,
-    type CostCeilingPersistence,
-    type CreateCostCeilingParams
-} from './cost-ceiling';
+export { createCostCeiling, type CostCeilingPersistence } from './cost-ceiling';
 
-export { createCostCeilingStore, type CreateCostCeilingStoreParams } from './cost-ceiling-store';
+export { createCostCeilingStore } from './cost-ceiling-store';
 
-export { computeRecovery, lastKnownAt, type LostTask, type UndeliveredEnvelope, type RecoveryResult } from './recovery';
+export { computeRecovery, lastKnownAt, type UndeliveredEnvelope } from './recovery';
 
 export {
     createTaskLaunchRegistry,
     launchIdFromToolResponse,
     parseTaskNotification,
-    DEFAULT_TASK_LAUNCH_CAPACITY,
-    type TaskLaunch,
-    type TaskLaunchRegistry,
-    type CreateTaskLaunchRegistryParams
+    type TaskLaunchRegistry
 } from './task-launch-registry';
-
-export { createDeliveryGuard, type DeliveryGuard } from './delivery-guard';
-
-export { resultFrameToError } from './result-frame-error';
-
-export {
-    createCompactionGuard,
-    type CompactionGuard,
-    type CompactionFailureReason,
-    type CreateCompactionGuardParams
-} from './compaction-guard';
 
 export {
     createContextPolicy,
     type ContextPolicy,
-    type CreateContextPolicyParams,
     type EventsDelta,
-    type EventsDeltaSource,
     type StateTopSetSource,
     type StateTopSetDelta,
     type StateTopSetRead,
-    type CalendarAgendaSource,
-    type CalendarAgenda,
-    type HealthNote,
-    DEFAULT_CALENDAR_POLL_INTERVAL_MS,
-    DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS
+    type CalendarAgendaSource
 } from './context-policy';
 
 export {
     createConductor,
     type BootBundleRequest,
-    type CancellationSource,
     type Conductor,
     type ConductorLifecycle,
     type ConductorStatus,
-    type DeliverResult,
     type SendOutcome,
-    type CreateConductorParams,
     type TurnResult,
-    type SubmitPriority,
-    type SubmitOptions,
-    type InterruptCurrentOptions,
-    type ShutdownOptions
+    type SubmitOptions
 } from './conductor';
 
 export {
     createBootBundleBuilder,
-    formatBootBundle,
     formatRecoveryOnlyBootBundle,
-    type BootKind,
-    type BootBundleBuilder,
-    type BootBundleParts,
     type BuildBootBundleInput,
     type CreateBootBundleBuilderParams
 } from './boot-bundle';
 
-export {
-    runBootSequence,
-    type BootIngressGate,
-    type BootRecovery,
-    type BootRecoveryAdapter,
-    type BootRecoveryLoad,
-    type BootRecoveryRuntime,
-    type RunBootSequenceParams,
-    type RunBootSequenceResult
-} from './boot-sequence';
+export { runBootSequence, type BootRecoveryAdapter, type BootRecoveryRuntime } from './boot-sequence';
 
-export {
-    createShutdown,
-    type CreateShutdownParams,
-    type Shutdown,
-    type ShutdownResult,
-    type ShutdownSession
-} from './shutdown';
+export { createShutdown, type Shutdown } from './shutdown';
 
 export {
     createNotificationBridge,
-    DEFAULT_NOTIFICATION_DEDUPE_CAPACITY,
     type NotificationBridge,
-    type NotificationConductor,
     type NotifyFn,
-    type NotifyParams,
-    type CreateNotificationBridgeParams
+    type NotifyParams
 } from './notification-bridge';
 
-export {
-    createQuotaNotes,
-    DEFAULT_QUOTA_NOTIFY_PERCENTS,
-    type QuotaNotes,
-    type CreateQuotaNotesParams
-} from './quota-notes';
+export { createQuotaNotes } from './quota-notes';
 
-export {
-    createHealthNotifier,
-    DEFAULT_HEALTH_OUTAGE_WINDOW_MS,
-    DEFAULT_HEALTH_ALREADY_REPORTED_CAPACITY,
-    type HealthNotifier,
-    type CreateHealthNotifierParams
-} from './health-notification';
+export { createHealthNotifier } from './health-notification';

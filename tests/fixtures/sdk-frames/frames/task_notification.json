@@ -1,11 +1,13 @@
 {
     "sdkVersion": "0.3.258",
     "label": "task_notification",
+    "source": "recorded with SDK 0.3.258; run_id added by hand, as SDK 0.3.354 sends it",
     "frames": [
         {
             "type": "system",
             "subtype": "task_notification",
             "task_id": "<task_id>",
+            "run_id": "<run_id>",
             "tool_use_id": "<tool_use_id>",
             "status": "completed",
             "output_file": "<output_file>",

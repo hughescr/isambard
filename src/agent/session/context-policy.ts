@@ -109,7 +109,7 @@ export type StateTopSetSource = Pick<ContextBuilder, 'loadStateTopSet'>;
 export type CalendarAgendaSource = Pick<ContextBuilder, 'loadCalendarAgenda'>;
 
 /** Default poll cadence for {@link ContextPolicy.calendarAgenda} — one hour. */
-export const DEFAULT_CALENDAR_POLL_INTERVAL_MS = 60 * 60 * 1000;
+const DEFAULT_CALENDAR_POLL_INTERVAL_MS = 60 * 60 * 1000;
 
 /** Longest time that {@link ContextPolicy.calendarAgenda} reuses an incomplete poll — five minutes, or the configured poll interval when that is shorter. */
 export const DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS = 5 * 60 * 1000;
@@ -128,7 +128,7 @@ export interface CreateContextPolicyParams {
 }
 
 /** {@link ContextPolicy.calendarAgenda}'s result: what to show, and what {@link ContextPolicy.markCalendarSeen} needs to record it as shown. */
-export interface CalendarAgenda {
+interface CalendarAgenda {
     /** The `[Calendar]` body: the whole agenda of the user's day, see {@link renderDayAgenda}. */
     text:       string
     /** How many times `resetAll()` had run when this agenda was returned. */
@@ -136,7 +136,7 @@ export interface CalendarAgenda {
 }
 
 /** {@link ContextPolicy.healthNote}'s result: what to show, and what {@link ContextPolicy.markHealthSeen} needs to record it as shown. */
-export interface HealthNote {
+interface HealthNote {
     /** The `[Service health]` body. */
     text:     string
     /** The service state that `text` was rendered from; `undefined` when every service is online or disabled. */

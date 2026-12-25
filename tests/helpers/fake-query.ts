@@ -29,7 +29,8 @@ type QueueItem
       | { kind: 'end' }
       | { kind: 'error', error: unknown };
 
-const DEFAULT_INTERRUPT_RESPONSE: SDKControlInterruptResponse = { still_queued: [], cancelled: [] };
+/** What SDK 0.3.354 answers an interrupt with when no message waits. */
+const DEFAULT_INTERRUPT_RESPONSE: SDKControlInterruptResponse = { still_queued: [] };
 
 /** In-memory double for the session core's narrowed view of the SDK's `Query`. */
 export class FakeQuery implements SessionQuery {

@@ -15,7 +15,7 @@ import { hasSentinel } from '../no-response';
 import type { EnvelopeKind, JournalEntry } from './types';
 
 /** A background task with a `task_started` entry but no later `task_finished`/`task_lost`. */
-export interface LostTask {
+interface LostTask {
     taskId:       string
     description?: string
 }

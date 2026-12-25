@@ -6,18 +6,18 @@
  * content and the last pending tool_use block.
  */
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { type ToolUseBlock } from './stream-extractors';
-import type { AgentStreamEvent } from './types';
+import type { AssistantContentBlock, ToolUseBlock } from './stream-extractors';
+import type { AgentStreamEvent, AssistantEvent } from './types';
 
 /**
  * Represents the accumulated progress from a stream of agent events.
  */
 export interface StreamProgress {
-    /** Latest thinking content from the most recent assistant event */
+    /** The thinking content of the most recent assistant message */
     thinking:       string
-    /** Latest text content from the most recent assistant event */
+    /** The text content of the most recent assistant message */
     text:           string
-    /** The last tool_use block from the most recent assistant event that had tool_use blocks */
+    /** The last tool_use block of the most recent assistant message, if it has one */
     pendingToolUse: ToolUseBlock | null
 }
 
@@ -29,6 +29,8 @@ export class StreamTracker {
     private text = '';
     private pendingToolUse: ToolUseBlock | null = null;
     private lastWork:       StreamProgress | undefined;
+    /** The content blocks so far of the latest message that is not a subagent's. */
+    private ownMessage:     { id?: string, content: (AssistantContentBlock | NonNullable<NonNullable<AssistantEvent['message']>['content']>[number])[] } = { content: [] };
 
     /**
      * Update the tracker with a new stream event.
@@ -39,9 +41,10 @@ export class StreamTracker {
         if(message.type !== 'assistant' || message.message?.content === undefined) {
             return;
         }
-        const { content } = message.message;
+        const { id, content: added } = message.message;
+        // A message replaces the one before it, but the SDK sends each content block of it in a frame of its own.
+        const content = id !== undefined && id === this.ownMessage.id ? [...this.ownMessage.content, ...added] : added;
 
-        // Each assistant event replaces the progress of the one before it.
         // Stryker disable MethodExpression: Removing the thinking type filter makes map yield undefined for non-thinking blocks, and filter(Boolean) removes those values before joining.
         const thinkingBlocks = content
             .filter(block => block.type === 'thinking');
@@ -67,6 +70,7 @@ export class StreamTracker {
 
         // A subagent's work is not Izzy's own.
         if(typeof message.parent_tool_use_id !== 'string') {
+            this.ownMessage = { id, content };
             this.keepWork();
         }
     }

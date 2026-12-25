@@ -23,9 +23,11 @@
  */
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { buildMultimodalContent } from '../multimodal-message-builder';
+import { NO_RESPONSE_SENTINEL } from '../no-response';
 import type { ChannelId, EnvelopeSourceMessage, PlatformImage, UserId } from '../types';
 import { buildCatchupText } from './catchup-text';
-import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, Envelope, QueryEnvelope } from './types';
+import type { TaskLaunch, TaskWake } from './task-launch-registry';
+import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, Envelope, QueryEnvelope, TaskQueryEnvelope } from './types';
 import { formatEnvelopeStamp } from '@/utils';
 
 /** Joins non-empty sections with a blank line, dropping any `undefined`/empty entries. */
@@ -383,6 +385,33 @@ export function buildContinuationEnvelope(note: string, now: Date): QueryEnvelop
         text:         note,
         createdAt:    now,
         synopsisSeed: toSynopsisSeed(note),
+    };
+}
+
+/**
+ * Builds the question for the report of a background task that the task's own turn did not give. It
+ * opens a turn of the channel that started the task.
+ * @param why What went wrong, as the rest of "has ended, but ..."
+ * @param note What an interrupted turn about the task had done (see `buildContinuationNote`)
+ */
+export function buildTaskReportEnvelope(
+    { taskId, summary, outputFile }: TaskWake, { channelId, authorId, description }: TaskLaunch, now: Date, why: string, note?: string
+): TaskQueryEnvelope {
+    return {
+        id:   crypto.randomUUID(),
+        mode: 'query',
+        kind: 'task',
+        text: joinSections([
+            `[TASK REPORT · channelId=${channelId} · taskId=${taskId}]`,
+            `Background work that you started from this channel has ended, but ${why}, so the host has delivered no report of it here.`,
+            renderSection('Task', [description, outputFile && `Output file: ${outputFile}`, summary].filter(Boolean).join('\n')),
+            note,
+            `Your reply to this message goes to this channel. Report only what this channel does not know yet. If there is nothing new to report, reply with exactly ${NO_RESPONSE_SENTINEL}.`,
+        ]),
+        channelId,
+        authorId,
+        createdAt:    now,
+        synopsisSeed: toSynopsisSeed(description ?? summary),
     };
 }
 

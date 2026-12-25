@@ -27,10 +27,12 @@ import {
     hookResponse,
     hookStarted,
     init,
+    oneMessage,
     postCompactInput,
     preCompactInput,
     resultInterrupted,
     resultSuccess,
+    resumeOverLostTask,
     sessionStartInput,
     taskNotification,
     taskProgress,
@@ -87,6 +89,28 @@ describe('assistantText', () => {
         const frame = assistantText('hi', { session_id: 'sess-override' });
 
         expect(frame.session_id).toBe('sess-override');
+    });
+});
+
+describe('oneMessage', () => {
+    it('gives its frames one message id, which no other frame has, and keeps one content block in each', () => {
+        const [text, tool] = oneMessage(assistantText('first'), assistantToolUse('Bash', {}, 'toolu_1'));
+
+        expect(text.message.id).toBe(tool.message.id);
+        expect(assistantText('another').message.id).not.toBe(text.message.id);
+        expect([text, tool].map(({ message }) => message.content.map(block => block.type))).toEqual([['text'], ['tool_use']]);
+    });
+});
+
+describe('resumeOverLostTask', () => {
+    it('is a stopped task without a run, an init and an empty result, which name no message', () => {
+        const [notification, start, result] = resumeOverLostTask('sess-1', 'task-1', 0.4);
+
+        expect(notification).toMatchObject({ subtype: 'task_notification', status: 'stopped', task_id: 'task-1' });
+        expect(notification).not.toHaveProperty('run_id');
+        expect(start).toEqual(init('sess-1'));
+        expect(result).toMatchObject({ type: 'result', num_turns: 0, total_cost_usd: 0.4, origin: { kind: 'task-notification' } });
+        expect(result).toHaveProperty('user_message_uuids', undefined);
     });
 });
 

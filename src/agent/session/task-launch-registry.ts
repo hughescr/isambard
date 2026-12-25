@@ -23,7 +23,7 @@ import type { EnvelopeKind, JournalEntry } from './types';
 import { tryParseJson } from '@/utils';
 
 /** Default bounded-FIFO capacity — see {@link CreateTaskLaunchRegistryParams.capacity}. Finished launches count too, so it leaves room for a task that runs while many short ones come and go. */
-export const DEFAULT_TASK_LAUNCH_CAPACITY = 1000;
+const DEFAULT_TASK_LAUNCH_CAPACITY = 1000;
 
 /**
  * One background-work launch: recorded from the launching turn's own context
@@ -42,6 +42,14 @@ export interface TaskLaunch {
     authorId?:    UserId
     description?: string
     launchedAt:   Date
+}
+
+/** What the notice of a task's end says. */
+export interface TaskWake {
+    taskId:      string
+    toolUseId:   string
+    summary:     string
+    outputFile?: string
 }
 
 /** Dependencies and configuration for {@link createTaskLaunchRegistry}. */

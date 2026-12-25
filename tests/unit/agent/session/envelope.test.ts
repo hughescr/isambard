@@ -7,6 +7,7 @@ import {
     buildPeerEnvelope,
     buildCatchupEnvelope,
     buildContinuationEnvelope,
+    buildTaskReportEnvelope,
     buildBootEnvelope,
     buildCompactEnvelope,
     toSdkUserMessage
@@ -714,6 +715,18 @@ describe('synopsisSeed', () => {
         const envelope = buildContinuationEnvelope('continuation note body', now);
 
         expect(envelope.synopsisSeed).toBe('continuation note body');
+    });
+
+    test.each([
+        ['the description of the task', 'Index the photos'],
+        ['the summary of its notice when it has no description', undefined],
+    ])('buildTaskReportEnvelope seeds from %s', (_name, description) => {
+        const envelope = buildTaskReportEnvelope(
+            { taskId: 't', toolUseId: 'u', summary: 'completed' }, { taskId: 't', toolUseId: 'u', toolName: 'Bash', envelopeId: 'e', kind: 'discord', description, launchedAt: now }, now, 'why'
+        );
+
+        expect(envelope.synopsisSeed).toBe(description ?? 'completed');
+        expect(envelope.createdAt).toBe(now);
     });
 
     test('buildBootEnvelope and buildCompactEnvelope carry no seed', () => {

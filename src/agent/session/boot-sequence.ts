@@ -32,12 +32,12 @@ import type { Logger } from '@hughescr/logger';
 import type { UndeliveredEnvelope } from './recovery';
 
 /** The subset of {@link import('./recovery').RecoveryResult} this module reads. */
-export interface BootRecovery {
+interface BootRecovery {
     undelivered: readonly UndeliveredEnvelope[]
 }
 
 /** The subset of the P10 ingress gate this module drives. */
-export interface BootIngressGate {
+interface BootIngressGate {
     /** Opens the gate, draining buffered live messages minus `replayedIds` — called exactly once, always. */
     open: (replayedIds: ReadonlySet<string>) => void
 }
@@ -73,7 +73,7 @@ export interface RunBootSequenceResult {
 }
 
 /** What {@link BootRecoveryRuntime.loadRecovery} resolves with. */
-export interface BootRecoveryLoad {
+interface BootRecoveryLoad {
     /** Recomputed from a journal read made now, so that it also has a reply that finished after the session opened and before the host could deliver it. */
     recovery:  BootRecovery
     /** The tasks that {@link import('./conductor').Conductor.open} found lost. This later read would find them settled. */

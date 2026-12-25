@@ -27,12 +27,10 @@ const T4 = new Date('2026-09-04T12:00:03Z');
 beforeEach(() => {
     jest.useFakeTimers();
     jest.setSystemTime(SENTINEL);
-    mockLogger.debug.mockClear();
 });
 
 afterEach(() => {
     jest.useRealTimers();
-    mockLogger.debug.mockClear();
 });
 
 /** Recursively freezes an object graph so mutation shows up as a thrown TypeError in strict mode. */
@@ -522,9 +520,9 @@ describe('reduceLedger: sdk_frame result', () => {
     });
 });
 
-/** Folds a `task_started` frame built from `overrides` into `ledger`. */
+/** Folds a `task_started` frame built from `overrides` into `ledger`. The frame names a run only when `overrides` does. */
 function startTask(ledger: Ledger, overrides: Parameters<typeof frames.taskStarted>[0], at: Date): Ledger {
-    return reduceLedger(ledger, frozenEvent({ type: 'sdk_frame', at, frame: frames.taskStarted(overrides) }));
+    return reduceLedger(ledger, frozenEvent({ type: 'sdk_frame', at, frame: frames.taskStarted({ run_id: undefined, ...overrides }) }));
 }
 
 /** A `user` frame carrying one `tool_result` block — the SDK's end-of-foreground-task signal. */
@@ -905,10 +903,10 @@ describe('reduceLedger: tasks', () => {
         /** Two finished runs of `task-1`: 'first run' completed (usage 10 tokens), 'second run' failed (no usage). */
         function twiceFinished(): Ledger {
             const first = reduceLedger(startTask(initialLedger('conversation'), { task_id: 'task-1', description: 'first run' }, T1), frozenEvent({
-                type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'task-1', usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 } }),
+                type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'task-1', run_id: undefined, usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 } }),
             }));
             return reduceLedger(startTask(first, { task_id: 'task-1', description: 'second run' }, T2), frozenEvent({
-                type: 'sdk_frame', at: T3, frame: frames.taskNotification('failed', { task_id: 'task-1', usage: undefined }),
+                type: 'sdk_frame', at: T3, frame: frames.taskNotification('failed', { task_id: 'task-1', run_id: undefined, usage: undefined }),
             }));
         }
 
@@ -918,7 +916,7 @@ describe('reduceLedger: tasks', () => {
 
             const ledger = reduceLedger(before, frozenEvent({
                 type:  'sdk_frame', at:    T4,
-                frame: frames.taskNotification('stopped', { task_id: 'task-1', usage: { total_tokens: 99, tool_uses: 7, duration_ms: 500 } }),
+                frame: frames.taskNotification('stopped', { task_id: 'task-1', run_id: undefined, usage: { total_tokens: 99, tool_uses: 7, duration_ms: 500 } }),
             }));
 
             expect(ledger.finishedTasks).toHaveLength(2);
@@ -1484,7 +1482,7 @@ describe('reduceLedger: task run ids', () => {
     }
 
     function notify(ledger: Ledger, status: 'completed' | 'failed' | 'stopped', overrides: Parameters<typeof frames.taskNotification>[1], at: Date): Ledger {
-        return frame(ledger, at, frames.taskNotification(status, overrides));
+        return frame(ledger, at, frames.taskNotification(status, { run_id: undefined, ...overrides }));
     }
 
     /** Run `run-a` of `task-1` began and was dropped by an empty `background_tasks_changed`, finishing it `'stopped'`. */
@@ -1789,7 +1787,7 @@ describe('reduceLedger: task run ids', () => {
         it('a frame without a run id advances a record that has one, as before, keeping its run id', () => {
             const started = startTask(initialLedger('conversation'), { task_id: 'task-1', run_id: 'run-a' }, T1);
 
-            const ledger = frame(started, T2, frames.taskProgress({ task_id: 'task-1', summary: 'Halfway' }));
+            const ledger = frame(started, T2, frames.taskProgress({ task_id: 'task-1', run_id: undefined, summary: 'Halfway' }));
 
             expect(ledger.tasks[0]?.runId).toBe('run-a');
             expect(ledger.tasks[0]?.progress?.summary).toBe('Halfway');
@@ -2285,7 +2283,7 @@ describe('reduceLedger: task changes', () => {
     });
 
     it.each(['completed', 'failed', 'stopped'] as const)('a %s notice finishes the task with that outcome and leaves its neighbour out', (status) => {
-        expect(changesOf(running('task-1', 'task-2'), frames.taskNotification(status, { task_id: 'task-1' }))).toEqual([['finished', 'task-1 A', status]]);
+        expect(changesOf(running('task-1', 'task-2'), frames.taskNotification(status, { task_id: 'task-1', run_id: 'run-a' }))).toEqual([['finished', 'task-1 A', status]]);
     });
 
     it('a late notice that changes the outcome is a correction, also while a new run of the id is running', () => {
@@ -2303,7 +2301,7 @@ describe('reduceLedger: task changes', () => {
     });
 
     it('one listing stops the tasks that it leaves out and the runs that it replaces, in the order in which they were running, after the earlier ones', () => {
-        const earlier = reduceLedger(running('earlier', 'task-1', 'task-2', 'task-3'), frozenEvent({ type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'earlier' }) }));
+        const earlier = reduceLedger(running('earlier', 'task-1', 'task-2', 'task-3'), frozenEvent({ type: 'sdk_frame', at: T2, frame: frames.taskNotification('completed', { task_id: 'earlier', run_id: 'run-a' }) }));
 
         const { finishedTasks } = reduceLedger(earlier, frozenEvent({ type: 'sdk_frame', at: T3, frame: frames.backgroundTasksChanged([listed('task-2', 'run-b')]) }));
 

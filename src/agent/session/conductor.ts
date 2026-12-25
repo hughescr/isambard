@@ -41,6 +41,7 @@ import {
     buildBootEnvelope,
     buildCompactEnvelope,
     buildContinuationEnvelope,
+    buildTaskReportEnvelope,
     toSdkUserMessage,
     toSynopsisSeed
 } from './envelope';
@@ -51,7 +52,7 @@ import { computeRecovery } from './recovery';
 import { echoedUserMessageUuids, sdkStartedOrigin, type SdkStartedOrigin } from './result-echo';
 import { resultFrameToError } from './result-frame-error';
 import { openSession, type SessionHandle } from './session';
-import type { TaskLaunch, TaskLaunchRegistry } from './task-launch-registry';
+import type { TaskLaunch, TaskLaunchRegistry, TaskWake } from './task-launch-registry';
 import { createSilenceWatch, TURN_SILENCE_LIMIT_MS } from './turn-silence';
 import type {
     AccumulationEnvelope,
@@ -202,15 +203,19 @@ interface PendingAnnouncement {
      * {@link forgetPassedOver} keeps it until the end of the turn after that.
      */
     passedOver?: 'in-this-turn' | 'in-the-last-turn'
+    /** The envelope id of the latest question for the task's report. Only that one may start, so a newer one replaces it, and clearing it withdraws it. */
+    question?:   string
 }
 
 interface PendingWakeAdoption extends PendingAnnouncement {
-    kind:    'wake'
-    wake:    { taskId: string, toolUseId: string, summary: string }
+    kind:      'wake'
+    wake:      TaskWake
     /** Where the work was launched, when {@link CreateConductorParams.taskLaunches} knows it. */
-    launch?: Pick<TaskLaunch, 'channelId' | 'authorId'>
+    launch?:   TaskLaunch
     /** The run that ended, when the ledger knows it. */
-    runId?:  string
+    runId?:    string
+    /** True once the question for the report was interrupted and asked again, which happens only once. */
+    repeated?: boolean
 }
 
 interface PendingPeerAdoption extends PendingAnnouncement {
@@ -221,7 +226,7 @@ interface PendingPeerAdoption extends PendingAnnouncement {
 type PendingAdoption = PendingWakeAdoption | PendingPeerAdoption;
 
 /** Priority the host queues an envelope at: `'urgent'` before `'normal'` (design section 6). */
-export type SubmitPriority = 'urgent' | 'normal';
+type SubmitPriority = 'urgent' | 'normal';
 
 /** Options accepted by {@link Conductor.submit}. */
 export interface SubmitOptions {
@@ -248,13 +253,13 @@ export interface SubmitOptions {
 }
 
 /** Options accepted by {@link Conductor.interruptCurrent}. */
-export interface InterruptCurrentOptions {
+interface InterruptCurrentOptions {
     requestingChannelId?: ChannelId
     reason?:              string
 }
 
 /** Options accepted by {@link Conductor.shutdown}. */
-export interface ShutdownOptions {
+interface ShutdownOptions {
     turnWaitMs: number
     deadlineMs: number
 }
@@ -274,7 +279,7 @@ export interface ShutdownOptions {
  *   also used when shutdown's hard deadline closed the session on a running turn before any
  *   interrupt was sent (#120).
  */
-export type CancellationSource = 'caller_signal' | 'human_preempt' | 'human_wait' | 'compaction_ceiling' | 'interrupt_current' | 'shutdown';
+type CancellationSource = 'caller_signal' | 'human_preempt' | 'human_wait' | 'compaction_ceiling' | 'interrupt_current' | 'shutdown';
 
 /** The fields every {@link TurnResult} arm carries. */
 interface TurnResultBase {
@@ -352,7 +357,7 @@ export interface ConductorStatus {
 }
 
 /** One running turn, as {@link ConductorStatus} names it. */
-export interface TurnStatus {
+interface TurnStatus {
     kind:        TurnKind
     channelId?:  ChannelId
     envelopeId?: string
@@ -451,7 +456,7 @@ export type SendOutcome
       | { kind: 'skipped', reason: string };
 
 /** The outcome of a {@link Conductor.deliver} call. */
-export interface DeliverResult {
+interface DeliverResult {
     outcome:      'committed' | 'skipped' | 'already-committed'
     disposition?: 'sent' | 'queued'
 }
@@ -524,18 +529,19 @@ export interface Conductor {
      * `{ input.taskId, input.toolUseId }`, that record's `channelId`/`authorId` seed the
      * synthesized envelope, so the reply reaches the channel and author that launched the work,
      * exactly like an ordinary turn. A second call before the first pending wake is consumed
-     * takes its place and logs a warning — only the most recent call's wake opens a turn.
+     * takes its place — only the most recent call's wake opens a turn.
      *
      * The announced turn can also run ahead of a turn that the host has already pushed. It is then
      * settled by its own result, which names the task's run, while the host's turn stays the
-     * current one (#263). And it may never come: the SDK puts a notice into a turn that runs.
+     * current one (#263). And it may never come: the SDK puts a notice into a turn that runs. If
+     * that was not for the launching channel, Izzy is asked once for the report, in a turn for it.
      * Whichever wake a turn was opened for, only a result that does not name another run settles it.
      *
      * A crash while the adopted turn runs does not re-send it (the model already read the
      * notification): it settles as failed — so the wake delivery sends nothing — and the reopen
      * handshake tells the model the turn was cut off (#99).
      */
-    adoptWakeTurn:       (input: { taskId: string, toolUseId: string, summary: string }) => void
+    adoptWakeTurn:       (input: TaskWake) => void
     /**
      * Adopts a pending peer-message turn (session-peers block 2): the NEXT spontaneous assistant
      * frame — the one the SDK's own `<cross-session-message>` delivery produces — opens a real
@@ -611,7 +617,7 @@ interface Deferred {
 /** One envelope waiting in the host-side priority queue, or already promoted to the active turn. */
 interface QueuedItem {
     /**
-     * A submitted, compaction or continuation envelope, or the synthesized/adopted envelope of a turn
+     * A submitted, compaction, continuation or task report envelope, or the synthesized/adopted one of a turn
      * the SDK started itself (a `task` wake, an adopted peer). An adopted item is never pushed to
      * the SDK: its turn has no {@link ActiveTurn.wireUuid}, so an error is not retried, and a crash
      * reopen does not re-queue it either (#99) but settles it as failed and names it in the reopen
@@ -639,6 +645,8 @@ interface QueuedItem {
      * caller has already been told it was withdrawn.
      */
     withdrawnWhileWaiting?: boolean
+    /** Of a turn that the SDK started: the announcement that it was opened for. An assumption, until the result names the cause of the turn. Of a question for a task's report: the announcement of that task. */
+    announcement?:          PendingAdoption
 }
 
 /** The one turn currently running against the session, if any. */
@@ -679,8 +687,6 @@ interface ActiveTurn {
     stopOnStart?:     boolean
     /** Durable quiet appends ahead of this query in the same transcript. */
     quietBefore?:     string[]
-    /** Of a turn that the SDK started: the announcement that it was opened for. An assumption, until the result names the cause of the turn. */
-    announcement?:    PendingAdoption
 }
 
 /** What only a turn with an envelope has. */
@@ -888,6 +894,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** The one live session and its input queue. Both are set by {@link attemptOpen} and cleared by {@link retireCurrentSession}, always together. */
     let currentHandleRef: SessionHandle | undefined;
     let currentQueue: InputQueue | undefined;
+    /** True from the start of a resumed session until its first result — see {@link restoreCostBaseline}. */
+    let costBaselineDue = false;
     let currentTurn: ActiveTurn | null = null;
     const pendingQueue: QueuedItem[] = [];
     /** Items waiting out a {@link scheduleRetry} backoff: owned by neither `currentTurn` nor `pendingQueue`, so {@link rejectAllHeld} settles them from here. */
@@ -1255,6 +1263,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(item.withdrawnWhileWaiting) {
             return;
         }
+        if(item.announcement !== undefined && currentTurn === null && sdkAtWork) {
+            // The SDK has begun a turn, which can be the task's own after all.
+            scheduleRetry(item, REOPEN_WAKE_SETTLE_MS);
+            return;
+        }
         // Stryker disable next-line llm: currentTurn is ActiveTurn | null and is never assigned undefined, so == null and == undefined both match === null
         if(currentTurn === null) {
             enqueue(item);
@@ -1279,6 +1292,17 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     /** Injects a `continuation`-kind envelope ahead of everything else queued when an interrupted background turn (a spontaneous notification, or an adopted R2 task wake) left meaningful partial work behind. */
     function injectContinuationNoteIfInterruptedBackgroundTurn(turn: ActiveTurn, partialWork: StreamProgress | undefined): void {
+        const announcement = turn.item?.announcement;
+        if(turn.interruptSource === 'human_wait' && announcement?.kind === 'wake' && announcement.launch?.channelId !== undefined) {
+            if(announcement.repeated) {
+                logger.warn({ taskId: announcement.wake.taskId, channelId: announcement.launch.channelId }, 'The question for the report of a task was interrupted twice; it is not asked again');
+                return;
+            }
+            // The turn of a question is one that the host pushed.
+            announcement.repeated = turn.wireUuid !== undefined;
+            askForReport(announcement, 'your turn about it was interrupted because a person was waiting', partialWork && buildContinuationNote(partialWork));
+            return;
+        }
         if(!isBackgroundKind(turn.kind) || turn.interruptSource === undefined || partialWork === undefined) {
             return;
         }
@@ -1451,7 +1475,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * The {@link Deferred} for an adopted wake turn's synthesized {@link QueuedItem} (R2): no
+     * The {@link Deferred} for the synthesized {@link QueuedItem} of a task's turn (R2): no
      * external caller is waiting on a promise for this turn, so `resolve` routes the settled
      * {@link TurnResult} to {@link onWakeTurnSettled} instead (when one was provided). The
      * callback is still invoked synchronously, but through `Promise.try`, so a synchronous
@@ -1460,9 +1484,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * reopen calls (via {@link settleCutOffAdoptedTurn}) after setting `reopening`, where a throw
      * would leave the queue wedged with no replacement session (#99 challenge).
      *
-     * `reject` is a no-op because nothing ever calls it for this item: an adopted item is never
-     * in `pendingQueue` and never retried (so `rejectAllHeld` cannot reach it), and never the
-     * `inFlightItem` a crash reopen re-queues or rejects — a crash settles it as failed instead.
+     * `reject` is a no-op: only {@link askForReport}'s question ever waits in the queue, and when
+     * that is given up, at a shutdown or for want of a session, there is no reply to deliver.
      */
     function buildWakeSettledDeferred(envelope: TaskQueryEnvelope): Deferred {
         return {
@@ -1481,6 +1504,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** Consumes `entry`: the turn that it announces, not opened yet, or the one that runs ahead already. */
     function announcedTurn(entry: PendingAdoption): EnvelopeTurn {
         pendingAdoptions = pendingAdoptions.filter(other => other !== entry);
+        entry.question = undefined;
         return entry.ahead ?? buildAnnouncedTurn(entry);
     }
 
@@ -1495,7 +1519,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      */
     function buildAnnouncedTurn(entry: PendingAdoption): EnvelopeTurn {
         if(entry.kind === 'peer') {
-            return { ...turnOf({ envelope: entry.envelope, priority: 'normal', attempts: 1, deferred: internalDeferred() }), announcement: entry };
+            return turnOf({ envelope: entry.envelope, priority: 'normal', attempts: 1, deferred: internalDeferred(), announcement: entry });
         }
         const { wake, launch } = entry;
         const envelope: TaskQueryEnvelope = {
@@ -1508,7 +1532,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             createdAt:    now(),
             synopsisSeed: toSynopsisSeed(wake.summary),
         };
-        return { ...turnOf({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope) }), announcement: entry };
+        return turnOf({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope), announcement: entry });
     }
 
     /** True while the next turn that the SDK starts can be that of `entry`. */
@@ -1521,16 +1545,42 @@ export function createConductor(params: CreateConductorParams): Conductor {
         pendingAdoptions = pendingAdoptions.filter(entry => entry.kind === 'wake' || !entries.includes(entry));
         for(const entry of entries) {
             entry.passedOver = 'in-this-turn';
+            entry.ahead = undefined;
         }
     }
 
-    /** At the end of a turn: forgets the announcements that an earlier one passed over. The SDK runs its turns in order, so theirs cannot come any more. */
-    function forgetPassedOver(): void {
+    /**
+     * At the end of a turn (`ended`, when known): forgets the announcements that an earlier one
+     * passed over. The SDK runs its turns in order, so theirs cannot come any more. The notices of
+     * the others went into `ended`, so their reports are asked for, unless that was for their channel.
+     */
+    function forgetPassedOver(ended: ActiveTurn | null): void {
         pendingAdoptions = pendingAdoptions.filter(entry => entry.passedOver !== 'in-the-last-turn');
-        for(const entry of pendingAdoptions) {
-            if(entry.passedOver !== undefined) {
-                entry.passedOver = 'in-the-last-turn';
-            }
+        // No peer message among them: passing one over forgets it.
+        for(const entry of pendingAdoptions.filter((other): other is PendingWakeAdoption => other.passedOver !== undefined)) {
+            entry.passedOver = 'in-the-last-turn';
+            askIfTakenBy(ended, entry);
+        }
+    }
+
+    /** The notice of `entry` seems to have gone into `taker`: asks for the report, unless that was for its channel. */
+    function askIfTakenBy(taker: ActiveTurn | null, entry: PendingWakeAdoption): void {
+        if(entry.launch?.channelId !== taker?.channelId) {
+            askForReport(entry, 'its notice came during a turn that was not for this channel');
+        }
+    }
+
+    /**
+     * A task's report belongs to the channel that started the task, when that is known. Asks Izzy
+     * for it, in a turn of that channel whose reply goes out like that of the task's own turn. The
+     * wait covers that own turn, which can still come: once its result has, nothing is asked.
+     */
+    function askForReport(entry: PendingWakeAdoption, why: string, note?: string): void {
+        if(entry.launch?.channelId !== undefined && !shuttingDown) {
+            const envelope = buildTaskReportEnvelope(entry.wake, entry.launch, now(), why, note);
+            entry.question = envelope.id;
+            const canStart = (): boolean => entry.question === envelope.id;
+            scheduleRetry({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope), announcement: entry, canStart }, REOPEN_WAKE_SETTLE_MS);
         }
     }
 
@@ -1540,10 +1590,10 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * replacement goes to the BACK of the queue, so its position still
      * reflects when it actually arrived relative to any pending peer message.
      */
-    function adoptWakeTurn(input: { taskId: string, toolUseId: string, summary: string }): void {
+    function adoptWakeTurn(input: TaskWake): void {
         const previous = pendingAdoptions.find((entry): entry is PendingWakeAdoption => entry.kind === 'wake' && isWaiting(entry));
         if(previous !== undefined) {
-            logger.warn({ previous: { ...previous.wake, setAt: previous.setAt }, next: input }, 'adoptWakeTurn called again before the previous pending wake turn was consumed; overwriting');
+            logger.debug({ previous: { ...previous.wake, setAt: previous.setAt }, next: input }, 'Another task ended before the turn of the previous one began; the next turn that the SDK starts is opened for the later one');
             passOver([previous]);
         }
         const { tasks, finishedTasks } = ledgerStore.get();
@@ -1640,7 +1690,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * Decides, once and before anything else sees it, which turn the result `frame` ends (#263).
      * The first rule that fits applies:
      * 1. It names the current turn's message: it ends that turn, and also the task's turn that the
-     *    message was put into, whose announcement is then forgotten.
+     *    message was put into, whose report is then asked for ({@link askForReport}).
      * 2. It ends the turn of a background task or another agent: only that turn is settled, and
      *    only the cost is counted. The current turn waits for its own result.
      * 3. It names only other messages: it is ignored.
@@ -1649,38 +1699,43 @@ export function createConductor(params: CreateConductorParams): Conductor {
      *
      * Rules 1 to 3 need a current turn that the host pushed. Without one, the result ends the turn
      * that the SDK runs, which {@link nameSdkTurn} opens or names first. The result of a notice that
-     * was handed on ends no turn at all: only its announcement ends, and its cost is counted.
-     * @returns whether `frame` ends the current turn (rules 1 and 4)
+     * was handed on ends no turn at all: no turn is opened for it any more, and its cost is counted.
+     * @returns the turn that `frame` ends: `currentTurn`, also when that is `null` (rules 1 and 4),
+     *   or the turn ahead of it (rule 2), `null` when that is not known. `undefined` when it ends none.
      */
-    function endsCurrentTurn(frame: ResultFrame): boolean {
+    function turnEndedBy(frame: ResultFrame): ActiveTurn | null | undefined {
         const origin = sdkStartedOrigin(frame);
         const turn = currentTurn;
         const echoed = echoedUserMessageUuids(frame);
         const namesTurn = turn?.wireUuid !== undefined && echoed.includes(turn.wireUuid);
         if(origin !== undefined && !namesTurn && isHandedOn(frame)) {
             const notice = announcedBy(origin);
-            pendingAdoptions = pendingAdoptions.filter(entry => entry !== notice);
+            if(notice !== undefined) {
+                // It goes into a turn that is still to come, whatever an earlier turn seemed to do with it.
+                notice.question = undefined;
+                passOver([notice]);
+            }
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
-            return false;
+            return undefined;
         }
         if(turn?.wireUuid === undefined) {
             if(origin !== undefined) {
                 nameSdkTurn(origin);
             }
-            return true;
+            return currentTurn;
         }
         if(origin !== undefined && !namesTurn) {
-            settleTurnAhead(turn, frame, announcedBy(origin));
+            const ahead = settleTurnAhead(turn, frame, announcedBy(origin));
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
-            return false;
+            return ahead;
         }
         if(echoed.length > 0 && !namesTurn) {
             logger.warn({ echoed, turnId: turn.id }, 'Ignoring a result frame that answers a different message than the current turn');
-            return false;
+            return undefined;
         }
-        const answered = origin === undefined ? undefined : announcedBy(origin);
-        pendingAdoptions = pendingAdoptions.filter(entry => entry !== answered && entry.ahead === undefined);
-        return true;
+        const answered = origin && announcedBy(origin);
+        passOver(pendingAdoptions.filter(entry => entry === answered || entry.ahead !== undefined));
+        return turn;
     }
 
     /**
@@ -1691,7 +1746,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * the queue could wait in vain, because the SDK may have put that notice into this very turn.
      */
     function nameSdkTurn(origin: SdkStartedOrigin): void {
-        const assumed = currentTurn?.announcement;
+        const assumed = currentTurn?.item?.announcement;
         if(assumed !== undefined) {
             pendingAdoptions.unshift(assumed);
         }
@@ -1736,8 +1791,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return ahead;
     }
 
-    /** Settles the turn that ran ahead of `turn`, without a trace on the ledger: `turn` stays the current one there. */
-    function settleTurnAhead(turn: ActiveTurn, frame: ResultFrame, entry: PendingAdoption | undefined): void {
+    /** Settles the turn that ran ahead of `turn`, without a trace on the ledger: `turn` stays the current one there. @returns the turn that ended, `null` when it is not known */
+    function settleTurnAhead(turn: ActiveTurn, frame: ResultFrame, entry: PendingAdoption | undefined): EnvelopeTurn | null {
         const ahead = entry === undefined ? undefined : announcedTurn(entry);
         if(turn.kind !== 'compact') {
             // A compaction that was reported in the turn that ended is over. The host's own ends with `turn`.
@@ -1746,7 +1801,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // After `entry` is consumed, so a turn that still runs ahead is another one's.
         const assumed = takeBackTurnAhead();
         if(ahead === undefined) {
-            return;
+            return null;
+        }
+        const displaced = assumed?.item.announcement;
+        if(displaced?.kind === 'wake') {
+            // It waits for its own turn, but its notice can also have gone into this one.
+            askIfTakenBy(ahead, displaced);
         }
         ahead.tracker = assumed?.tracker ?? ahead.tracker;
         if(frame.subtype !== 'success') {
@@ -1755,6 +1815,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         journalSubmitted(ahead);
         settleTurn(ahead, frame);
+        return ahead;
     }
 
     /** Notes the frame that names the current turn's message: the SDK has begun that turn. */
@@ -1795,11 +1856,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function onFrame(frame: SDKMessage): void {
         if(frame.type === 'result') {
             sdkAtWork = false;
-            const endsCurrent = endsCurrentTurn(frame);
+            restoreCostBaseline(frame);
+            const ended = turnEndedBy(frame);
+            const endsCurrent = ended === currentTurn;
             consumeNamedQuiet(frame, endsCurrent ? currentTurn : null);
-            // A notice that was handed on had no turn of its own.
-            if(!isHandedOn(frame)) {
-                forgetPassedOver();
+            if(ended !== undefined) {
+                forgetPassedOver(ended);
             }
             if(!endsCurrent) {
                 return;
@@ -1876,8 +1938,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * first. Every `shouldQuery:false` message — this handshake and every
      * {@link Conductor.appendWithoutTurn} — gets such a result, which the handle's
      * {@link InputQueue} claims by its echoed wire uuid before it can reach {@link onFrame} (see
-     * `session.ts`); its running cost total comes back through {@link noteAcknowledgedCost},
-     * flagged as the restored baseline only when it echoes this handshake's wire uuid.
+     * `session.ts`); its running cost total is live spend, except where
+     * {@link restoreCostBaseline} takes it as the baseline.
      *
      * A `result` frame arriving before `system/init` is dropped: that is how a
      * failed resume reports itself (an `error_during_execution` result with no echo, then the
@@ -1899,7 +1961,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             // "every live query predates the request" without comparing handle identities.
             // Stryker disable next-line NumberLiteralValue: openGeneration is only compared with > against earlier snapshots, so any positive step decides identically (see the same reasoning on its initial 0)
             openGeneration += 1;
-            const handshakeUuid = queue.push(toSdkUserMessage(buildBootEnvelope(handshakeText, now())));
+            queue.push(toSdkUserMessage(buildBootEnvelope(handshakeText, now())));
             const handle = openSession({
                 role,
                 queryFn,
@@ -1932,7 +1994,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 onAcknowledgement: (frame) => {
                     if(handle === currentHandleRef) {
                         acknowledgeQuiet(frame);
-                        noteAcknowledgedCost(frame.total_cost_usd, echoedUserMessageUuids(frame).includes(handshakeUuid));
+                        restoreCostBaseline(frame);
+                        // Live spend: the total includes subagent work that can land between turns.
+                        ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
                         sdkAtWork = false;
                         maybeStartRequestedReopen();
                     }
@@ -1986,6 +2050,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         wakeSettleFrom = undefined;
         sdkAtWork = false;
         pendingAdoptions = [];
+        costBaselineDue = outcome === 'resumed';
         try {
             resumeStore.save(role, sessionId);
         } catch (error) {
@@ -2018,16 +2083,17 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Folds the running `total_cost_usd` a `shouldQuery:false` acknowledgement of the current
-     * session carries into the ledger — never as a turn result. The handshake's acknowledgement
-     * (`restoresBaseline`) is a `cost_baseline`: the only way a resumed session's restored total
-     * (which `session_opened` zeroes) comes back before its first turn's result, so that turn is
-     * charged only its own delta and the daily cost ceiling does not re-book history. Any later
-     * acknowledgement is a `cost_update`: live spend (`total_cost_usd` includes background
-     * subagent work that can land between turns), which the ceiling books.
+     * Takes the running `total_cost_usd` of the first result of a resumed session as the cost
+     * baseline: it holds what the session cost before (which `session_opened` zeroes), and the
+     * daily cost ceiling has booked that already. That result need not be the acknowledgement of
+     * the handshake: the SDK first sends one for a task that the old process lost (#263).
+     * Whatever is dispatched for `frame` afterwards adds nothing; every later result counts.
      */
-    function noteAcknowledgedCost(cumulativeUsd: number, restoresBaseline: boolean): void {
-        ledgerStore.dispatch({ type: restoresBaseline ? 'cost_baseline' : 'cost_update', cumulativeUsd, at: now() });
+    function restoreCostBaseline(frame: ResultFrame): void {
+        if(costBaselineDue) {
+            costBaselineDue = false;
+            ledgerStore.dispatch({ type: 'cost_baseline', cumulativeUsd: frame.total_cost_usd, at: now() });
+        }
     }
 
     /** The opening handshake for {@link open}: `bundle` (this attempt's {@link buildBoundedBundle}) when non-empty, else a bare open/resume marker. */

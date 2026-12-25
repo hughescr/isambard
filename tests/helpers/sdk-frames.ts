@@ -23,6 +23,7 @@ import type {
     SDKCompactBoundaryMessage,
     SDKHookResponseMessage,
     SDKHookStartedMessage,
+    SDKMessage,
     SDKResultError,
     SDKResultSuccess,
     SDKSystemMessage,
@@ -84,11 +85,19 @@ export function init(sessionId: string, overrides: Partial<SDKSystemMessage> = {
     return { ...initFrame, session_id: sessionId, ...overrides };
 }
 
+let messageCount = 0;
+
+/** A new `message.id`: every built frame is a message of its own, unless {@link oneMessage} joins it to others. */
+function nextMessageId(): string {
+    messageCount += 1;
+    return `msg_${messageCount}`;
+}
+
 /** The recorded `assistant` text frame, with its single text block's text replaced. */
 export function assistantText(text: string, overrides: Partial<SDKAssistantMessage> = {}): SDKAssistantMessage {
     return {
         ...assistantTextFrame,
-        message: { ...assistantTextFrame.message, content: [{ ...assistantTextBlock, text }] },
+        message: { ...assistantTextFrame.message, id: nextMessageId(), content: [{ ...assistantTextBlock, text }] },
         ...overrides,
     };
 }
@@ -97,9 +106,15 @@ export function assistantText(text: string, overrides: Partial<SDKAssistantMessa
 export function assistantToolUse(name: string, input: unknown, id: string, overrides: Partial<SDKAssistantMessage> = {}): SDKAssistantMessage {
     return {
         ...assistantToolUseFrame,
-        message: { ...assistantToolUseFrame.message, content: [{ ...assistantToolUseBlock, name, input, id }] },
+        message: { ...assistantToolUseFrame.message, id: nextMessageId(), content: [{ ...assistantToolUseBlock, name, input, id }] },
         ...overrides,
     };
+}
+
+/** `blocks` as the frames of one message: SDK 0.3.354 sends each content block as a frame of its own, all with the same `message.id`. */
+export function oneMessage(...blocks: SDKAssistantMessage[]): SDKAssistantMessage[] {
+    const id = nextMessageId();
+    return blocks.map(frame => ({ ...frame, message: { ...frame.message, id } }));
 }
 
 /** The recorded successful `result` frame. */
@@ -131,6 +146,18 @@ export function echoOf(message: SDKUserMessage): Pick<SDKResultSuccess, 'user_me
  */
 export function taskOrigin(runId: string): Pick<SDKResultSuccess, 'origin'> {
     return { origin: { kind: 'task-notification', producer: 'session-task', runId } as SDKResultSuccess['origin'] };
+}
+
+/**
+ * What SDK 0.3.354 sends when it resumes a session whose process stopped while task `taskId` ran,
+ * before it reads the handshake: the task's end without its run, an `init` that names no message,
+ * and an empty result with the whole earlier cost. The hooks announce nothing.
+ */
+export function resumeOverLostTask(sessionId: string, taskId: string, totalCostUsd: number): SDKMessage[] {
+    const { run_id: _run, ...notification } = taskNotification('stopped', { task_id: taskId, session_id: sessionId });
+    return [notification, init(sessionId), bareResult({
+        session_id: sessionId, user_message_uuid: undefined, user_message_uuids: undefined, total_cost_usd: totalCostUsd, origin: { kind: 'task-notification' },
+    })];
 }
 
 /** The `tool_progress` frame that SDK 0.3.354 sends every 30 seconds while the tool call `toolUseId` runs. Its parent is the call itself, also on the main thread. */
