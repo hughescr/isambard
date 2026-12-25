@@ -192,34 +192,13 @@ const CHARS_PER_TOKEN = 4;
 /**
  * Formats a memory item as a preview string with path, age, and truncated content.
  * Format: "- path (age): content_preview"
- *
- * Handles tag-search results, where content may be undefined (only contentPreview available from TagSearchItem).
  */
-export function formatMemoryPreview(
-    path: MemoryPath,
-    content: string | undefined,
-    contentPreview: string | undefined,
-    updatedAt: string,
-    now: Date
-): string {
+export function formatMemoryPreview(path: MemoryPath, content: string, updatedAt: string, now: Date): string {
     const age = formatShortRelativeTime(new Date(updatedAt), now);
-
-    // Full content available - show preview
-    if(content) {
-        const shouldTruncate = content.length > CONTENT_PREVIEW_MAX_LENGTH;
-        const preview = shouldTruncate
-            ? `${content.slice(0, CONTENT_PREVIEW_MAX_LENGTH)}...`
-            : content;
-        return `- ${path} (${age}): ${preview}`;
-    }
-
-    // Only preview available (tag index item) - show hint
-    if(contentPreview) {
-        return `- ${path} (${age}): [preview] ${contentPreview}... (memory view ${path} for full)`;
-    }
-
-    // No content at all
-    return `- ${path} (${age}): [no content]`;
+    const preview = content.length > CONTENT_PREVIEW_MAX_LENGTH
+        ? `${content.slice(0, CONTENT_PREVIEW_MAX_LENGTH)}...`
+        : content;
+    return `- ${path} (${age}): ${preview}`;
 }
 
 /**
@@ -396,7 +375,7 @@ class ContextBuilderImpl implements ContextBuilder {
                 logger.warn({ error, msg: 'Event summarization failed, falling back to preview format' });
             }
         }
-        return items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, now));
+        return items.map(item => formatMemoryPreview(item.path, item.content, item.updatedAt, now));
     }
 
     /**
@@ -683,7 +662,7 @@ class ContextBuilderImpl implements ContextBuilder {
                 fullTierCount++;
             } else {
                 // Preview tier
-                const preview = formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, now);
+                const preview = formatMemoryPreview(item.path, item.content, item.updatedAt, now);
                 sections.push(preview);
                 previewTierCount++;
             }
@@ -718,7 +697,7 @@ class ContextBuilderImpl implements ContextBuilder {
         let overflowCount = 0;
 
         for(const item of result.items) {
-            const formatted = formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, now);
+            const formatted = formatMemoryPreview(item.path, item.content, item.updatedAt, now);
             if(charsUsed + formatted.length <= this.#maxUserChars) {
                 sections.push(formatted);
                 charsUsed += formatted.length;

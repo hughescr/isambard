@@ -6,8 +6,8 @@
  * Hooks let other modules take part without storage importing them; each is synchronous, and one
  * that returns a promise is refused at run time as well as by its type:
  * - `deleteExpiredOutbox(nowSeconds)` deletes the expired outbox rows: the outbox backend lives in
- *   another module and logs each expired item, so the job never deletes outbox rows itself. It is
- *   required whenever the tables include `outbox`. It returns the number of rows deleted.
+ *   another module and logs each expired item, so the job never deletes outbox rows itself, and
+ *   the hook is required. It returns the number of rows deleted.
  * - `deleteMemoryVectors(db, memoryIds)` runs inside the transaction that deletes expired
  *   memories, before the delete, with the ids about to go: the vector table is virtual, so no
  *   foreign key reaches it. Without the hook no vector statement runs.
@@ -18,7 +18,6 @@
 import type { Database } from 'bun:sqlite';
 import { createEpochSeconds, type EpochSeconds } from '../expiry';
 import { immediateTransaction, refuseThenable } from './transaction';
-import { ConfigValidationError } from '@/errors';
 
 /** Every table with an `expires_at` column, in the order a pass visits them. */
 export const EXPIRING_TABLES = [
@@ -48,8 +47,7 @@ export type DeleteMemoryVectors = (db: Database, memoryIds: readonly number[]) =
 export type AfterExpiryPass = () => void;
 
 export interface ExpiryJobHooks {
-    /** Required when the job's tables include `outbox`. */
-    readonly deleteExpiredOutbox?: DeleteExpiredOutbox
+    readonly deleteExpiredOutbox:  DeleteExpiredOutbox
     readonly deleteMemoryVectors?: DeleteMemoryVectors
     readonly afterPass?:           AfterExpiryPass
 }
@@ -60,15 +58,11 @@ export interface ExpiryJobLogger {
 }
 
 export interface ExpiryJobOptions {
-    readonly db:          Database
+    readonly db:     Database
     /** The current time in epoch milliseconds. */
-    readonly now:         () => number
-    /** Milliseconds between passes; hourly when absent. */
-    readonly intervalMs?: number
-    /** The tables a pass visits; every expiring table when absent. */
-    readonly tables?:     readonly ExpiringTable[]
-    readonly hooks?:      ExpiryJobHooks
-    readonly logger:      ExpiryJobLogger
+    readonly now:    () => number
+    readonly hooks:  ExpiryJobHooks
+    readonly logger: ExpiryJobLogger
 }
 
 /** What one pass did: rows deleted per table that succeeded, and the tables whose delete failed. */
@@ -80,20 +74,15 @@ export interface ExpiryPassResult {
 export interface ExpiryJob {
     /** Runs one pass now. */
     runOnce: () => ExpiryPassResult
-    /** Runs one pass now, then one every interval. A second call while started does nothing. */
+    /** Runs one pass now, then one every hour. A second call while started does nothing. */
     start:   () => void
     /** Stops the timer. Idempotent. */
     stop:    () => void
 }
 
-type DeleteExpired = (nowSeconds: EpochSeconds) => number;
-
-/**
- * Creates the job. Throws a `ConfigValidationError` when the tables include `outbox` but no
- * `deleteExpiredOutbox` hook is given (pass a table list without `outbox` to skip outbox expiry).
- */
+/** Creates the job, not started. */
 export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
-    const { db, now, intervalMs = EXPIRY_INTERVAL_MS, tables = EXPIRING_TABLES, hooks = {}, logger } = options;
+    const { db, now, hooks, logger } = options;
     let timer: ReturnType<typeof setInterval> | undefined;
 
     function deleteExpiredMemories(nowSeconds: EpochSeconds): number {
@@ -110,37 +99,26 @@ export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
         });
     }
 
-    /** The delete a pass runs for `table`. */
-    function deleterFor(table: ExpiringTable): DeleteExpired {
+    /** Deletes the expired rows of `table`; returns how many went. */
+    function deleteExpired(table: ExpiringTable, nowSeconds: EpochSeconds): number {
         if(table === 'memories') {
-            return deleteExpiredMemories;
+            return deleteExpiredMemories(nowSeconds);
         }
         if(table === 'outbox') {
-            const { deleteExpiredOutbox } = hooks;
-            if(deleteExpiredOutbox === undefined) {
-                throw new ConfigValidationError('Expiry job options', [{
-                    path:    'hooks.deleteExpiredOutbox',
-                    message: 'required when the tables include outbox: expired outbox items are deleted through the outbox backend, which logs each one',
-                }]);
-            }
-            return (nowSeconds) => {
-                const deleted = deleteExpiredOutbox(nowSeconds);
-                refuseThenable(deleted, LOCATION, 'deleteExpiredOutbox');
-                return deleted;
-            };
+            const deleted = hooks.deleteExpiredOutbox(nowSeconds);
+            refuseThenable(deleted, LOCATION, 'deleteExpiredOutbox');
+            return deleted;
         }
-        return nowSeconds => immediateTransaction(db, () => db.run(`DELETE FROM ${table} WHERE expires_at <= ?`, [nowSeconds]).changes);
+        return immediateTransaction(db, () => db.run(`DELETE FROM ${table} WHERE expires_at <= ?`, [nowSeconds]).changes);
     }
-
-    const deleters = tables.map(table => [table, deleterFor(table)] as const);
 
     function runOnce(): ExpiryPassResult {
         const nowSeconds = createEpochSeconds(Math.floor(now() / 1000));
         const deleted: Partial<Record<ExpiringTable, number>> = {};
         const failed: ExpiringTable[] = [];
-        for(const [table, deleteExpired] of deleters) {
+        for(const table of EXPIRING_TABLES) {
             try {
-                deleted[table] = deleteExpired(nowSeconds);
+                deleted[table] = deleteExpired(table, nowSeconds);
             } catch (error) {
                 failed.push(table);
                 logger.error({ error, table, msg: 'Expiry job could not delete expired rows; continuing with the other tables' });
@@ -161,7 +139,7 @@ export function createExpiryJob(options: ExpiryJobOptions): ExpiryJob {
             if(timer !== undefined) {
                 return;
             }
-            timer = setInterval(runOnce, intervalMs);
+            timer = setInterval(runOnce, EXPIRY_INTERVAL_MS);
             timer.unref();
             runOnce();
         },

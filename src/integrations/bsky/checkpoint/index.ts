@@ -1,1 +1,1 @@
-export { BskyCheckpointManager } from './checkpoint-manager';
+export { BskyCheckpointManager, type ConversationWithMessage } from './checkpoint-manager';

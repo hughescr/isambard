@@ -124,8 +124,8 @@ describe('MemoryToolBackend.restoreRevision', () => {
 
             expect(outcome).toBe('replaced');
             expect(item).toStrictEqual({
-                path:           STATE, content:        'first text', contentType:    MARKDOWN, metadata:       { from: 'live' }, createdAt:      T1, updatedAt:      T2,
-                contentPreview: 'first text', tags:           new Set(['old']),
+                path:        STATE, content:     'first text', contentType: MARKDOWN, metadata:    { from: 'live' }, createdAt:   T1, updatedAt:   T2,
+                tags:        new Set(['old']),
             });
             expect(raw(STATE)).toMatchObject({
                 content: 'first text', content_type: MARKDOWN, content_hash: contentHash(STATE, 'first text'), updated_at: T2,
@@ -250,8 +250,8 @@ describe('MemoryToolBackend.restoreRevision', () => {
 
             expect(outcome).toBe('recreated');
             expect(item).toStrictEqual({
-                path:           STATE, content:        'first text', contentType:    MARKDOWN, metadata:       { from: 'revision' }, createdAt:      T2, updatedAt:      T2,
-                contentPreview: 'first text', tags:           new Set(['old']),
+                path:        STATE, content:     'first text', contentType: MARKDOWN, metadata:    { from: 'revision' }, createdAt:   T2, updatedAt:   T2,
+                tags:        new Set(['old']),
             });
             expect(raw(STATE)).toMatchObject({
                 content:          'first text', content_type:     MARKDOWN, content_hash:     contentHash(STATE, 'first text'), metadata:         '{"from":"revision"}',

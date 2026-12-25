@@ -764,7 +764,7 @@ describe('createConversationConductor', () => {
         const eventsStarted = Promise.withResolvers<void>();
         const eventsGate = Promise.withResolvers<unknown>();
         const events = [
-            { path: 'state/foo.md', content: 'Foo happened', contentPreview: 'Foo happened', updatedAt: new Date(9000) },
+            { path: 'state/foo.md', content: 'Foo happened', updatedAt: new Date(9000) },
         ];
 
         const { conductor, contextPolicy } = await createConversationConductor(h.params);

@@ -362,7 +362,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
 
             const currentNow = now();
             const items = await contextBuilder.loadRecentEventsSince(currentNow - lastEventsSeenMs, eventLimit, new Date(currentNow));
-            return items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, new Date(currentNow)));
+            return items.map(item => formatMemoryPreview(item.path, item.content, item.updatedAt, new Date(currentNow)));
         },
 
         markEventsSeen(): void {

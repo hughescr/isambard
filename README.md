@@ -564,11 +564,7 @@ src/
 │   │   ├── backend.ts               # SessionResumeBackend: role-keyed store for storing/retrieving session ID
 │   │   ├── types.ts                 # SessionId branded type
 │   │   └── index.ts                 # Public exports
-│   ├── operational-state/           # Integration replay cursors (operational_state table; Discord inbox + Bluesky feed/notification/DM checkpoints, #57)
-│   │   ├── backend.ts               # OperationalStateBackend: read/put/listByPrefix over (owner, name)
-│   │   ├── decode.ts                # Tolerant decode of one stored content value
-│   │   ├── types.ts                 # Operational-state types
-│   │   └── index.ts                 # Public exports
+│   ├── operational-state.ts         # OperationalStateBackend: read/put/listByOwner over (owner, name) in the operational_state table (Discord inbox + Bluesky checkpoints, #57)
 │   └── index.ts                     # Public exports
 ├── app/                             # Application composition root
 │   ├── calendar-integration.ts      # createCalendarIntegration: the calendar service and /calendar handler, or the reason why calendars are off

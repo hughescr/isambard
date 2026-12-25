@@ -2,7 +2,6 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { MemoryToolBackend } from '@/storage/memory-tool/backend';
-import { createLayerName } from '@/storage/memory-tool/types';
 
 const BEFORE = '2026-12-01T09:00:00.000Z';
 const EARLY = '2026-12-01T10:00:00.000Z';
@@ -295,12 +294,10 @@ describe('memory directory browsing queries', () => {
                 expect(paths(restarted)).toEqual(['/events/newest']);
             });
 
-            test('rejects a cursor from the direct listing in a recursive one, and a layer listing cursor in either', async () => {
+            test('rejects a cursor from the direct listing in a recursive one', async () => {
                 const direct = await backend.listMemoriesIn('/events', { limit: 1 });
                 const recursive = await backend.listMemoriesIn('/events', { recursive: true, limit: 1, cursor: direct.nextCursor });
                 expect(paths(recursive)).toEqual(['/events/activity/1']);
-                const layer = await backend.listByLayer(createLayerName('events'), { limit: 3 });
-                expect(paths(await backend.listMemoriesIn('/events', { limit: 1, cursor: layer.nextCursor }))).toEqual(['/events/newest']);
             });
 
             test('accepts its own cursor after the anchor row is gone', async () => {

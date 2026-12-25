@@ -345,7 +345,7 @@ describe('setupBsky — Q8 DM poller and notify threading', () => {
 
         expect(options.notify).toHaveBeenCalledTimes(1);
         expect((options.notify as ReturnType<typeof mock>).mock.calls[0]?.[0]).toMatchObject({
-            source: 'bsky-dm', text: '1 new unread Bluesky conversation(s)', wake: false, key: 'msg-1',
+            source: 'bsky-dm', text: '1 new unread Bluesky conversation(s)', wake: false, key: '["msg-1"]',
         });
         // The poller's DM checkpoint persists through options.operationalStateStore.
         expect((options.operationalStateStore as FakeOperationalStateStore).stored({ owner: 'bsky', name: 'dm/checkpoint' }))

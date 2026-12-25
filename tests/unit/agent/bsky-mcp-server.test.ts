@@ -687,23 +687,15 @@ describe('createBskyMCPServer', () => {
     // ---------------------------------------------------------------------------
 
     interface MockCheckpointManager {
-        loadFeedCheckpoint:         ReturnType<typeof mock>
-        saveFeedCheckpoint:         ReturnType<typeof mock>
-        loadNotificationCheckpoint: ReturnType<typeof mock>
-        saveNotificationCheckpoint: ReturnType<typeof mock>
-        processFeedItems:           ReturnType<typeof mock>
-        processNotifications:       ReturnType<typeof mock>
+        processFeedItems:     ReturnType<typeof mock>
+        processNotifications: ReturnType<typeof mock>
     }
 
     function createMockCheckpointManager(): MockCheckpointManager {
         return {
-            loadFeedCheckpoint:         mock(async () => undefined),
-            saveFeedCheckpoint:         mock(async () => undefined),
-            loadNotificationCheckpoint: mock(async () => undefined),
-            saveNotificationCheckpoint: mock(async () => undefined),
-            processFeedItems:           mock(async (_feedName: string, items: BskyFeedItem[]) => ({ newItems: items, totalFetched: items.length })),
+            processFeedItems:     mock(async (_feedName: string, items: BskyFeedItem[]) => ({ newItems: items, totalFetched: items.length })),
             // Default: no prior checkpoint (first poll) — hadExistingCheckpoint=false triggers updateNotificationsSeen
-            processNotifications:       mock(async (notifications: BskyNotification[]) => ({ newNotifications: notifications, totalFetched: notifications.length, lastSeenAt: notifications[0]?.indexedAt, hadExistingCheckpoint: false })),
+            processNotifications: mock(async (notifications: BskyNotification[]) => ({ newNotifications: notifications, totalFetched: notifications.length, lastSeenAt: notifications[0]?.indexedAt, hadExistingCheckpoint: false })),
         };
     }
 

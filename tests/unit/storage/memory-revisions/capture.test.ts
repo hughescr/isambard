@@ -96,7 +96,7 @@ describe('revisions recorded through the memory backend', () => {
         await backend.create({ path: createMemoryPath('/state/kept'), content: 'kept', contentType: TEXT, ttl: createEpochSeconds(5000) });
         await backend.create({ path: createMemoryPath('/events/gone'), content: 'event', contentType: TEXT, ttl: createEpochSeconds(50) });
 
-        createExpiryJob({ db, now: () => 100_000, tables: ['memories'], logger: { error: jest.fn(), info: jest.fn() } }).runOnce();
+        createExpiryJob({ db, now: () => 100_000, hooks: { deleteExpiredOutbox: () => 0 }, logger: { error: jest.fn(), info: jest.fn() } }).runOnce();
 
         expect(revisions().map(row => [row.path, row.content, row.cause])).toEqual([['/state/gone', 'gone', 'delete']]);
     });

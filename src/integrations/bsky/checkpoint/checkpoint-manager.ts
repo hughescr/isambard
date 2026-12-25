@@ -9,7 +9,7 @@ import {
 } from './types';
 import { sanitizeFeedName } from './uri-sanitizer';
 import type { BskyFeedItem, BskyNotification, BskyConversation } from '@/integrations/bsky/types';
-import type { OperationalStateKey, OperationalStateSchema, OperationalStateStore } from '@/storage';
+import type { OperationalStateKey, OperationalStateStore } from '@/storage';
 
 /**
  * Options for creating a BskyCheckpointManager.
@@ -17,6 +17,9 @@ import type { OperationalStateKey, OperationalStateSchema, OperationalStateStore
 interface BskyCheckpointManagerOptions {
     store: OperationalStateStore
 }
+
+/** A conversation that carries its newest message. */
+export type ConversationWithMessage = BskyConversation & { lastMessage: NonNullable<BskyConversation['lastMessage']> };
 
 /** Operational-state key of the notification checkpoint. */
 const NOTIFICATION_CHECKPOINT_KEY: OperationalStateKey = { owner: 'bsky', name: 'notifications/checkpoint' };
@@ -30,8 +33,22 @@ function feedCheckpointKey(feedName: string): OperationalStateKey {
 }
 
 /**
+ * Compares fetched items with the remembered ids: `newItems` are the items whose id is not
+ * remembered, and `ids` is the list to remember next, without duplicates, the already remembered
+ * ids first. Beyond MAX_PROCESSED_URIS the oldest ids are dropped.
+ */
+function rememberIds<T>(remembered: readonly string[] | undefined, items: readonly T[], idOf: (item: T) => string): { newItems: T[], ids: string[] } {
+    const known = new Set(remembered);
+    return {
+        newItems: items.filter(item => !known.has(idOf(item))),
+        ids:      [...new Set([...known, ...items.map(item => idOf(item))])].slice(-MAX_PROCESSED_URIS),
+    };
+}
+
+/**
  * Manages Bluesky checkpoints for tracking processed feed posts, notifications and DMs.
- * Persists them in the operational-state store (src/storage/operational-state), not as memories.
+ * Persists them in the operational-state store (src/storage/operational-state.ts), not as memories.
+ * An absent or invalid stored checkpoint counts as an empty one.
  *
  * Keys, all in the `bsky` partition: `feeds/{sanitizedFeedName}/checkpoint`,
  * `notifications/checkpoint` and `dm/checkpoint`.
@@ -44,244 +61,96 @@ export class BskyCheckpointManager {
     }
 
     /**
-     * Generic helper: loads a checkpoint and parses it with the given schema. An absent or
-     * invalid persisted checkpoint is treated as absent.
-     */
-    private async loadCheckpoint<T>(key: OperationalStateKey, schema: OperationalStateSchema<T>): Promise<T | undefined> {
-        const read = await this.store.read(key, schema);
-        return read.value;
-    }
-
-    /**
-     * Generic helper: saves a checkpoint (an idempotent upsert).
-     */
-    private async saveCheckpoint(key: OperationalStateKey, checkpoint: unknown): Promise<void> {
-        await this.store.put(key, checkpoint);
-    }
-
-    /**
-     * Loads the checkpoint for a feed.
-     *
-     * @param feedName - Feed name or AT URI
-     * @returns The checkpoint data, or undefined if not found or invalid
-     */
-    async loadFeedCheckpoint(feedName: string): Promise<BskyFeedCheckpoint | undefined> {
-        return this.loadCheckpoint(feedCheckpointKey(feedName), bskyFeedCheckpointSchema);
-    }
-
-    /**
-     * Saves (upserts) a feed checkpoint.
-     * Applies FIFO eviction to processedUris if over MAX_PROCESSED_URIS.
-     *
-     * @param checkpoint - The checkpoint data to save
-     */
-    async saveFeedCheckpoint(checkpoint: BskyFeedCheckpoint): Promise<void> {
-        const bounded = { ...checkpoint, processedUris: checkpoint.processedUris.slice(-MAX_PROCESSED_URIS) };
-
-        await this.saveCheckpoint(feedCheckpointKey(checkpoint.feedName), bounded);
-    }
-
-    /**
-     * Loads the notification checkpoint.
-     *
-     * @returns The checkpoint data, or undefined if not found or invalid
-     */
-    async loadNotificationCheckpoint(): Promise<BskyNotificationCheckpoint | undefined> {
-        return this.loadCheckpoint(NOTIFICATION_CHECKPOINT_KEY, bskyNotificationCheckpointSchema);
-    }
-
-    /**
-     * Saves (upserts) the notification checkpoint.
-     * Applies FIFO eviction to processedUris if over MAX_PROCESSED_URIS.
-     *
-     * @param checkpoint - The checkpoint data to save
-     */
-    async saveNotificationCheckpoint(checkpoint: BskyNotificationCheckpoint): Promise<void> {
-        const bounded = { ...checkpoint, processedUris: checkpoint.processedUris.slice(-MAX_PROCESSED_URIS) };
-
-        await this.saveCheckpoint(NOTIFICATION_CHECKPOINT_KEY, bounded);
-    }
-
-    /**
-     * Processes a batch of feed items with one checkpoint read and one write.
-     * Loads the checkpoint once, filters new items, updates processedUris, and saves.
+     * Processes a batch of feed items with one checkpoint read and one write: picks the new items
+     * and stores every fetched item as processed.
      *
      * @param feedName - Feed name or AT URI (used as checkpoint key)
      * @param items - All fetched feed items
      * @returns newItems (not yet processed) and totalFetched count
      */
     async processFeedItems(feedName: string, items: BskyFeedItem[]): Promise<{ newItems: BskyFeedItem[], totalFetched: number }> {
-        const checkpoint   = await this.loadFeedCheckpoint(feedName);
-        const processedSet = new Set(checkpoint?.processedUris);
-        const newItems     = items.filter(item => !processedSet.has(item.post.uri));
-        const totalFetched = items.length;
+        const key = feedCheckpointKey(feedName);
+        const { value: stored } = await this.store.read(key, bskyFeedCheckpointSchema);
+        const { newItems, ids } = rememberIds(stored?.processedUris, items, item => item.post.uri);
 
-        // Compute high-water mark (max ISO timestamp via lexicographic sort)
-        const allIndexedAts = items.map(item => item.post.indexedAt);
-        const maxIndexedAt  = allIndexedAts.length > 0
-            ? allIndexedAts.toSorted((a, b) => a.localeCompare(b)).at(-1)
-            : checkpoint?.lastIndexedAt;
-
-        // Build deduplicated processedUris
-        const updatedUris = [...new Set([...(checkpoint?.processedUris ?? []), ...items.map(item => item.post.uri)])];
-
-        const now = new Date().toISOString();
-        const updatedCheckpoint: BskyFeedCheckpoint = {
+        const checkpoint: BskyFeedCheckpoint = {
             service:       'bsky',
             type:          'feed',
             feedName,
-            lastIndexedAt: maxIndexedAt,
-            processedUris: updatedUris,
-            updatedAt:     now,
+            processedUris: ids,
+            updatedAt:     new Date().toISOString(),
         };
+        await this.store.put(key, checkpoint);
 
-        await this.saveFeedCheckpoint(updatedCheckpoint);
-
-        return { newItems, totalFetched };
+        return { newItems, totalFetched: items.length };
     }
 
     /**
-     * Processes a batch of notifications with one checkpoint read and one write.
-     * Loads the checkpoint once, filters new notifications, updates processedUris, and saves.
+     * Processes a batch of notifications with one checkpoint read and one write: picks the new
+     * notifications and stores every fetched one as processed.
      * Does NOT call updateNotificationsSeen — that is a client operation left to the caller.
      *
      * @param notifications - All fetched notifications
      * @returns newNotifications (not yet processed), totalFetched count, lastSeenAt (max indexedAt), and hadExistingCheckpoint
      */
     async processNotifications(notifications: BskyNotification[]): Promise<{ newNotifications: BskyNotification[], totalFetched: number, lastSeenAt: string | undefined, hadExistingCheckpoint: boolean }> {
-        const checkpoint          = await this.loadNotificationCheckpoint();
-        const hadExistingCheckpoint = !!checkpoint;
-        const processedSet        = new Set(checkpoint?.processedUris);
-        const newNotifications    = notifications.filter(n => !processedSet.has(n.uri));
-        const totalFetched        = notifications.length;
+        const { value: stored } = await this.store.read(NOTIFICATION_CHECKPOINT_KEY, bskyNotificationCheckpointSchema);
+        const { newItems, ids } = rememberIds(stored?.processedUris, notifications, notification => notification.uri);
 
         // Compute lastSeenAt (max indexedAt of fetched notifications via lexicographic sort)
         const sortedIndexedAts = notifications.map(n => n.indexedAt).toSorted((a, b) => a.localeCompare(b));
         // Stryker disable next-line llm: a non-empty map of required BskyNotification.indexedAt strings has a defined final element.
-        const lastSeenAt = notifications.length > 0 ? sortedIndexedAts.at(-1) : checkpoint?.lastSeenAt;
+        const lastSeenAt = notifications.length > 0 ? sortedIndexedAts.at(-1) : stored?.lastSeenAt;
 
-        // Build deduplicated processedUris
-        const updatedUris = [...new Set([...(checkpoint?.processedUris ?? []), ...notifications.map(n => n.uri)])];
-
-        const now = new Date().toISOString();
-        await this.saveNotificationCheckpoint({
+        const checkpoint: BskyNotificationCheckpoint = {
             service:       'bsky',
             type:          'notification',
             lastSeenAt,
-            processedUris: updatedUris,
-            updatedAt:     now,
-        });
+            processedUris: ids,
+            updatedAt:     new Date().toISOString(),
+        };
+        await this.store.put(NOTIFICATION_CHECKPOINT_KEY, checkpoint);
 
-        return { newNotifications, totalFetched, lastSeenAt, hadExistingCheckpoint };
+        return { newNotifications: newItems, totalFetched: notifications.length, lastSeenAt, hadExistingCheckpoint: stored !== undefined };
     }
 
     /**
-     * Loads the DM checkpoint.
-     *
-     * @returns The checkpoint data, or undefined if not found or invalid
-     */
-    async loadDmCheckpoint(): Promise<BskyDmCheckpoint | undefined> {
-        return this.loadCheckpoint(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);
-    }
-
-    /**
-     * Saves (upserts) the DM checkpoint.
-     * Applies FIFO eviction to processedMessageIds if over MAX_PROCESSED_URIS.
-     *
-     * @param checkpoint - The checkpoint data to save
-     */
-    async saveDmCheckpoint(checkpoint: BskyDmCheckpoint): Promise<void> {
-        const bounded = { ...checkpoint, processedMessageIds: checkpoint.processedMessageIds.slice(-MAX_PROCESSED_URIS) };
-
-        await this.saveCheckpoint(DM_CHECKPOINT_KEY, bounded);
-    }
-
-    /**
-     * Processes a batch of fetched conversations with one checkpoint read and one write.
-     * Loads the checkpoint once, filters conversations whose lastMessage is new, updates
-     * processedMessageIds, and saves. Does NOT call any Bluesky API — that is left to the caller.
+     * The conversations with an unread message that is not stored as seen yet. Only reads: call
+     * {@link markDirectMessagesSeen} once the batch has been handed over.
      *
      * Dedupe is per-message (`lastMessage.id`), not per-conversation: a new message arriving in
-     * an already-processed conversation raises the conversation again rather than being
-     * permanently suppressed by a stale convo-id key. A conversation with `unreadCount === 0` or
-     * no `lastMessage` is never a new event and never touches the checkpoint.
-     *
-     * Skips the save entirely when nothing would change (`newConvos` empty and `lastSeenSentAt`
-     * unchanged) — a tick with zero unread activity must not write to the database (review
-     * finding: an unconditional write here turns the poller's fixed cadence into a perpetual
-     * no-op write).
+     * an already-seen conversation raises the conversation again rather than being permanently
+     * suppressed by a stale convo-id key. A conversation with `unreadCount === 0` or no
+     * `lastMessage` is never a new event.
      *
      * @param convos - All fetched conversations
-     * @returns newConvos (unread, not-yet-processed by lastMessage.id — each entry is guaranteed
-     *   to carry a `lastMessage`), totalFetched count, lastSeenSentAt (max candidate
-     *   lastMessage.sentAt), and hadExistingCheckpoint
      */
-    async processDirectMessages(convos: BskyConversation[]): Promise<{ newConvos: (BskyConversation & { lastMessage: NonNullable<BskyConversation['lastMessage']> })[], totalFetched: number, lastSeenSentAt: string | undefined, hadExistingCheckpoint: boolean }> {
-        const checkpoint            = await this.loadDmCheckpoint();
-        const hadExistingCheckpoint = !!checkpoint;
-        const processedSet          = new Set(checkpoint?.processedMessageIds);
-        const totalFetched          = convos.length;
-
-        // Candidates: unread conversations that actually carry a lastMessage — a convo with no
-        // lastMessage cannot be an unread event.
-        const candidates = convos.filter(
-            (c): c is BskyConversation & { lastMessage: NonNullable<BskyConversation['lastMessage']> } =>
+    async findNewDirectMessages(convos: BskyConversation[]): Promise<ConversationWithMessage[]> {
+        const { value: stored } = await this.store.read(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);
+        const unread = convos.filter(
+            (c): c is ConversationWithMessage =>
                 // eslint-disable-next-line @stylistic/operator-linebreak -- Keep the operator with the first predicate so the Stryker directive targets only the second predicate.
                 c.unreadCount > 0 &&
                 // Stryker disable next-line llm: lastMessage is BskyDirectMessage | undefined, so Boolean() cannot differ from !== undefined
                 c.lastMessage !== undefined
         );
-        const newConvos  = candidates.filter(c => !processedSet.has(c.lastMessage.id));
-
-        // Compute high-water mark (max ISO timestamp via lexicographic sort) over candidates only.
-        const candidateSentAts = candidates.map(c => c.lastMessage.sentAt);
-        // Stryker disable next-line llm: Array.length is a non-negative integer, so > 0 and >= 1 are equivalent.
-        const lastSeenSentAt   = candidateSentAts.length > 0
-            ? candidateSentAts.toSorted((a, b) => a.localeCompare(b)).at(-1)
-            : checkpoint?.lastSeenSentAt;
-
-        // Build deduplicated processed lastMessage IDs.
-        const updatedMessageIds = [...new Set([...(checkpoint?.processedMessageIds ?? []), ...candidates.map(c => c.lastMessage.id)])];
-
-        // Stryker disable next-line llm: Array.length is a non-negative integer, so > 0 and >= 1 are equivalent.
-        if(newConvos.length > 0 || lastSeenSentAt !== checkpoint?.lastSeenSentAt) {
-            const now = new Date().toISOString();
-            await this.saveDmCheckpoint({
-                service:             'bsky',
-                type:                'dm',
-                lastSeenSentAt,
-                processedMessageIds: updatedMessageIds,
-                updatedAt:           now,
-            });
-        }
-
-        return { newConvos, totalFetched, lastSeenSentAt, hadExistingCheckpoint };
+        return rememberIds(stored?.processedMessageIds, unread, c => c.lastMessage.id).newItems;
     }
 
     /**
-     * Removes the given `lastMessage.id` values from the DM checkpoint's `processedMessageIds`,
-     * so a batch already marked processed by {@link processDirectMessages} is treated as new
-     * again on the next tick. Used by `dm-poller.ts` when `notify()` returns `false` (the
-     * conductor is not yet open) — the checkpoint was already advanced before delivery was
-     * attempted, so without this the batch would be silently and permanently lost rather than
-     * retried (review finding).
+     * Stores the newest message of each conversation as seen, beside those already stored, with
+     * one checkpoint read and one write.
      *
-     * No-op (no save) when there is no checkpoint, or none of `ids` are present.
-     *
-     * @param ids - `lastMessage.id` values to remove from `processedMessageIds`
+     * @param convos - Conversations from {@link findNewDirectMessages} whose notice was accepted
      */
-    async unprocessDirectMessages(ids: string[]): Promise<void> {
-        const checkpoint = await this.loadDmCheckpoint();
-        if(!checkpoint) {
-            return;
-        }
-
-        const idSet     = new Set(ids);
-        const remaining = checkpoint.processedMessageIds.filter(id => !idSet.has(id));
-        if(remaining.length === checkpoint.processedMessageIds.length) {
-            return;
-        }
-
-        await this.saveDmCheckpoint({ ...checkpoint, processedMessageIds: remaining, updatedAt: new Date().toISOString() });
+    async markDirectMessagesSeen(convos: readonly ConversationWithMessage[]): Promise<void> {
+        const { value: stored } = await this.store.read(DM_CHECKPOINT_KEY, bskyDmCheckpointSchema);
+        const checkpoint: BskyDmCheckpoint = {
+            service:             'bsky',
+            type:                'dm',
+            processedMessageIds: rememberIds(stored?.processedMessageIds, convos, c => c.lastMessage.id).ids,
+            updatedAt:           new Date().toISOString(),
+        };
+        await this.store.put(DM_CHECKPOINT_KEY, checkpoint);
     }
 }
