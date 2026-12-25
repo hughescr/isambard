@@ -416,36 +416,6 @@ describe('createHttpStatusClassifier', () => {
         });
     });
 
-    describe('Custom permanent status codes', () => {
-        it('should classify custom permanent status as permanent', () => {
-            const error = { status: 422 };
-            const classifier = createHttpStatusClassifier({ permanentStatuses: [422] });
-            const result = classifier(error);
-
-            expect(result.category).toBe('permanent');
-            expect(result.message).toContain('422');
-        });
-
-        it('should override default behavior with custom permanent statuses', () => {
-            const error = { status: 500 };
-            const classifier = createHttpStatusClassifier({ permanentStatuses: [500] });
-            const result = classifier(error);
-
-            expect(result.category).toBe('permanent');
-            expect(result.message).toContain('500');
-        });
-
-        it('should handle multiple custom permanent statuses', () => {
-            const classifier = createHttpStatusClassifier({ permanentStatuses: [422, 409] });
-
-            const result1 = classifier({ status: 422 });
-            expect(result1.category).toBe('permanent');
-
-            const result2 = classifier({ status: 409 });
-            expect(result2.category).toBe('permanent');
-        });
-    });
-
     describe('Fallback to default classifier', () => {
         it.each([null, undefined, 'request failed', 503])('uses the default classification for primitive or nullish errors: %s', (error) => {
             const result = createHttpStatusClassifier()(error);
@@ -657,16 +627,6 @@ describe('createHttpStatusClassifier', () => {
             const result4 = classifier(new Error('Test error'));
             expect(result4.category).toBe('transient');
             expect(result4.message).toBe('Test error');
-        });
-
-        it('should override default 429 behavior with custom permanent status', () => {
-            const error = { status: 429, retryAfter: 5000 };
-            const classifier = createHttpStatusClassifier({ permanentStatuses: [429] });
-            const result = classifier(error);
-
-            expect(result.category).toBe('permanent');
-            expect(result.message).toContain('429');
-            expect(result.retryAfterMs).toBeUndefined();
         });
 
         it('parses response-body retryAfter strings as base-10 integers', () => {

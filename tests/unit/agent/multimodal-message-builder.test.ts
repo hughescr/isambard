@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { buildMultimodalContent, hasImages } from '@/agent/multimodal-message-builder';
+import { buildMultimodalContent } from '@/agent/multimodal-message-builder';
 import type { PlatformImage } from '@/agent/types';
 
 describe('multimodal-message-builder', () => {
@@ -149,46 +149,6 @@ describe('multimodal-message-builder', () => {
                 },
                 { type: 'text', text: 'Image without dimensions' },
             ]);
-        });
-    });
-
-    describe('hasImages', () => {
-        test('should return false when images is undefined', () => {
-            expect(hasImages(undefined)).toBe(false);
-        });
-
-        test('should return false when images array is empty', () => {
-            expect(hasImages([])).toBe(false);
-        });
-
-        test('should return true when images array is non-empty', () => {
-            const images: PlatformImage[] = [
-                {
-                    filename:     'test.jpg',
-                    mediaType:    'image/jpeg',
-                    base64Data:   'data',
-                    originalSize: 1024,
-                },
-            ];
-            expect(hasImages(images)).toBe(true);
-        });
-
-        test('should return true when images array has multiple items', () => {
-            const images: PlatformImage[] = [
-                {
-                    filename:     'test1.jpg',
-                    mediaType:    'image/jpeg',
-                    base64Data:   'data1',
-                    originalSize: 1024,
-                },
-                {
-                    filename:     'test2.png',
-                    mediaType:    'image/png',
-                    base64Data:   'data2',
-                    originalSize: 2048,
-                },
-            ];
-            expect(hasImages(images)).toBe(true);
         });
     });
 });

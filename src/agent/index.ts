@@ -5,7 +5,7 @@
  */
 
 export { formatTimeHeader } from './time-header';
-export { extractToolUses, redactSensitiveArgs } from './stream-extractors';
+export { redactSensitiveArgs } from './stream-extractors';
 export type { AssistantContentBlock, AssistantFrame, TextBlock, ThinkingBlock, ToolUseBlock } from './stream-extractors';
 export { createStreamEventLogger, createRoleLogger, type StreamEventLogger, type FieldLogger } from './stream-event-logger';
 export { createCompactionHooks, type CompactionSink } from './hooks/compaction';
@@ -17,7 +17,6 @@ export { createAgentNamingHooks, type CreateAgentNamingHooksParams } from './hoo
 export { createPeerMessageHooks, parsePeerMessage, type CreatePeerMessageHooksParams } from './hooks/peer-message';
 export { mergeHookMaps } from './hooks/index';
 export { createContextBuilder, type ContextBuilder, type EmailService, type BskyDMService, type CalendarService } from './context-builder';
-export { summarizeEventBatches } from './event-summarizer';
 export { createMemoryMCPServer } from './memory-mcp-server';
 export type { MemorySearchVectors, MemoryKeywordSearch } from './memory-content-search';
 export type { MemoryRevisionPorts } from './memory-revision-tools';

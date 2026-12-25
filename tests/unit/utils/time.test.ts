@@ -5,9 +5,7 @@ import {
     timeContextSchema,
     timeOfDaySchema,
     dayOfWeekSchema,
-    formatRelativeTime,
     formatShortRelativeTime,
-    formatMemoryTimestamp,
     getCurrentTimeContext,
     formatTimeSince,
     createTimeHeaderFormatter,
@@ -136,49 +134,34 @@ describe('relative time formatting boundary conditions', () => {
             desc:          '29 days as weeks (days < 30)',
             now:           new Date('2024-01-30T12:00:00Z'),
             date:          new Date('2024-01-01T12:00:00Z'),
-            expectedLong:  '4 weeks ago',
             expectedShort: '4w ago'
         },
         {
             desc:          'exactly 30 days as weeks (not months yet)',
             now:           new Date('2024-01-31T12:00:00Z'),
             date:          new Date('2024-01-01T12:00:00Z'),
-            expectedLong:  '4 weeks ago',
             expectedShort: '4w ago'
         },
         {
             desc:          'exactly one calendar month as months even though it is only four weeks',
             now:           new Date('2024-02-01T12:00:00Z'),
             date:          new Date('2024-01-01T12:00:00Z'),
-            expectedLong:  '1 month ago',
             expectedShort: '1mo ago'
         },
         {
             desc:          '364 days as months (days < 365)',
             now:           new Date('2024-12-30T12:00:00Z'),
             date:          new Date('2024-01-01T12:00:00Z'),
-            expectedLong:  /^\d+ months ago$/,
-            expectedShort: /^\d+mo ago$/
+            expectedShort: '11mo ago'
         },
         {
             desc:          'exactly 365 days as years (days >= 365)',
             now:           new Date('2025-01-01T12:00:00Z'),
             date:          new Date('2024-01-01T12:00:00Z'),
-            expectedLong:  '1 year ago',
             expectedShort: '1y ago'
         }
-    ])('should format $desc', ({ date, now, expectedLong, expectedShort }) => {
-        if(typeof expectedLong === 'string') {
-            expect(formatRelativeTime(date, now)).toBe(expectedLong);
-        } else {
-            expect(formatRelativeTime(date, now)).toMatch(expectedLong);
-        }
-
-        if(typeof expectedShort === 'string') {
-            expect(formatShortRelativeTime(date, now)).toBe(expectedShort);
-        } else {
-            expect(formatShortRelativeTime(date, now)).toMatch(expectedShort);
-        }
+    ])('should format $desc', ({ date, now, expectedShort }) => {
+        expect(formatShortRelativeTime(date, now)).toBe(expectedShort);
     });
 });
 
@@ -563,14 +546,17 @@ describe('createTimeHeaderFormatter', () => {
     });
 });
 
-describe('time defaults', () => {
+describe.sequential('short relative time defaults', () => {
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-02-09T22:30:00.000Z'));
+    });
+
     afterEach(() => {
         jest.useRealTimers();
     });
 
-    test('uses the current clock when no memory timestamp reference time is provided', () => {
-        jest.useFakeTimers();
-        jest.setSystemTime(new Date('2026-02-09T22:30:00.000Z'));
-        expect(formatMemoryTimestamp('2026-02-09T20:30:00.000Z')).toBe('(2 hours ago, 2026-02-09T20:30:00.000Z)');
+    test('uses the current clock when no reference time is provided', () => {
+        expect(formatShortRelativeTime(new Date('2026-02-09T20:30:00.000Z'))).toBe('2h ago');
     });
 });

@@ -1,12 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock } from 'bun:test';
 import { retryAsync } from '../../../../src/utils/retry/retry-async';
-import type { ErrorClassifier, RetryDeps, RetryLogger, RetryPolicy } from '../../../../src/utils/retry/types';
+import type { ErrorClassifier, RetryDeps, RetryPolicy } from '../../../../src/utils/retry/types';
 
-describe('retryAsync', () => {
-    let mockLogger: RetryLogger;
+describe.sequential('retryAsync', () => {
     let sleepMock: ReturnType<typeof mock>;
-    let nowMock: ReturnType<typeof mock>;
-    let deps: RetryDeps;
+    let deps: Partial<RetryDeps>;
 
     const defaultPolicy: RetryPolicy = {
         maxAttempts:       3,
@@ -18,26 +16,11 @@ describe('retryAsync', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
-        jest.setSystemTime(1000);
-
-        mockLogger = {
-            warn:  mock(() => {}),
-            error: mock(() => {}),
-            debug: mock(() => {}),
-        };
-
         sleepMock = mock((ms: number) => {
             jest.advanceTimersByTime(ms);
             return Promise.resolve();
         });
-
-        nowMock = mock(() => Date.now());
-
-        deps = {
-            sleep:  sleepMock,
-            now:    nowMock,
-            logger: mockLogger,
-        };
+        deps = { sleep: sleepMock };
     });
 
     afterEach(() => {
@@ -75,7 +58,6 @@ describe('retryAsync', () => {
             expect(operation).toHaveBeenCalledTimes(2);
             expect(classifier).toHaveBeenCalledTimes(1);
             expect(sleepMock).toHaveBeenCalledTimes(1);
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         });
 
         it('should return result on third attempt after multiple transient errors', async () => {
@@ -96,11 +78,22 @@ describe('retryAsync', () => {
             expect(operation).toHaveBeenCalledTimes(3);
             expect(classifier).toHaveBeenCalledTimes(2);
             expect(sleepMock).toHaveBeenCalledTimes(2);
-            expect(mockLogger.warn).toHaveBeenCalledTimes(2);
         });
     });
 
     describe('Permanent errors', () => {
+        it('propagates the original error without reading the diagnostic message', async () => {
+            const error = new Error('Permanent error');
+            const readMessage = mock(() => error.message);
+            const classifier: ErrorClassifier = () => ({
+                category: 'permanent',
+                get message() { return readMessage(); },
+            });
+
+            await expect(retryAsync(() => Promise.reject(error), { classifier, deps })).rejects.toBe(error);
+            expect(readMessage).not.toHaveBeenCalled();
+        });
+
         it('should throw immediately on permanent error without retrying', async () => {
             const error = new Error('Permanent error');
             const operation = mock(() => Promise.reject(error));
@@ -111,11 +104,6 @@ describe('retryAsync', () => {
             expect(operation).toHaveBeenCalledTimes(1);
             expect(classifier).toHaveBeenCalledTimes(1);
             expect(sleepMock).not.toHaveBeenCalled();
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
-            expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-                msg:       'Retry aborted due to permanent error',
-                elapsedMs: 0,
-            }));
         });
 
         it('should throw permanent error after initial transient errors', async () => {
@@ -143,8 +131,6 @@ describe('retryAsync', () => {
             expect(operation).toHaveBeenCalledTimes(2);
             expect(classifier).toHaveBeenCalledTimes(2);
             expect(sleepMock).toHaveBeenCalledTimes(1);
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
         });
     });
 
@@ -170,7 +156,6 @@ describe('retryAsync', () => {
 
             expect(result).toBe('success');
             expect(sleepMock).toHaveBeenCalledWith(5000); // Server hint (5000) > backoff (~1000) → use server hint
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         });
 
         it('should use exponential backoff when retryAfterMs is absent', async () => {
@@ -262,8 +247,6 @@ describe('retryAsync', () => {
             expect(operation).toHaveBeenCalledTimes(3); // maxAttempts
             expect(classifier).toHaveBeenCalledTimes(3);
             expect(sleepMock).toHaveBeenCalledTimes(2); // Between attempts
-            expect(mockLogger.warn).toHaveBeenCalledTimes(2); // Attempts 1 and 2
-            expect(mockLogger.error).toHaveBeenCalledTimes(1); // Final failure
         });
 
         it('should throw original error on final attempt', async () => {
@@ -332,61 +315,6 @@ describe('retryAsync', () => {
         });
     });
 
-    describe('Logging', () => {
-        it('should log warning on transient error with retry details', async () => {
-            let callCount = 0;
-            const operation = mock(() => {
-                callCount++;
-                if(callCount === 1) {
-                    return Promise.reject(new Error('Network timeout'));
-                }
-                return Promise.resolve('success');
-            });
-
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'Network timeout' }));
-
-            await retryAsync(operation, { policy: defaultPolicy, classifier, deps });
-
-            expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-            const logCall = (mockLogger.warn as ReturnType<typeof mock>).mock.calls[0][0];
-
-            expect(logCall).toHaveProperty('msg');
-            expect(logCall).toHaveProperty('attempt', 1);
-            expect(logCall).toHaveProperty('maxAttempts', 3);
-            expect(logCall).toHaveProperty('category', 'transient');
-            expect(logCall).toHaveProperty('errorMessage', 'Network timeout');
-            expect(logCall).toHaveProperty('delayMs');
-        });
-
-        it('should log error on permanent failure', async () => {
-            const operation = mock(() => Promise.reject(new Error('Permanent error')));
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'permanent', message: 'Permanent error' }));
-
-            await expect(retryAsync(operation, { policy: defaultPolicy, classifier, deps })).rejects.toThrow();
-
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
-            const logCall = (mockLogger.error as ReturnType<typeof mock>).mock.calls[0][0];
-
-            expect(logCall).toHaveProperty('msg');
-            expect(logCall).toHaveProperty('category', 'permanent');
-            expect(logCall).toHaveProperty('errorMessage', 'Permanent error');
-        });
-
-        it('should log error on max attempts exhausted', async () => {
-            const operation = mock(() => Promise.reject(new Error('Transient error')));
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'Transient error' }));
-
-            await expect(retryAsync(operation, { policy: defaultPolicy, classifier, deps })).rejects.toThrow();
-
-            expect(mockLogger.error).toHaveBeenCalledTimes(1);
-            const logCall = (mockLogger.error as ReturnType<typeof mock>).mock.calls[0][0];
-
-            expect(logCall).toHaveProperty('msg');
-            expect(logCall).toHaveProperty('attempts', 3);
-            expect(logCall).toHaveProperty('errorMessage', 'Transient error');
-        });
-    });
-
     describe('Edge cases', () => {
         it('should handle operation returning undefined', async () => {
             const operation = mock(() => Promise.resolve(undefined));
@@ -417,47 +345,6 @@ describe('retryAsync', () => {
             expect(operation).toHaveBeenCalledTimes(1);
             expect(sleepMock).not.toHaveBeenCalled(); // No retries
         });
-
-        it('should call now() to track elapsed time', async () => {
-            let callCount = 0;
-            const operation = mock(() => {
-                callCount++;
-                if(callCount === 1) {
-                    return Promise.reject(new Error('Transient error'));
-                }
-                return Promise.resolve('success');
-            });
-
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'Transient error' }));
-
-            await retryAsync(operation, { policy: defaultPolicy, classifier, deps });
-
-            expect(nowMock).toHaveBeenCalled();
-        });
-    });
-
-    describe('Mutation testing: elapsed time tracking', () => {
-        it('should track increasing elapsed time across retries (kills now() + startTime)', async () => {
-            const operation = mock(() => Promise.reject(new Error('transient')));
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'transient' }));
-
-            await expect(retryAsync(operation, { policy: defaultPolicy, classifier, deps })).rejects.toThrow();
-
-            const firstWarnLog = (mockLogger.warn as ReturnType<typeof mock>).mock.calls[0][0];
-            const secondWarnLog = (mockLogger.warn as ReturnType<typeof mock>).mock.calls[1][0];
-            const errorLog = (mockLogger.error as ReturnType<typeof mock>).mock.calls[0][0];
-
-            const firstElapsed = (firstWarnLog as { elapsedMs: number }).elapsedMs;
-            const secondElapsed = (secondWarnLog as { elapsedMs: number }).elapsedMs;
-            const finalElapsed = (errorLog as { elapsedMs: number }).elapsedMs;
-
-            expect(firstElapsed).toBe(0);
-            expect(secondElapsed).toBeGreaterThanOrEqual(sleepMock.mock.calls[0][0] - 1);
-            expect(secondElapsed).toBeLessThanOrEqual(sleepMock.mock.calls[0][0] + 1);
-            const totalDelay = sleepMock.mock.calls[0][0] + sleepMock.mock.calls[1][0];
-            expect(finalElapsed).toBeGreaterThanOrEqual(totalDelay - 2);
-            expect(finalElapsed).toBeLessThanOrEqual(totalDelay + 2);
-        });
     });
 
     describe('Mutation testing: attempt counting', () => {
@@ -473,30 +360,6 @@ describe('retryAsync', () => {
 
             // Exactly 5 attempts (verifies loop boundary)
             expect(operation).toHaveBeenCalledTimes(5);
-        });
-
-        it('should log correct attempt numbers in sequence', async () => {
-            let callCount = 0;
-            const operation = mock(() => {
-                callCount++;
-                if(callCount < 3) {
-                    return Promise.reject(new Error('transient'));
-                }
-                return Promise.resolve('success');
-            });
-
-            const classifier = mock<ErrorClassifier>(() => ({ category: 'transient', message: 'transient' }));
-
-            await retryAsync(operation, { policy: defaultPolicy, classifier, deps });
-
-            // Verify attempt numbers are sequential and correct
-            expect(mockLogger.warn).toHaveBeenCalledTimes(2);
-
-            const firstWarnLog = (mockLogger.warn as ReturnType<typeof mock>).mock.calls[0][0];
-            const secondWarnLog = (mockLogger.warn as ReturnType<typeof mock>).mock.calls[1][0];
-
-            expect(firstWarnLog).toHaveProperty('attempt', 1);
-            expect(secondWarnLog).toHaveProperty('attempt', 2);
         });
     });
 

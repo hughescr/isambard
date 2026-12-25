@@ -385,16 +385,19 @@ describe('createApp', () => {
         ['off without it, and the application still starts', undefined, UnavailableCalendarCommandHandler],
     ])('calendars are %s', async (_name, key, handler) => {
         const { createBotSpy } = wireHappyPath(spies);
-        const contextLayer = spyOn(staticAppModule, 'createContextLayer');
+        const contextBuilder = spyOn(staticContextBuilderModule, 'createContextBuilder');
         const mcpDeps = spyOn(staticAppModule, 'createMcpSharedDeps');
         const loaded = staticConfigModule.loadConfig();
         const config = spyOn(staticConfigModule, 'loadConfig').mockReturnValue({ ...loaded, storage: { ...loaded.storage, encryptionKey: key } });
-        spies.push(contextLayer, mcpDeps, config);
+        spies.push(mcpDeps, config);
 
         await staticIndexModule.createApp();
 
         expect(createBotSpy.mock.calls[0][0].calendarHandler).toBeInstanceOf(handler);
-        const service = contextLayer.mock.calls[0][3];
+        expect(contextBuilder).toHaveBeenCalledTimes(1);
+        expect(contextBuilder.mock.calls[0][0]).not.toHaveProperty('summarizeEventBatches');
+        expect(staticAppModule).not.toHaveProperty('createContextLayer');
+        const { calendarService: service } = contextBuilder.mock.calls[0][0];
         expect(service === undefined).toBe(key === undefined);
         expect(mcpDeps.mock.calls[0][0].caldavClient).toBe(service?.client);
         expect(mcpDeps.mock.calls[0][0].caldavRegistry).toBe(service?.registry);

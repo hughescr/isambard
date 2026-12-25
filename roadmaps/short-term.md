@@ -17,7 +17,7 @@
 ## Completed: Calendar Access (Read-Only)
 - ✅ Read-only event queries via `tsdav` (CalDAV)
 - ✅ MCP tools: `getCalendarEvents`, `getUpcomingEvents`, `listUserCalendars`
-- ✅ Calendar context injected into user message prefix and perch context via `context-builder.ts`
+- ✅ Calendar changes included in conversation turns via `ContextPolicy`, with a full agenda in perch turns via `ContextBuilder`
 
 ## Completed: Contacts System
 - ✅ SQLite-backed contact storage with cross-platform identity resolution

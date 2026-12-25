@@ -320,7 +320,7 @@ src/
 │   │   └── index.ts                 # Public exports
 │   ├── activity-types.ts               # Agent-owned ActivityType vocabulary and typed activity logger
 │   ├── types.ts                        # Platform-agnostic message types (MessageContext, PlatformImage)
-│   ├── context-builder.ts              # Memory context loading and user message prefix assembly
+│   ├── context-builder.ts              # Memory and calendar loading for conversation sessions; full perch context
 │   ├── continuation-prompt-builder.ts  # Continuation note built when human-wait escalation interrupts a running turn
 │   ├── bsky-mcp-server.ts              # MCP server: Bluesky operations
 │   ├── browser-mcp-server.ts           # MCP server: browser automation (conversation role only, when configured)
@@ -331,7 +331,6 @@ src/
 │   ├── contacts-mcp-server.ts          # MCP server: contacts/address book operations
 │   ├── discord-mcp-server.ts           # MCP server: Discord message history
 │   ├── email-mcp-server.ts             # MCP server: email operations
-│   ├── event-summarizer.ts             # LLM-based event summarization for context compression
 │   ├── health-mcp-server.ts            # MCP server: read-only per-service health status
 │   ├── identity-cache.ts               # Write-through in-memory cache for the agent's core identity context
 │   ├── discord-inbox-mcp-server.ts     # MCP server: Discord inbox operations
@@ -357,7 +356,6 @@ src/
 │   │   ├── system-prompt.ts         # Main conductor-session system prompt (identity, peer names)
 │   │   ├── subagent-prompt.ts       # System prompt every Isambard sub-agent runs under
 │   │   ├── shared-sections.ts       # Prompt fragments shared between session and sub-agent prompts
-│   │   ├── helpers.ts               # Shared prompt formatting helpers
 │   │   └── index.ts                 # Public exports
 │   ├── answer-classifier/              # Answer classification subsystem
 │   │   ├── types.ts                 # ClassificationResult enum and MessageToClassify interface
@@ -575,7 +573,6 @@ src/
 │   ├── database-key.ts              # withholdDatabaseKey: takes the database encryption key out of process.env before a child process can start
 │   ├── storage-layer.ts             # createStorageLayer: opens the SQLite database, builds every store on it, the expiry job and the vector worker
 │   ├── discord-infrastructure.ts    # createDiscordInfrastructure: client, registry, history, inbox
-│   ├── context-layer.ts             # createContextLayer: context builder for memory-aware agent operation
 │   ├── mcp-servers.ts               # createMcpSharedDeps + createMcpServerInstances: builds every MCP server set
 │   ├── identity-loader.ts           # loadIdentityContext: bot identity from memory for presence
 │   ├── sessions.ts                  # Assembles the conversation and perch conductors and their shared session ambience
@@ -647,7 +644,7 @@ src/
     ├── .gitkeep                    # Git placeholder file
     ├── http-fetch.ts                # Minimal typed fetch response and request port for quota adapters
     ├── quota-wire.ts                # Narrow runtime decoders for external provider quota-report values
-    ├── time.ts                      # Time formatting (formatRelativeTime, getCurrentTimeContext, ...)
+    ├── time.ts                      # Time formatting (formatShortRelativeTime, getCurrentTimeContext, ...)
     ├── text.ts                      # truncateToWordBoundary and HARD_MAX_STATUS_LENGTH
     ├── filename.ts                  # sanitizeFilename and deduplicateFilename
     ├── path-validator.ts            # validateFilePath: CWD containment + symlink security checks
@@ -680,7 +677,6 @@ src/
         ├── delay.ts                 # Exponential backoff delay calculation
         ├── defaults.ts               # Validates the retry policy and merges deps with defaults
         ├── retry-async.ts           # Retry wrapper for async functions
-        ├── retry-async-generator.ts # Retry wrapper for async generators
         └── index.ts                 # Public retry utility exports
 ```
 

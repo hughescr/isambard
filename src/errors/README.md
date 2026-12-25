@@ -374,7 +374,7 @@ Three patterns coexist in the codebase. Choose based on the decision tree below.
 
 ### Pattern 2: Log and Degrade Gracefully
 
-**When:** Optional or degradable features — email inbox in perch context, Bluesky DMs, tag index operations, event summarization.
+**When:** Optional or degradable features — email inbox in perch context, Bluesky DMs, and tag index operations.
 
 **Why:** The primary function can continue without this data. Logging preserves visibility without taking down unrelated features.
 

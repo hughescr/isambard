@@ -4,8 +4,8 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
-import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createContextLayer, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
+import { loadPlugins, QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type ResumeStore, type SessionJournal, type CostCeilingPersistence } from '@/agent';
+import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, createDiscordRecoveryHandler, launchHotReloadDetached, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { InvariantViolationError } from '@/errors';
 import { BlueskyClient, BskyHistoryProvider } from '@/integrations/bsky';
@@ -339,7 +339,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     registerCleanup({ name: 'notification bridge', run: () => notificationBridge.detach() });
 
     // Set up email integration if email config is present (conditional — non-fatal)
-    // Must happen before contextLayer so the email service can be wired into the perch prompt
+    // Must happen before creating the context builder so the email service can be wired into the perch prompt
     //
     // Design: create WildDuckClient eagerly and wire all downstream objects immediately so
     // that consumer references (historyProviders, emailService, emailMcpServer, etc.) are
@@ -733,7 +733,14 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         );
     };
 
-    const contextLayer = createContextLayer(storage.memoryBackend, emailService, bskyDMService, calendarService, bskySetup?.rejectionBackend, healthRegistry);
+    const contextBuilder = createContextBuilder({
+        backend:              storage.memoryBackend,
+        emailService,
+        bskyDMService,
+        calendarService,
+        bskyRejectionBackend: bskySetup?.rejectionBackend,
+        healthRegistry,
+    });
 
     // Browser adapter: macOS only (Bun.WebView requires darwin). The host policy is built on every platform.
     const { browserAdapter, browserPolicy } = createBrowserIntegration(config.browser, process.platform, createWebViewAdapter);
@@ -793,14 +800,14 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
 
     // Load identity
     logger.info('Loading identity context...');
-    const identityContext = await loadIdentityContext(config.agent.oauthToken, contextLayer.contextBuilder);
+    const identityContext = await loadIdentityContext(config.agent.oauthToken, contextBuilder);
     logger.info('Identity context loaded');
 
     // Create identity cache with the loaded identity context as warm seed.
     // Wire contextBuilder as the loader for future invalidate/reload cycles.
     // `identityCacheSlot.cache` is assigned here; the onIdentityWrite callback
     // captures the slot by reference so backend hooks land on this instance.
-    identityCacheSlot.cache = new IdentityCache(() => contextLayer.contextBuilder.loadCoreIdentity());
+    identityCacheSlot.cache = new IdentityCache(() => contextBuilder.loadCoreIdentity());
     if(identityContext !== undefined) {
         identityCacheSlot.cache.set(identityContext);
     }
@@ -859,7 +866,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
             plugins,
-            contextBuilder:          contextLayer.contextBuilder,
+            contextBuilder,
             healthRegistry,
             identityCache:           identityCacheSlot.cache,
             taskListReader:          conversationTaskListReader,
@@ -915,7 +922,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
             mcpShared:               mcpSharedDeps,
             emailServerFactory:      emailSetup?.createEmailMcpServerInstance,
             plugins,
-            contextBuilder:          contextLayer.contextBuilder,
+            contextBuilder,
             identityCache:           identityCacheSlot.cache,
             taskListReader:          perchTaskListReader,
             journal:                 perchJournal,
@@ -1014,7 +1021,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         questionRegistry,
         inboxManager:             discordInfra.inboxManager,
         channelRegistry:          discordInfra.channelRegistry,
-        contextBuilder:           contextLayer.contextBuilder,
+        contextBuilder,
         emailSetup,
         adminReviewChannelId:     config.adminDiscordChannelId,
         bskySetup,

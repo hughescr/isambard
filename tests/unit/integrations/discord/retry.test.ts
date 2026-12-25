@@ -138,49 +138,23 @@ describe('withDiscordRetry', () => {
             .mockResolvedValueOnce('success');
 
         const mockSleep = mock().mockResolvedValue(undefined);
-        const mockLogger = {
-            warn:  mock(),
-            error: mock(),
-            debug: mock(),
-        };
 
         const result = await withDiscordRetry(operation, {
-            deps: { sleep: mockSleep, logger: mockLogger },
+            deps: { sleep: mockSleep },
         });
 
         expect(result).toBe('success');
         expect(operation).toHaveBeenCalledTimes(2);
-        expect(mockLogger.warn).toHaveBeenCalledWith(
-            expect.objectContaining({
-                msg:      'Retrying after error',
-                category: 'transient',
-            })
-        );
+        expect(mockSleep).toHaveBeenCalledTimes(1);
     });
 
     test('does NOT retry rate limit error (permanent)', async () => {
         const rateLimitError = new Error('rate limit exceeded');
         const operation = mock().mockRejectedValue(rateLimitError);
 
-        const mockLogger = {
-            warn:  mock(),
-            error: mock(),
-            debug: mock(),
-        };
-
-        await expect(
-            withDiscordRetry(operation, {
-                deps: { logger: mockLogger },
-            })
-        ).rejects.toThrow('rate limit exceeded');
+        await expect(withDiscordRetry(operation)).rejects.toThrow('rate limit exceeded');
 
         expect(operation).toHaveBeenCalledTimes(1); // No retry
-        expect(mockLogger.error).toHaveBeenCalledWith(
-            expect.objectContaining({
-                msg:      'Retry aborted due to permanent error',
-                category: 'permanent',
-            })
-        );
     });
 
     test('exhausts retries on repeated transient failures', async () => {
@@ -190,27 +164,16 @@ describe('withDiscordRetry', () => {
         const operation = mock().mockRejectedValue(networkError);
 
         const mockSleep = mock().mockResolvedValue(undefined);
-        const mockLogger = {
-            warn:  mock(),
-            error: mock(),
-            debug: mock(),
-        };
 
         await expect(
             withDiscordRetry(operation, {
                 policy: { maxAttempts: 3 },
-                deps:   { sleep: mockSleep, logger: mockLogger },
+                deps:   { sleep: mockSleep },
             })
         ).rejects.toThrow('Connection reset');
 
         expect(operation).toHaveBeenCalledTimes(3);
-        expect(mockLogger.warn).toHaveBeenCalledTimes(2); // 2 retries (attempt 1, attempt 2)
-        expect(mockLogger.error).toHaveBeenCalledWith(
-            expect.objectContaining({
-                msg:      'Max retry attempts exhausted',
-                attempts: 3,
-            })
-        );
+        expect(mockSleep).toHaveBeenCalledTimes(2);
     });
 
     test('uses custom retry policy', async () => {
@@ -220,11 +183,6 @@ describe('withDiscordRetry', () => {
         const operation = mock().mockRejectedValue(networkError);
 
         const mockSleep = mock().mockResolvedValue(undefined);
-        const mockLogger = {
-            warn:  mock(),
-            error: mock(),
-            debug: mock(),
-        };
 
         await expect(
             withDiscordRetry(operation, {
@@ -232,7 +190,7 @@ describe('withDiscordRetry', () => {
                     maxAttempts: 5,
                     baseDelayMs: 2000,
                 },
-                deps: { sleep: mockSleep, logger: mockLogger },
+                deps: { sleep: mockSleep },
             })
         ).rejects.toThrow('Timeout');
 
@@ -243,24 +201,8 @@ describe('withDiscordRetry', () => {
         const genericError = new Error('Invalid channel ID');
         const operation = mock().mockRejectedValue(genericError);
 
-        const mockLogger = {
-            warn:  mock(),
-            error: mock(),
-            debug: mock(),
-        };
-
-        await expect(
-            withDiscordRetry(operation, {
-                deps: { logger: mockLogger },
-            })
-        ).rejects.toThrow('Invalid channel ID');
+        await expect(withDiscordRetry(operation)).rejects.toThrow('Invalid channel ID');
 
         expect(operation).toHaveBeenCalledTimes(1); // No retry
-        expect(mockLogger.error).toHaveBeenCalledWith(
-            expect.objectContaining({
-                msg:      'Retry aborted due to permanent error',
-                category: 'permanent',
-            })
-        );
     });
 });

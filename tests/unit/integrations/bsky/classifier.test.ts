@@ -142,11 +142,7 @@ describe('createBskyClassifier — retry integration with fake timers', () => {
         const result = await retryAsync(operation, {
             classifier,
             policy: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 30_000, backoffMultiplier: 2, jitterFraction: 0 },
-            deps:   {
-                sleep:  sleepMock,
-                now:    () => Date.now(),
-                logger: { warn: () => undefined, error: () => undefined, debug: () => undefined },
-            },
+            deps:   { sleep: sleepMock },
         });
 
         expect(result).toBe('success');
@@ -175,11 +171,7 @@ describe('createBskyClassifier — retry integration with fake timers', () => {
         const result = await retryAsync(operation, {
             classifier,
             policy: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 30_000, backoffMultiplier: 2, jitterFraction: 0 },
-            deps:   {
-                sleep:  sleepMock,
-                now:    () => Date.now(),
-                logger: { warn: () => undefined, error: () => undefined, debug: () => undefined },
-            },
+            deps:   { sleep: sleepMock },
         });
 
         expect(result).toBe('ok');
@@ -204,11 +196,7 @@ describe('createBskyClassifier — retry integration with fake timers', () => {
         const prom = retryAsync(operation, {
             classifier,
             policy: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 30_000, backoffMultiplier: 2, jitterFraction: 0 },
-            deps:   {
-                sleep:  sleepMock,
-                now:    () => Date.now(),
-                logger: { warn: () => undefined, error: () => undefined, debug: () => undefined },
-            },
+            deps:   { sleep: sleepMock },
         });
 
         await expect(prom).rejects.toBeInstanceOf(BskyRateLimitError);
@@ -236,11 +224,7 @@ describe('createBskyClassifier — retry integration with fake timers', () => {
         const prom = retryAsync(operation, {
             classifier,
             policy: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 30_000, backoffMultiplier: 2, jitterFraction: 0 },
-            deps:   {
-                sleep:  sleepMock,
-                now:    () => Date.now(),
-                logger: { warn: () => undefined, error: () => undefined, debug: () => undefined },
-            },
+            deps:   { sleep: sleepMock },
         });
 
         await expect(prom).rejects.toBeInstanceOf(BskyAuthError);
