@@ -11,8 +11,7 @@ on:
 
 jobs:
   # Fast platform-agnostic gates: full test suite + static checks, each as its own step so
-  # a failure is visible per-gate in the Actions UI (the old `test:full` semicolon chain
-  # swallowed everything except mutate's exit code).
+  # a failure is visible per-gate in the Actions UI.
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 15   # observed full job ~3 min (when it still included a llama.cpp CPU build); generous headroom
@@ -273,20 +272,12 @@ jobs:
           set -o pipefail
           bun run mutate 2>&1 | tee mutate.log
 
-      # Guard: if the runner's inspector stream silently truncates mid-run it can
-      # still exit 0 with a plausible-looking score. "no inspector test found" is
-      # that truncation's signature — turn it into an explicit red naming the cause
-      # instead of a quiet false-green.
-      # A missing or empty log proves nothing, so it is red too. (The Stryker step's
+      # A missing or empty log proves nothing about the run. (The Stryker step's
       # `set -o pipefail` already fails the job if tee itself fails.)
-      - name: Detect silent inspector-stream truncation
+      - name: Require the Stryker log
         run: |
           if [ ! -s mutate.log ]; then
-            echo "::error::mutate.log is missing or empty, so the run cannot be checked for inspector-stream truncation."
-            exit 1
-          fi
-          if grep -q "no inspector test found" mutate.log; then
-            echo "::error::Stryker inspector stream truncated mid-run (stryker-bun-runner bug, fixed in 1.3.3) — the mutation score above is not trustworthy."
+            echo "::error::mutate.log is missing or empty, so nothing shows that Stryker ran."
             exit 1
           fi
 

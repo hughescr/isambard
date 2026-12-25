@@ -13,6 +13,8 @@ Only one run at a time can work in a checkout. If another one is running, the co
 
 **A green gate does not cover everything in changed code.** A change in the structure of a function, for example a new `const`, drops the model's mutants for that function. Comments and formatting do not. After a change to function bodies, run `bun run mutate:discover` before you trust the 100% for those functions.
 
+**A function that contains a `Stryker disable` comment gets no mutants from the model.** The report still says 100% (#324).
+
 In CI the model's mutants are switched off.
 
 ## Discovery

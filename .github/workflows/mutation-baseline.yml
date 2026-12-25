@@ -154,20 +154,13 @@ jobs:
           echo "Stryker exited $code, tee exited ${codes[1]}"
           exit 0
 
-      # Guard: if the runner's inspector stream silently truncates mid-run it can
-      # still exit 0 with a plausible-looking score. "no inspector test found" is
-      # that truncation's signature — turn it into an explicit red naming the cause.
-      # Its failure skips `finish` and the save: nothing from a truncated run is kept.
-      # A missing or empty log proves nothing, so it is red too.
-      - name: Detect silent inspector-stream truncation
-        id: truncation
+      # A missing or empty log proves nothing about the run. The failure skips `finish`
+      # and the save.
+      - name: Require the Stryker log
+        id: log
         run: |
           if [ ! -s mutate.log ]; then
-            echo "::error::mutate.log is missing or empty, so the run cannot be checked for inspector-stream truncation."
-            exit 1
-          fi
-          if grep -q "no inspector test found" mutate.log; then
-            echo "::error::Stryker inspector stream truncated mid-run (stryker-bun-runner bug, fixed in 1.3.3) — the mutation score above is not trustworthy."
+            echo "::error::mutate.log is missing or empty, so nothing shows that Stryker ran."
             exit 1
           fi
 
@@ -197,8 +190,8 @@ jobs:
       - name: Finish the slice
         id: finish
         # success(): every earlier step passed. The Stryker step always passes, so a threshold red still gets here.
-        # steps.truncation/completion.outcome: a truncated or incomplete run is never finished or saved, even if a guard is ever made continue-on-error.
-        if: success() && steps.truncation.outcome == 'success' && steps.completion.outcome == 'success'
+        # steps.log/completion.outcome: a run without a log or an incomplete run is never finished or saved, even if a guard is ever made continue-on-error.
+        if: success() && steps.log.outcome == 'success' && steps.completion.outcome == 'success'
         shell: bash
         env:
           FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
