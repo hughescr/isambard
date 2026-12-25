@@ -94,34 +94,22 @@ describe('outboxItemSchema', () => {
     });
 
     test('completion accepts an email approval card and rejects other kinds and malformed data', () => {
-        const completion = { kind: 'email_approval_card', draftUid: 42, edits: 0 } as const;
+        const completion = { kind: 'email_approval_card', draftUid: 42 } as const;
         expect(outboxItemSchema.parse({ ...validItem, completion }).completion).toStrictEqual(completion);
         expect(outboxItemSchema.safeParse({ ...validItem, completion: { ...completion, kind: 'other' } }).success).toBe(false);
         expect(outboxItemSchema.safeParse({ ...validItem, completion: { ...completion, draftUid: 1.5 } }).success).toBe(false);
         expect(outboxItemSchema.safeParse({ ...validItem, completion: { ...completion, draftUid: -1 } }).success).toBe(false);
         expect(outboxItemSchema.safeParse({ ...validItem, completion: { ...completion, draftUid: 0 } }).success).toBe(true);
-        expect(outboxItemSchema.safeParse({ ...validItem, completion: { ...completion, edits: 1.5 } }).success).toBe(false);
-        expect(outboxItemSchema.safeParse({ ...validItem, completion: { ...completion, edits: -1 } }).success).toBe(false);
-        expect(outboxItemSchema.safeParse({ ...validItem, completion: { kind: 'email_approval_card', edits: 0 } }).success).toBe(false);
+        expect(outboxItemSchema.safeParse({ ...validItem, completion: { kind: 'email_approval_card' } }).success).toBe(false);
     });
 
-    test('completion carries the replaced card, and a row queued before that field existed parses without it', () => {
-        const completion = { kind: 'email_approval_card', draftUid: 42, edits: 0 } as const;
-        const previousCard = { channelId: 'admin-ch', messageId: 'card-1', draftUid: 41 };
-        const parse = (value: unknown) => outboxItemSchema.safeParse({ ...validItem, completion: value });
+    test.each([
+        ['an edit count', { edits: 2 }],
+        ['an edit count and the card it replaced', { edits: 0, previousCard: { channelId: 'admin-ch', messageId: 'card-1', draftUid: 41 } }],
+    ])('a completion that an older version queued with %s parses to the draft alone', (_label, legacy) => {
+        const completion = { kind: 'email_approval_card', draftUid: 42 } as const;
 
-        expect(parse({ ...completion, previousCard }).data?.completion).toStrictEqual({ ...completion, previousCard });
-        expect(parse(completion).data?.completion).toStrictEqual(completion);
-        expect(parse({ ...completion, previousCard: { ...previousCard, draftUid: 0 } }).success).toBe(true);
-        expect(parse({ ...completion, previousCard: { ...previousCard, draftUid: -1 } }).success).toBe(false);
-        expect(parse({ ...completion, previousCard: { ...previousCard, draftUid: 1.5 } }).success).toBe(false);
-        expect(parse({ ...completion, previousCard: { ...previousCard, channelId: '' } }).success).toBe(false);
-        expect(parse({ ...completion, previousCard: { ...previousCard, messageId: '' } }).success).toBe(false);
-    });
-
-    test('round-trips a replaced approval card with single-character IDs', () => {
-        const completion = { kind: 'email_approval_card', draftUid: 42, edits: 0, previousCard: { channelId: '1', messageId: '2', draftUid: 41 } } as const;
-        expect(outboxItemSchema.parse({ ...validItem, completion }).completion).toEqual(completion);
+        expect(outboxItemSchema.parse({ ...validItem, completion: { ...completion, ...legacy } }).completion).toStrictEqual(completion);
     });
 
     test('a legacy row without completion parses without the key', () => {

@@ -86,7 +86,7 @@ All of the application's own data is in one SQLite file. `src/app/storage-layer.
 | Bluesky rejections | `bsky_rejections` | `src/integrations/bsky/rejection-backend.ts` | 30 days |
 | Notices to Izzy | `pending_notices` | `src/app/pending-notices.ts` | until a turn that carried them completes |
 
-Three kinds of state live elsewhere. The approval, rejection and card link of an email draft are stored on the draft in WildDuck, so they disappear with it (`src/integrations/email/draft-approval-meta.ts`). The transcripts belong to the Agent SDK, and nothing deletes them. The task list is a set of files that the SDK writes (`src/agent/task-list-reader.ts`).
+Three kinds of state live elsewhere. The approval and rejection of an email draft are stored on the draft in WildDuck, so they disappear with it (`src/integrations/email/draft-approval-meta.ts`). The transcripts belong to the Agent SDK, and nothing deletes them. The task list is a set of files that the SDK writes (`src/agent/task-list-reader.ts`).
 
 ### Contracts between the stores
 

@@ -145,7 +145,7 @@ describe('describeDiscardedMessage', () => {
     });
 
     test('names the draft of a discarded email approval card', () => {
-        const item = makeItem({ type: 'email_approval', completion: { kind: 'email_approval_card', draftUid: 0, edits: 2 } });
+        const item = makeItem({ type: 'email_approval', completion: { kind: 'email_approval_card', draftUid: 0 } });
 
         expect(describeDiscardedMessage(item, 'expired').text).toBe('The queued request to approve an email (draft UID 0) was dropped: it expired 24 hours after it was queued or last tried. The admin may never have seen its card in channel ch-1, but the card can be there all the same. Look in the channel before you ask again.');
     });

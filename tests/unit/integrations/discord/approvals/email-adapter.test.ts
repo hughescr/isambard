@@ -687,7 +687,7 @@ describe('EmailApprovalInteractionAdapter', () => {
                 expect(followUp).not.toHaveBeenCalled();
                 const replyArg = editReply.mock.calls[0]?.[0] as { content: null, embeds: { toJSON: () => unknown }[], components: unknown[] };
                 expect(replyArg.content).toBeNull();
-                expect(replyArg.embeds.map(embed => embed.toJSON())).toEqual([{ title: 'Draft no longer exists — nothing was sent', color: 0x99_AA_B5 }]);
+                expect(replyArg.embeds.map(embed => embed.toJSON())).toEqual([{ title: 'Draft no longer exists — nothing was approved or rejected', color: 0x99_AA_B5 }]);
                 expect(replyArg.components).toEqual([]);
             });
 
@@ -1127,7 +1127,7 @@ describe('EmailApprovalInteractionAdapter', () => {
             expect(deps.wildDuckClient.updateMessageMetadata).not.toHaveBeenCalled();
             expect(deps.notify).not.toHaveBeenCalled();
             const replyArg = editReply.mock.calls[0]?.[0] as { embeds: { toJSON: () => unknown }[], components: unknown[] };
-            expect(replyArg.embeds.map(embed => embed.toJSON())).toEqual([{ title: 'Draft no longer exists — nothing was sent', color: 0x99_AA_B5 }]);
+            expect(replyArg.embeds.map(embed => embed.toJSON())).toEqual([{ title: 'Draft no longer exists — nothing was approved or rejected', color: 0x99_AA_B5 }]);
             expect(replyArg.components).toEqual([]);
         });
 

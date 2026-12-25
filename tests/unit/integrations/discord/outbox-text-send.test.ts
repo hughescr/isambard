@@ -8,7 +8,7 @@ import type { ServiceHealthRegistry } from '../../../../src/services/health-regi
 import { OutboxDiscardRequestedError, OutboxVerificationPendingError, type OutboxBackend, type OutboxItem } from '../../../../src/services/outbox';
 import { outboxItemSchema } from '../../../../src/services/outbox/types';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryCodeFor, maxContentLengthForDeliveryCode } from '../../../../src/utils/delivery-code';
-import { mockLogger, mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
+import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 
 afterEach(() => {
     mock.restore();
@@ -550,7 +550,7 @@ describe('recording that a send is about to start', () => {
 });
 
 describe('outbox replay of an email approval card', () => {
-    const completion = { kind: 'email_approval_card', draftUid: 7, edits: 0 } as const;
+    const completion = { kind: 'email_approval_card', draftUid: 7 } as const;
     const embeds = [{ title: 'Approval needed' }];
     const controls = (uid: number): unknown[] => [{ components: [{ customId: `email-send-approve:${uid}` }, { customId: `email-send-reject:${uid}` }] }];
 
@@ -559,8 +559,8 @@ describe('outbox replay of an email approval card', () => {
         return makeItem({ type: 'email_approval', payload: { embeds, components: [] }, completion, ...overrides, progress: { ...(overrides.progress ?? { attemptCount: 0, deliveryToken: BUDGET_TOKEN }) } });
     }
 
-    function makeCards(inspection?: { obsolete: boolean, delivered?: { channelId: string, messageId: string }, inconclusive?: true }): { inspectQueuedCard: ReturnType<typeof mock>, reconcileQueuedCard: ReturnType<typeof mock>, retirePreviousCard: ReturnType<typeof mock> } {
-        return { inspectQueuedCard: mock(async () => inspection ?? { obsolete: false }), reconcileQueuedCard: mock(async () => undefined), retirePreviousCard: mock(async () => undefined) };
+    function makeCards(obsolete = false) {
+        return { isObsolete: mock(async (_uid: number) => obsolete) };
     }
 
     function replayWith(channel: TextChannel, cards: ReturnType<typeof makeCards> | undefined): (item: OutboxItem) => Promise<void> {
@@ -569,291 +569,106 @@ describe('outbox replay of an email approval card', () => {
 
     const unknownProgress = { attemptCount: 1, outcome: 'unknown', deliveryToken: BUDGET_TOKEN } as const;
 
-    test('inspects, sends, then reconciles with the final part\'s message id', async () => {
+    test('checks the draft of the card once, and then sends every part', async () => {
         const item = makeCardItem({ payload: { text: 'Hello', embeds, components: [] } });
-        const order: string[] = [];
         const cards = makeCards();
-        cards.inspectQueuedCard.mockImplementation(async () => {
-            order.push('inspect');
-            return { obsolete: false };
-        });
-        cards.reconcileQueuedCard.mockImplementation(async () => {
-            order.push('reconcile');
-        });
-        let count = 0;
         const channel = makeReplayChannel(async () => {
-            order.push('send');
-            return { id: `sent-${count++}` } as Message;
+            expect(cards.isObsolete).toHaveBeenCalledTimes(1);
+            return ok();
         });
 
         await replayWith(channel, cards)(item);
 
-        expect(order).toEqual(['inspect', 'send', 'send', 'reconcile']);
-        expect(cards.inspectQueuedCard).toHaveBeenCalledWith(completion);
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'sent-1' });
+        expect(cards.isObsolete.mock.calls).toEqual([[7]]);
+        expect(channel.send).toHaveBeenCalledTimes(2);
         expect(channel.messages.fetch).not.toHaveBeenCalled();
     });
 
-    test('does not send or read history when inspection proves delivery, and reconciles with that message', async () => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const delivered = { channelId: 'ch-9', messageId: 'stored-card' };
-        const cards = makeCards({ obsolete: true, delivered });
+    test('discards with card_target_gone when the draft is gone and the card still needs sending', async () => {
         const channel = makeReplayChannel(ok);
 
-        await replayWith(channel, cards)(item);
-
-        expect(channel.send).not.toHaveBeenCalled();
-        expect(channel.messages.fetch).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, delivered);
-        expect(item.progress.deliveredParts).toBe(1);
-    });
-
-    test('discards with card_target_gone when the card is obsolete and still needs sending', async () => {
-        const item = makeCardItem();
-        const cards = makeCards({ obsolete: true });
-        const channel = makeReplayChannel(ok);
-
-        const rejection = replayWith(channel, cards)(item);
+        const rejection = replayWith(channel, makeCards(true))(makeCardItem());
 
         await expect(rejection).rejects.toBeInstanceOf(OutboxDiscardRequestedError);
         await expect(rejection).rejects.toMatchObject({ reason: 'card_target_gone' });
         expect(channel.send).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
-        expect(cards.retirePreviousCard.mock.calls).toEqual([[completion]]);
     });
 
-    test('a card that is not discarded leaves the card it replaces to reconciliation', async () => {
-        const cards = makeCards();
-
-        await replayWith(makeReplayChannel(ok), cards)(makeCardItem());
-
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledTimes(1);
-        expect(cards.retirePreviousCard).not.toHaveBeenCalled();
-    });
-
-    test('a discard waits for the replaced card to be retired', async () => {
-        const cards = makeCards({ obsolete: true });
-        const retired = Promise.withResolvers<undefined>();
-        cards.retirePreviousCard.mockImplementation(async () => retired.promise);
-
-        const rejection = replayWith(makeReplayChannel(ok), cards)(makeCardItem());
-        for(let tick = 0; tick < 10; tick++) {
-            // eslint-disable-next-line no-await-in-loop -- flush the replay's microtasks up to the pending retirement
-            await Promise.resolve();
-        }
-        expect(cards.retirePreviousCard).toHaveBeenCalledTimes(1);
-        expect(Bun.peek.status(rejection)).toBe('pending');
-        retired.resolve(undefined);
-
-        await expect(rejection).rejects.toMatchObject({ reason: 'card_target_gone' });
-    });
-
-    test('an obsolete card whose final token is in history is delivered, not discarded', async () => {
+    test.each<[string, (item: OutboxItem) => [string, HistoryEntry]]>([
+        ['carries the final code', item => historyEntry('posted', appendDeliveryCode('', deliveryTokenFor(item, 0)))],
+        ['has live controls for the draft, without a code', () => historyEntry('untagged', '', { components: controls(7) })],
+    ])('a card in history that %s is delivered: not sent again, and not discarded though its draft is gone', async (_name, posted) => {
         const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards({ obsolete: true });
-        const channel = makeReplayChannel(ok, async () => new Map([historyEntry('posted', appendDeliveryCode('', deliveryTokenFor(item, 0)))]));
+        const channel = makeReplayChannel(ok, async () => new Map([posted(item)]));
 
-        await replayWith(channel, cards)(item);
+        await replayWith(channel, makeCards(true))(item);
 
         expect(channel.send).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'posted' });
-        expect(item.progress.deliveredParts).toBe(1);
-        expect(item.progress.outcome).toBe('retryable');
-    });
-
-    test('a final-token message that lost its controls still counts as delivered', async () => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards();
-        const channel = makeReplayChannel(ok, async () => new Map([historyEntry('decided', appendDeliveryCode('', deliveryTokenFor(item, 0)), { components: [] })]));
-
-        await replayWith(channel, cards)(item);
-
-        expect(channel.send).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'decided' });
-    });
-
-    test('an untagged card whose live controls act on the draft is delivered', async () => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards();
-        const channel = makeReplayChannel(ok, async () => new Map([historyEntry('untagged', '', { components: controls(7) })]));
-
-        await replayWith(channel, cards)(item);
-
-        expect(channel.send).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'untagged' });
-    });
-
-    test('prefers the final-token message over a controls match', async () => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards();
-        const channel = makeReplayChannel(ok, async () => new Map([
-            historyEntry('controls', '', { components: controls(7) }),
-            historyEntry('token', appendDeliveryCode('', deliveryTokenFor(item, 0))),
-        ]));
-
-        await replayWith(channel, cards)(item);
-
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'token' });
-    });
-
-    test('with several messages carrying the final token, reconciles with the first one listed', async () => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards();
-        const code = appendDeliveryCode('', deliveryTokenFor(item, 0));
-        const channel = makeReplayChannel(ok, async () => new Map([historyEntry('listed-first', code), historyEntry('listed-second', code)]));
-
-        await replayWith(channel, cards)(item);
-
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'listed-first' });
-    });
-
-    test('with several untagged messages whose controls act on the draft, reconciles with the first one listed', async () => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards();
-        const channel = makeReplayChannel(ok, async () => new Map([
-            historyEntry('listed-first', '', { components: controls(7) }),
-            historyEntry('listed-second', '', { components: controls(7) }),
-        ]));
-
-        await replayWith(channel, cards)(item);
-
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'listed-first' });
+        expect(item.progress).toEqual({ ...unknownProgress, deliveredParts: 1, outcome: 'retryable' });
     });
 
     test('controls for another draft, or from another author, prove nothing', async () => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards();
         const channel = makeReplayChannel(ok, async () => new Map([
             historyEntry('other-draft', '', { components: controls(8) }),
             historyEntry('foreign', '', { components: controls(7), author: { id: 'someone-else' } }),
         ]));
 
-        await replayWith(channel, cards)(item);
+        await replayWith(channel, makeCards())(makeCardItem({ progress: unknownProgress }));
 
         expect(channel.send).toHaveBeenCalledTimes(1);
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'sent' });
     });
 
     test('a controls match proves the whole item delivered, text parts included', async () => {
         const item = makeCardItem({ payload: { text: 'Hello', embeds, components: [] }, progress: unknownProgress });
-        const cards = makeCards();
         const channel = makeReplayChannel(ok, async () => new Map([historyEntry('untagged', '', { components: controls(7) })]));
 
-        await replayWith(channel, cards)(item);
+        await replayWith(channel, makeCards())(item);
 
         expect(channel.send).not.toHaveBeenCalled();
         expect(item.progress.deliveredParts).toBe(2);
     });
 
-    test('a failed reconcile is logged and does not fail the delivery, after a send or a skipped send', async () => {
-        const item = makeCardItem();
-        const failure = new Error('metadata write failed');
-        const sendCards = makeCards();
-        sendCards.reconcileQueuedCard.mockImplementation(async () => {
-            throw failure;
-        });
-        const skipCards = makeCards({ obsolete: false, delivered: { channelId: 'ch-1', messageId: 'stored' } });
-        skipCards.reconcileQueuedCard.mockImplementation(async () => {
-            throw failure;
-        });
-        mockLogger.warn.mockClear();
-
-        await replayWith(makeReplayChannel(ok), sendCards)(item);
-        await replayWith(makeReplayChannel(ok), skipCards)(makeCardItem());
-
-        expect(sendCards.reconcileQueuedCard).toHaveBeenCalledTimes(1);
-        expect(skipCards.reconcileQueuedCard).toHaveBeenCalledTimes(1);
-        expect(mockLogger.warn).toHaveBeenCalledTimes(2);
-        expect(mockLogger.warn.mock.calls[0]?.[0]).toEqual({ err: failure, draftUid: 7, channelId: 'ch-1', messageId: 'sent', msg: 'Could not reconcile the delivered approval card' });
-        expect(mockLogger.warn.mock.calls[1]?.[0]).toEqual({ err: failure, draftUid: 7, channelId: 'ch-1', messageId: 'stored', msg: 'Could not reconcile the delivered approval card' });
-    });
-
-    test('a failed inspection is advisory: it is logged and delivery goes ahead', async () => {
-        const item = makeCardItem();
-        const cards = makeCards();
+    test('a check of the draft that rejects stops the delivery with nothing sent', async () => {
         const failure = new Error('read failed');
-        cards.inspectQueuedCard.mockImplementation(async () => {
+        const cards = makeCards();
+        cards.isObsolete.mockImplementation(async () => {
             throw failure;
         });
-        mockLogger.warn.mockClear();
         const channel = makeReplayChannel(ok);
 
-        await replayWith(channel, cards)(item);
-
-        expect(channel.send).toHaveBeenCalledTimes(1);
-        expect(mockLogger.warn.mock.calls[0]?.[0]).toEqual({ err: failure, draftUid: 7, msg: 'Could not inspect the queued approval card; delivering it without that check' });
-        expect(cards.reconcileQueuedCard).toHaveBeenCalledWith(completion, { channelId: 'ch-1', messageId: 'sent' });
-    });
-
-    test('a send failure skips reconcile and rethrows', async () => {
-        const item = makeCardItem();
-        const failure = new Error('Missing Permissions');
-        const cards = makeCards();
-        const channel = makeReplayChannel(async () => {
-            throw failure;
-        });
-
-        await expect(replayWith(channel, cards)(item)).rejects.toBe(failure);
-        expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
+        await expect(replayWith(channel, cards)(makeCardItem())).rejects.toBe(failure);
+        expect(channel.send).not.toHaveBeenCalled();
     });
 
     test('items with no completion, or no presenter wired, behave as generic items', async () => {
-        const cards = makeCards();
-        const generic = makeCardItem({ completion: undefined });
+        const cards = makeCards(true);
         const channel = makeReplayChannel(ok);
 
-        await replayWith(channel, cards)(generic);
-        await replayWith(makeReplayChannel(ok), undefined)(makeCardItem());
+        await replayWith(channel, cards)(makeCardItem({ completion: undefined }));
+        await replayWith(channel, undefined)(makeCardItem());
 
-        expect(cards.inspectQueuedCard).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
+        expect(cards.isObsolete).not.toHaveBeenCalled();
+        expect(channel.send).toHaveBeenCalledTimes(2);
+    });
+
+    test('without the presenter, controls in history do not stand in for the delivery code', async () => {
+        const channel = makeReplayChannel(ok, async () => new Map([historyEntry('untagged', '', { components: controls(7) })]));
+
+        await replayWith(channel, undefined)(makeCardItem({ progress: unknownProgress }));
+
         expect(channel.send).toHaveBeenCalledTimes(1);
     });
 
-    test('a completion on an item with nothing to send is ignored', async () => {
-        const cards = makeCards();
-
-        await replayWith(makeReplayChannel(ok), cards)(makeCardItem({ payload: {} }));
-
-        expect(cards.inspectQueuedCard).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
-    });
-
-    test.each([false, true])('an inconclusive inspection (obsolete: %p) waits for verification: no history read, no send, no discard', async (obsolete) => {
-        const item = makeCardItem({ progress: unknownProgress });
-        const cards = makeCards({ obsolete, inconclusive: true });
+    test('an item with nothing to send, or with every part delivered, is done without a check of its draft', async () => {
+        const cards = makeCards(true);
         const channel = makeReplayChannel(ok);
 
-        await expect(replayWith(channel, cards)(item)).rejects.toBeInstanceOf(OutboxVerificationPendingError);
+        await replayWith(channel, cards)(makeCardItem({ payload: {} }));
+        await replayWith(channel, cards)(makeCardItem({ progress: { attemptCount: 1, deliveryToken: BUDGET_TOKEN, deliveredParts: 1 } }));
 
-        expect(channel.messages.fetch).not.toHaveBeenCalled();
-        expect(channel.send).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
-        expect(item.progress).toEqual(unknownProgress);
-    });
-
-    test('an obsolete card with every part already delivered resolves as delivered, not discarded', async () => {
-        const item = makeCardItem({ progress: { attemptCount: 1, deliveryToken: BUDGET_TOKEN, deliveredParts: 1 } });
-        const cards = makeCards({ obsolete: true });
-        const channel = makeReplayChannel(ok);
-
-        await replayWith(channel, cards)(item);
-
+        expect(cards.isObsolete).not.toHaveBeenCalled();
         expect(channel.send).not.toHaveBeenCalled();
         expect(channel.messages.fetch).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
-        expect(item.progress.deliveredParts).toBe(1);
-    });
-
-    test('a fully-delivered item with no proof of where the card is does not reconcile', async () => {
-        const item = makeCardItem({ progress: { attemptCount: 1, deliveryToken: BUDGET_TOKEN, deliveredParts: 1 } });
-        const cards = makeCards();
-        const channel = makeReplayChannel(ok);
-
-        await replayWith(channel, cards)(item);
-
-        expect(channel.send).not.toHaveBeenCalled();
-        expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
     });
 });
 
@@ -1164,7 +979,7 @@ describe('DiscordCapabilityImpl.sendText', () => {
     test('copies a completion onto the queued item, which still parses, and omits it otherwise', async () => {
         const outbox = makeOutbox();
         const { cap } = makeTextCapability({ ready: false, outbox });
-        const completion = { kind: 'email_approval_card', draftUid: 9, edits: 1 } as const;
+        const completion = { kind: 'email_approval_card', draftUid: 9 } as const;
 
         await cap.sendText(createChannelId('ch-1'), 'Hello', { completion });
         await cap.sendText(createChannelId('ch-1'), 'Hello');

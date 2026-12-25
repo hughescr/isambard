@@ -336,10 +336,18 @@ describe('OutboxBackend', () => {
         const embed = { title: 'title', futureDiscordField: { key: 1 } };
         const queued = item({
             payload:    { text: 'message', embeds: [embed] },
-            completion: { kind: 'email_approval_card', draftUid: 7, edits: 2 },
+            completion: { kind: 'email_approval_card', draftUid: 7 },
         });
         seedRaw(queued.dedupeKey, JSON.stringify({ ...queued, progress: {} }));
         expect(await backend.dequeue('discord')).toStrictEqual([read(queued)]);
+    });
+
+    test('dequeue still reads an approval card that an older version queued, with its edit count and the card it replaced', async () => {
+        const queued = item({ type: 'email_approval', completion: { kind: 'email_approval_card', draftUid: 7 } });
+        const stored = { ...queued, completion: { ...queued.completion, edits: 2, previousCard: { channelId: 'admin-ch', messageId: 'card-1', draftUid: 6 } } };
+        seedRaw(queued.dedupeKey, JSON.stringify(stored));
+        expect(await backend.dequeue('discord')).toStrictEqual([read(queued)]);
+        expect(logger.warn.mock.calls).toEqual([]);
     });
 
     test('dequeue logs a failed malformed-row delete and keeps other valid items when SQLite only aborts the statement', async () => {
@@ -438,7 +446,7 @@ describe('OutboxBackend', () => {
 
     describe.each(rewrites)('$name', ({ run, progress }) => {
         test('updates progress in place and renews the expiry', async () => {
-            const queued = item({ progress: REPLAY_PROGRESS, completion: { kind: 'email_approval_card', draftUid: 7, edits: 2 } });
+            const queued = item({ progress: REPLAY_PROGRESS, completion: { kind: 'email_approval_card', draftUid: 7 } });
             await backend.enqueue(queued);
             now += 1000;
             await run(backend, queued);

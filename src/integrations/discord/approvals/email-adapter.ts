@@ -55,11 +55,12 @@ function tooManyToAllowlist(count: number): string {
  * Every decision (approve, opening approve + allowlist, the allowlist select, the reject modal)
  * runs holding the card exclusively on the {@link ApprovalCardEditGate}, and first reads the
  * card fresh from Discord: nothing proceeds unless the clicked uid is the one the card's live
- * controls act on now (#158), so a button left on a card edited to a newer draft, or a card
- * already decided, can never approve or reject anything. The decision then runs under the
+ * controls act on now (#158), so a button or a form left over from a card that is grey or already
+ * decided can never approve or reject anything. The decision then runs under the
  * draft's own key (card key first, draft key second), which refuses a draft that is gone,
- * superseded or already decided. A refusal is explained to the admin privately and leaves the
- * card as it is — except a vanished draft, whose card is marked so.
+ * superseded or already decided: the card of an amended draft's old version can keep its buttons
+ * for a time, and this check makes them harmless. A refusal is explained to the admin privately
+ * and leaves the card as it is — except a vanished draft, whose card is marked so.
  *
  * **Authorization**: Delegated to Discord channel permissions on the admin review channel
  * (top-level `config.adminDiscordChannelId`).

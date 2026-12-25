@@ -9,7 +9,6 @@ import type { Message, MessageCreateOptions, TextChannel } from 'discord.js';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockWithDiscordRetry, originalWithDiscordRetry } from '../../../setup';
 import { createChannelId } from '@/agent/types';
-import type { EmailApprovalCardPresenter } from '@/integrations/discord/approvals/email-approval-cards';
 import { describeDiscardedMessage } from '@/integrations/discord/outbox-discard-notice';
 import { createOutboxReplayDeliverFn, deliveryTokenFor, maxPartTextLengthFor, type OutboxReplayDeps } from '@/integrations/discord/outbox-replay';
 import type { ServiceHealthRegistry } from '@/services/health-registry';
@@ -334,27 +333,20 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(codes()).toEqual([deliveryTokenFor(item, 0), deliveryTokenFor(item, 1), deliveryTokenFor(item, 2)]);
         });
 
-        test('before an approval card was linked, a new process links the posted card, though its draft moved on', async () => {
+        test('after an approval card was posted, a new process does not post it again, though its draft moved on', async () => {
             const { channel, send, nextDeath } = fakeChannel(['post then die']);
-            const completion = { kind: 'email_approval_card', draftUid: 7, edits: 0 } as const;
-            const cards = {
-                inspectQueuedCard:   mock(async () => ({ obsolete: false })),
-                reconcileQueuedCard: mock(async () => undefined),
-                retirePreviousCard:  mock(async () => undefined),
-            };
-            const emailApprovalCards = cards as unknown as EmailApprovalCardPresenter;
+            const completion = { kind: 'email_approval_card', draftUid: 7 } as const;
+            const emailApprovalCards = { isObsolete: mock(async () => false) };
             await backend.enqueue(makeItem({ type: 'email_approval', payload: { embeds: [{ title: 'Approve?' }] }, completion }));
             const died = nextDeath();
             void startProcess(channel, { emailApprovalCards }).drain('discord');
             await died;
-            expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
-            cards.inspectQueuedCard.mockImplementation(async () => ({ obsolete: true }));
+            emailApprovalCards.isObsolete.mockImplementation(async () => true);
 
             expect(await startProcess(channel, { emailApprovalCards }).drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
 
             expect(send).toHaveBeenCalledTimes(1);
-            expect(cards.reconcileQueuedCard.mock.calls as unknown[]).toEqual([[completion, { channelId: 'ch-1', messageId: 'm0' }]]);
-            expect(cards.retirePreviousCard).not.toHaveBeenCalled();
+            expect(rows()).toEqual([]);
         });
     });
 
@@ -536,23 +528,16 @@ describe('an outbox row whose send may have gone unacknowledged', () => {
             expect(notices).toEqual([]);
         });
 
-        test('a posted approval card is linked to its action', async () => {
+        test('a posted approval card is found, and not posted again', async () => {
             const { channel, send } = fakeChannel(['post then time out']);
-            const completion = { kind: 'email_approval_card', draftUid: 7, edits: 0 } as const;
-            const cards = {
-                inspectQueuedCard:   mock(async () => ({ obsolete: false })),
-                reconcileQueuedCard: mock(async () => undefined),
-                retirePreviousCard:  mock(async () => undefined),
-            };
+            const completion = { kind: 'email_approval_card', draftUid: 7 } as const;
             await backend.enqueue(makeItem({ type: 'email_approval', payload: { embeds: [{ title: 'Approve?' }] }, completion }));
-            const drainer = startProcess(channel, { maxAttempts: 1, emailApprovalCards: cards as unknown as EmailApprovalCardPresenter });
+            const drainer = startProcess(channel, { maxAttempts: 1, emailApprovalCards: { isObsolete: async () => false } });
             await drainer.drain('discord');
-            expect(cards.reconcileQueuedCard).not.toHaveBeenCalled();
             jest.setSystemTime(new Date(LATER));
 
             expect(await drainer.drain('discord')).toEqual({ ...NOTHING, delivered: 1 });
 
-            expect(cards.reconcileQueuedCard.mock.calls as unknown[]).toEqual([[completion, { channelId: 'ch-1', messageId: 'm0' }]]);
             expect(send).toHaveBeenCalledTimes(1);
             expect(rows()).toEqual([]);
         });

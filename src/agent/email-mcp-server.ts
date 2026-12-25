@@ -11,7 +11,7 @@ import { amendError, counted, displayName } from './email-tool-text';
 import { mcpTextResult, withHealthGuard, withWriteHealthGuard } from './mcp-helpers';
 import { EmailFolder, READABLE_EMAIL_FOLDERS } from '@/config';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The MCP server is the email integration's public agent-facing boundary.
-import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatEmailContentLines, formatMailboxMessageRef, hasDecisionMarker, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type ComposedEmailBody, type DraftApprovalMeta, type EmailBodyFormat, type WildDuckAttachment, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
+import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatEmailContentLines, formatMailboxMessageRef, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type ComposedEmailBody, type EmailBodyFormat, type WildDuckAttachment, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
 import type { DeliveryCheck, ServiceHealthRegistry, ReconnectionLoop, TokenBucketRateLimiter } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 import { createDeadline, openContainedForRead } from '@/utils';
@@ -122,17 +122,19 @@ export type RestrictedMailboxNotification = MailboxMessageRef;
 
 /**
  * How a draft was shown to the admin: a new card (`posted`, or `queued` in the outbox while
- * Discord is offline), the amended draft's existing card edited in place (`updated`), the draft
- * not found (`missing`), or no card at all (`failed`).
+ * Discord is offline), the draft not found (`missing`), or no card at all (`failed`).
  */
-export type ApprovalCardPresentation = 'posted' | 'updated' | 'queued' | 'missing' | 'failed';
+export type ApprovalCardPresentation = 'posted' | 'queued' | 'missing' | 'failed';
 
 /** The admin approval cards the email tools drive (#158); implemented by the Discord presenter. */
 export interface EmailApprovalCardPort {
-    /** Show draft `uid` to the admin; `previousUid` is the draft it replaces (amend only). */
+    /**
+     * Show draft `uid` to the admin on a new card. `previousUid` is the draft it replaces (amend
+     * only), which can no longer be approved; its card is marked replaced when it can be found.
+     */
     present(uid: number, previousUid?: number): Promise<ApprovalCardPresentation>
-    /** Mark a just-deleted draft's card deleted (read before the delete); never throws. */
-    markDeleted(draft: WildDuckMessage, uid: number): Promise<void>
+    /** Mark a just-deleted draft's card deleted (`draft` was read before the delete); true when a card was marked. Never throws. */
+    markDeleted(draft: WildDuckMessage, uid: number): Promise<boolean>
     /**
      * Mark `oldUid` replaced by `newUid` when an amend could not delete it; false when that failed
      * too. Called holding `email-draft:<oldUid>`, so it must not take that key (the gate is not re-entrant).
@@ -392,17 +394,17 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
     }
 
     /**
-     * Show the draft to the admin for approval. An amend passes the draft it replaced and the new
-     * edit count, so the admin's existing card can be edited in place. `notes` (a rate limit
-     * warning, or an amend's carry notes and warnings) ends every result text.
+     * Show the draft to the admin for approval. An amend passes the UID of the draft it replaced,
+     * so that draft's card can be marked replaced. `notes` (a rate limit warning, or an amend's
+     * carry notes and warnings) ends every result text.
      */
-    async function requestApproval(draftUid: number, notes: string, previous?: { uid: number, edits: number }): Promise<CallToolResult> {
+    async function requestApproval(draftUid: number, notes: string, previousUid?: number): Promise<CallToolResult> {
         // Not on allowlist (or replyAll, or an amend) — request admin approval. The card is posted
         // through the Discord outbox when Discord is offline, so a failure here is exceptional.
         let presentation: ApprovalCardPresentation = 'posted';
         if(approvalCards) {
             try {
-                presentation = await approvalCards.present(draftUid, previous?.uid);
+                presentation = await approvalCards.present(draftUid, previousUid);
             } catch (error) {
                 logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send outbound approval request' });
                 presentation = 'failed';
@@ -411,9 +413,6 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
 
         const draftRef = `${EmailFolder.Drafts}:${draftUid}`;
         switch(presentation) {
-            case 'updated': {
-                return mcpTextResult(`Draft saved as ${draftRef}; the admin's approval card was updated in place (edit ${previous?.edits}).${notes}`);
-            }
             case 'missing': {
                 return { content: [{ type: 'text' as const, text: `Draft ${draftRef} not found after upload.${notes}` }], isError: true };
             }
@@ -848,25 +847,22 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                         // meanwhile is seen and its draft kept; the card is marked from this read
                         // after the key is released (lock order is card key, then draft key). Both
                         // WildDuck calls share one DELETE_DRAFT_DEADLINE_MS budget.
-                        const deletion = await withDraftLock(uid, DELETE_DRAFT_DEADLINE_MS, async (signal): Promise<{ draft: WildDuckMessage, meta: DraftApprovalMeta } | CallToolResult> => {
+                        const deletion = await withDraftLock(uid, DELETE_DRAFT_DEADLINE_MS, async (signal): Promise<{ draft: WildDuckMessage } | CallToolResult> => {
                             const draft = await wildDuckClient.getMessage(EmailFolder.Drafts, uid, signal);
                             if(!draft) {
                                 return { content: [{ type: 'text' as const, text: `Draft ${draftRef} not found.` }], isError: true };
                             }
-                            const meta = readDraftApprovalMeta(draft.metaData);
                             // Stryker disable next-line LlmComparison: readDraftApprovalMeta drops undefined keys and parsed() never yields null, so approval is a marker object or absent and != null agrees with !== undefined.
-                            if(meta.approval !== undefined) {
+                            if(readDraftApprovalMeta(draft.metaData).approval !== undefined) {
                                 return { content: [{ type: 'text' as const, text: `Draft ${draftRef} has an admin approval recorded; it can't be deleted.` }], isError: true };
                             }
                             await wildDuckClient.deleteMessage(EmailFolder.Drafts, uid, signal);
-                            return { draft, meta };
+                            return { draft };
                         });
                         if('content' in deletion) {
                             return deletion;
                         }
-                        const { draft, meta } = deletion;
-                        await approvalCards?.markDeleted(draft, uid);
-                        const cardNote = approvalCards && meta.card && !hasDecisionMarker(meta) ? ' The admin\'s approval card was marked deleted.' : '';
+                        const cardNote = await approvalCards?.markDeleted(deletion.draft, uid) === true ? ' The admin\'s approval card was marked deleted.' : '';
                         return mcpTextResult(`Draft ${draftRef} deleted.${cardNote}`);
                     })),
                 { annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } }
@@ -874,7 +870,7 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
 
             tool(
                 'amendAndResubmitDraft',
-                `Amend a pending or rejected draft and resubmit it for admin approval. Reads the existing draft, applies your changes, and re-uploads it as a new draft UID, replacing the old one. The new version keeps the draft's Cc addresses and attachments unless you override them (cc, removeAttachments), and adds the files you name in addAttachments; kept and added together it carries at most ${MAX_ATTACHMENTS} attachments, ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} in all. The result says how many Cc addresses and attachments the stored new version has, and warns if they differ from what was intended or could not be confirmed. Omitting body keeps the draft's text and its HTML version; a new markdown body replaces both, and a new plain-text body removes the HTML version; the result says which, and warns if the stored HTML version is not what was uploaded. ${AMEND_THREADING_DESCRIPTION} A pending draft's approval card is updated in place; a rejected draft gets a new card. A draft the admin has approved cannot be amended.`,
+                `Amend a pending or rejected draft and resubmit it for admin approval. Reads the existing draft, applies your changes, and re-uploads it as a new draft UID, replacing the old one. The new version keeps the draft's Cc addresses and attachments unless you override them (cc, removeAttachments), and adds the files you name in addAttachments; kept and added together it carries at most ${MAX_ATTACHMENTS} attachments, ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} in all. The result says how many Cc addresses and attachments the stored new version has, and warns if they differ from what was intended or could not be confirmed. Omitting body keeps the draft's text and its HTML version; a new markdown body replaces both, and a new plain-text body removes the HTML version; the result says which, and warns if the stored HTML version is not what was uploaded. ${AMEND_THREADING_DESCRIPTION} The new version gets its own approval card, and the old version can no longer be approved. If the old version could not be removed, no card is posted and the result says what to do. A draft the admin has approved cannot be amended.`,
                 {
                     message:           draftsMailboxMessageRefSchema.describe('The pending or rejected draft to amend, in Drafts:UID format'),
                     subject:           z.string().optional().describe('New subject line (omit to keep the original)'),
@@ -926,8 +922,14 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                             return amended;
                         }
 
+                        if(!amended.replaced) {
+                            // The old version can still be approved from its own card, so the new one gets none.
+                            const newRef = `${EmailFolder.Drafts}:${amended.newUid}`;
+                            return amendError(`The new version is saved as ${newRef}, but the previous version ${draftRef} could be neither deleted nor marked as replaced. No approval card was posted for ${newRef}, so that only one version can be approved. Delete ${draftRef} with deleteDraft, then call amendAndResubmitDraft on ${newRef} with the same senderProfile and no other change to post its card. If ${draftRef} has been approved meanwhile, delete ${newRef} instead.${amended.notes}`);
+                        }
+
                         // Always route through approval — amended drafts require human review.
-                        return requestApproval(amended.newUid, amended.notes, { uid, edits: amended.edits });
+                        return requestApproval(amended.newUid, amended.notes, uid);
                     })),
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),

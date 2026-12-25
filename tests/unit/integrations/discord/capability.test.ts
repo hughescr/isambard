@@ -252,7 +252,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
     test('copies a completion onto the queued item and omits it when none is given', async () => {
         const outbox = makeOutboxBackend();
         const { cap } = makeCapability(false, outbox);
-        const completion = { kind: 'email_approval_card', draftUid: 9, edits: 1 } as const;
+        const completion = { kind: 'email_approval_card', draftUid: 9 } as const;
 
         await cap.sendToChannel(createChannelId('channel-1'), 'Hello', { completion });
         await cap.sendToChannel(createChannelId('channel-1'), 'Hello');
