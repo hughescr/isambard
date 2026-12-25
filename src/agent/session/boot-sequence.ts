@@ -22,7 +22,9 @@
  *  3. Open the ingress gate with the ids whose replay completed — always, even when nothing
  *     replayed, so a boot with no crash-recovery work still starts draining buffered live
  *     messages. A buffered message whose replay did not complete drains too, as a live one.
- *  4. Submit the catch-up envelope, only when there is unread mail left after replay.
+ *
+ * The caller then submits its own merged boot envelope with the unread mail
+ * (`submitMergedBootEnvelope` in `src/integrations/discord/setup/catchup-setup.ts`).
  *
  * @module agent/session/boot-sequence
  */
@@ -59,28 +61,6 @@ export interface RunBootSequenceParams<TReplayedMessage extends { id: string }> 
      * `replayUnhandled()` returned at least one message.
      */
     submitReplay:    (messages: readonly TReplayedMessage[]) => Promise<ReadonlySet<string>>
-    /**
-     * Submits the catch-up envelope. Called only when `unreadCount() > 0`.
-     *
-     * R1: the only production caller is the session supervisor (`src/app/runtime.ts`), which
-     * runs this through the Discord adapter's `runConductorInboxInit` (`catchup-setup.ts`, via
-     * {@link BootRecoveryRuntime.runBoot}); that adapter passes `() => Promise.resolve()` here
-     * unconditionally — the boot bundle and the Discord catch-up merge into ONE envelope built AFTER this whole sequence resolves
-     * (`submitMergedBootEnvelope`), so this seam is deliberately a no-op in production. It (and
-     * `unreadCount` below) is retained rather than removed because it is still real,
-     * independently-testable behaviour this module owns and exercises in its own test suite —
-     * a future second caller (or a return to a narrower per-source catch-up) can use it again
-     * without a signature change. The actual "does this boot have anything to report" gate lives
-     * in `catchup-setup.ts`'s `submitMergedBootEnvelope`, not here.
-     */
-    submitCatchUp:   () => Promise<void>
-    /**
-     * Current unread-message count, read after replay has been submitted — gates `submitCatchUp`
-     * above. See that field's doc: `runConductorInboxInit` feeds this a value but the callback it
-     * gates is a no-op, so in production this only affects the returned `catchUpSubmitted` flag,
-     * which that caller does not read either.
-     */
-    unreadCount:     () => number
     ingressGate:     BootIngressGate
     /** Records durable completion milestones for boot recovery. */
     logger:          Pick<Logger, 'info'>
@@ -89,9 +69,7 @@ export interface RunBootSequenceParams<TReplayedMessage extends { id: string }> 
 /** What {@link runBootSequence} resolves with. */
 export interface RunBootSequenceResult {
     /** How many messages `replayUnhandled()` returned (0 when nothing needed replaying). */
-    replayedCount:    number
-    /** Whether the catch-up envelope was submitted. */
-    catchUpSubmitted: boolean
+    replayedCount: number
 }
 
 /** What {@link BootRecoveryRuntime.loadRecovery} resolves with. */
@@ -132,7 +110,7 @@ export interface BootRecoveryAdapter {
 export async function runBootSequence<TReplayedMessage extends { id: string }>(
     params: RunBootSequenceParams<TReplayedMessage>
 ): Promise<RunBootSequenceResult> {
-    const { recovery, deliver, replayUnhandled, submitReplay, submitCatchUp, unreadCount, ingressGate, logger } = params;
+    const { recovery, deliver, replayUnhandled, submitReplay, ingressGate, logger } = params;
 
     // The gate must open exactly once no matter what fails above it — a rejection here would
     // otherwise leave it in `buffering` forever, silently buffering every live message until a
@@ -159,11 +137,5 @@ export async function runBootSequence<TReplayedMessage extends { id: string }>(
         logger.info({ replayedCount: replayedIds.size, msg: 'Boot recovery: ingress gate opened' });
     }
 
-    let catchUpSubmitted = false;
-    if(unreadCount() > 0) {
-        await submitCatchUp();
-        catchUpSubmitted = true;
-    }
-
-    return { replayedCount, catchUpSubmitted };
+    return { replayedCount };
 }
