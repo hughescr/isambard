@@ -2683,39 +2683,10 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
 
         expect(captured).toHaveLength(1);
         expect(captured[0]?.ledgerStore).toBe(result.ledgerStore);
-        expect(captured[0]?.conductor).toBe(result.conductor);
+        // The inner conductor: the wrapper result.conductor shares its subscribeTurn.
+        expect(captured[0]?.conductor.subscribeTurn).toBe(result.conductor.subscribeTurn);
         expect(captured[0]?.clock).toBe(h.clock);
         expect(captured[0]?.onThinkingContentUpdate).toBe(onThinkingContentUpdate);
-    });
-
-    it('P14: the two sessions get distinct generator and budget instances', async () => {
-        const conversation = build();
-        const perch = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        const captured = captureAttachments();
-
-        await createConversationConductor(conversation.params);
-        await createPerchConductor(perch.params);
-
-        expect(captured).toHaveLength(2);
-        expect(captured[0]?.generator).not.toBe(captured[1]?.generator);
-        expect(captured[0]?.budget).not.toBe(captured[1]?.budget);
-    });
-
-    it('the attached budget reads the session clock: spent at once, open again after 12 s of clock time', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        const captured = captureAttachments();
-
-        await createConversationConductor(h.params);
-        const budget = captured[0].budget;
-
-        expect(budget.shouldGenerate()).toBe(true);
-        expect(budget.shouldGenerate()).toBe(false);
-        h.clock.advance(11_999);
-        expect(budget.shouldGenerate()).toBe(false);
-        h.clock.advance(1);
-        expect(budget.shouldGenerate()).toBe(true);
     });
 
     it('the attached generator speaks with the identity read at construction', async () => {
@@ -2725,49 +2696,100 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
         mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Chasing the thread');
 
         await createConversationConductor(h.params);
-        const synopsis = await captured[0].generator.generateSynopsis({ phase: 'thinking', userMessage: 'what next' });
+        const synopsis = await captured[0].generator.generateSynopsis({ phase: 'thinking', userMessage: 'what next' }, new AbortController());
 
         expect(synopsis).toBe('Chasing the thread');
         const systemPrompt = mockGenerateTextWithSystemPrompt.mock.calls.at(-1)?.[0] as string[];
         expect(systemPrompt[0]).toContain('I am Izzy');
     });
 
-    it('#106: the attached generator reads the session clock, not the wall clock', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-        const captured = captureAttachments();
-        mockGenerateTextWithSystemPrompt.mockResolvedValue('status');
-
-        await createConversationConductor(h.params);
-        const { generator } = captured[0];
-
-        await generator.generateSynopsis({ phase: 'thinking', userMessage: 'first' });
-        expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-        // Still within the generator's 2s Haiku cooldown on h.clock — served from cache, not a new call.
-        h.clock.advance(1999);
-        await generator.generateSynopsis({ phase: 'thinking', userMessage: 'second' });
-        expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-        // Past the cooldown on h.clock — a new Haiku call fires. This fails if sessions.ts wired
-        // Date.now() (or any clock other than h.clock) into the generator's `now`.
-        h.clock.advance(2);
-        await generator.generateSynopsis({ phase: 'thinking', userMessage: 'third' });
-        expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-    });
-
-    it('end to end: a seeded turn on the conversation ledger gets its synopsis from the real producer', async () => {
-        const h = build();
+    it('end to end: turns that open at the same time in both sessions each get their synopsis', async () => {
+        const conversation = build();
+        const perch = buildPerch();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
         (turnSynopsisModule.attachTurnSynopsis as unknown as { mockRestore: () => void }).mockRestore();
-        mockGenerateTextWithSystemPrompt.mockResolvedValue('Chasing the thread');
+        mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Chasing the thread').mockResolvedValueOnce('Tidying notes');
 
-        const { ledgerStore } = await createConversationConductor(h.params);
-        ledgerStore.dispatch({
-            type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', seed: 'find the bug' }, at: new Date(0),
-        });
+        const sessions = [await createConversationConductor(conversation.params), await createPerchConductor(perch.params)];
+        for(const { ledgerStore } of sessions) {
+            ledgerStore.dispatch({ type: 'turn_submitted', envelope: { id: 'env-1', kind: 'discord', seed: 'find the bug' }, at: new Date(0) });
+        }
         await flush();
 
-        expect(ledgerStore.get().turn?.synopsis).toBe('Chasing the thread');
+        expect(sessions.map(({ ledgerStore }) => ledgerStore.get().turn?.synopsis)).toEqual(['Chasing the thread', 'Tidying notes']);
+    });
+
+    describe('a shutdown while a synopsis call is under way', () => {
+        /** A session of `role` whose turn has a synopsis call under way that has not answered yet. */
+        async function openWithCallUnderWay(role: 'conversation' | 'perch') {
+            jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
+            (turnSynopsisModule.attachTurnSynopsis as unknown as { mockRestore: () => void }).mockRestore();
+            const answer = deferred<string>();
+            mockGenerateTextWithSystemPrompt.mockReturnValueOnce(answer.promise);
+            const h = role === 'perch' ? buildPerch() : build();
+            const { conductor, ledgerStore } = role === 'perch' ? await createPerchConductor(h.params) : await createConversationConductor(h.params as CreateConversationConductorParams);
+            const opening = conductor.open();
+            await flush();
+            h.instances[0].emit(frames.init('sess-1'));
+            await opening;
+            const turn = conductor.submit({ id: 'env-1', mode: 'query', kind: 'notification', text: 'look', synopsisSeed: 'find the bug', createdAt: new Date(0) }, { priority: 'normal' });
+            await flush();
+            const signal = mockGenerateTextWithSystemPrompt.mock.calls[0]?.[2]?.abortController?.signal;
+            return { ...h, conductor, ledgerStore, answer, turn, signal };
+        }
+
+        it.each(['conversation', 'perch'] as const)('%s: a turn that ends in the grace period still gets its answer out, and its synopsis call is stopped', async (role) => {
+            const { conductor, ledgerStore, instances, answer, turn, signal } = await openWithCallUnderWay(role);
+            const send = jest.fn(async () => ({ kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['msg-1'] }));
+            const delivery = (async () => {
+                const { envelopeId } = await turn;
+                await flush();
+                return conductor.deliver(envelopeId, send);
+            })();
+
+            const stopping = conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            instances[0].emit(frames.resultSuccess());
+            await stopping;
+
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(await delivery).toEqual({ outcome: 'committed', disposition: 'sent' });
+            expect(signal?.aborted).toBe(true);
+            answer.resolve('Chasing the thread');
+            await flush();
+            expect(ledgerStore.get().turn).toBeNull();
+        });
+
+        it.each(['conversation', 'perch'] as const)('%s: stops the synopsis call of a turn that no result frame ends once the conductor has shut down, and drops its late answer', async (role) => {
+            const { conductor, ledgerStore, clock, answer, turn, signal } = await openWithCallUnderWay(role);
+
+            const stopping = conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            clock.advance(4999);
+            await flush();
+            expect(signal?.aborted).toBe(false);
+            clock.advance(1);
+            await stopping;
+            expect(signal?.aborted).toBe(true);
+            expect(await turn).toMatchObject({ status: 'interrupted', cancellationSource: 'shutdown' });
+
+            answer.resolve('Chasing the thread');
+            await flush();
+            // The ledger still has the turn, so only the stopped call keeps the line away from it.
+            expect(ledgerStore.get().turn?.id).toBe('env-1');
+            expect(ledgerStore.get().turn?.synopsis).toBeUndefined();
+        });
+
+        it('stops the synopsis call also when the shutdown of the conductor fails, and passes the error on', async () => {
+            const { conductor, clock, journal, signal } = await openWithCallUnderWay('conversation');
+            const failure = new Error('the journal is closed');
+            jest.spyOn(journal, 'append').mockImplementation(() => {
+                throw failure;
+            });
+
+            const stopping = conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            clock.advance(5000);
+
+            await expect(stopping).rejects.toBe(failure);
+            expect(signal?.aborted).toBe(true);
+        });
     });
 });

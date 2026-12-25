@@ -70,6 +70,7 @@ describe('perch slot rollover and a requested reopen', () => {
             config:              PERCH_CONFIG,
             getCurrentLocalHour: () => 14,
             logger,
+            timeHeader:          () => 'TIME-HEADER',
             slotHooks:           {
                 onSlotStart: () => undefined,
                 // Exactly what src/app/sessions.ts's perch factory does at a slot boundary.
@@ -141,6 +142,7 @@ describe('perch slot rollover and a requested reopen', () => {
             config:              PERCH_CONFIG,
             getCurrentLocalHour: () => 14,
             logger,
+            timeHeader:          () => 'TIME-HEADER',
             slotHooks:           { onSlotStart: () => undefined, onSlotEnd },
         });
 

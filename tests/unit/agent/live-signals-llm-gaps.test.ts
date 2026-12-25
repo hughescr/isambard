@@ -27,8 +27,8 @@ const NO_FEATURES = {
 function deps(overrides: Partial<LiveSignalsDepsInternal> = {}): LiveSignalsDepsInternal {
     return {
         timezone:           TIMEZONE,
-        getRecentTools:     () => [],
-        getRecentChannels:  () => [],
+        getLastTool:        () => undefined,
+        getLastChannel:     () => undefined,
         resolveChannelName: () => undefined,
         getPreviousStatus:  () => undefined,
         ...overrides,
@@ -105,7 +105,7 @@ describe('LiveSignals LLM-mutant gaps', () => {
         });
 
         test('without an injected millisecond clock, ages are measured against the current instant exactly', async () => {
-            const live = new LiveSignals(deps({ getRecentTools: () => [{ toolName: 'search', timestamp: MIDDAY_LA - 59_999 }] }));
+            const live = new LiveSignals(deps({ getLastTool: () => ({ toolName: 'search', timestamp: MIDDAY_LA - 59_999 }) }));
 
             const signals = await live.snapshot();
 
@@ -117,9 +117,7 @@ describe('LiveSignals LLM-mutant gaps', () => {
         test('a synchronous source throwing a value that is no Error gives the log that value, which prints only its type', async () => {
             const debugSpy = spyOn(loggerModule.logger, 'debug');
             const signals = await new LiveSignals(deps({
-                getRecentTools: () => {
-                    throw 'PRIVATE';
-                },
+                getLastTool: () => { throw 'PRIVATE'; },
             })).snapshot();
 
             expect(signals.some(signal => signal.kind === 'tool')).toBe(false);

@@ -11,8 +11,8 @@ function deps(overrides: Partial<LiveSignalsDepsInternal> = {}): LiveSignalsDeps
         timezone:           'UTC',
         now:                () => DateTime.fromMillis(NOW, { zone: 'UTC' }),
         nowMs:              () => NOW,
-        getRecentTools:     () => [],
-        getRecentChannels:  () => [],
+        getLastTool:        () => undefined,
+        getLastChannel:     () => undefined,
         resolveChannelName: () => undefined,
         getPreviousStatus:  () => undefined,
         idleSignalsConfig:  {
@@ -49,7 +49,7 @@ describe('LiveSignals boundary contracts', () => {
 
     test('relative age reports completed minutes rather than rounding up', async () => {
         const signals = await new LiveSignals(deps({
-            getRecentTools: () => [{ toolName: 'search', timestamp: NOW - 119_000 }],
+            getLastTool: () => ({ toolName: 'search', timestamp: NOW - 119_000 }),
         })).snapshot();
         expect(signals.find(signal => signal.kind === 'tool')?.content).toBe('1m ago: search');
     });

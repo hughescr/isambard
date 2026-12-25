@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, setSystemTime } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from '@anthropic-ai/claude-agent-sdk';
 import { mockGenerateTextWithSystemPrompt, mockLogger, originalGenerateTextWithSystemPrompt } from '../../../setup';
 import { SYNOPSIS_SEED_CAP } from '@/agent/session/envelope';
@@ -17,15 +17,6 @@ import { truncateToWordBoundary } from '@/utils';
  * as a document to comment on and Haiku narrates the task instead of answering it.
  */
 const CLOSING_ASK = "Izzy's status line right now (first person, under 40 characters, nothing else):";
-
-/**
- * The clock every `createSynopsisGenerator` call in this file injects. Reads `Date.now()`, so
- * every existing `setSystemTime(...)`-driven cooldown/boundary test below is unchanged: `setSystemTime`
- * patches the engine's `Date` globally, and this closure reads straight through it, exactly like
- * the direct `Date.now()` calls it replaces used to. The dedicated "reads the injected clock, not
- * the wall clock" test further down uses its own locally-scoped `now` instead of this one.
- */
-const now = (): number => Date.now();
 
 describe('ToolDescriptions', () => {
     it('should contain descriptions for all memory tools', () => {
@@ -336,14 +327,9 @@ describe('SynopsisGenerator', () => {
             // Logger mocks may have been corrupted by another test modifying the logger object
             // This is a known issue with context-builder-loading.test.ts
         }
-        // P14: cooldown/cache/in-flight state now lives per-instance (createSynopsisGenerator's
-        // own closure), so a fresh `generator` per test — the existing pattern throughout this file —
-        // already gives test isolation with no module-level reset needed.
     });
 
     afterEach(() => {
-        // Reset system time in case any test used setSystemTime
-        setSystemTime();
         mockGenerateTextWithSystemPrompt.mockReset();
         mockGenerateTextWithSystemPrompt.mockImplementation(originalGenerateTextWithSystemPrompt);
     });
@@ -371,21 +357,18 @@ describe('SynopsisGenerator', () => {
                     },
                 ],
             ])('should %s', async (_name, identityContext, assertSystem) => {
-                const generator = createSynopsisGenerator({ identityContext, now });
+                const generator = createSynopsisGenerator({ identityContext });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const system = (mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[])[0];
                 assertSystem(system);
             });
 
             it('should describe every labelled section the user prompt can carry', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const system = (mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[])[0];
                 expect(system).toContain('"Question being answered"');
@@ -398,36 +381,27 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should describe the "Doing right now" section exactly as the user prompt builds it', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const system = (mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[])[0];
                 expect(system).toContain('- "Doing right now": the current phase. For a tool call, also the tool, what it does, and the arguments. When any reply text has been written, also the newest part of it.');
             });
 
             it('should tell the model the previous status is there to be varied from', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const system = (mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[])[0];
                 expect(system).toContain('- "Previous status": the thought shown last time. Write a different one.');
             });
 
             it('should forbid third person, filler and meta-commentary, and end with the output rule', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const system = (mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[])[0];
                 expect(system).toContain('Third person, or naming Izzy');
@@ -438,12 +412,9 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should show good and bad output examples, after the Never list and before the output rule', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const system = (mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[])[0];
                 expect(system).toContain('## Examples');
@@ -470,12 +441,9 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should keep the instructions out of the user prompt (system and user are sent separately)', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Identity 9x7z',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Identity 9x7z' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain("You write Izzy's Discord status line");
@@ -483,12 +451,9 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should send the system prompt as the [text, SYSTEM_PROMPT_DYNAMIC_BOUNDARY] array form for prompt caching', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Identity 9x7z',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Identity 9x7z' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const system = mockGenerateTextWithSystemPrompt.mock.calls[0][0] as string[];
                 expect(Array.isArray(system)).toBe(true);
@@ -498,17 +463,10 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should build the system prompt once per instance and hand the same array to every call', async () => {
-                const baseTime = 2_000_000;
-                setSystemTime(new Date(baseTime));
+                const generator = createSynopsisGenerator({ identityContext: 'Identity 9x7z' });
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Identity 9x7z',
-                    now,
-                });
-
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
-                setSystemTime(new Date(baseTime + 2001));
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
                 expect(mockGenerateTextWithSystemPrompt.mock.calls[1][0]).toBe(mockGenerateTextWithSystemPrompt.mock.calls[0][0]);
@@ -517,10 +475,7 @@ describe('SynopsisGenerator', () => {
 
         describe('prompt construction - user prompt: whole document', () => {
             it('should emit every section, in order, separated by blank lines', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'using_tool',
@@ -533,7 +488,7 @@ describe('SynopsisGenerator', () => {
                     subagentSummary: 'Scout is scanning docs.',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toBe([
@@ -560,25 +515,16 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should append the "Previous status" section last, after Background work', async () => {
-                const baseTime = 3_000_000;
-                setSystemTime(new Date(baseTime));
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValue('Chasing a hunch 9x7z');
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Question 9x7z' });
-
-                setSystemTime(new Date(baseTime + 2001));
                 await generator.generateSynopsis({
                     phase:           'responding',
                     userMessage:     'Question 9x7z',
                     subagentSummary: 'Sub 9x7z',
-                });
+                    previousStatus:  'Chasing a hunch 9x7z',
+                }, new AbortController());
 
-                const user = mockGenerateTextWithSystemPrompt.mock.calls[1][1];
+                const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toBe([
                     '## Question being answered',
                     'Question 9x7z',
@@ -597,27 +543,21 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should emit only the "Doing right now" section when nothing else is present', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: '',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toBe(`## Doing right now\nPhase: Just received the question, starting to think\n\n${CLOSING_ASK}`);
             });
 
             it('should keep sections in the fixed order even when the middle ones are missing', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'responding',
@@ -626,7 +566,7 @@ describe('SynopsisGenerator', () => {
                     subagentSummary: 'Sub 9x7z',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toBe([
@@ -651,10 +591,7 @@ describe('SynopsisGenerator', () => {
             // Without a question at the end, the sections read as a document to comment on, and
             // Haiku answers with narration ("Looking at what's happening here: Craig is...").
             it.each<SynopsisContext['phase']>(['thinking', 'using_tool', 'responding'])('should end the %s user prompt with the ask', async (phase) => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 await generator.generateSynopsis({
                     phase,
@@ -664,7 +601,7 @@ describe('SynopsisGenerator', () => {
                     accumulatedText: 'Let me look 9x7z',
                     recentToolCalls: ['Grep'],
                     subagentSummary: 'Scout is scanning docs 9x7z',
-                });
+                }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toEndWith(`\n\n${CLOSING_ASK}`);
@@ -676,17 +613,14 @@ describe('SynopsisGenerator', () => {
 
         describe('prompt construction - "Question being answered" section', () => {
             it('should include the user message under its own heading', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'How do I implement authentication?',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Question being answered\nHow do I implement authentication?');
@@ -697,10 +631,7 @@ describe('SynopsisGenerator', () => {
             // `LedgerTurn.seed`, so a divergent local cap here would be silently unreachable —
             // raising it to give Haiku more context would change nothing at all.
             it('should truncate the user message to the first SYNOPSIS_SEED_CAP characters', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const longMessage = `${'q'.repeat(SYNOPSIS_SEED_CAP)}TAIL9x7z`;
                 const context: SynopsisContext = {
@@ -708,7 +639,7 @@ describe('SynopsisGenerator', () => {
                     userMessage: longMessage,
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain(`## Question being answered\n${'q'.repeat(SYNOPSIS_SEED_CAP)}\n\n## Doing right now`);
@@ -716,17 +647,14 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should omit the section entirely when the user message is empty', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: '',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('## Question being answered');
@@ -735,10 +663,7 @@ describe('SynopsisGenerator', () => {
 
         describe('prompt construction - "Most recent thinking" section', () => {
             it('should include the thinking content under its own heading', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -746,17 +671,14 @@ describe('SynopsisGenerator', () => {
                     thinkingContent: 'The user wants authentication advice',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Most recent thinking\nThe user wants authentication advice');
             });
 
             it('should keep the LAST 500 characters of thinking content, not the first', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 // 628 chars: the first 128 (head marker + filler) must fall outside a 500-char tail
                 const thinkingContent = `HEADMARKER9x7z${'.'.repeat(600)}TAILMARKER9x7z`;
@@ -768,7 +690,7 @@ describe('SynopsisGenerator', () => {
                     thinkingContent,
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 // Exact 500-char tail: kills both "no slice at all" and "slice(+500)" mutants
@@ -778,10 +700,7 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should include short thinking content untouched', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const thinkingContent = 'x'.repeat(499);
                 const context: SynopsisContext = {
@@ -790,34 +709,28 @@ describe('SynopsisGenerator', () => {
                     thinkingContent,
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain(`## Most recent thinking\n${thinkingContent}\n\n## Doing right now`);
             });
 
             it('should omit the section when thinkingContent is undefined', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('## Most recent thinking');
             });
 
             it('should omit the section when thinkingContent is an empty string', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -825,17 +738,14 @@ describe('SynopsisGenerator', () => {
                     thinkingContent: '',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('## Most recent thinking');
             });
 
             it('should include the newest thinking in the using_tool phase', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'using_tool',
@@ -844,17 +754,14 @@ describe('SynopsisGenerator', () => {
                     thinkingContent: 'Checking the config file 9x7z',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Most recent thinking\nChecking the config file 9x7z');
             });
 
             it('should include the newest thinking in the responding phase', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'responding',
@@ -862,7 +769,7 @@ describe('SynopsisGenerator', () => {
                     thinkingContent: 'Wording the answer 9x7z',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Most recent thinking\nWording the answer 9x7z');
@@ -872,24 +779,18 @@ describe('SynopsisGenerator', () => {
         describe('prompt construction - "Doing right now" section', () => {
             it('should label the turn\'s very first thinking synopsis as just-received', async () => {
                 // Built from the user message alone: no thinking has streamed and no tool has run.
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Doing right now\nPhase: Just received the question, starting to think');
             });
 
             it('should label a thinking phase that already has thinking content as mid-turn', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test', thinkingContent: 'Weighing options 9x7z' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test', thinkingContent: 'Weighing options 9x7z' }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Phase: Thinking about the next step');
@@ -897,12 +798,9 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should label a thinking phase that already has tool history as mid-turn', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test', recentToolCalls: ['Read'] });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test', recentToolCalls: ['Read'] }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Phase: Thinking about the next step');
@@ -910,46 +808,34 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should treat an empty recentToolCalls array as no tool history yet', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test', recentToolCalls: [] });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test', recentToolCalls: [] }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Phase: Just received the question, starting to think');
             });
 
             it('should label the using_tool phase', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'using_tool', userMessage: 'Test', toolName: 'Read' });
+                await generator.generateSynopsis({ phase: 'using_tool', userMessage: 'Test', toolName: 'Read' }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Doing right now\nPhase: Using a tool');
             });
 
             it('should label the responding phase', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'responding', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'responding', userMessage: 'Test' }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Doing right now\nPhase: Writing the reply');
             });
 
             it('should include the tool description and arguments for using_tool', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'using_tool',
@@ -959,7 +845,7 @@ describe('SynopsisGenerator', () => {
                     toolInput:       { query: 'auth' },
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Phase: Using a tool\nTool: Searching through memories 9x7z\nArguments: {"query":"auth"}');
@@ -982,10 +868,7 @@ describe('SynopsisGenerator', () => {
                     'Tool: unknown tool\n',
                 ],
             ])('should %s', async (_name, toolName, expected) => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -993,17 +876,14 @@ describe('SynopsisGenerator', () => {
                     ...(toolName === undefined ? {} : { toolName }),
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain(expected);
             });
 
             it('should show "(no input)" when the tool input is undefined', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -1011,17 +891,14 @@ describe('SynopsisGenerator', () => {
                     toolName:    'Read',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Arguments: (no input)');
             });
 
             it('should show "(no input)" when the tool input is null', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -1030,17 +907,14 @@ describe('SynopsisGenerator', () => {
                     toolInput:   null,
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Arguments: (no input)');
             });
 
             it('should truncate long tool input to 200 characters plus an ellipsis', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -1049,7 +923,7 @@ describe('SynopsisGenerator', () => {
                     toolInput:   { data: 'y'.repeat(300) },
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 const json = JSON.stringify({ data: 'y'.repeat(300) });
@@ -1058,10 +932,7 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should NOT emit Tool or Arguments lines outside the using_tool phase', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
@@ -1070,7 +941,7 @@ describe('SynopsisGenerator', () => {
                     toolInput:   { path: '/tmp/x' },
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('Tool:');
@@ -1080,10 +951,7 @@ describe('SynopsisGenerator', () => {
 
         describe('prompt construction - "Reply so far" line', () => {
             it('should keep the LAST 150 characters of accumulated text, not the first', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const accumulatedText = `HEADACC9x7z${'a'.repeat(200)}TAILACC9x7z`;
                 const context: SynopsisContext = {
@@ -1092,7 +960,7 @@ describe('SynopsisGenerator', () => {
                     accumulatedText,
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain(`Reply so far: ${accumulatedText.slice(-150)}`);
@@ -1101,10 +969,7 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should include short accumulated text untouched', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'responding',
@@ -1112,34 +977,28 @@ describe('SynopsisGenerator', () => {
                     accumulatedText: 'Half a sentence so far 9x7z',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Phase: Writing the reply\nReply so far: Half a sentence so far 9x7z');
             });
 
             it('should omit the line when there is no accumulated text', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'responding',
                     userMessage: 'Test',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('Reply so far');
             });
 
             it('should omit the line when the accumulated text is an empty string', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'responding',
@@ -1147,17 +1006,14 @@ describe('SynopsisGenerator', () => {
                     accumulatedText: '',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('Reply so far');
             });
 
             it('should include the line in the using_tool phase, after the Arguments line', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'using_tool',
@@ -1167,17 +1023,14 @@ describe('SynopsisGenerator', () => {
                     accumulatedText: 'Partial answer 9x7z',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Arguments: {"path":"/tmp/x"}\nReply so far: Partial answer 9x7z');
             });
 
             it('should include the line in the thinking phase', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -1185,7 +1038,7 @@ describe('SynopsisGenerator', () => {
                     accumulatedText: 'Earlier words 9x7z',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('Phase: Just received the question, starting to think\nReply so far: Earlier words 9x7z');
@@ -1194,10 +1047,7 @@ describe('SynopsisGenerator', () => {
 
         describe('prompt construction - "Recent tools" section', () => {
             it('should render each tool through its human-readable description, joined with ", " in the order given (newest first)', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -1205,17 +1055,14 @@ describe('SynopsisGenerator', () => {
                     recentToolCalls: ['Read', 'Grep', 'Bash'],
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Recent tools\nReading a file, Searching file contents, Running a command');
             });
 
             it('should fall back to the raw tool name for a tool with no known description', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -1223,24 +1070,21 @@ describe('SynopsisGenerator', () => {
                     recentToolCalls: ['Read', 'mystery_tool_9x7z'],
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Recent tools\nReading a file, mystery_tool_9x7z');
             });
 
             it('should omit the section when recentToolCalls is undefined', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).not.toBeNull();
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
@@ -1248,10 +1092,7 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should omit the section when recentToolCalls is empty', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -1259,7 +1100,7 @@ describe('SynopsisGenerator', () => {
                     recentToolCalls: [],
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).not.toBeNull();
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
@@ -1267,10 +1108,7 @@ describe('SynopsisGenerator', () => {
             });
 
             it('should emit a single recent tool without a separator', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -1278,7 +1116,7 @@ describe('SynopsisGenerator', () => {
                     recentToolCalls: ['Read'],
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Recent tools\nReading a file');
@@ -1288,10 +1126,7 @@ describe('SynopsisGenerator', () => {
 
         describe('prompt construction - "Background work" section', () => {
             it('should include the subagent summary under its own heading', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -1299,34 +1134,28 @@ describe('SynopsisGenerator', () => {
                     subagentSummary: 'Scout is reading the changelog 9x7z',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).toContain('## Background work\nScout is reading the changelog 9x7z');
             });
 
             it('should omit the section when there is no subagent summary', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('## Background work');
             });
 
             it('should omit the section when the subagent summary is an empty string', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:           'thinking',
@@ -1334,7 +1163,7 @@ describe('SynopsisGenerator', () => {
                     subagentSummary: '',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(user).not.toContain('## Background work');
@@ -1344,52 +1173,18 @@ describe('SynopsisGenerator', () => {
         describe('prompt construction - "Previous status" section', () => {
             // The system prompt tells the model to make each thought different from the last, so
             // it has to actually be shown the last one.
-            it('should omit the section on the first call, when there is nothing shown yet', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+            it.each([
+                [undefined, false],
+                ['', false],
+                ['Retracing the config path 9x7z', true],
+            ])('should show the previous status %j: %p', async (previousStatus, shown) => {
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test', previousStatus }, new AbortController());
 
                 const user = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
-                expect(user).not.toContain('## Previous status');
-            });
-
-            it('should carry the previous call\'s result on the next call from the same instance', async () => {
-                const baseTime = 4_000_000;
-                setSystemTime(new Date(baseTime));
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValue('Retracing the config path 9x7z');
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
-
-                setSystemTime(new Date(baseTime + 2001));
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
-
-                const user = mockGenerateTextWithSystemPrompt.mock.calls[1][1];
-                expect(user).toContain('## Previous status\nRetracing the config path 9x7z');
-            });
-
-            it('should not share the previous status across generator instances', async () => {
-                const baseTime = 5_000_000;
-                setSystemTime(new Date(baseTime));
-
-                const first = createSynopsisGenerator({ identityContext: 'Test identity', now });
-                const second = createSynopsisGenerator({ identityContext: 'Test identity', now });
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValue('Only the first instance saw this 9x7z');
-                await first.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
-
-                setSystemTime(new Date(baseTime + 2001));
-                await second.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
-
-                const user = mockGenerateTextWithSystemPrompt.mock.calls[1][1];
-                expect(user).not.toContain('## Previous status');
+                expect(user.includes('## Previous status')).toBe(shown);
+                expect(user.includes('## Previous status\nRetracing the config path 9x7z\n\n')).toBe(shown);
             });
         });
 
@@ -1399,12 +1194,9 @@ describe('SynopsisGenerator', () => {
                 expect(text).toHaveLength(SYNOPSIS_MAX_LENGTH);
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(text));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 expect(result).toBe(text);
                 expect(result!.length).toBeLessThanOrEqual(SYNOPSIS_MAX_LENGTH);
@@ -1425,12 +1217,9 @@ describe('SynopsisGenerator', () => {
                 }
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(text));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 expect(result).toBeNull();
             });
@@ -1441,12 +1230,9 @@ describe('SynopsisGenerator', () => {
             ])('should strip one pair of surrounding %s double quotes', async (_label, quoted) => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(quoted));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 expect(result).toBe('Chasing a hunch 9x7z');
             });
@@ -1461,12 +1247,9 @@ describe('SynopsisGenerator', () => {
             ])('should %s', async (_name, text) => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(text));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 expect(result).toBe(text);
             });
@@ -1474,60 +1257,24 @@ describe('SynopsisGenerator', () => {
             it('should strip the quotes BEFORE validating, so a quoted narration is still rejected', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('"I need to capture what\'s happening 9x7z"'));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                const result = await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 expect(result).toBeNull();
-            });
-
-            it('should leave the cached status untouched when a response is rejected', async () => {
-                const baseTime = 6_000_000;
-                setSystemTime(new Date(baseTime));
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Chasing a good hunch 9x7z');
-                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' })).toBe('Chasing a good hunch 9x7z');
-
-                setSystemTime(new Date(baseTime + 2001));
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce("I need to capture what's happening 9x7z");
-                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' })).toBeNull();
-
-                // Within the rejected call's cooldown: no line and no real call.
-                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' })).toBeNull();
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-
-                // And the next real call carries the good status forward, not the rejected text.
-                setSystemTime(new Date(baseTime + 4002));
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Rereading the repair plan 9x7z');
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
-
-                const user = mockGenerateTextWithSystemPrompt.mock.calls[2][1];
-                expect(user).toContain('## Previous status\nChasing a good hunch 9x7z');
-                expect(user).not.toContain('I need to capture');
             });
 
             it('should trim whitespace from output', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('  Pondering...  '));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBe('Pondering...');
                 expect(result).not.toMatch(/^\s/);
@@ -1541,17 +1288,14 @@ describe('SynopsisGenerator', () => {
                     Promise.reject(new Error('API error'))
                 );
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBeNull();
             });
@@ -1561,10 +1305,7 @@ describe('SynopsisGenerator', () => {
                     Promise.reject(new Error('API error'))
                 );
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -1572,7 +1313,7 @@ describe('SynopsisGenerator', () => {
                     toolName:    'some_tool',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBeNull();
             });
@@ -1582,17 +1323,14 @@ describe('SynopsisGenerator', () => {
                     Promise.reject(new Error('API error'))
                 );
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'responding',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBeNull();
             });
@@ -1600,17 +1338,14 @@ describe('SynopsisGenerator', () => {
             it('should return null on empty response', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve(''));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBeNull();
             });
@@ -1618,384 +1353,29 @@ describe('SynopsisGenerator', () => {
             it('should return null on whitespace-only response', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('   '));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'responding',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBeNull();
             });
         });
 
-        describe('cooldown', () => {
-            it('should throttle rapid calls within 2 second cooldown', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // First call should go through
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-                // Second call within the cooldown window makes no real call
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-            });
-
-            it('returns no line within the cooldown, rather than the one written for the previous turn', async () => {
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Sorting apples');
-                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now });
-
-                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Sort the apples' })).toBe('Sorting apples');
-
-                expect(await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Mend the lawnmower' })).toBeNull();
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-            });
-
-            it('should allow call after cooldown period expires', async () => {
-                const baseTime = 2_000_000;
-                setSystemTime(new Date(baseTime));
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // First call
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-                // Advance real (system) time past the 2s cooldown window
-                setSystemTime(new Date(baseTime + 2001));
-
-                // Now call should go through
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-
-                setSystemTime();
-            });
-
-            it('should make real API call when within cooldown window but cache is null', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // First call fails, cache stays null
-                mockGenerateTextWithSystemPrompt.mockRejectedValueOnce(new Error('fail'));
-                await generator.generateSynopsis(context); // fails, null returned, cache stays null
-
-                // Second call within the 2 s window: no line was ever produced, so it is not held back
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Success after fail');
-                const result = await generator.generateSynopsis(context);
-
-                expect(result).toBe('Success after fail');
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-            });
-
-            it('should call API when exactly at cooldown boundary (2000ms)', async () => {
-                // Use fake timers to test exact 2000ms boundary
-                // With post-completion cooldown, lastHaikuCall is set in `finally` after the await.
-                // Since mockGenerateTextWithSystemPrompt resolves immediately, lastHaikuCall = Date.now() at call time.
-                const baseTime = 1_000_000;
-                setSystemTime(new Date(baseTime));
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValue('First call');
-
-                // Call 1: t=baseTime, should call API. lastHaikuCall set to baseTime in finally.
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValue('Second call');
-
-                // Call 2: t=baseTime+1999ms, no line and no API call (within cooldown window)
-                setSystemTime(new Date(baseTime + 1999));
-                const result1999 = await generator.generateSynopsis(context);
-                expect(result1999).toBeNull();
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-                // Call 3: t=baseTime+2000ms, should call API again (exactly at boundary)
-                // This tests the < vs <= mutation: with <, 2000ms should make new call
-                setSystemTime(new Date(baseTime + 2000));
-                const result2000 = await generator.generateSynopsis(context);
-                expect(result2000).toBe('Second call');
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-
-                // Reset system time
-                setSystemTime();
-            });
-
-            it('should cancel previous in-flight call and start a new one (cancel-and-replace)', async () => {
-                // Cancel-and-replace: when a call is in-flight, a second call aborts the first
-                // and starts a new one. The first call resolves to '' (aborted), the second
-                // call wins and returns its result.
-                let firstAbortController!: AbortController;
-
-                // First call: capture the abort controller, return a value that's only
-                // produced if not aborted
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(
-                    async (_system: string | string[], _user: string, opts?: { abortController?: AbortController }) => {
-                        firstAbortController = opts?.abortController ?? new AbortController();
-                        // Wait until aborted
-                        await new Promise<void>((resolve) => {
-                            firstAbortController.signal.addEventListener('abort', () => resolve(), { once: true });
-                        });
-                        // Return empty string (aborted)
-                        return '';
-                    }
-                );
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Second call wins');
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // Start first call (will be in-flight, waiting for abort)
-                const firstCallPromise = generator.generateSynopsis(context);
-
-                // Second call cancels the first and starts fresh
-                const second = await generator.generateSynopsis(context);
-                expect(second).toBe('Second call wins');
-
-                // First call was aborted — it resolves to null (aborted returns '')
-                const first = await firstCallPromise;
-                expect(first).toBeNull();
-            });
-
-            it('does not cache a stale response from a provider that ignores abort', async () => {
-                let releaseFirst!: () => void;
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(async () => {
-                    await new Promise<void>((resolve) => {
-                        releaseFirst = resolve;
-                    });
-                    return 'Stale call';
-                });
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Fresh call');
-
-                let t = 10_000;
-                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now: () => t });
-                const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
-                const stale = generator.generateSynopsis(context);
-                expect(await generator.generateSynopsis(context)).toBe('Fresh call');
-                releaseFirst();
-                expect(await stale).toBeNull();
-
-                // The next real call names the line that was shown, not the stale one.
-                t += 2000;
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(3);
-                expect(mockGenerateTextWithSystemPrompt.mock.calls[2][1]).toContain('## Previous status\nFresh call');
-            });
-
-            it('returns an aborted provider rejection silently', async () => {
-                let firstController!: AbortController;
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(
-                    async (_system: string | string[], _user: string, options?: { abortController?: AbortController }) => {
-                        firstController = options?.abortController ?? new AbortController();
-                        await new Promise<void>((resolve) => {
-                            firstController.signal.addEventListener('abort', () => resolve(), { once: true });
-                        });
-                        throw new Error('provider rejected after cancellation');
-                    }
-                );
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Fresh call');
-
-                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now });
-                const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
-                const stale = generator.generateSynopsis(context);
-
-                expect(await generator.generateSynopsis(context)).toBe('Fresh call');
-                expect(await stale).toBeNull();
-                expect(mockLogger.error).not.toHaveBeenCalled();
-            });
-
-            it('keeps the newer controller until its own call settles', async () => {
-                let releaseFirst!: () => void;
-                let releaseSecond!: () => void;
-                let secondController!: AbortController;
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(async () => {
-                    await new Promise<void>((resolve) => {
-                        releaseFirst = resolve;
-                    });
-                    return 'stale';
-                });
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(
-                    async (_system: string | string[], _user: string, options?: { abortController?: AbortController }) => {
-                        secondController = options?.abortController ?? new AbortController();
-                        await new Promise<void>((resolve) => {
-                            releaseSecond = resolve;
-                        });
-                        return 'second';
-                    }
-                );
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('third');
-
-                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now });
-                const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
-                const first = generator.generateSynopsis(context);
-                const second = generator.generateSynopsis(context);
-                await Promise.resolve();
-                releaseFirst();
-                expect(await first).toBeNull();
-
-                const third = generator.generateSynopsis(context);
-                expect(secondController.signal.aborted).toBe(true);
-                releaseSecond();
-
-                expect(await second).toBeNull();
-                expect(await third).toBe('third');
-            });
-
-            it('should pass abortController to generateTextWithSystemPrompt so cancel-and-replace works', async () => {
-                let capturedOptions: { abortController?: AbortController, stripMarkdown?: boolean } | undefined;
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(
-                    async (_system: string | string[], _user: string, opts?: { abortController?: AbortController }) => {
-                        capturedOptions = opts;
-                        return 'result';
-                    }
-                );
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                await generator.generateSynopsis(context);
-
-                // abortController should have been passed to generateTextWithSystemPrompt
-                expect(capturedOptions?.abortController).toBeInstanceOf(AbortController);
-                expect(capturedOptions?.stripMarkdown).toBe(true);
-            });
-
-            it('does not cancel a call that has already completed', async () => {
-                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now });
-                const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
-
-                await generator.generateSynopsis(context);
-                await generator.generateSynopsis(context);
-
-                expect(mockLogger.debug).not.toHaveBeenCalledWith({ phase: 'thinking', msg: 'Cancelling previous in-flight synopsis call' });
-            });
-
-            it('a failed call starts a cooldown too', async () => {
-                const baseTime = 1_000_000;
-                setSystemTime(new Date(baseTime));
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // First call succeeds — populates cache
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Cached from success');
-                const first = await generator.generateSynopsis(context);
-                expect(first).toBe('Cached from success');
-
-                // Advance time past cooldown window to allow a second real call
-                setSystemTime(new Date(baseTime + 3000));
-
-                // Second call fails — finally block should still clear inFlightController
-                mockGenerateTextWithSystemPrompt.mockRejectedValueOnce(new Error('API error'));
-                const second = await generator.generateSynopsis(context);
-                expect(second).toBeNull(); // Error returns null
-
-                // Third call within cooldown window of second call — no line, and no real call
-                const third = await generator.generateSynopsis(context);
-                expect(third).toBeNull();
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-
-                setSystemTime();
-            });
-
-            it('reads the injected clock, not the wall clock (#106)', async () => {
-                let t = 0;
-                const generator = createSynopsisGenerator({ identityContext: 'Test identity', now: () => t });
-                const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
-
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-                // Wall clock moves forward past the 2s cooldown; the injected clock does not.
-                setSystemTime(new Date(Date.now() + 5000));
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1); // still cached — wall clock is irrelevant
-
-                setSystemTime();
-
-                // Advancing the injected clock past the cooldown DOES allow a new call.
-                t += 2001;
-                await generator.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-            });
-
-            it('each generator instance reads its OWN injected clock', async () => {
-                let t1 = 0;
-                const t2 = 0;
-                const generator1 = createSynopsisGenerator({ identityContext: 'Identity 1', now: () => t1 });
-                const generator2 = createSynopsisGenerator({ identityContext: 'Identity 2', now: () => t2 });
-                const context: SynopsisContext = { phase: 'thinking', userMessage: 'Test' };
-
-                await generator1.generateSynopsis(context);
-                await generator2.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-
-                // Advancing generator1's clock past cooldown does not affect generator2's cache/cooldown.
-                t1 += 2001;
-                await generator1.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(3);
-
-                await generator2.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(3); // generator2 still within its own cooldown
-            });
+        it('hands the abort controller of the caller to the model call, and asks for plain text', async () => {
+            const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
+            const abortController = new AbortController();
+
+            await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, abortController);
+
+            expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
+            const options = mockGenerateTextWithSystemPrompt.mock.calls[0][2];
+            expect(options?.stripMarkdown).toBe(true);
+            expect(options?.abortController).toBe(abortController);
         });
 
         describe('logging', () => {
@@ -2009,17 +1389,14 @@ describe('SynopsisGenerator', () => {
             // suite, we skip assertions if the mock has been corrupted.
 
             it('should log debug before generating synopsis', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'A test message',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 expect(mockLogger.debug).toHaveBeenCalledWith({
                     phase:             'thinking',
@@ -2031,17 +1408,14 @@ describe('SynopsisGenerator', () => {
             it('should log info on successful generation', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Pondering code...'));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 expect(mockLogger.info).toHaveBeenCalledWith({
                     phase:      'thinking',
@@ -2056,17 +1430,14 @@ describe('SynopsisGenerator', () => {
                     Promise.reject(testError)
                 );
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'responding',
                     userMessage: 'Test',
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 expect(mockLogger.error).toHaveBeenCalledWith({
                     error: testError,
@@ -2078,12 +1449,9 @@ describe('SynopsisGenerator', () => {
             it('should log warn with the rejected text and reason when a response is refused', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('  "Izzy is deep in the config 9x7z"  '));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'responding', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'responding', userMessage: 'Test' }, new AbortController());
 
                 // The trimmed, unquoted candidate is what was judged, so it is what gets logged.
                 expect(mockLogger.warn).toHaveBeenCalledWith({
@@ -2098,94 +1466,11 @@ describe('SynopsisGenerator', () => {
             it('should not log warn when the response is accepted', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Rereading the repair plan 9x7z'));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
-                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' });
+                await generator.generateSynopsis({ phase: 'thinking', userMessage: 'Test' }, new AbortController());
 
                 expect(mockLogger.warn).not.toHaveBeenCalled();
-            });
-
-            it('should log debug when cancelling a previous in-flight call', async () => {
-                let firstAbortController!: AbortController;
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(
-                    async (_system: string | string[], _user: string, opts?: { abortController?: AbortController }) => {
-                        firstAbortController = opts?.abortController ?? new AbortController();
-                        await new Promise<void>((resolve) => {
-                            firstAbortController.signal.addEventListener('abort', () => resolve(), { once: true });
-                        });
-                        return '';
-                    }
-                );
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Second call wins');
-
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'using_tool',
-                    userMessage: 'Test',
-                    toolName:    'Read',
-                };
-
-                // First call stays in-flight; the second cancels it and must log the cancellation
-                const firstCallPromise = generator.generateSynopsis(context);
-                await generator.generateSynopsis(context);
-                await firstCallPromise;
-
-                expect(mockLogger.debug).toHaveBeenCalledWith({
-                    phase: 'using_tool',
-                    msg:   'Cancelling previous in-flight synopsis call',
-                });
-            });
-
-            it('should log debug when call is within cooldown', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // First call
-                await generator.generateSynopsis(context);
-                mockLogger.debug.mockClear();
-
-                // Second call (within cooldown)
-                await generator.generateSynopsis(context);
-
-                expect(mockLogger.debug).toHaveBeenCalledWith({
-                    phase: 'thinking',
-                    msg:   'Synopsis requested within cooldown, returning none',
-                });
-            });
-
-            it('should not log info when using cached/cooldown status', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // First call
-                await generator.generateSynopsis(context);
-                mockLogger.info.mockClear();
-
-                // Second call (within cooldown)
-                await generator.generateSynopsis(context);
-
-                expect(mockLogger.info).not.toHaveBeenCalled();
             });
         });
 
@@ -2193,17 +1478,14 @@ describe('SynopsisGenerator', () => {
             it('should handle thinking phase correctly', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Pondering the question...'));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'thinking',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBe('Pondering the question...');
             });
@@ -2211,10 +1493,7 @@ describe('SynopsisGenerator', () => {
             it('should handle using_tool phase correctly', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Consulting memories...'));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -2222,7 +1501,7 @@ describe('SynopsisGenerator', () => {
                     toolName:    'mcp__memory__search',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBe('Consulting memories...');
             });
@@ -2230,133 +1509,22 @@ describe('SynopsisGenerator', () => {
             it('should handle responding phase correctly', async () => {
                 mockGenerateTextWithSystemPrompt.mockImplementation(() => Promise.resolve('Crafting a response...'));
 
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'responding',
                     userMessage: 'Test',
                 };
 
-                const result = await generator.generateSynopsis(context);
+                const result = await generator.generateSynopsis(context, new AbortController());
 
                 expect(result).toBe('Crafting a response...');
             });
         });
 
-        describe('multiple generators (P14: per-instance cooldown/cache/in-flight state)', () => {
-            it('does NOT share cooldown state across generators — a second instance is not gated by the first\'s cooldown', async () => {
-                const generator1 = createSynopsisGenerator({
-                    identityContext: 'Identity 1',
-                    now,
-                });
-                const generator2 = createSynopsisGenerator({
-                    identityContext: 'Identity 2',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                // First generator call
-                await generator1.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(1);
-
-                // Second generator, called immediately after, must NOT be gated by generator1's
-                // cooldown — each instance keeps its own cooldown clock.
-                await generator2.generateSynopsis(context);
-                expect(mockGenerateTextWithSystemPrompt).toHaveBeenCalledTimes(2);
-            });
-
-            it('does NOT share cache across generators — a second instance never returns the first\'s cached status', async () => {
-                const generator1 = createSynopsisGenerator({
-                    identityContext: 'Identity 1',
-                    now,
-                });
-                const generator2 = createSynopsisGenerator({
-                    identityContext: 'Identity 2',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Generator 1 status');
-                const first = await generator1.generateSynopsis(context);
-                expect(first).toBe('Generator 1 status');
-
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Generator 2 status');
-                const second = await generator2.generateSynopsis(context);
-                expect(second).toBe('Generator 2 status');
-            });
-
-            it('instance B\'s call does not abort instance A\'s STILL-IN-FLIGHT AbortController', async () => {
-                const generator1 = createSynopsisGenerator({
-                    identityContext: 'Identity 1',
-                    now,
-                });
-                const generator2 = createSynopsisGenerator({
-                    identityContext: 'Identity 2',
-                    now,
-                });
-
-                const context: SynopsisContext = {
-                    phase:       'thinking',
-                    userMessage: 'Test',
-                };
-
-                let firstAbortController: AbortController | undefined;
-                let abortFired = false;
-                let resolveFirstCall!: (value: string) => void;
-
-                // Generator1's call hangs until we resolve it below — it is still in-flight
-                // when generator2's call runs, which is the only way to observe a shared
-                // (module-level) in-flight controller getting aborted by a second instance.
-                mockGenerateTextWithSystemPrompt.mockImplementationOnce(
-                    async (_system: string | string[], _user: string, opts?: { abortController?: AbortController }) => {
-                        firstAbortController = opts?.abortController;
-                        firstAbortController?.signal.addEventListener('abort', () => {
-                            abortFired = true;
-                        }, { once: true });
-                        return new Promise<string>((resolve) => {
-                            resolveFirstCall = resolve;
-                        });
-                    }
-                );
-
-                // Start generator1's call but do NOT await it yet — it stays in-flight.
-                const firstCallPromise = generator1.generateSynopsis(context);
-                // Let the mock implementation run far enough to capture its AbortController.
-                await Promise.resolve();
-                expect(firstAbortController).toBeDefined();
-
-                // generator2's call runs to completion WHILE generator1's call is still pending.
-                // It must use its own AbortController and never touch generator1's.
-                mockGenerateTextWithSystemPrompt.mockResolvedValueOnce('Generator 2 result');
-                const second = await generator2.generateSynopsis(context);
-                expect(second).toBe('Generator 2 result');
-
-                expect(abortFired).toBe(false);
-
-                // Clean up: let generator1's still-pending call resolve.
-                resolveFirstCall('Generator 1 result');
-                const first = await firstCallPromise;
-                expect(first).toBe('Generator 1 result');
-            });
-        });
-
         describe('formatToolInputSummary edge cases', () => {
             it('should handle circular references gracefully', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 // Create a circular reference
                 const circular: Record<string, unknown> = { a: 1 };
@@ -2369,17 +1537,14 @@ describe('SynopsisGenerator', () => {
                     toolInput:   circular,
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const prompt = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(prompt).toContain('(complex input)');
             });
 
             it('should handle BigInt gracefully', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -2388,17 +1553,14 @@ describe('SynopsisGenerator', () => {
                     toolInput:   { value: 12_345n },
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const prompt = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 expect(prompt).toContain('(complex input)');
             });
 
             it('should handle short JSON input without truncation', async () => {
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 const context: SynopsisContext = {
                     phase:       'using_tool',
@@ -2407,7 +1569,7 @@ describe('SynopsisGenerator', () => {
                     toolInput:   { path: '/short' },
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const prompt = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 // Should contain the full JSON without trailing ...
@@ -2419,10 +1581,7 @@ describe('SynopsisGenerator', () => {
             it('should include exactly 200-char JSON without truncation (boundary test)', async () => {
                 // This test kills the mutant that changes <= to < at line 124
                 // MAX_TOOL_INPUT_LENGTH is 200, so a 200-char JSON should NOT be truncated
-                const generator = createSynopsisGenerator({
-                    identityContext: 'Test identity',
-                    now,
-                });
+                const generator = createSynopsisGenerator({ identityContext: 'Test identity' });
 
                 // Create an object whose JSON stringification is exactly 200 characters
                 // {"data":"..."} is 11 chars for the wrapper, so we need 189 x's
@@ -2437,7 +1596,7 @@ describe('SynopsisGenerator', () => {
                     toolInput:   exactInput,
                 };
 
-                await generator.generateSynopsis(context);
+                await generator.generateSynopsis(context, new AbortController());
 
                 const prompt = mockGenerateTextWithSystemPrompt.mock.calls[0][1];
                 // With <= : 200 chars passes, returns JSON as-is (no ellipsis)

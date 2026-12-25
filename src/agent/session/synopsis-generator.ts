@@ -7,6 +7,9 @@
  * reads it as "working on …". The prompt still calls it Izzy's "status line", because that is
  * the shape asked for (the 40-character ask).
  *
+ * This file only writes the prompt and judges the answer. When a call may start, and what becomes
+ * of its answer, is decided in `synopsis-stream-handler.ts`.
+ *
  * @module agent/session/synopsis-generator
  */
 
@@ -14,14 +17,8 @@ import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '@hughescr/logger';
 import { generateTextWithSystemPrompt } from '../text-generator';
 import { SYNOPSIS_SEED_CAP } from './envelope';
-import { truncateToWordBoundary } from '@/utils';
 
-/**
- * Hard cap on synopsis length. A response over this is refused outright by {@link rejectSynopsis}
- * rather than trimmed — a sentence that long is a paragraph of narration, and trimming it would
- * cache a bad shape that the next call's "## Previous status" section would then copy. This is
- * also the ceiling {@link truncateToWordBoundary} truncates a validated response down to.
- */
+/** Hard cap on synopsis length: {@link rejectSynopsis} refuses a longer response. */
 export const SYNOPSIS_MAX_LENGTH = 80;
 
 /**
@@ -46,6 +43,8 @@ export interface SynopsisContext {
     recentToolCalls?: string[]
     /** AI-generated progress summary from a running subagent */
     subagentSummary?: string
+    /** The status shown last, for the new one to differ from */
+    previousStatus?:  string
 }
 
 /**
@@ -99,13 +98,15 @@ export function getToolDescription(toolName: string | undefined): string | undef
  */
 export interface SynopsisGenerator {
     /**
-     * Generate a contextual status synopsis for the current activity.
+     * Generate a contextual status synopsis for the current activity. Never rejects.
      *
      * @param context - The current activity context
-     * @returns Promise resolving to a status string (max 40 chars), or null if a newer call
-     * replaced this one, the last call ended under 2 s ago, or the call failed or returned something that is not a status line (see {@link rejectSynopsis})
+     * @param abortController - Stops the model call when it is aborted
+     * @returns Promise resolving to a status string of at most {@link SYNOPSIS_MAX_LENGTH}
+     * characters, or null if the call was aborted, failed, or returned something that is not a
+     * status line (see {@link rejectSynopsis})
      */
-    generateSynopsis(context: SynopsisContext): Promise<string | null>
+    generateSynopsis(context: SynopsisContext, abortController: AbortController): Promise<string | null>
 }
 
 /**
@@ -114,13 +115,6 @@ export interface SynopsisGenerator {
 interface SynopsisGeneratorDeps {
     /** Context about the assistant's identity for personalized status */
     identityContext: string
-    /**
-     * Millisecond clock — `() => clock.now()` in production (src/app/sessions.ts); a fake in
-     * tests. A plain function, not a {@link Clock}, mirroring context-policy.ts's `now` port: this
-     * module never calls `Date.now()` itself, since `clock.ts` is the only file under
-     * `src/agent/session/` allowed to (#106).
-     */
-    now:             () => number
 }
 
 /**
@@ -136,15 +130,6 @@ const CLOSING_ASK = "Izzy's status line right now (first person, under 40 charac
 const MAX_ACCUMULATED_TEXT_LENGTH = 150;
 const MAX_TOOL_INPUT_LENGTH = 200;
 const MAX_THINKING_CONTENT_LENGTH = 500;
-
-// Rate limiting: minimum 2 seconds between Haiku calls (cooldown measured from call completion,
-// against the injected `now` clock — #106 — not `Date.now()`).
-// P14: this used to be module-level state shared across every generator instance — a single
-// shared cooldown/cache/in-flight-controller let one session's Haiku call abort the other
-// session's in-flight call, and one session's cooldown gate the other's synopsis. It now lives in
-// the closure `createSynopsisGenerator` returns, so each instance (one per session, built by
-// `src/app/sessions.ts` next to that session's conductor) keeps its own.
-const HAIKU_COOLDOWN_MS = 2000;
 
 /**
  * Human-readable labels used in the "Doing right now" section. `thinking` has two: the very first
@@ -257,15 +242,11 @@ function formatToolInputSummary(toolInput: unknown): string {
  * Two deliberate tail-slices (P14b): the newest thinking summaries and the newest reply text are what the
  * status should reflect, so both are cut from the END of the accumulated string, not the head.
  *
- * Kept pure: the previous status is passed in rather than read from the generator's own state, so
- * the whole prompt is a function of its arguments.
- *
  * @param context - The current activity context
- * @param previousStatus - The status this generator produced last time, or null on the first call
  * @returns The user prompt sent as the `userPrompt` argument
  */
-function buildUserPrompt(context: SynopsisContext, previousStatus: string | null): string {
-    const { phase, userMessage, toolName, toolInput, toolDescription, accumulatedText, thinkingContent, recentToolCalls, subagentSummary } = context;
+function buildUserPrompt(context: SynopsisContext): string {
+    const { phase, userMessage, toolName, toolInput, toolDescription, accumulatedText, thinkingContent, recentToolCalls, subagentSummary, previousStatus } = context;
 
     const sections: string[] = [];
 
@@ -310,8 +291,7 @@ function buildUserPrompt(context: SynopsisContext, previousStatus: string | null
 
     // Last: the system prompt asks for a thought different from the last one, which is only
     // possible if the last one is actually shown.
-    // Stryker disable next-line llm: previousStatus is typed string | null and this private helper's only caller passes state.cachedStatus, so undefined is unreachable and != null is equivalent
-    if(previousStatus !== null) {
+    if(previousStatus) {
         sections.push(`## Previous status\n${previousStatus}`);
     }
 
@@ -343,10 +323,10 @@ const THIRD_PERSON_PATTERN = /\b(?:Izzy|Isambard) (?:is|was|needs|wants)\b/;
  *
  * Checked in order, so the reason reported is the first thing wrong: a multiline narration is
  * `multiline`, not `meta`. A response over the hard cap is refused outright rather than trimmed —
- * a sentence that long is a paragraph of narration, and trimming it would cache a bad shape that
- * the next call's "## Previous status" section would then copy.
+ * a sentence that long is a paragraph of narration, and a trimmed one would be a bad shape that
+ * the next call's "## Previous status" section shows to the model as an example.
  *
- * @internal Exported for direct unit testing; production reaches it through executeWithCooldown.
+ * @internal Exported for direct unit testing; production reaches it through generateSynopsis.
  * @param text - The trimmed, quote-stripped response
  * @returns The reason to reject, or null when the response is usable
  */
@@ -367,149 +347,27 @@ export function rejectSynopsis(text: string): string | null {
 }
 
 /**
- * Per-log-site shapes for executeWithCooldown.
- * Each entry is the exact object passed to the logger at that point.
- * The `msg` field is required; all other fields are caller-defined.
- */
-interface CooldownLogContext {
-    /** Logged (debug) when cancelling a previous in-flight Haiku call */
-    inFlight:   Record<string, unknown> & { msg: string }
-    /** Logged (debug) when returning no line during cooldown */
-    cooldown:   Record<string, unknown> & { msg: string }
-    /** Logged (debug) just before the generateTextWithSystemPrompt call */
-    generating: Record<string, unknown> & { msg: string }
-    /** Logged (info) on successful status generation (statusText is added by the helper) */
-    success:    Record<string, unknown> & { msg: string }
-    /** Logged (error) on failure (error is added by the helper) */
-    failure:    Record<string, unknown> & { msg: string }
-}
-
-/**
- * Executes a Haiku call with cancel-and-replace, cooldown, caching, validation, truncation, and
- * error handling.
- *
- * @param promptBuilder - Function that builds the system and user prompts
- * @param logContext - Per-site log objects; each carries its own fields and `msg`
- * @param state - The calling instance's own cooldown/cache/in-flight-controller state (P14: no
- * longer module-level — see this file's own top-of-file doc note).
- * @param now - Injected millisecond clock (#106) — the cooldown reads and records time through
- * this, never `Date.now()` directly.
- * @returns Promise resolving to a status string, or null within the cooldown, on error or on a
- * rejected response
- */
-async function executeWithCooldown(
-    promptBuilder: () => { systemPrompt: string | string[], userPrompt: string },
-    logContext: CooldownLogContext,
-    state: InstanceState,
-    now: () => number
-): Promise<string | null> {
-    // Cancel-and-replace: abort any previous in-flight call (from THIS instance only) and start fresh
-    if(state.inFlightController) {
-        state.inFlightController.abort();
-        logger.debug({ ...logContext.inFlight });
-    }
-
-    // Rate limiting - check if we're within cooldown window (measured from last call completion)
-    if(now() - state.lastHaikuCall < HAIKU_COOLDOWN_MS && state.cachedStatus) {
-        logger.debug(logContext.cooldown);
-        // Not the cached line: it may have been written for the previous turn.
-        return null;
-    }
-    // No line produced yet — fall through to make real call
-
-    const controller = new AbortController();
-    state.inFlightController = controller;
-
-    try {
-        const { systemPrompt, userPrompt } = promptBuilder();
-
-        logger.debug(logContext.generating);
-
-        const text = await generateTextWithSystemPrompt(systemPrompt, userPrompt, { stripMarkdown: true, abortController: controller });
-        // Stryker disable next-line MethodExpression: trim() is defensive — generateTextWithSystemPrompt() already returns trimmed output
-        const candidate = text.trim().replace(SURROUNDING_QUOTES_PATTERN, '$1');
-
-        // Refuse narration rather than caching it: a bad status that reaches state.cachedStatus is
-        // shown to the user AND fed back as "## Previous status" on the next call, which taught the
-        // model that narration was the expected shape.
-        const reason = rejectSynopsis(candidate);
-        if(reason) {
-            logger.warn({ rejectedText: candidate, reason, ...logContext.failure, msg: 'Rejected synopsis' });
-            return null;
-        }
-
-        const statusText = truncateToWordBoundary(candidate, SYNOPSIS_MAX_LENGTH);
-
-        if(!statusText) {
-            return null;
-        }
-
-        // A controller is replaced only after it has been aborted above, so signal state is the
-        // single source of truth for whether this completion may publish a cached status.
-        if(controller.signal.aborted) {
-            return null;
-        }
-        // eslint-disable-next-line eslint-core/require-atomic-updates -- no await between the aborted check above and this write, so a concurrent call replacing state.inFlightController cannot interleave here
-        state.cachedStatus = statusText;
-        logger.info({ statusText, ...logContext.success });
-        return statusText;
-    } catch (error) {
-        // Aborted by a newer call — expected, return null silently.
-        // generateTextWithSystemPrompt() handles abort internally (returns ''), so this catch only fires
-        // for non-abort errors (e.g., from promptBuilder). The signal check is defensive.
-        if(controller.signal.aborted) {
-            return null;
-        }
-        logger.error({ error, ...logContext.failure });
-        return null;
-    } finally {
-        // A cancelled older call must not start a cooldown or clear the newer controller.
-        if(state.inFlightController === controller) {
-            state.lastHaikuCall = now();
-            state.inFlightController = null;
-        }
-    }
-}
-
-/** Per-instance cooldown/cache/in-flight-controller state (P14: see this file's top-of-file doc note). */
-interface InstanceState {
-    lastHaikuCall:      number
-    cachedStatus:       string | null
-    inFlightController: AbortController | null
-}
-
-/**
  * Creates a turn synopsis generator that uses Claude Haiku to generate
  * contextual one-line synopses.
  *
- * The generator implements rate limiting (2 second cooldown measured from call completion,
- * against the injected `now` — see #106) to avoid excessive API calls during rapid status
- * updates. P14: the cooldown/cache/in-flight state lives in THIS closure — every call to this
- * factory returns an instance with its own, independent state, so two instances (e.g. the
- * conversation and perch sessions) never abort each other's in-flight call or gate each other's
- * cooldown.
- *
- * @param deps - Dependencies including identity context and the injected clock
+ * @param deps - Dependencies including identity context
  * @returns SynopsisGenerator instance
  *
  * @example
  * ```typescript
- * const generator = createSynopsisGenerator({
- *   identityContext: 'I am Isambard, an AI assistant',
- *   now: () => clock.now()
- * });
+ * const generator = createSynopsisGenerator({ identityContext: 'I am Isambard, an AI assistant' });
  *
  * const status = await generator.generateSynopsis({
  *   phase: 'thinking',
  *   userMessage: 'How do I implement authentication?'
- * });
+ * }, new AbortController());
  * // Returns something like: "Pondering security patterns..."
  * ```
  */
 export function createSynopsisGenerator(
     deps: SynopsisGeneratorDeps
 ): SynopsisGenerator {
-    const { identityContext, now } = deps;
+    const { identityContext } = deps;
 
     // Built once per instance and sent as the array form with SYSTEM_PROMPT_DYNAMIC_BOUNDARY at
     // the end (same pattern as status-generator-idle.ts): the identity block never changes across
@@ -517,30 +375,32 @@ export function createSynopsisGenerator(
     // eligible for cross-call prompt caching. Everything per-call lives in the user prompt.
     const systemPrompt = [buildSystemPrompt(identityContext), SYSTEM_PROMPT_DYNAMIC_BOUNDARY];
 
-    const state: InstanceState = {
-        // Stryker disable next-line NumberLiteralValue: unobservable — cachedStatus starts null so the cooldown gate short-circuits, and every write of cachedStatus is followed synchronously by finally overwriting lastHaikuCall
-        lastHaikuCall:      0,
-        cachedStatus:       null,
-        inFlightController: null,
-    };
-
     return {
-        async generateSynopsis(context: SynopsisContext): Promise<string | null> {
+        async generateSynopsis(context: SynopsisContext, abortController: AbortController): Promise<string | null> {
             const { phase } = context;
-            return executeWithCooldown(
-                // `state.cachedStatus` is read at build time (after the cooldown gate), so it is
-                // the status this instance most recently produced.
-                () => ({ systemPrompt, userPrompt: buildUserPrompt(context, state.cachedStatus) }),
-                {
-                    inFlight:   { phase, msg: 'Cancelling previous in-flight synopsis call' },
-                    cooldown:   { phase, msg: 'Synopsis requested within cooldown, returning none' },
-                    generating: { phase, userMessageLength: context.userMessage.length, msg: 'Generating synopsis with Haiku' },
-                    success:    { phase, msg: 'Generated dynamic status' },
-                    failure:    { phase, msg: 'Failed to generate synopsis' },
-                },
-                state,
-                now
-            );
+            logger.debug({ phase, userMessageLength: context.userMessage.length, msg: 'Generating synopsis with Haiku' });
+            try {
+                const text = await generateTextWithSystemPrompt(systemPrompt, buildUserPrompt(context), { stripMarkdown: true, abortController });
+                // Stryker disable next-line MethodExpression: trim() is defensive — generateTextWithSystemPrompt() already returns trimmed output
+                const statusText = text.trim().replace(SURROUNDING_QUOTES_PATTERN, '$1');
+
+                // Refuse narration: once shown, it also goes into the next prompt as "## Previous
+                // status", which taught the model that narration was the expected shape.
+                const reason = rejectSynopsis(statusText);
+                if(reason) {
+                    logger.warn({ rejectedText: statusText, reason, phase, msg: 'Rejected synopsis' });
+                    return null;
+                }
+                // Empty when the call was aborted or timed out.
+                if(!statusText) {
+                    return null;
+                }
+                logger.info({ statusText, phase, msg: 'Generated dynamic status' });
+                return statusText;
+            } catch (error) {
+                logger.error({ error, phase, msg: 'Failed to generate synopsis' });
+                return null;
+            }
         },
     };
 }

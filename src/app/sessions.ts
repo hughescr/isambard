@@ -34,7 +34,6 @@ import {
     createLedgerStore,
     createPeerMessageHooks,
     createSessionLifecycleHooks,
-    createSynopsisBudget,
     createSynopsisGenerator,
     createTaskLaunchHooks,
     createTaskLaunchRegistry,
@@ -390,21 +389,29 @@ async function buildSession(params: SessionParams, policy: SessionPolicy): Promi
         scheduleIdentityRefresh();
     }
 
-    // #39: the generator and the budget are this session's own. With a shared generator one session's
-    // Haiku call aborted the other's, and with a shared budget a busy session would starve the other's
-    // "working on …" line. Attached before open(), so that the line does not depend on Discord presence.
-    // The generator keeps the identity read above when the identity changes. Never detached.
-    attachTurnSynopsis({
+    // Attached before open(), so that the "working on …" line does not depend on Discord presence.
+    // The generator keeps the identity read above when the identity changes.
+    const detachTurnSynopsis = attachTurnSynopsis({
         conductor,
         ledgerStore,
-        generator: createSynopsisGenerator({ identityContext: identity, now: () => clock.now() }),
-        budget:    createSynopsisBudget({ now: () => clock.now() }),
+        generator: createSynopsisGenerator({ identityContext: identity }),
         clock,
         onThinkingContentUpdate,
     });
 
     return {
-        conductor,
+        conductor: {
+            ...conductor,
+            // A turn that the shutdown cuts off gets no result frame, so it stays open in the ledger,
+            // and only the detach stops its synopsis call.
+            shutdown: async (options) => {
+                try {
+                    await conductor.shutdown(options);
+                } finally {
+                    detachTurnSynopsis();
+                }
+            },
+        },
         ledgerStore,
         journal,
         timeHeader:          headerFor,

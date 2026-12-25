@@ -173,7 +173,6 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
 
         return {
             response:       result.response,
-            sessionId:      result.sessionId,
             // The Discord MessageProcessor contract's boolean: the turn was cut short, whether it
             // reached the SDK (interrupted) or not (withdrawn).
             wasInterrupted: result.status === 'interrupted' || result.status === 'withdrawn',

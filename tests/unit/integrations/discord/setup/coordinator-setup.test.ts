@@ -1,10 +1,4 @@
-/**
- * Tests for coordinator-setup.ts — response-send path channel tracking (FIX A).
- *
- * Verifies that when a response is successfully sent to a Discord channel,
- * that channel ID is pushed into the recent-channels ring buffer.
- * The error path (send fails, i.e. sent: false) must NOT push the channel ID.
- */
+/** Tests for coordinator-setup.ts — the response-send path. */
 import { describe, test, expect, mock, jest, afterEach, spyOn } from 'bun:test';
 import type { Message } from 'discord.js';
 import { createFakeOperationalStateStore } from '../../../../helpers/fake-operational-state-store';
@@ -142,14 +136,13 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
 
     test('onResponse delivers through conductor.deliver keyed on the CONDUCTOR'
       + "'s envelope id (not the triggering Discord message id), sending via sendEnvelopeResponse to the origin channel", async () => {
-        const addRecentChannel = mock(() => undefined);
         const deliveredPayloads: SendOutcome[] = [];
         const deliver = mock(async (_envelopeId: string, send: () => Promise<SendOutcome>) => {
             const payload = await send();
             deliveredPayloads.push(payload);
             return { outcome: 'committed' as const, disposition: 'sent' as const };
         });
-        const params = makeConductorParams({ addRecentChannel, conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver } });
+        const params = makeConductorParams({ conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver } });
         spies.push(spyOn(responseSenderModule, 'sendEnvelopeResponse').mockResolvedValue({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] }));
         const config = captureConfig(params);
 
@@ -159,7 +152,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-999',
+            response: 'hello', wasInterrupted: false, envelopeId: 'env-999',
         }, discordMessage, batch);
 
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({
@@ -167,7 +160,6 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         }));
         expect(deliver).toHaveBeenCalledWith('env-999', expect.any(Function));
         expect(deliveredPayloads).toEqual([{ kind: 'committed', disposition: 'sent', channelId: createChannelId('channel-1'), messageIds: [] }]);
-        expect(addRecentChannel).toHaveBeenCalledWith('123');
     });
 
     test('onResponse forwards params.discordCapability to sendEnvelopeResponse so a Discord outage queues to the real outbox instead of losing the response', async () => {
@@ -182,7 +174,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-999',
+            response: 'hello', wasInterrupted: false, envelopeId: 'env-999',
         }, discordMessage, batch);
 
         expect(responseSenderModule.sendEnvelopeResponse).toHaveBeenCalledWith(expect.objectContaining({ discordCapability }));
@@ -202,61 +194,38 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: 'hello', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(responseSenderModule.sendEnvelopeResponse).not.toHaveBeenCalled();
     });
 
-    test('does not send an envelope-less response, but still records the returned session id', async () => {
-        const setLastSessionId = mock(() => undefined);
-        const params = makeConductorParams({ setLastSessionId });
+    test('does not send an envelope-less response', async () => {
+        const params = makeConductorParams();
         const sendEnvelopeResponse = spyOn(responseSenderModule, 'sendEnvelopeResponse');
         spies.push(sendEnvelopeResponse);
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-without-envelope', wasInterrupted: false, envelopeId: undefined,
+            response: 'hello', wasInterrupted: false, envelopeId: undefined,
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
         expect(sendEnvelopeResponse).not.toHaveBeenCalled();
         expect(mockLogger.warn).toHaveBeenCalledWith({ msg: 'Conductor response has no envelopeId — cannot deliver idempotently, skipping send' });
-        expect(setLastSessionId).toHaveBeenCalledWith('sess-without-envelope');
     });
 
-    test('adds a channel only after a conductor-confirmed delivery and logs unexpected delivery failures', async () => {
-        const addRecentChannel = mock(() => undefined);
+    test('logs an unexpected delivery failure', async () => {
         const deliveryError = new Error('journal unavailable');
-        const params = makeConductorParams({
-            addRecentChannel,
-            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(() => Promise.reject(deliveryError)) },
-        });
+        const params = makeConductorParams({ conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(() => Promise.reject(deliveryError)) } });
         const config = captureConfig(params);
         const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: 'hello', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
-        expect(addRecentChannel).not.toHaveBeenCalled();
         expect(mockLogger.error).toHaveBeenCalledWith({ err: deliveryError, envelopeId: 'env-1', msg: 'Conductor response delivery failed' });
-    });
-
-    test('does not add a channel when the conductor rejects a duplicate delivery without invoking its send callback', async () => {
-        const addRecentChannel = mock(() => undefined);
-        const params = makeConductorParams({
-            addRecentChannel,
-            conductor: { submit: mock(() => Promise.resolve()), subscribeTurn: mock(() => mock(() => undefined)), deliver: mock(async () => ({ outcome: 'already-committed' as const })) },
-        });
-        const config = captureConfig(params);
-        const discordMessage = { id: 'msg-1', content: 'hi', channelId: '123' } as unknown as Message;
-
-        await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-duplicate',
-        }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
-
-        expect(addRecentChannel).not.toHaveBeenCalled();
     });
 
     test('onResponse keeps addRecentMessage(\'izzy\') and the discord-exchange activity-log write (folded idle-status-inputs gap)', async () => {
@@ -273,7 +242,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(0))];
 
         await config.onResponse?.({
-            response: 'It\'s sunny.', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: 'It\'s sunny.', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
         await Promise.resolve();
         await Promise.resolve();
@@ -292,7 +261,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const discordMessage = { id: 'msg-1', content: 'hello', channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response: 'reply', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: 'reply', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
         await Promise.resolve();
         await Promise.resolve();
@@ -315,7 +284,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const discordMessage = { id: 'msg-1', content: userContent, channelId: '123' } as unknown as Message;
 
         await config.onResponse?.({
-            response, sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response, wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
         await Promise.resolve();
 
@@ -338,7 +307,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(1000))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: 'hello', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledWith('123', 'msg-1', new Date(1000).toISOString());
@@ -356,7 +325,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(1000))];
 
         await config.onResponse?.({
-            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: '@@NO_RESPONSE@@', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledWith('123', 'msg-1', new Date(1000).toISOString());
@@ -374,7 +343,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const batch = [makeBatchMessage('123', 'msg-1', new Date(1000))];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: 'hello', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledWith('123', 'msg-1', new Date(1000).toISOString());
@@ -398,7 +367,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         ];
 
         await config.onResponse?.({
-            response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+            response: 'hello', wasInterrupted: false, envelopeId: 'env-1',
         }, discordMessage, batch);
 
         expect(recordHandled).toHaveBeenCalledTimes(2);
@@ -423,7 +392,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
 
         const response = (async () => {
             await config.onResponse!({
-                response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-1',
+                response: 'hello', wasInterrupted: false, envelopeId: 'env-1',
             }, discordMessage, batch);
             hasEnded = true;
         })();
@@ -451,7 +420,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         const config = captureConfig(makeConductorParams({ inboxManager }));
 
         await Promise.all(order.map(id => config.onResponse!(
-            { response: 'hello', sessionId: 'sess-1', wasInterrupted: false, envelopeId: `env-${id}` },
+            { response: 'hello', wasInterrupted: false, envelopeId: `env-${id}` },
             { id, content: 'hi', channelId } as unknown as Message,
             [makeBatchMessage(channelId, id, new Date(Number(id)))]
         )));
@@ -483,19 +452,19 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'committed', disposition: 'sent', channelId: 'channel-1' as never, messageIds: [] });
         const config = captureConfig(params);
         await config.onResponse?.({
-            response: 'a', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-a',
+            response: 'a', wasInterrupted: false, envelopeId: 'env-a',
         }, discordMessage, batch);
 
         // Queued: also resolves normally — the outbox owns the retry, so this still journals.
         sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'committed', disposition: 'queued', channelId: 'channel-1' as never, outboxIds: ['outbox-1'] });
         await config.onResponse?.({
-            response: 'b', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-b',
+            response: 'b', wasInterrupted: false, envelopeId: 'env-b',
         }, discordMessage, batch);
 
         // No-response is returned as skipped, so the real conductor does not journal it.
         sendEnvelopeResponseSpy.mockResolvedValueOnce({ kind: 'skipped', reason: 'no-response' });
         await config.onResponse?.({
-            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-c',
+            response: '@@NO_RESPONSE@@', wasInterrupted: false, envelopeId: 'env-c',
         }, discordMessage, batch);
 
         expect(deliverCalls).toEqual([
@@ -516,7 +485,7 @@ describe('setupCoordinatorIntegration — conductor branch', () => {
         mockLogger.error.mockClear();
 
         await config.onResponse?.({
-            response: '@@NO_RESPONSE@@', sessionId: 'sess-1', wasInterrupted: false, envelopeId: 'env-no-response',
+            response: '@@NO_RESPONSE@@', wasInterrupted: false, envelopeId: 'env-no-response',
         }, discordMessage, [makeBatchMessage('123', 'msg-1', new Date(0))]);
 
         expect(mockLogger.error).not.toHaveBeenCalled();
