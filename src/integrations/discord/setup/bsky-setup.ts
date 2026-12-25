@@ -54,7 +54,7 @@ export interface BskySetupOptions {
     discordCapability?:          DiscordCapability
     /** @internal Dependency injection for testing (e.g. fast sleep) */
     _deps?:                      { sleep?: (ms: number) => Promise<void> }
-    /** Pre-loaded PersonAllowlist for gating outbound Bluesky posts and DMs */
+    /** PersonAllowlist for gating outbound Bluesky posts and DMs */
     personAllowlist:             PersonAllowlist
     /** Allowlist interaction handler for the saga-based allowlist flow */
     allowlistInteractionHandler: AllowlistInteractionHandler
@@ -99,7 +99,7 @@ export interface BskySetupResult {
  * Initialize all Bluesky integration components for Discord wiring.
  *
  * Creates:
- * - PersonAllowlist (loaded by the caller, passed in via options)
+ * - PersonAllowlist (passed in via options)
  * - TokenBucketRateLimiter (capacity=24, refill=1/hr)
  * - sendApprovalRequest callback (posts approval embed to admin channel, retries 3x)
  * - sendDMApprovalRequest callback (posts DM approval embed to admin channel, retries 3x)
@@ -112,7 +112,7 @@ export async function setupBsky(options: BskySetupOptions): Promise<BskySetupRes
     const { bskyClient, db, client, adminDiscordChannelId } = options;
     const retryDeps = options._deps?.sleep ? { deps: { sleep: options._deps.sleep } } : {};
 
-    // Use the pre-loaded PersonAllowlist passed in by the caller
+    // Use the PersonAllowlist passed in by the caller
     const allowlist = options.personAllowlist;
 
     // Create rejection backend for persisting admin-rejected posts/DMs

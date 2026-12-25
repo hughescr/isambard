@@ -36,7 +36,7 @@ export class AllowlistSagaBackend {
         });
     }
 
-    async get(id: string): Promise<AllowlistSagaLookup> {
+    get(id: string): AllowlistSagaLookup {
         const row = this.db.query<{ saga: string }, { id: string }>('SELECT saga FROM allowlist_sagas WHERE id = $id').get({ id });
         if(row === null) {
             return { status: 'not_found' };
@@ -56,10 +56,11 @@ export class AllowlistSagaBackend {
         return { status: 'found', saga: result.data };
     }
 
-    async enterReview(
-        saga: PendingNameAllowlistSaga,
+    /** Start a review of these people; a review that is open already starts again with them. */
+    enterReview(
+        saga: OpenAllowlistSaga,
         review: { adminDisplayName: string, fuzzyMatches: PendingReviewAllowlistSaga['fuzzyMatches'] }
-    ): Promise<void> {
+    ): void {
         this.transition('enterReview', saga.state, {
             ...saga,
             state:            'pending_review',
@@ -69,38 +70,37 @@ export class AllowlistSagaBackend {
         });
     }
 
-    async advanceCursor(saga: PendingReviewAllowlistSaga, matchIndex: number): Promise<void> {
+    advanceCursor(saga: PendingReviewAllowlistSaga, matchIndex: number): void {
         this.transition('advanceCursor', saga.state, { ...saga, matchIndex });
     }
 
-    async complete(saga: OpenAllowlistSaga, resultPersonId: PersonId): Promise<void> {
+    complete(saga: OpenAllowlistSaga, resultPersonId: PersonId): void {
         this.transition('complete', saga.state, { ...saga, state: 'completed', resultPersonId });
     }
 
+    /** One guarded statement, so it needs no transaction of its own and can be part of the caller's. */
     private transition(method: string, expected: OpenAllowlistSaga['state'], next: AllowlistSaga): void {
         // Parse before writing: reject invalid cursors and strip fields the next state does not carry.
         const row = allowlistSagaSchema.parse({ ...next, updatedAt: new Date().toISOString() });
         const expiry = AllowlistSagaBackend.expiresAt(new Date(row.createdAt), { days: TTL_DAYS });
-        immediateTransaction(this.db, () => {
-            const { changes } = this.db.query(`
-                UPDATE allowlist_sagas
-                SET state = $state, saga = $saga, updated_at = $updatedAt, expires_at = $expiresAt
-                WHERE id = $id AND state = $expected
-            `).run({
-                id:        row.id,
-                state:     row.state,
-                saga:      JSON.stringify(row),
-                updatedAt: row.updatedAt,
-                expiresAt: expiry,
-                expected,
-            });
-            if(changes === 0) {
-                throw new StorageError(
-                    `AllowlistSagaBackend.${method}: saga ${row.id} is missing or no longer in state ${expected}; not changed`,
-                    ErrorCode.STORAGE_ERROR,
-                    { id: row.id }
-                );
-            }
+        const { changes } = this.db.query(`
+            UPDATE allowlist_sagas
+            SET state = $state, saga = $saga, updated_at = $updatedAt, expires_at = $expiresAt
+            WHERE id = $id AND state = $expected
+        `).run({
+            id:        row.id,
+            state:     row.state,
+            saga:      JSON.stringify(row),
+            updatedAt: row.updatedAt,
+            expiresAt: expiry,
+            expected,
         });
+        if(changes === 0) {
+            throw new StorageError(
+                `AllowlistSagaBackend.${method}: saga ${row.id} is missing or no longer in state ${expected}; not changed`,
+                ErrorCode.STORAGE_ERROR,
+                { id: row.id }
+            );
+        }
     }
 }

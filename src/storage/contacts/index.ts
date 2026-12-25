@@ -2,6 +2,7 @@
 export {
     platformTypeSchema,
     contactIdentifierSchema,
+    contactSchema,
     personIdSchema,
     createPersonId,
     normalizeIdentifierValue,
@@ -18,4 +19,4 @@ export {
 export { ContactBackend } from './backend';
 
 // Utilities
-export { generatePersonId } from './utils';
+export { contactFingerprint, generatePersonId } from './utils';

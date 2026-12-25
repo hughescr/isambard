@@ -2641,7 +2641,7 @@ describe('createEmailMCPServer', () => {
         });
 
         test('should route to approval when array to has any recipient not on allowlist', async () => {
-            mockAllowlist.isAllowed = mock((_platform: string, addr: string) => addr === 'alice@example.com');
+            mockAllowlist.isAllowed = mock((_platform: string, ...addresses: string[]) => addresses.every(address => address === 'alice@example.com'));
 
             const server = createEmailMCPServer({
                 wildDuckClient: mockSendWildDuck,
@@ -2655,6 +2655,8 @@ describe('createEmailMCPServer', () => {
             expect(result.isError).toBeUndefined();
             expect(getText(result)).toContain('pending admin approval');
             expect(mockSubmitMessage).not.toHaveBeenCalled();
+            // One question for the whole send, not one per address
+            expect((mockAllowlist.isAllowed as ReturnType<typeof mock>).mock.calls).toEqual([['email', 'alice@example.com', 'bob@example.com']]);
         });
 
         test('should fast-path when all addresses in array are allowlisted', async () => {

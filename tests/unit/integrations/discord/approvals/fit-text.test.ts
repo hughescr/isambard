@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { escapeForCard, fitSender, fitText } from '@/integrations/discord/approvals/fit-text';
+import { escapeForCard, fieldLines, fieldText, fitSender, fitText } from '@/integrations/discord/approvals/fit-text';
 
 describe('escapeForCard', () => {
     test.each([
@@ -53,6 +53,49 @@ describe('fitText', () => {
         ['a backslash before the end of the cut', String.raw`a\*bcd`, 5, String.raw`a\*b…`],
     ])('leaves no dangling escape: %s', (_label, value, max, expected) => {
         expect(fitText(value, max)).toBe(expected);
+    });
+});
+
+describe('fieldText', () => {
+    test('shows a value of exactly the limit whole, escaped', () => {
+        expect(fieldText(`${'a'.repeat(1022)}*`)).toBe(String.raw`${'a'.repeat(1022)}\*`);
+    });
+
+    test('cuts a longer value to the limit, and says how much is missing', () => {
+        expect(fieldText('a'.repeat(1025))).toBe(`${'a'.repeat(989)}… (shortened: 36 more characters)`);
+    });
+
+    test.each([
+        ['escapes', '*a[b_ '],
+        ['escaped backslashes', '\\'],
+        ['line breaks behind a backslash', '\\\n'],
+        ['surrogate pairs', '😀'],
+        ['surrogate pairs behind an escape', '*a😀 '],
+    ])('counts the missing characters of the value itself with %s', (_label, unit) => {
+        const value = unit.repeat(Math.ceil(1100 / unit.length));
+        const text = fieldText(value);
+
+        const [, shown, missing] = /^(.*)… \(shortened: (\d+) more characters\)$/su.exec(text) ?? [];
+
+        expect(text.length).toBeLessThanOrEqual(1024);
+        expect(shown).not.toBe('');
+        expect(escapeForCard(value.slice(0, value.length - Number(missing)))).toBe(shown);
+    });
+});
+
+describe('fieldLines', () => {
+    const more = (count: number): string => `+${count}`;
+
+    test('shows all lines that fit exactly, and none for no lines', () => {
+        const lines = ['a'.repeat(511), 'b'.repeat(512)];
+        expect(fieldLines(lines, more)).toBe(lines.join('\n'));
+        expect(fieldLines([], more)).toBe('');
+    });
+
+    test('leaves out whole lines and counts them', () => {
+        expect(fieldLines(['a', 'b'.repeat(1019), 'c', 'd'], more)).toBe(`a\n${'b'.repeat(1019)}\n+2`);
+        expect(fieldLines(['a', 'b'.repeat(1020), 'c', 'd'], more)).toBe('a\n+3');
+        expect(fieldLines(['a'.repeat(1025), 'b'], more)).toBe('+2');
     });
 });
 

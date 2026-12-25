@@ -62,6 +62,9 @@ async function expectPromiseToRemainPending(promise: Promise<unknown>): Promise<
     expect(settled).toBe(false);
 }
 
+/** The user whose clicks the bots of {@link createDiscordBot} accept as the admin's. */
+const ADMIN_USER = { id: '1234567890' };
+
 type InteractionRouteFeature = 'bsky' | 'email' | 'contact' | 'allowlist';
 
 interface InteractionRouteExpectation {
@@ -86,11 +89,11 @@ async function expectRemainingFeaturesRouted(
     for(const feature of remainingFeatures) {
         const route = featureRoutes[feature];
         // eslint-disable-next-line no-await-in-loop -- each remaining feature's route is checked independently
-        await onInteraction({ customId: route.button, isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false });
+        await onInteraction({ customId: route.button, user: ADMIN_USER, isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false });
         expect(route.buttonHandler).toHaveBeenCalledTimes(1);
         if(route.modal !== undefined && route.modalHandler) {
             // eslint-disable-next-line no-await-in-loop -- each remaining feature's route is checked independently
-            await onInteraction({ customId: route.modal, isButton: () => false, isModalSubmit: () => true, isStringSelectMenu: () => false, isChatInputCommand: () => false });
+            await onInteraction({ customId: route.modal, user: ADMIN_USER, isButton: () => false, isModalSubmit: () => true, isStringSelectMenu: () => false, isChatInputCommand: () => false });
             expect(route.modalHandler).toHaveBeenCalledTimes(1);
         }
     }
@@ -128,7 +131,7 @@ const harnessedBots = new Map<Client, { bot: DiscordBot, options: TestBotOptions
 
 /** Builds the real bot and records it against its Discord client, for {@link startHarnessedSessions}. */
 function createDiscordBot(options: TestBotOptions): DiscordBot {
-    const bot = createRealDiscordBot(options);
+    const bot = createRealDiscordBot({ adminDiscordUserId: ADMIN_USER.id, ...options });
     const client = options.client ?? globalThis.__discordClient;
     if(client) {
         harnessedBots.set(client, { bot, options, started: false });
@@ -3919,6 +3922,7 @@ describe('createDiscordBot', () => {
                 perchLedgerStore:       makeFakeLedgerStore('perch'),
                 perchJournal:           new FakeJournal(),
                 config:                 mockConfig,
+                adminDiscordUserId:     ADMIN_USER.id,
                 channelRegistry:        { ...mockChannelRegistry, getWellKnownChannel: async () => ({ channelId }) } as unknown as ChannelRegistryManager,
                 contactApprovalHandler: { handleButton } as unknown as DiscordBotOptions['contactApprovalHandler'],
                 clock, producerDrain, discordCapability, notificationBridge,
@@ -3937,7 +3941,7 @@ describe('createDiscordBot', () => {
             expect(notificationBridge.notify({ source: 'health', key: 'wake', text: 'Wake up', wake: true })).toBe(true);
             expect(conversationConductor.status().turn?.kind).toBe('notification');
             const dispatch = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
-            const accepted = dispatch({ customId: 'contact-approve:1', isButton: () => true });
+            const accepted = dispatch({ customId: 'contact-approve:1', user: ADMIN_USER, isButton: () => true });
             expect(handleButton).toHaveBeenCalledTimes(1);
 
             const stopping = stopSessions({ startup, host: bot, supervisor });
@@ -4648,6 +4652,7 @@ describe('createDiscordBot', () => {
                 isButton:           mock(() => true),
                 isChatInputCommand: mock(() => false),
                 customId:           'email-trash:42:Review',
+                user:               ADMIN_USER,
             };
 
             await interactionCreateHandler!(mockInteraction);
@@ -4908,6 +4913,7 @@ describe('createDiscordBot', () => {
                 isModalSubmit:      mock(() => false),
                 isChatInputCommand: mock(() => false),
                 customId:           'email-send-approve:42',
+                user:               ADMIN_USER,
                 reply:              mock(async (_opts: unknown) => undefined),
             };
 
@@ -4971,6 +4977,7 @@ describe('createDiscordBot', () => {
                 isModalSubmit:      mock(() => true),
                 isChatInputCommand: mock(() => false),
                 customId:           'email-send-reject-reason:42',
+                user:               ADMIN_USER,
                 reply:              mock(async (_opts: unknown) => undefined),
             };
 
@@ -5036,6 +5043,7 @@ describe('createDiscordBot', () => {
                 isStringSelectMenu: mock(() => true),
                 isChatInputCommand: mock(() => false),
                 customId:           'email-allowlist-select:42',
+                user:               ADMIN_USER,
                 values:             [],
                 reply:              replyMock,
             };
@@ -5239,7 +5247,7 @@ describe('createDiscordBot', () => {
                 contactApprovalHandler: { handleButton } as unknown as DiscordBotOptions['contactApprovalHandler'],
             });
             const dispatch = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
-            const button = { customId: 'contact-approve:1', isButton: () => true };
+            const button = { customId: 'contact-approve:1', user: ADMIN_USER, isButton: () => true };
             await dispatch({ customId: 'unrelated:1', isButton: () => true });
             const accepted = dispatch(button);
             const join = spyOn(Promise, 'allSettled');
@@ -5294,7 +5302,7 @@ describe('createDiscordBot', () => {
                 ['modal', 'allowlist-name:1', allowlistModal],
             ];
             for(const [kind, customId, expected] of routes) {
-                const interaction = { customId, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => false, isChatInputCommand: () => false };
+                const interaction = { customId, user: ADMIN_USER, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => false, isChatInputCommand: () => false };
                 const before = expected.mock.calls.length;
                 // eslint-disable-next-line no-await-in-loop -- each route is checked before the next one
                 await onInteraction(interaction);
@@ -5317,7 +5325,7 @@ describe('createDiscordBot', () => {
                 approvedActionEscalationHandler: { handleButton: escalationButton } as unknown as DiscordBotOptions['approvedActionEscalationHandler'],
             });
             const onInteraction = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
-            const button = (customId: string) => ({ customId, isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false });
+            const button = (customId: string) => ({ customId, user: ADMIN_USER, isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false });
             const markSent = button('approved-action-mark-sent:id-1:2026-09-24T12:00:00.000Z');
             const resend = button('approved-action-resend:id-1:2026-09-24T12:00:00.000Z');
             await onInteraction(markSent);
@@ -5348,8 +5356,8 @@ describe('createDiscordBot', () => {
                 bskySetup:       { outboundApprovalHandler: { handleButton: bskyButton, handleModalSubmit: bskyModal } } as unknown as DiscordBotOptions['bskySetup'],
             });
             const onInteraction = (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
-            const button = { customId: 'BSKY-SEND-APPROVE:1', isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false };
-            const modal = { customId: 'BSKY-SEND-REJECT-REASON:1', isButton: () => false, isModalSubmit: () => true, isStringSelectMenu: () => false, isChatInputCommand: () => false };
+            const button = { customId: 'BSKY-SEND-APPROVE:1', user: ADMIN_USER, isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false };
+            const modal = { customId: 'BSKY-SEND-REJECT-REASON:1', user: ADMIN_USER, isButton: () => false, isModalSubmit: () => true, isStringSelectMenu: () => false, isChatInputCommand: () => false };
 
             await onInteraction(button);
             await onInteraction(modal);
@@ -5394,7 +5402,7 @@ describe('createDiscordBot', () => {
             ];
             for(const [kind, customId] of malformed) {
                 // eslint-disable-next-line no-await-in-loop -- route ownership is checked independently for each malformed ID
-                await onInteraction({ customId, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => kind === 'select', isChatInputCommand: () => false });
+                await onInteraction({ customId, user: ADMIN_USER, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => kind === 'select', isChatInputCommand: () => false });
             }
             for(const handler of [bskyButton, bskyModal, emailSendButton, emailReviewButton, emailModal, emailSelect, contactButton, allowlistButton, allowlistModal]) {
                 expect(handler).not.toHaveBeenCalled();
@@ -5452,7 +5460,7 @@ describe('createDiscordBot', () => {
 
                 if(scenario.ownedButton) {
                     // eslint-disable-next-line no-await-in-loop -- each scenario is checked independently
-                    await onInteraction({ customId: scenario.ownedButton, isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false });
+                    await onInteraction({ customId: scenario.ownedButton, user: ADMIN_USER, isButton: () => true, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => false });
                     expect(bskyButton).not.toHaveBeenCalled();
                     expect(emailSendButton).not.toHaveBeenCalled();
                     expect(emailReviewButton).not.toHaveBeenCalled();
@@ -5463,7 +5471,7 @@ describe('createDiscordBot', () => {
                 }
                 if(scenario.ownedModal) {
                     // eslint-disable-next-line no-await-in-loop -- each scenario is checked independently
-                    await onInteraction({ customId: scenario.ownedModal, isButton: () => false, isModalSubmit: () => true, isStringSelectMenu: () => false, isChatInputCommand: () => false });
+                    await onInteraction({ customId: scenario.ownedModal, user: ADMIN_USER, isButton: () => false, isModalSubmit: () => true, isStringSelectMenu: () => false, isChatInputCommand: () => false });
                     expect(bskyModal).not.toHaveBeenCalled();
                     expect(emailModal).not.toHaveBeenCalled();
                     expect(allowlistModal).not.toHaveBeenCalled();
@@ -5481,6 +5489,109 @@ describe('createDiscordBot', () => {
                     allowlist: { button: 'allowlist-yes:1', buttonHandler: allowlistButton, modal: 'allowlist-name:1', modalHandler: allowlistModal },
                 }, scenario.omit);
             }
+        });
+
+        describe('only the admin decides', () => {
+            const ONLY_ADMIN = { content: 'Only the admin can decide this.', flags: MessageFlags.Ephemeral };
+            const DECISIONS = [
+                ['button', 'contact-approve:1'], ['button', 'contact-reject:1'],
+                ['button', 'contact-delete-confirm:1'], ['button', 'contact-delete-cancel:1'],
+                ['button', 'allowlist-yes:1:0'], ['button', 'allowlist-next:1:0'],
+                ['button', 'allowlist-create:1'], ['button', 'allowlist-startmodal:1'],
+                ['modal', 'allowlist-name:1'],
+                ['button', 'email-trash:1:Review'], ['button', 'email-junk:1:Review'],
+                ['button', 'email-allow:1:Review'], ['button', 'email-allowlist:1:Review'],
+                ['button', 'email-send-approve:1'], ['button', 'email-send-approveallowlist:1'], ['button', 'email-send-reject:1'],
+                ['modal', 'email-send-reject-reason:1'],
+                ['select', 'email-allowlist-select:1'],
+                ['button', 'bsky-send-approve:1'], ['button', 'bsky-send-approveallowlist:1'], ['button', 'bsky-send-reject:1'],
+                ['button', 'bsky-dm-approve:1'], ['button', 'bsky-dm-approveallowlist:1'], ['button', 'bsky-dm-reject:1'],
+                ['modal', 'bsky-send-reject-reason:1'], ['modal', 'bsky-dm-reject-reason:1'],
+                ['button', 'approved-action-mark-sent:1:rev'], ['button', 'approved-action-resend:1:rev'],
+            ] as const;
+
+            function botWhoseHandlersAreAll(decide: ReturnType<typeof mock>, overrides: Partial<TestBotOptions> = {}): (interaction: unknown) => Promise<void> {
+                const client = makeMockClientForConductor();
+                const every = { handleButton: decide, handleModalSubmit: decide, handleSelectMenu: decide };
+                createDiscordBot({
+                    config:                          mockConfig,
+                    client,
+                    channelRegistry:                 mockChannelRegistry,
+                    bskySetup:                       { outboundApprovalHandler: every } as unknown as DiscordBotOptions['bskySetup'],
+                    emailSetup:                      { outboundApprovalHandler: every, reviewHandler: every } as unknown as EmailSetupResult,
+                    contactApprovalHandler:          every as unknown as DiscordBotOptions['contactApprovalHandler'],
+                    allowlistInteractionHandler:     every as unknown as DiscordBotOptions['allowlistInteractionHandler'],
+                    approvedActionEscalationHandler: every as unknown as DiscordBotOptions['approvedActionEscalationHandler'],
+                    ...overrides,
+                });
+                return (client.on as ReturnType<typeof mock>).mock.calls.find(([event]) => event === 'interactionCreate')?.[1] as (interaction: unknown) => Promise<void>;
+            }
+
+            function clickBy(user: { id: string }, kind: string, customId: string, reply: ReturnType<typeof mock> = mock(async () => undefined)) {
+                return { customId, user, reply, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => kind === 'select', isChatInputCommand: () => false };
+            }
+
+            test.each(DECISIONS)('a %s %s from anyone else is refused privately and decides nothing', async (kind, customId) => {
+                const decide = mock(async () => undefined);
+                const onInteraction = botWhoseHandlersAreAll(decide);
+                const byOther = clickBy({ id: '999' }, kind, customId);
+                const byAdmin = clickBy(ADMIN_USER, kind, customId);
+
+                await onInteraction(byOther);
+                expect(byOther.reply.mock.calls).toEqual([[ONLY_ADMIN]]);
+                expect(decide).not.toHaveBeenCalled();
+
+                await onInteraction(byAdmin);
+                expect(byAdmin.reply).not.toHaveBeenCalled();
+                expect(decide.mock.calls as unknown[][]).toEqual([[byAdmin]]);
+            });
+
+            test.each([['button', 'contact-approve:1'], ['modal', 'allowlist-name:1'], ['select', 'email-allowlist-select:1']])('without a configured admin nobody can use a %s', async (kind, customId) => {
+                const decide = mock(async () => undefined);
+                const onInteraction = botWhoseHandlersAreAll(decide, { adminDiscordUserId: undefined });
+                const click = clickBy(ADMIN_USER, kind, customId);
+
+                await onInteraction(click);
+
+                expect(click.reply.mock.calls).toEqual([[ONLY_ADMIN]]);
+                expect(decide).not.toHaveBeenCalled();
+            });
+
+            test('the menu of a missing mail integration refuses anyone else before it says so', async () => {
+                const onInteraction = botWhoseHandlersAreAll(mock(async () => undefined), { emailSetup: undefined });
+                const click = clickBy({ id: '999' }, 'select', 'email-allowlist-select:1');
+
+                await onInteraction(click);
+
+                expect(click.reply.mock.calls).toEqual([[ONLY_ADMIN]]);
+            });
+
+            test.each([['button', 'contact-approve:1'], ['modal', 'allowlist-name:1'], ['select', 'email-allowlist-select:1']])('waits for the refusal of a %s', async (kind, customId) => {
+                const refused = Promise.withResolvers<void>();
+                const onInteraction = botWhoseHandlersAreAll(mock(async () => undefined));
+
+                const click = clickBy({ id: '999' }, kind, customId, mock(() => refused.promise));
+                const routed = onInteraction(click);
+                await expectPromiseToRemainPending(routed);
+                expect(click.reply).toHaveBeenCalledTimes(1);
+
+                refused.resolve();
+                await routed;
+            });
+
+            test("anyone may answer Izzy's ordinary questions", async () => {
+                const handleButtonInteraction = mock(async (_interaction: unknown) => undefined);
+                spies.push(spyOn(interactionsModule, 'createInteractionHandler').mockReturnValue({ handleButtonInteraction }));
+                const decide = mock(async () => undefined);
+                const onInteraction = botWhoseHandlersAreAll(decide);
+                const answer = clickBy({ id: '999' }, 'button', 'question:q-1:yes');
+
+                await onInteraction(answer);
+
+                expect(handleButtonInteraction.mock.calls).toEqual([[answer]]);
+                expect(answer.reply).not.toHaveBeenCalled();
+                expect(decide).not.toHaveBeenCalled();
+            });
         });
 
         test('interaction completion waits for each selected integration handler', async () => {
@@ -5525,7 +5636,7 @@ describe('createDiscordBot', () => {
             for(const [kind, id, pending] of cases) {
                 const interaction = kind === 'calendar' || kind === 'contact'
                     ? { commandName: id, isButton: () => false, isModalSubmit: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => true }
-                    : { customId: id, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => kind === 'select', isChatInputCommand: () => false };
+                    : { customId: id, user: ADMIN_USER, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => kind === 'select', isChatInputCommand: () => false };
                 const routed = onInteraction(interaction);
                 // eslint-disable-next-line no-await-in-loop -- each handler has an independent deferred completion contract
                 await pending.started.promise;
@@ -5604,7 +5715,7 @@ describe('createDiscordBot', () => {
                 expect(reply).toHaveBeenCalledWith({ content, flags: MessageFlags.Ephemeral });
             }
             const reply = mock(async () => undefined);
-            await onInteraction({ customId: 'email-allowlist-select:1', reply, isButton: () => false, isModalSubmit: () => false, isStringSelectMenu: () => true, isChatInputCommand: () => false });
+            await onInteraction({ customId: 'email-allowlist-select:1', user: ADMIN_USER, reply, isButton: () => false, isModalSubmit: () => false, isStringSelectMenu: () => true, isChatInputCommand: () => false });
             expect(reply).toHaveBeenCalledWith({ content: 'Email integration is not currently available.', flags: MessageFlags.Ephemeral });
             const unrelatedReply = mock(async () => undefined);
             await onInteraction({ customId: 'other-select:1', reply: unrelatedReply, isButton: () => false, isModalSubmit: () => false, isStringSelectMenu: () => true, isChatInputCommand: () => false });

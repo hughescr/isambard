@@ -18,7 +18,7 @@ export const QUESTION_PREFIX = 'question';
 /** `contact-{approve,reject,delete-confirm,delete-cancel}:{uuid}` buttons. */
 export const CONTACT_PREFIXES = ['contact-approve', 'contact-reject', 'contact-delete-confirm', 'contact-delete-cancel'] as const;
 
-/** `allowlist-{yes,next,create,startmodal}:{sagaId}` buttons. */
+/** `allowlist-{yes,next}:{sagaId}:{fingerprint}` (of the contact that the card shows) and `allowlist-{create,startmodal}:{sagaId}` buttons. */
 export const ALLOWLIST_BUTTON_PREFIXES = ['allowlist-yes', 'allowlist-next', 'allowlist-create', 'allowlist-startmodal'] as const;
 /** `allowlist-name:{sagaId}` modal. */
 export const ALLOWLIST_MODAL_PREFIXES = ['allowlist-name'] as const;

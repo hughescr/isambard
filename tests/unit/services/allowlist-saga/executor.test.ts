@@ -1,4 +1,7 @@
-import { describe, test, expect, beforeEach, afterEach, jest } from 'bun:test';
+import type { Database } from 'bun:sqlite';
+import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach, jest } from 'bun:test';
+import { createTestDatabase } from '../../../helpers/sqlite-test-db';
+import { mockLogger } from '../../../setup';
 import type { AllowlistSagaBackend } from '@/services/allowlist-saga/backend';
 import { AllowlistSagaExecutor } from '@/services/allowlist-saga/executor';
 import {
@@ -10,6 +13,7 @@ import {
 } from '@/services/allowlist-saga/types';
 import type { ContactBackend } from '@/storage/contacts/backend';
 import type { Contact, PersonId } from '@/storage/contacts/types';
+import { contactFingerprint } from '@/storage/contacts/utils';
 import type { PersonAllowlist } from '@/storage/person-allowlist';
 
 async function drainMicrotasks(ticks = 10): Promise<void> {
@@ -21,6 +25,8 @@ async function drainMicrotasks(ticks = 10): Promise<void> {
 
 const SAGA_UUID = 'aaaaaaaa-1111-4222-8333-444444444444';
 const ALICE_ID  = 'alice-smith' as PersonId;
+/** What every saga here links. */
+const ADDRESS = { platform: 'email', value: 'alice@example.com' } as const;
 
 function makeContact(personId: PersonId, displayName: string): Contact {
     return {
@@ -30,6 +36,11 @@ function makeContact(personId: PersonId, displayName: string): Contact {
         createdAt:   '2026-01-01T00:00:00.000Z',
         updatedAt:   '2026-01-01T00:00:00.000Z',
     };
+}
+
+/** What a button carries under the card of this contact; by default the contact that the store mock has. */
+function shown(personId: string, displayName = 'Stored Name'): string {
+    return contactFingerprint(personId as PersonId, makeContact(personId as PersonId, displayName));
 }
 
 const SAGA_BASE = {
@@ -70,37 +81,43 @@ function controlledPromise(): { promise: Promise<void>, start: () => void, start
 }
 
 describe('AllowlistSagaExecutor', () => {
+    /** Holds the transactions; the stores are mocks. */
+    let db:                   Database;
     let contactBackend:       ContactBackend;
     let personAllowlist:      PersonAllowlist;
     let allowlistSagaBackend: AllowlistSagaBackend;
     let executor:             AllowlistSagaExecutor;
 
+    beforeAll(() => {
+        db = createTestDatabase();
+    });
+
     beforeEach(() => {
+        mockLogger.info.mockClear();
         contactBackend = {
             resolveIdentifier: jest.fn(async (): Promise<Contact[]> => []),
+            resolveContacts:   jest.fn((): Contact[] => []),
             fuzzyLookup:       jest.fn(async (): Promise<Contact[]> => []),
-            addIdentifier:     jest.fn(async () => undefined),
-            getContact:        jest.fn(async (): Promise<Contact | undefined> => undefined),
-            findOrCreate:      jest.fn(async (): Promise<PersonId> => ALICE_ID),
-            deleteContact:     jest.fn(async () => undefined),
-            removeIdentifier:  jest.fn(async () => undefined),
-            listContacts:      jest.fn(async (): Promise<Contact[]> => []),
+            changeContact:     jest.fn(() => undefined),
+            readContact:       jest.fn((personId: PersonId): Contact | undefined => makeContact(personId, 'Stored Name')),
+            findOrCreate:      jest.fn((_platform: string, _value: string, displayName: string): Contact => makeContact(ALICE_ID, displayName)),
         } as unknown as ContactBackend;
 
         personAllowlist = {
-            addPerson:     jest.fn(async () => undefined),
-            refreshPerson: jest.fn(async () => undefined),
+            addPerson: jest.fn(async () => undefined),
+            addMember: jest.fn(() => undefined),
         } as unknown as PersonAllowlist;
 
         allowlistSagaBackend = {
             create:        jest.fn(async () => undefined),
-            get:           jest.fn(async (): Promise<AllowlistSagaLookup> => ({ status: 'not_found' })),
-            enterReview:   jest.fn(async () => undefined),
-            advanceCursor: jest.fn(async () => undefined),
-            complete:      jest.fn(async () => undefined),
+            get:           jest.fn((): AllowlistSagaLookup => ({ status: 'not_found' })),
+            enterReview:   jest.fn(() => undefined),
+            advanceCursor: jest.fn(() => undefined),
+            complete:      jest.fn(() => undefined),
         } as unknown as AllowlistSagaBackend;
 
         executor = new AllowlistSagaExecutor({
+            db,
             contactBackend,
             personAllowlist,
             allowlistSagaBackend,
@@ -109,6 +126,10 @@ describe('AllowlistSagaExecutor', () => {
 
     afterEach(() => {
         jest.restoreAllMocks();
+    });
+
+    afterAll(() => {
+        db.close();
     });
 
     describe('start()', () => {
@@ -187,8 +208,8 @@ describe('AllowlistSagaExecutor', () => {
     describe('unavailable interactions', () => {
         const steps = {
             submitName:   (e: AllowlistSagaExecutor) => e.submitName(SAGA_UUID, 'Alice'),
-            confirmMatch: (e: AllowlistSagaExecutor) => e.confirmMatch(SAGA_UUID),
-            skipMatch:    (e: AllowlistSagaExecutor) => e.skipMatch(SAGA_UUID),
+            confirmMatch: (e: AllowlistSagaExecutor) => e.confirmMatch(SAGA_UUID, shown('alice-a')),
+            skipMatch:    (e: AllowlistSagaExecutor) => e.skipMatch(SAGA_UUID, shown('alice-a')),
             createNew:    (e: AllowlistSagaExecutor) => e.createNew(SAGA_UUID),
         } as const;
         const allSteps = Object.keys(steps) as (keyof typeof steps)[];
@@ -198,14 +219,13 @@ describe('AllowlistSagaExecutor', () => {
             expect(allowlistSagaBackend.advanceCursor).not.toHaveBeenCalled();
             expect(allowlistSagaBackend.complete).not.toHaveBeenCalled();
             expect(contactBackend.fuzzyLookup).not.toHaveBeenCalled();
-            expect(contactBackend.addIdentifier).not.toHaveBeenCalled();
+            expect(contactBackend.changeContact).not.toHaveBeenCalled();
             expect(contactBackend.findOrCreate).not.toHaveBeenCalled();
-            expect(personAllowlist.addPerson).not.toHaveBeenCalled();
-            expect(personAllowlist.refreshPerson).not.toHaveBeenCalled();
+            expect(personAllowlist.addMember).not.toHaveBeenCalled();
         }
 
         test.each(allSteps)('%s reports a missing saga as not_found', async (step) => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue({ status: 'not_found' });
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue({ status: 'not_found' });
 
             expect(await steps[step](executor)).toEqual({ action: 'unavailable', reason: 'not_found' });
             expect(allowlistSagaBackend.get).toHaveBeenCalledWith(SAGA_UUID);
@@ -213,15 +233,15 @@ describe('AllowlistSagaExecutor', () => {
         });
 
         test.each(allSteps)('%s reports an unparseable saga row as invalid_step_data', async (step) => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue({ status: 'invalid' });
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue({ status: 'invalid' });
 
             expect(await steps[step](executor)).toEqual({ action: 'unavailable', reason: 'invalid_step_data' });
             expectNoStepEffects();
         });
 
         test.each(allSteps)('%s reports a completed saga as already_completed with the contact display name', async (step) => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makeCompleted('bob-jones')));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makeCompleted('bob-jones')));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
 
             expect(await steps[step](executor)).toEqual({
                 action:      'unavailable',
@@ -229,13 +249,13 @@ describe('AllowlistSagaExecutor', () => {
                 personId:    'bob-jones' as PersonId,
                 displayName: 'Bob Jones',
             });
-            expect(contactBackend.getContact).toHaveBeenCalledWith('bob-jones');
+            expect(contactBackend.readContact).toHaveBeenCalledWith('bob-jones');
             expectNoStepEffects();
         });
 
         test.each(allSteps)('%s falls back to the personId for an already_completed saga whose contact is gone', async (step) => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makeCompleted('bob-jones')));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makeCompleted('bob-jones')));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(undefined);
 
             expect(await steps[step](executor)).toEqual({
                 action:      'unavailable',
@@ -246,8 +266,8 @@ describe('AllowlistSagaExecutor', () => {
         });
 
         test.each(allSteps)('%s reports an already_completed saga whose contact has an empty display name with that empty name', async (step) => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makeCompleted('bob-jones')));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bob-jones' as PersonId, ''));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makeCompleted('bob-jones')));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(makeContact('bob-jones' as PersonId, ''));
 
             expect(await steps[step](executor)).toEqual({
                 action:      'unavailable',
@@ -258,11 +278,10 @@ describe('AllowlistSagaExecutor', () => {
         });
 
         test.each([
-            ['submitName', makeReview({ fuzzyMatches: ['bob-jones'] })],
             ['confirmMatch', makePendingName()],
             ['skipMatch', makePendingName()],
         ] as const)('%s reports a saga in another open state as wrong_state', async (step, saga) => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
             expect(await steps[step](executor)).toEqual({ action: 'unavailable', reason: 'wrong_state' });
             expectNoStepEffects();
@@ -271,28 +290,37 @@ describe('AllowlistSagaExecutor', () => {
 
     describe('submitName()', () => {
         test('creates contact and completes when no fuzzy matches', async () => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makePendingName()));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makePendingName()));
             jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue([]);
-            // getContact returns undefined (no collision), so personId will be generated from displayName
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
 
-            const result = await executor.submitName(SAGA_UUID, 'Alice Smith');
+            expect(await executor.submitName(SAGA_UUID, 'Alice Smith')).toEqual({ action: 'completed', personId: ALICE_ID, displayName: 'Alice Smith' });
 
-            expect(result.action).toBe('completed');
-            if(result.action === 'completed') {
-                // personId derived from generatePersonId('Alice Smith') = 'alice-smith'
-                expect(result.personId).toBe(ALICE_ID);
-                // displayName falls back to input since getContact returns undefined
-                expect(result.displayName).toBe('Alice Smith');
-            }
+            expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', 'Alice Smith');
             expect(allowlistSagaBackend.enterReview).not.toHaveBeenCalled();
+        });
+
+        test('returns the current match of a review that has already started, and does not apply the name again', async () => {
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makeReview({ fuzzyMatches: ['alice-a', 'alice-b', 'alice-c'], matchIndex: 1 })));
+
+            expect(await executor.submitName(SAGA_UUID, 'Bob')).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'alice-b' as PersonId });
+
+            expect(contactBackend.fuzzyLookup).not.toHaveBeenCalled();
+            expect(allowlistSagaBackend.enterReview).not.toHaveBeenCalled();
+            expect(allowlistSagaBackend.complete).not.toHaveBeenCalled();
+        });
+
+        test('reports a started review whose cursor is outside the candidate list as invalid_step_data', async () => {
+            // Bypasses the schema, which rejects this cursor on read and write.
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found({ ...makeReview({ fuzzyMatches: ['alice-a'] }), matchIndex: 1 }));
+
+            expect(await executor.submitName(SAGA_UUID, 'Bob')).toEqual({ action: 'unavailable', reason: 'invalid_step_data' });
         });
 
         test('enters pending_review with every fuzzy match when fuzzy matches found', async () => {
             const saga = makePendingName();
             const bob = makeContact('bob-jones' as PersonId, 'Bob Jones');
             const bobby = makeContact('bobby-jones' as PersonId, 'Bobby Jones');
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
             jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue([bob, bobby]);
 
             await executor.submitName(SAGA_UUID, 'Bob');
@@ -307,7 +335,7 @@ describe('AllowlistSagaExecutor', () => {
         test('looks up and records the name exactly as given, without trimming it', async () => {
             const saga = makePendingName();
             const bob = makeContact('bob-jones' as PersonId, 'Bob Jones');
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
             jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue([bob]);
 
             await executor.submitName(SAGA_UUID, '  Bob  ');
@@ -322,32 +350,24 @@ describe('AllowlistSagaExecutor', () => {
         test('offers the first of several fuzzy matches for review, not the last', async () => {
             const bob = makeContact('bob-jones' as PersonId, 'Bob Jones');
             const bobby = makeContact('bobby-jones' as PersonId, 'Bobby Jones');
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makePendingName()));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makePendingName()));
             jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue([bob, bobby]);
 
-            expect(await executor.submitName(SAGA_UUID, 'Bob')).toEqual({
-                action:        'review_match',
-                sagaId:        SAGA_UUID,
-                matchPersonId: 'bob-jones' as PersonId,
-            });
+            expect(await executor.submitName(SAGA_UUID, 'Bob')).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'bob-jones' as PersonId });
         });
 
         test('returns review_match with first match when fuzzy matches found', async () => {
             const bob = makeContact('bob-jones' as PersonId, 'Bob Jones');
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makePendingName()));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makePendingName()));
             jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue([bob]);
 
             const result = await executor.submitName(SAGA_UUID, 'Bob');
 
-            expect(result).toEqual({
-                action:        'review_match',
-                sagaId:        SAGA_UUID,
-                matchPersonId: 'bob-jones' as PersonId,
-            });
+            expect(result).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'bob-jones' as PersonId });
         });
 
         test('rejects a sparse fuzzy-match result array with the persisted-data invariant', async () => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(makePendingName()));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(makePendingName()));
             const sparseMatches: Contact[] = [];
             sparseMatches.length = 1;
             jest.spyOn(contactBackend, 'fuzzyLookup').mockResolvedValue(sparseMatches);
@@ -366,43 +386,40 @@ describe('AllowlistSagaExecutor', () => {
         const reviewSaga = makeReview({ adminDisplayName: 'Bob', fuzzyMatches: ['bob-jones'] });
 
         test('adds identifier to matched contact', async () => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(reviewSaga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(reviewSaga));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
 
-            await executor.confirmMatch(SAGA_UUID);
+            await executor.confirmMatch(SAGA_UUID, shown('bob-jones', 'Bob Jones'));
 
-            expect(contactBackend.addIdentifier).toHaveBeenCalledWith('bob-jones', {
-                platform: 'email',
-                value:    'alice@example.com',
-            });
+            expect(contactBackend.readContact).toHaveBeenCalledWith('bob-jones');
+            expect(contactBackend.changeContact).toHaveBeenCalledWith('bob-jones', { addIdentifiers: [{ platform: 'email', value: 'alice@example.com' }] });
         });
 
         test('adds person to allowlist', async () => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(reviewSaga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(reviewSaga));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
 
-            await executor.confirmMatch(SAGA_UUID);
+            await executor.confirmMatch(SAGA_UUID, shown('bob-jones', 'Bob Jones'));
 
-            expect(personAllowlist.addPerson).toHaveBeenCalledWith('bob-jones', { addedBy: 'outbound-approval' });
-            expect(personAllowlist.refreshPerson).toHaveBeenCalledWith('bob-jones');
+            expect(personAllowlist.addMember).toHaveBeenCalledWith('bob-jones', { addedBy: 'outbound-approval' });
         });
 
         test('confirms the candidate under the persisted review cursor', async () => {
             const saga = makeReview({ fuzzyMatches: ['bob-jones', 'bobby-jones'], matchIndex: 1 });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bobby-jones' as PersonId, 'Bobby Jones'));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(makeContact('bobby-jones' as PersonId, 'Bobby Jones'));
 
-            const result = await executor.confirmMatch(SAGA_UUID);
+            const result = await executor.confirmMatch(SAGA_UUID, shown('bobby-jones', 'Bobby Jones'));
 
             expect(result).toEqual({ action: 'completed', personId: 'bobby-jones' as PersonId, displayName: 'Bobby Jones' });
             expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(saga, 'bobby-jones');
         });
 
         test('returns completed with correct personId and displayName', async () => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(reviewSaga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(reviewSaga));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
 
-            const result = await executor.confirmMatch(SAGA_UUID);
+            const result = await executor.confirmMatch(SAGA_UUID, shown('bob-jones', 'Bob Jones'));
 
             expect(result).toEqual({
                 action:      'completed',
@@ -411,41 +428,24 @@ describe('AllowlistSagaExecutor', () => {
             });
         });
 
-        test('falls back to personId when the matched contact has no display name', async () => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(reviewSaga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue({
-                ...makeContact('bob-jones' as PersonId, 'Bob Jones'),
-                // A legacy/partial contact record can carry an absent display name.
-                displayName: undefined as unknown as string,
-            });
-
-            const result = await executor.confirmMatch(SAGA_UUID);
-
-            expect(result).toEqual({
-                action:      'completed',
-                personId:    'bob-jones' as PersonId,
-                displayName: 'bob-jones',
-            });
-        });
-
         test('reports a review cursor outside the candidate list as invalid_step_data without side effects', async () => {
             // Bypasses the schema, which rejects this cursor on read and write.
             const saga: PendingReviewAllowlistSaga = { ...reviewSaga, matchIndex: 4 };
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
-            const result = await executor.confirmMatch(SAGA_UUID);
+            const result = await executor.confirmMatch(SAGA_UUID, shown('bob-jones'));
 
             expect(result).toEqual({ action: 'unavailable', reason: 'invalid_step_data' });
-            expect(contactBackend.addIdentifier).not.toHaveBeenCalled();
-            expect(personAllowlist.addPerson).not.toHaveBeenCalled();
+            expect(contactBackend.changeContact).not.toHaveBeenCalled();
+            expect(personAllowlist.addMember).not.toHaveBeenCalled();
             expect(allowlistSagaBackend.complete).not.toHaveBeenCalled();
         });
 
         test('persists resultPersonId through the complete transition', async () => {
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(reviewSaga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(reviewSaga));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(makeContact('bob-jones' as PersonId, 'Bob Jones'));
 
-            await executor.confirmMatch(SAGA_UUID);
+            await executor.confirmMatch(SAGA_UUID, shown('bob-jones', 'Bob Jones'));
 
             expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(reviewSaga, 'bob-jones');
         });
@@ -454,24 +454,19 @@ describe('AllowlistSagaExecutor', () => {
     describe('skipMatch()', () => {
         test('shows next match when more available', async () => {
             const saga = makeReview({ adminDisplayName: 'Alice', fuzzyMatches: ['alice-a', 'alice-b'] });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
-            const result = await executor.skipMatch(SAGA_UUID);
+            const result = await executor.skipMatch(SAGA_UUID, shown('alice-a'));
 
             expect(allowlistSagaBackend.advanceCursor).toHaveBeenCalledWith(saga, 1);
-            expect(result).toEqual({
-                action:        'review_match',
-                sagaId:        SAGA_UUID,
-                matchPersonId: 'alice-b' as PersonId,
-            });
+            expect(result).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'alice-b' as PersonId });
         });
 
         test('creates new contact when no more matches', async () => {
             const saga = makeReview({ adminDisplayName: 'Alice Smith', fuzzyMatches: ['alice-a'] });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
-            const result = await executor.skipMatch(SAGA_UUID);
+            const result = await executor.skipMatch(SAGA_UUID, shown('alice-a'));
 
             expect(result.action).toBe('completed');
             expect(allowlistSagaBackend.advanceCursor).not.toHaveBeenCalled();
@@ -486,10 +481,9 @@ describe('AllowlistSagaExecutor', () => {
                 matchIndex:   0,
                 ...optionalNames,
             });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(persisted));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(persisted));
 
-            const result = await executor.skipMatch(SAGA_UUID);
+            const result = await executor.skipMatch(SAGA_UUID, shown('alice-a'));
 
             expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', expectedName);
             expect(result).toEqual(expect.objectContaining({ action: 'completed', displayName: expectedName }));
@@ -503,41 +497,200 @@ describe('AllowlistSagaExecutor', () => {
                 fuzzyMatches:     ['alice-a'],
                 matchIndex:       0,
             });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
-            const result = await executor.skipMatch(SAGA_UUID);
+            const result = await executor.skipMatch(SAGA_UUID, shown('alice-a'));
 
             expect(contactBackend.findOrCreate).toHaveBeenCalledWith('email', 'alice@example.com', 'Alice Smith');
             expect(result).toEqual(expect.objectContaining({ action: 'completed', displayName: 'Alice Smith' }));
         });
     });
 
+    describe('a click on a card that did not show the current contact', () => {
+        const saga = makeReview({ adminDisplayName: 'Alice', fuzzyMatches: ['alice-a', 'alice-b', 'alice-c'], matchIndex: 1 });
+
+        function expectNothingChanged(): void {
+            expect(contactBackend.changeContact).not.toHaveBeenCalled();
+            expect(contactBackend.findOrCreate).not.toHaveBeenCalled();
+            expect(personAllowlist.addMember).not.toHaveBeenCalled();
+            expect(allowlistSagaBackend.advanceCursor).not.toHaveBeenCalled();
+            expect(allowlistSagaBackend.complete).not.toHaveBeenCalled();
+        }
+
+        test.each([
+            ['confirmMatch', 'an earlier person', shown('alice-a')],
+            ['confirmMatch', 'a later person', shown('alice-c')],
+            ['confirmMatch', 'the person before a change', shown('alice-b', 'Old Name')],
+            ['confirmMatch', 'a person who was not found then', contactFingerprint('alice-b' as PersonId, undefined)],
+            ['confirmMatch', 'nobody that the button names', undefined],
+            ['skipMatch', 'an earlier person', shown('alice-a')],
+            ['skipMatch', 'a later person', shown('alice-c')],
+            ['skipMatch', 'the person before a change', shown('alice-b', 'Old Name')],
+            ['skipMatch', 'a person who was not found then', contactFingerprint('alice-b' as PersonId, undefined)],
+            ['skipMatch', 'nobody that the button names', undefined],
+        ] as const)('%s for %s is refused with the person now under review', async (step, _shown, fingerprint) => {
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+
+            expect(await executor[step](SAGA_UUID, fingerprint)).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'alice-b' as PersonId, refused: 'moved_on' });
+            expectNothingChanged();
+        });
+
+        test('a contact that is gone can be skipped but not confirmed', async () => {
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+            jest.spyOn(contactBackend, 'readContact').mockReturnValue(undefined);
+            const notFound = contactFingerprint('alice-b' as PersonId, undefined);
+
+            expect(await executor.confirmMatch(SAGA_UUID, notFound)).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'alice-b' as PersonId, refused: 'moved_on' });
+            expectNothingChanged();
+
+            expect(await executor.skipMatch(SAGA_UUID, notFound)).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'alice-c' as PersonId });
+        });
+
+        test('skipMatch for the person under review goes on to the next one', async () => {
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+
+            expect(await executor.skipMatch(SAGA_UUID, shown('alice-b'))).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'alice-c' as PersonId });
+            expect(allowlistSagaBackend.advanceCursor).toHaveBeenCalledWith(saga, 2);
+        });
+
+        test('skipMatch reports a review cursor outside the candidate list as invalid_step_data without side effects', async () => {
+            // Bypasses the schema, which rejects this cursor on read and write.
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found({ ...saga, matchIndex: 3 }));
+
+            expect(await executor.skipMatch(SAGA_UUID, shown('alice-b'))).toEqual({ action: 'unavailable', reason: 'invalid_step_data' });
+            expectNothingChanged();
+        });
+    });
+
+    // The integration test allowlist-to-send shows on the real store what the admin gets to see.
+    describe('an address that belongs to other people by now', () => {
+        const review = makeReview({ adminDisplayName: 'Alice', displayNameHint: 'Hint', fuzzyMatches: ['alice-a'] });
+        const decisions = [
+            ['submitName', makePendingName({ displayNameHint: 'Hint' }), 'Typed', (e: AllowlistSagaExecutor) => e.submitName(SAGA_UUID, 'Typed')],
+            ['confirmMatch', review, 'Alice', (e: AllowlistSagaExecutor) => e.confirmMatch(SAGA_UUID, shown('alice-a'))],
+            ['skipMatch', review, 'Alice', (e: AllowlistSagaExecutor) => e.skipMatch(SAGA_UUID, shown('alice-a'))],
+            ['createNew', review, 'Alice', (e: AllowlistSagaExecutor) => e.createNew(SAGA_UUID)],
+            ['createNew', makePendingName({ displayNameHint: 'Hint' }), 'Hint', (e: AllowlistSagaExecutor) => e.createNew(SAGA_UUID)],
+        ] as const;
+
+        test.each(decisions)('%s of %p adds nobody and asks about them, keeping the name', async (_step, saga, adminDisplayName, decide) => {
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+            jest.spyOn(contactBackend, 'resolveContacts').mockImplementation(() => {
+                expect(db.inTransaction).toBe(true);
+                return [makeContact('bob' as PersonId, 'Bob'), makeContact('carol' as PersonId, 'Carol')];
+            });
+
+            expect(await decide(executor)).toEqual({ action: 'review_match', sagaId: SAGA_UUID, address: ADDRESS, matchPersonId: 'bob' as PersonId, refused: 'address_taken' });
+
+            expect(contactBackend.resolveContacts).toHaveBeenCalledWith('email', 'alice@example.com');
+            expect(allowlistSagaBackend.enterReview).toHaveBeenCalledWith(saga, { adminDisplayName, fuzzyMatches: ['bob', 'carol'] });
+            expect(contactBackend.changeContact).not.toHaveBeenCalled();
+            expect(contactBackend.findOrCreate).not.toHaveBeenCalled();
+            expect(personAllowlist.addMember).not.toHaveBeenCalled();
+            expect(allowlistSagaBackend.complete).not.toHaveBeenCalled();
+            expect(mockLogger.info).not.toHaveBeenCalled();
+        });
+
+        test('confirmMatch of any of them completes', async () => {
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(review));
+            jest.spyOn(contactBackend, 'resolveContacts').mockReturnValue([makeContact('aaron' as PersonId, 'Aaron'), makeContact('alice-a' as PersonId, 'Alice')]);
+
+            expect(await executor.confirmMatch(SAGA_UUID, shown('alice-a'))).toMatchObject({ action: 'completed', personId: 'alice-a' as PersonId });
+            expect(allowlistSagaBackend.enterReview).not.toHaveBeenCalled();
+        });
+    });
+
+    // The integration test allowlist-to-send shows on the real store that a failure changes nothing.
+    describe('a decision is one transaction', () => {
+        const review = makeReview({ fuzzyMatches: ['alice-a'] });
+        const decisions = [
+            ['submitName', makePendingName(), (e: AllowlistSagaExecutor) => e.submitName(SAGA_UUID, 'Alice')],
+            ['confirmMatch', review, (e: AllowlistSagaExecutor) => e.confirmMatch(SAGA_UUID, shown('alice-a'))],
+            ['skipMatch', review, (e: AllowlistSagaExecutor) => e.skipMatch(SAGA_UUID, shown('alice-a'))],
+            ['createNew', review, (e: AllowlistSagaExecutor) => e.createNew(SAGA_UUID)],
+        ] as const;
+
+        test.each(decisions)('%s writes everything inside it, and logs the new member after it', async (step, saga, decide) => {
+            const writes: [string, boolean][] = [];
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+            jest.spyOn(contactBackend, 'changeContact').mockImplementation(() => void writes.push(['contact', db.inTransaction]));
+            jest.spyOn(contactBackend, 'findOrCreate').mockImplementation(() => {
+                writes.push(['contact', db.inTransaction]);
+                return makeContact('alice-a' as PersonId, 'Alice');
+            });
+            jest.spyOn(personAllowlist, 'addMember').mockImplementation(() => void writes.push(['member', db.inTransaction]));
+            jest.spyOn(allowlistSagaBackend, 'complete').mockImplementation(() => void writes.push(['saga', db.inTransaction]));
+            mockLogger.info.mockImplementationOnce(() => {
+                writes.push(['log', db.inTransaction]);
+                return mockLogger;
+            });
+
+            expect(await decide(executor)).toEqual({ action: 'completed', personId: 'alice-a' as PersonId, displayName: step === 'confirmMatch' ? 'Stored Name' : 'Alice' });
+
+            expect(writes).toEqual([['contact', true], ['member', true], ['saga', true], ['log', false]]);
+        });
+
+        test.each(decisions)('%s logs no new member when it fails', async (_step, saga, decide) => {
+            const failure = new Error('database is locked');
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+            jest.spyOn(allowlistSagaBackend, 'complete').mockImplementation(() => {
+                throw failure;
+            });
+
+            await expect(decide(executor)).rejects.toBe(failure);
+
+            expect(db.inTransaction).toBe(false);
+            expect(mockLogger.info).not.toHaveBeenCalled();
+        });
+
+        test('the log names the new member, and only a completed decision writes one', async () => {
+            const saga = makeReview({ fuzzyMatches: ['alice-a', 'alice-b'] });
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+
+            await executor.skipMatch(SAGA_UUID, shown('alice-a'));
+            expect(mockLogger.info).not.toHaveBeenCalled();
+
+            await executor.confirmMatch(SAGA_UUID, shown('alice-a'));
+            expect(mockLogger.info.mock.calls).toEqual([[{ personId: 'alice-a', msg: 'Allowlist saga: person added to the allowlist' }]]);
+        });
+
+        test('reads the review inside it, so no other click can move it on in between', async () => {
+            const reads: boolean[] = [];
+            jest.spyOn(allowlistSagaBackend, 'get').mockImplementation(() => {
+                reads.push(db.inTransaction);
+                return found(review);
+            });
+
+            await executor.confirmMatch(SAGA_UUID, shown('alice-a'));
+            await executor.skipMatch(SAGA_UUID, shown('alice-a'));
+            await executor.createNew(SAGA_UUID);
+
+            expect(reads).toEqual([true, true, true]);
+        });
+    });
+
     describe('createNew()', () => {
         test('creates new contact and completes', async () => {
             const saga = makeReview({ adminDisplayName: 'Alice Smith', fuzzyMatches: ['some-match'] });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
             const result = await executor.createNew(SAGA_UUID);
 
             expect(result.action).toBe('completed');
             expect(contactBackend.findOrCreate).toHaveBeenCalledTimes(1);
-            expect(personAllowlist.addPerson).toHaveBeenCalledWith(ALICE_ID, { addedBy: 'outbound-approval' });
+            expect(personAllowlist.addMember).toHaveBeenCalledWith(ALICE_ID, { addedBy: 'outbound-approval' });
             expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(saga, ALICE_ID);
         });
 
-        test('uses the person id findOrCreate settled on, and the stored contact\'s name when it reads back', async () => {
+        test('uses the person id and the name of the contact that findOrCreate settled on', async () => {
             const saga = makePendingName({ displayNameHint: 'Alice Smith' });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'findOrCreate').mockResolvedValue('alice-smith-2' as PersonId);
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(makeContact('alice-smith-2' as PersonId, 'Alice S.'));
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
+            jest.spyOn(contactBackend, 'findOrCreate').mockReturnValue(makeContact('alice-smith-2' as PersonId, 'Alice S.'));
 
             const result = await executor.createNew(SAGA_UUID);
 
             expect(result).toEqual({ action: 'completed', personId: 'alice-smith-2' as PersonId, displayName: 'Alice S.' });
-            expect(contactBackend.getContact).toHaveBeenCalledWith('alice-smith-2');
-            expect(personAllowlist.addPerson).toHaveBeenCalledWith('alice-smith-2', { addedBy: 'outbound-approval' });
+            expect(personAllowlist.addMember).toHaveBeenCalledWith('alice-smith-2', { addedBy: 'outbound-approval' });
             expect(allowlistSagaBackend.complete).toHaveBeenCalledWith(saga, 'alice-smith-2');
         });
 
@@ -547,8 +700,7 @@ describe('AllowlistSagaExecutor', () => {
                 displayNameHint:  'A. Smith',
                 fuzzyMatches:     ['x'],
             });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
             await executor.createNew(SAGA_UUID);
 
@@ -559,8 +711,7 @@ describe('AllowlistSagaExecutor', () => {
 
         test('falls back to identifierValue when no name available', async () => {
             const saga = makeReview({ fuzzyMatches: ['x'] });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
             const result = await executor.createNew(SAGA_UUID);
 
@@ -570,8 +721,7 @@ describe('AllowlistSagaExecutor', () => {
 
         test('creates contact and completes when in pending_name state', async () => {
             const saga = makePendingName({ displayNameHint: 'Alice Smith' });
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
             const result = await executor.createNew(SAGA_UUID);
 
@@ -582,8 +732,7 @@ describe('AllowlistSagaExecutor', () => {
         test('ignores a stray admin display name on a pending_name saga', async () => {
             // Bypasses the schema: only a pending_review saga may carry adminDisplayName.
             const saga = { ...makePendingName({ displayNameHint: 'Alice Smith' }), adminDisplayName: 'Stray' } as PendingNameAllowlistSaga;
-            jest.spyOn(allowlistSagaBackend, 'get').mockResolvedValue(found(saga));
-            jest.spyOn(contactBackend, 'getContact').mockResolvedValue(undefined);
+            jest.spyOn(allowlistSagaBackend, 'get').mockReturnValue(found(saga));
 
             const result = await executor.createNew(SAGA_UUID);
 
@@ -593,98 +742,19 @@ describe('AllowlistSagaExecutor', () => {
     });
 
     describe('public completion boundaries', () => {
-        const cases: [string, string, string][] = [
-            ['start existing contact allowlist write', 'start-existing', 'addPerson'],
-            ['start new saga persistence', 'start-new', 'create'],
-            ['submit-name review persistence', 'submit-review', 'enterReview'],
-            ['confirm-match identifier write', 'confirm', 'addIdentifier'],
-            ['confirm-match allowlist write', 'confirm', 'addPerson'],
-            ['confirm-match allowlist refresh', 'confirm', 'refreshPerson'],
-            ['confirm-match completion persistence', 'confirm', 'complete'],
-            ['skip-match index persistence', 'skip', 'advanceCursor'],
-            ['create-new allowlist write', 'create-new', 'addPerson'],
-            ['create-new completion persistence', 'create-new', 'complete'],
-        ];
-
-        test.each(cases)('waits for %s', async (_name, method, target) => {
-            const localContactBackend = {
-                resolveIdentifier: jest.fn(async (): Promise<Contact[]> => []),
-                fuzzyLookup:       jest.fn(async (): Promise<Contact[]> => []),
-                addIdentifier:     jest.fn(async () => undefined),
-                getContact:        jest.fn(async (): Promise<Contact | undefined> => undefined),
-                findOrCreate:      jest.fn(async (): Promise<PersonId> => ALICE_ID),
-            } as unknown as ContactBackend;
-            const localAllowlist = {
-                addPerson:     jest.fn(async () => undefined),
-                refreshPerson: jest.fn(async () => undefined),
-            } as unknown as PersonAllowlist;
-            const localSagaBackend = {
-                create:        jest.fn(async () => undefined),
-                get:           jest.fn(async (): Promise<AllowlistSagaLookup> => ({ status: 'not_found' })),
-                enterReview:   jest.fn(async () => undefined),
-                advanceCursor: jest.fn(async () => undefined),
-                complete:      jest.fn(async () => undefined),
-            } as unknown as AllowlistSagaBackend;
-            const localExecutor = new AllowlistSagaExecutor({
-                contactBackend: localContactBackend, personAllowlist: localAllowlist, allowlistSagaBackend: localSagaBackend,
-            });
+        test.each([
+            ['the allowlist write for an existing contact', [makeContact(ALICE_ID, 'Alice Smith')]],
+            ['the new saga', []],
+        ])('start waits for %s', async (_name, matches) => {
             const gate = controlledPromise();
-            let targetMock;
-            switch(target) {
-                case 'addIdentifier': {
-                    targetMock = localContactBackend.addIdentifier;
-                    break;
-                }
-                case 'addPerson': {
-                    targetMock = localAllowlist.addPerson;
-                    break;
-                }
-                case 'refreshPerson': {
-                    targetMock = localAllowlist.refreshPerson;
-                    break;
-                }
-                default: {
-                    targetMock = localSagaBackend[target as 'create' | 'enterReview' | 'advanceCursor' | 'complete'];
-                }
-            }
-            (targetMock as ReturnType<typeof jest.fn>).mockImplementation(() => {
+            jest.spyOn(contactBackend, 'resolveIdentifier').mockResolvedValue(matches);
+            const write = matches.length > 0 ? personAllowlist.addPerson : allowlistSagaBackend.create;
+            (write as ReturnType<typeof jest.fn>).mockImplementation(() => {
                 gate.start();
                 return gate.promise;
             });
 
-            const bob = makeContact('bob-jones' as PersonId, 'Bob Jones');
-            let completion: Promise<unknown>;
-            switch(method) {
-                case 'start-existing': {
-                    jest.spyOn(localContactBackend, 'resolveIdentifier').mockResolvedValue([bob]);
-                    completion = localExecutor.start('email', 'bob@example.com');
-                    break;
-                }
-                case 'start-new': {
-                    completion = localExecutor.start('email', 'alice@example.com');
-                    break;
-                }
-                case 'submit-review': {
-                    jest.spyOn(localSagaBackend, 'get').mockResolvedValue(found(makePendingName()));
-                    jest.spyOn(localContactBackend, 'fuzzyLookup').mockResolvedValue([bob]);
-                    completion = localExecutor.submitName(SAGA_UUID, 'Bob');
-                    break;
-                }
-                case 'confirm': {
-                    jest.spyOn(localSagaBackend, 'get').mockResolvedValue(found(makeReview({ fuzzyMatches: ['bob-jones'] })));
-                    completion = localExecutor.confirmMatch(SAGA_UUID);
-                    break;
-                }
-                case 'skip': {
-                    jest.spyOn(localSagaBackend, 'get').mockResolvedValue(found(makeReview({ fuzzyMatches: ['alice-a', 'alice-b'] })));
-                    completion = localExecutor.skipMatch(SAGA_UUID);
-                    break;
-                }
-                default: {
-                    jest.spyOn(localSagaBackend, 'get').mockResolvedValue(found(makePendingName({ displayNameHint: 'Alice Smith' })));
-                    completion = localExecutor.createNew(SAGA_UUID);
-                }
-            }
+            const completion = executor.start('email', 'alice@example.com');
             let completed = false;
             const observed = completion.finally(() => {
                 completed = true;

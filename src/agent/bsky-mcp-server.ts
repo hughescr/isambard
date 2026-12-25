@@ -483,9 +483,7 @@ export function createBskyMCPServer(options: BskyMCPServerOptions) {
                         const isSelfDM = resolvedRecipients.length === 1 && resolvedRecipients[0]?.handle === client.ownHandle;
 
                         // Check if all recipients are allowlisted (by handle or DID)
-                        const allAllowed = isSelfDM || !allowlist || resolvedRecipients.every(
-                            r => allowlist.isAllowed('bsky', r.handle)
-                        );
+                        const allAllowed = isSelfDM || !allowlist || allowlist.isAllowed('bsky', ...resolvedRecipients.map(r => r.handle));
 
                         const dids  = resolvedRecipients.map(r => r.did);
                         const convo = await client.getConversationForMembers(dids);

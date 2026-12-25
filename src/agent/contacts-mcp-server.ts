@@ -2,7 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpJsonResult, mcpTextResult, withToolErrorHandling } from './mcp-helpers';
-import { contactIdentifierSchema, createPersonId, platformTypeSchema, type Contact, type ContactBackend, type ContactChangeRequest } from '@/storage';
+import { contactIdentifierSchema, contactSchema, createPersonId, platformTypeSchema, type Contact, type ContactBackend, type ContactChangeRequest } from '@/storage';
 
 /**
  * Options for creating the Contacts MCP server.
@@ -86,7 +86,7 @@ export function createContactsMCPServer(options: ContactsMCPServerOptions) {
                 'requestContactCreate',
                 'Request creation of a new contact. Requires admin approval before the contact is saved.',
                 {
-                    displayName: z.string().describe("The contact's display name (e.g., 'Alice Wonderland')"),
+                    displayName: contactSchema.shape.displayName.describe("The contact's display name (e.g., 'Alice Wonderland')"),
                     identifiers: z.array(contactIdentifierSchema).min(1).describe('At least one identifier for the contact'),
                     notes:       z.string().optional().describe('Optional notes about the contact'),
                 },

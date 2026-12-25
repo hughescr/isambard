@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { z } from 'zod';
 import { createContactsMCPServer } from '../../../src/agent/contacts-mcp-server';
 import type { Contact, ContactChangeRequest, ContactIdentifier, PersonId } from '../../../src/storage/contacts';
 import { textContent } from '../../setup';
@@ -266,6 +267,18 @@ describe('createContactsMCPServer', () => {
     });
 
     describe('requestContactCreate tool', () => {
+        test.each([
+            ['a name as long as the store accepts', 'x'.repeat(200), true],
+            ['a longer name', 'x'.repeat(201), false],
+            ['an empty name', '', false],
+        ])('takes only a display name that the store accepts: %s', (_label, name, accepted) => {
+            const server = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: noopApproval });
+            const { displayName } = (server.instance as unknown as RegisteredToolInstance)._registeredTools.requestContactCreate.inputSchema.shape;
+
+            expect((displayName as z.ZodType).safeParse(name).success).toBe(accepted);
+            expect((displayName as z.ZodType).description).toBe("The contact's display name (e.g., 'Alice Wonderland')");
+        });
+
         test('should call approval callback and return success message', async () => {
             const approvalCallback = mock(async (): Promise<void> => { /* intentionally empty */ });
             const server  = createContactsMCPServer({ backend: asBackend(mockBackend), sendContactApprovalRequest: approvalCallback });

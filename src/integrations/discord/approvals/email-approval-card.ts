@@ -1,6 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import { BLUE } from '../colors';
-import { escapeForCard, fitSender, fitText } from './fit-text';
+import { escapeForCard, FIELD_VALUE_MAX, fieldLines, fitSender, fitText } from './fit-text';
 import { EMAIL_ALLOWLIST_SELECT_PREFIX } from '@/config';
 import { formatAttachmentSize, type DraftSummary } from '@/integrations/email';
 import { encodeCustomId, parseCustomId } from '@/utils';
@@ -14,8 +14,7 @@ const GONE_TITLE = 'Draft no longer exists — nothing was sent';
 const SUPERSEDED_TITLE = 'Superseded by a newer card';
 const SUPERSEDED_TEXT = 'This draft was amended. Use the newer approval card below; nothing on this one acts any more.';
 
-/** Discord's limits, in UTF-16 units: one field value, the description, and the whole embed. (The 25-field cap never binds first: 20 full recipient fields already exceed 6000 characters.) */
-const FIELD_VALUE_MAX = 1024;
+/** Discord's limits, in UTF-16 units: the description, and the whole embed. (The 25-field cap never binds first: 20 full recipient fields already exceed 6000 characters.) */
 const DESCRIPTION_MAX = 4096;
 const EMBED_TOTAL_MAX = 6000;
 
@@ -105,16 +104,7 @@ function omissionsFor(previewUrl: string | undefined): Omissions {
 /** One line per attachment, cut to fit a field with an exact count of those left out. */
 function attachmentLines(summary: DraftSummary, omissions: Omissions): string {
     const lines = summary.attachments.map(a => `${escapeForCard(a.filename)} — ${escapeForCard(a.contentType)}, ${formatAttachmentSize(a.sizeBytes)}`);
-    let value = '';
-    for(const [index, line] of lines.entries()) {
-        const next = value === '' ? line : `${value}\n${line}`;
-        const rest = lines.length - index - 1;
-        if((rest > 0 ? `${next}\n${omissions.more(rest)}` : next).length > FIELD_VALUE_MAX) {
-            return value === '' ? omissions.more(lines.length) : `${value}\n${omissions.more(lines.length - index)}`;
-        }
-        value = next;
-    }
-    return value;
+    return fieldLines(lines, omissions.more);
 }
 
 /**

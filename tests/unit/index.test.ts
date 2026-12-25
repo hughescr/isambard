@@ -1170,6 +1170,34 @@ describe('createApp', () => {
             return { type: 'tick', rssBytes: 0, at: new Date() };
         }
 
+        test("hands the bot the admin's Discord user id, without which it would refuse every approval click", async () => {
+            wireHappyPath(spies);
+            const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot').mockReturnValue({
+                start: mock(async () => undefined), stop: mock(async () => undefined), triggerCatchUp: mock(async () => undefined), ...pendingSessionHost(),
+            });
+            spies.push(createBotSpy);
+
+            await staticIndexModule.createApp();
+
+            expect(createBotSpy.mock.calls[0]?.[0].adminDiscordUserId).toBe('423276934781468692');
+        });
+
+        test('an allowlist that cannot be read stops the start', async () => {
+            wireHappyPath(spies);
+            const damaged = new Error('damaged contact');
+            const createBotSpy = spyOn(staticDiscordModule, 'createDiscordBot');
+            // @ts-expect-error - Mocking constructor
+            spies.push(createBotSpy, spyOn(staticStorageModule, 'PersonAllowlist').mockImplementation(() => ({
+                load: () => {
+                    throw damaged;
+                },
+            })));
+
+            await expect(staticIndexModule.createApp()).rejects.toBe(damaged);
+
+            expect(createBotSpy).not.toHaveBeenCalled();
+        });
+
         test('passes a working isPerchPaused function into createDiscordBot, initially false', async () => {
             wireHappyPath(spies, { dailyCostCeilingUsd: 1, timezone: 'UTC' });
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({

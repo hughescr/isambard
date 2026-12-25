@@ -8,10 +8,11 @@ import {
     normalizeIdentifierValue,
     type Contact,
     type ContactIdentifier,
+    type ContactUpdateRequest,
     type PersonId,
     type PlatformType
 } from './types';
-import { generatePersonId } from './utils';
+import { contactFingerprint, generatePersonId } from './utils';
 import { ContactLastIdentifierError, ContactNoIdentifiersError, ContactNotFoundError } from '@/errors';
 
 /** One contact-identifier pair as the join below returns it: contact columns repeat on every row. */
@@ -36,6 +37,10 @@ FROM contacts c JOIN contact_identifiers i ON i.person_id = c.person_id`;
 
 /** The order of {@link CONTACT_SELECT}: by person id, each contact's identifiers in stored order. */
 export const CONTACT_ORDER = 'ORDER BY c.person_id, i.position';
+
+function keyOf(identifier: ContactIdentifier): ReturnType<typeof contactIdentifierKey> {
+    return contactIdentifierKey(identifier.platform, identifier.value);
+}
 
 /**
  * Assembles contacts from joined rows ordered by {@link CONTACT_ORDER}, validating each with the
@@ -105,6 +110,9 @@ function scoreContact(contact: Contact, query: string): number {
     return best;
 }
 
+/** What {@link ContactBackend.updateContact} can change. */
+type ContactChange = Pick<ContactUpdateRequest, 'addIdentifiers' | 'removeIdentifiers' | 'notes'>;
+
 /**
  * Contact/address book storage (#155): the SQLite tables `contacts` and
  * `contact_identifiers`.
@@ -118,12 +126,18 @@ export class ContactBackend {
         return contactsFromRows(rows);
     }
 
-    private readContact(personId: PersonId): Contact | undefined {
+    /** {@link getContact}, synchronously: also for use inside a transaction. */
+    readContact(personId: PersonId): Contact | undefined {
         return this.readContacts('WHERE c.person_id = $personId', { personId })[0];
     }
 
-    /** Writes the contact row and its identifiers. Only an upsert may replace existing identifiers. */
+    /**
+     * Validates a contact, then writes its row and its identifiers. Only an upsert may replace
+     * existing identifiers. A contact that could not be read back would stop the next start and,
+     * on the allowlist, send every message to the owner for approval.
+     */
     private writeContact(contact: Contact, mode: 'upsert' | 'insert' = 'upsert'): void {
+        contactSchema.parse(contact);
         const personId = contact.personId;
         this.db.query(mode === 'upsert' ? UPSERT_CONTACT : INSERT_CONTACT).run({
             personId,
@@ -181,10 +195,15 @@ export class ContactBackend {
     /**
      * Delete a contact; its identifiers and allowlist membership go with it by cascade.
      *
+     * @param shown the {@link contactFingerprint} of the contact to delete, when somebody chose it
+     *   earlier: an edited contact, or another one under the id, then counts as not found
      * @throws {ContactNotFoundError} if the contact does not exist
      */
-    async deleteContact(personId: PersonId): Promise<void> {
+    async deleteContact(personId: PersonId, shown?: string): Promise<void> {
         immediateTransaction(this.db, () => {
+            if(shown !== undefined && contactFingerprint(personId, this.readContact(personId)) !== shown) {
+                throw new ContactNotFoundError(personId);
+            }
             const { changes } = this.db.query('DELETE FROM contacts WHERE person_id = $personId').run({ personId });
             // Stryker disable next-line llm: person_id is the table's PRIMARY KEY, so this DELETE changes exactly 0 or 1 rows (SQLite's changes count excludes cascaded deletes), and `changes < 1` and `changes !== 1` agree.
             if(changes < 1) {
@@ -201,8 +220,8 @@ export class ContactBackend {
         return this.resolveContacts(platform, value);
     }
 
-    /** Every contact holding the identifier (normalized), in person-id order, each decoded and validated. */
-    private resolveContacts(platform: PlatformType, value: string): Contact[] {
+    /** {@link resolveIdentifier}, synchronously: also for use inside a transaction. */
+    resolveContacts(platform: PlatformType, value: string): Contact[] {
         return this.readContacts(
             `WHERE c.person_id IN (${MATCHING_PERSON_IDS})`,
             { platform, normalizedValue: normalizeIdentifierValue(value) }
@@ -210,54 +229,63 @@ export class ContactBackend {
     }
 
     /**
-     * Add an identifier to an existing contact.
-     * Silently skips if the identifier already exists (case-insensitive).
+     * Apply one change to an existing contact: the new identifiers are added (one that exists
+     * already, normalized, is skipped), then the named ones are removed, then the notes are
+     * replaced. The result is written once, so a refused change leaves the contact as it was.
+     *
+     * @param createdAt when the contact to change was created, when somebody chose it earlier. It
+     *   stays the same through every edit, so only another contact under the id counts as not found
      * @throws {ContactNotFoundError} if the contact does not exist
+     * @throws {ContactLastIdentifierError} if the change would leave no identifiers
+     * @throws {ZodError} if the changed contact is not a valid contact
      */
-    async addIdentifier(personId: PersonId, identifier: ContactIdentifier): Promise<void> {
+    async updateContact(personId: PersonId, change: ContactChange, createdAt?: string): Promise<void> {
         immediateTransaction(this.db, () => {
-            const existing = this.readContact(personId);
-            if(!existing) {
+            if(createdAt !== undefined && this.readContact(personId)?.createdAt !== createdAt) {
                 throw new ContactNotFoundError(personId);
             }
-            const newKey = contactIdentifierKey(identifier.platform, identifier.value);
-            // Skip if this identifier already exists (case-insensitive, trimmed)
-            if(existing.identifiers.some(id => contactIdentifierKey(id.platform, id.value) === newKey)) {
-                return;
-            }
-            this.writeContact({
-                ...existing,
-                identifiers: [...existing.identifiers, identifier],
-                updatedAt:   new Date().toISOString(),
-            });
+            this.changeContact(personId, change);
         });
     }
 
-    /**
-     * Remove an identifier from an existing contact.
-     * @throws {ContactNotFoundError} if the contact does not exist
-     * @throws {ContactLastIdentifierError} if removing would leave no identifiers
-     */
-    async removeIdentifier(personId: PersonId, platform: PlatformType, value: string): Promise<void> {
-        immediateTransaction(this.db, () => {
-            const existing = this.readContact(personId);
-            if(!existing) {
-                throw new ContactNotFoundError(personId);
+    /** {@link updateContact} as one part of a larger change; call inside a transaction. */
+    changeContact(personId: PersonId, change: ContactChange): void {
+        const existing = this.readContact(personId);
+        if(!existing) {
+            throw new ContactNotFoundError(personId);
+        }
+        const identifiers = [...existing.identifiers];
+        // Stryker disable next-line llm: addIdentifiers is undefined or a (truthy) array, so ?? and || iterate the same input
+        for(const added of change.addIdentifiers ?? []) {
+            if(!identifiers.some(id => keyOf(id) === keyOf(added))) {
+                identifiers.push(added);
             }
-            const target = contactIdentifierKey(platform, value);
-            const remaining = existing.identifiers.filter(
-                id => contactIdentifierKey(id.platform, id.value) !== target
-            );
-            // Stryker disable next-line llm: an array length cannot be negative, so === 0 and <= 0 are equivalent.
-            if(remaining.length === 0) {
-                throw new ContactLastIdentifierError(personId);
-            }
-            this.writeContact({
-                ...existing,
-                identifiers: remaining,
-                updatedAt:   new Date().toISOString(),
-            });
+        }
+        if(identifiers.length === existing.identifiers.length && change.removeIdentifiers === undefined && change.notes === undefined) {
+            return;
+        }
+        const removed = new Set(change.removeIdentifiers?.map(id => keyOf(id)));
+        const remaining = identifiers.filter(id => !removed.has(keyOf(id)));
+        // Stryker disable next-line llm: an array length cannot be negative, so === 0 and <= 0 are equivalent.
+        if(remaining.length === 0) {
+            throw new ContactLastIdentifierError(personId);
+        }
+        this.writeContact({
+            ...existing,
+            identifiers: remaining,
+            notes:       change.notes ?? existing.notes,
+            updatedAt:   new Date().toISOString(),
         });
+    }
+
+    /** Add one identifier to an existing contact; see {@link updateContact}. */
+    async addIdentifier(personId: PersonId, identifier: ContactIdentifier): Promise<void> {
+        await this.updateContact(personId, { addIdentifiers: [identifier] });
+    }
+
+    /** Remove one identifier from an existing contact; see {@link updateContact}. */
+    async removeIdentifier(personId: PersonId, platform: PlatformType, value: string): Promise<void> {
+        await this.updateContact(personId, { removeIdentifiers: [{ platform, value }] });
     }
 
     /** List all contacts, ordered by person id. */
@@ -283,43 +311,40 @@ export class ContactBackend {
     }
 
     /**
-     * Resolve an identifier to an existing contact, or create a new contact if none exists, in
-     * one transaction: the lookup, the choice of a free person id and the write cannot interleave
-     * with another writer.
+     * Resolve an identifier to an existing contact, or create a new contact if none exists. Call
+     * inside a transaction, so that the lookup, the choice of a free person id and the write
+     * cannot interleave with another writer.
      *
      * @param platform - The platform type of the identifier (e.g., 'email', 'bsky')
      * @param value - The identifier value (e.g., 'alice@example.com')
      * @param displayName - Display name for the new contact (used only if creating)
      * @param opts - Optional notes for the new contact
-     * @returns The personId of the existing (first by person id) or newly created contact
+     * @returns The existing (first by person id) or newly created contact
      */
-    async findOrCreate(
+    findOrCreate(
         platform: PlatformType,
         value: string,
         displayName: string,
         opts?: { notes?: string }
-    ): Promise<PersonId> {
+    ): Contact {
         const identifier = contactIdentifierSchema.parse({ platform, value });
-        const personId = immediateTransaction(this.db, () => {
-            // Every matched contact is read through the validating reader, so a malformed match fails the call.
-            const [match] = this.resolveContacts(identifier.platform, identifier.value);
-            if(match) {
-                return match.personId;
-            }
+        // Every matched contact is read through the validating reader, so a malformed match fails the call.
+        const [match] = this.resolveContacts(identifier.platform, identifier.value);
+        if(match) {
+            return match;
+        }
 
-            const now = new Date().toISOString();
-            const created = this.freePersonId(generatePersonId(displayName));
-            this.writeContact({
-                personId:    created,
-                displayName,
-                identifiers: [identifier],
-                notes:       opts?.notes,
-                createdAt:   now,
-                updatedAt:   now,
-            }, 'insert');
-            return created;
-        });
-        return personId;
+        const now = new Date().toISOString();
+        const created: Contact = {
+            personId:    this.freePersonId(generatePersonId(displayName)),
+            displayName,
+            identifiers: [identifier],
+            notes:       opts?.notes,
+            createdAt:   now,
+            updatedAt:   now,
+        };
+        this.writeContact(created, 'insert');
+        return created;
     }
 
     /**

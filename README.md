@@ -531,8 +531,8 @@ src/
 │   │   ├── content-hash.ts          # contentHash: sha256 of path + newline + content, shared by memories and vector bookkeeping
 │   │   └── index.ts                 # Public exports
 │   ├── contacts/                    # Cross-platform contacts/address book (contacts, contact_identifiers tables)
-│   │   ├── backend.ts               # ContactBackend: SQLite CRUD, resolveIdentifier, findOrCreateContact in one transaction
-│   │   ├── utils.ts                 # Kebab-case PersonId generation from a display name
+│   │   ├── backend.ts               # ContactBackend: SQLite CRUD, resolveIdentifier, updateContact in one transaction
+│   │   ├── utils.ts                 # Kebab-case PersonId generation from a display name; the fingerprint of a contact as a card shows it
 │   │   ├── types.ts                 # Contact types, schemas, and identifier-equivalence helpers
 │   │   └── index.ts                 # Public exports
 │   ├── memory-tool/                 # Three-layer memory system (identity/state/events; memories, memory_tags tables)
