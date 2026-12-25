@@ -2,153 +2,46 @@ import { describe, test, expect } from 'bun:test';
 import { buildMultimodalContent } from '@/agent/multimodal-message-builder';
 import type { PlatformImage } from '@/agent/types';
 
-describe('multimodal-message-builder', () => {
-    describe('buildMultimodalContent', () => {
-        test('should return single text block when no images provided', () => {
-            const text = 'Hello, world!';
-            const result = buildMultimodalContent(text);
+function image(overrides: Partial<PlatformImage> = {}): PlatformImage {
+    return {
+        filename:     'photo.jpg',
+        mediaType:    'image/jpeg',
+        base64Data:   'photo-data',
+        originalSize: 1024,
+        ...overrides,
+    };
+}
 
-            expect(result).toHaveLength(1);
-            expect(result[0]).toEqual({ type: 'text', text: 'Hello, world!' });
-            // Verify no image blocks exist (kills ConditionalExpression mutant)
-            expect(result.filter(item => item.type === 'image')).toHaveLength(0);
-        });
+describe('buildMultimodalContent', () => {
+    test.each<{ name: string, images: PlatformImage[] | undefined }>([
+        { name: 'absent', images: undefined },
+        { name: 'empty', images: [] },
+    ])('returns just the text block when images are $name', ({ images }) => {
+        expect(buildMultimodalContent('Hello, world!', images)).toEqual([{ type: 'text', text: 'Hello, world!' }]);
+    });
 
-        test('should return single text block when images array is empty', () => {
-            // Mutant 1423: images.length > 0 → images.length >= 0
-            // If mutated, empty array (length=0) would match >= 0 and try to iterate
-            const text = 'Hello, world!';
-            const result = buildMultimodalContent(text, []);
+    test.each([
+        { name: 'with dimensions', photo: image({ width: 800, height: 600 }) },
+        { name: 'without dimensions', photo: image() },
+    ])('puts a single image $name before the text block', ({ photo }) => {
+        expect(buildMultimodalContent('Inspect this photo', [photo])).toEqual([
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'photo-data' } },
+            { type: 'text', text: 'Inspect this photo' },
+        ]);
+    });
 
-            // Should have exactly 1 block (text only)
-            expect(result).toHaveLength(1);
-            expect(result[0]).toEqual({ type: 'text', text: 'Hello, world!' });
-            // Verify no image blocks exist
-            expect(result.filter(item => item.type === 'image')).toHaveLength(0);
-            // Verify all blocks are text
-            expect(result.every(item => item.type === 'text')).toBe(true);
-        });
+    test('preserves the order, media types and data of multiple images before the text block', () => {
+        const images = [
+            image({ filename: 'first.png', mediaType: 'image/png', base64Data: 'first-image-data' }),
+            image({ filename: 'second.gif', mediaType: 'image/gif', base64Data: 'second-image-data' }),
+            image({ filename: 'third.webp', mediaType: 'image/webp', base64Data: 'third-image-data' }),
+        ];
 
-        test('should skip image loop when images is undefined', () => {
-            // Mutant 1422: if(images && images.length > 0) → if(true)
-            // If mutated, would execute for loop with undefined images causing TypeError
-            const result = buildMultimodalContent('test', undefined);
-            // Result should have exactly 1 block (text only, no images)
-            expect(result).toHaveLength(1);
-            expect(result[0].type).toBe('text');
-            // Verify no image blocks were added
-            const imageBlocks = result.filter(item => item.type === 'image');
-            expect(imageBlocks).toHaveLength(0);
-        });
-
-        test('should return image blocks then text block when images provided', () => {
-            const text = 'Check out this image!';
-            const images: PlatformImage[] = [
-                {
-                    filename:     'test.jpg',
-                    mediaType:    'image/jpeg',
-                    base64Data:   'base64encodeddata',
-                    originalSize: 1024,
-                    width:        800,
-                    height:       600,
-                },
-            ];
-
-            const result = buildMultimodalContent(text, images);
-
-            expect(result).toEqual([
-                {
-                    type:   'image',
-                    source: {
-                        type:       'base64',
-                        media_type: 'image/jpeg',
-                        data:       'base64encodeddata',
-                    },
-                },
-                { type: 'text', text: 'Check out this image!' },
-            ]);
-        });
-
-        test('should handle multiple images and preserve order', () => {
-            const text = 'Multiple images';
-            const images: PlatformImage[] = [
-                {
-                    filename:     'first.png',
-                    mediaType:    'image/png',
-                    base64Data:   'first-image-data',
-                    originalSize: 2048,
-                },
-                {
-                    filename:     'second.gif',
-                    mediaType:    'image/gif',
-                    base64Data:   'second-image-data',
-                    originalSize: 512,
-                },
-                {
-                    filename:     'third.webp',
-                    mediaType:    'image/webp',
-                    base64Data:   'third-image-data',
-                    originalSize: 1536,
-                },
-            ];
-
-            const result = buildMultimodalContent(text, images);
-
-            expect(result).toHaveLength(4); // 3 images + 1 text
-            expect(result[0]).toEqual({
-                type:   'image',
-                source: {
-                    type:       'base64',
-                    media_type: 'image/png',
-                    data:       'first-image-data',
-                },
-            });
-            expect(result[1]).toEqual({
-                type:   'image',
-                source: {
-                    type:       'base64',
-                    media_type: 'image/gif',
-                    data:       'second-image-data',
-                },
-            });
-            expect(result[2]).toEqual({
-                type:   'image',
-                source: {
-                    type:       'base64',
-                    media_type: 'image/webp',
-                    data:       'third-image-data',
-                },
-            });
-            expect(result[3]).toEqual({
-                type: 'text',
-                text: 'Multiple images',
-            });
-        });
-
-        test('should handle images without optional width/height properties', () => {
-            const text = 'Image without dimensions';
-            const images: PlatformImage[] = [
-                {
-                    filename:     'no-dims.jpg',
-                    mediaType:    'image/jpeg',
-                    base64Data:   'image-data',
-                    originalSize: 1024,
-                },
-            ];
-
-            const result = buildMultimodalContent(text, images);
-
-            expect(result).toEqual([
-                {
-                    type:   'image',
-                    source: {
-                        type:       'base64',
-                        media_type: 'image/jpeg',
-                        data:       'image-data',
-                    },
-                },
-                { type: 'text', text: 'Image without dimensions' },
-            ]);
-        });
+        expect(buildMultimodalContent('Multiple images', images)).toEqual([
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'first-image-data' } },
+            { type: 'image', source: { type: 'base64', media_type: 'image/gif', data: 'second-image-data' } },
+            { type: 'image', source: { type: 'base64', media_type: 'image/webp', data: 'third-image-data' } },
+            { type: 'text', text: 'Multiple images' },
+        ]);
     });
 });

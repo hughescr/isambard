@@ -186,70 +186,52 @@ describe('LiveSignals LLM-mutant gaps', () => {
         });
     });
 
-    describe('cold-start refresh sharing', () => {
-        test('two concurrent cold snapshots share one discover fetch', async () => {
-            const getFeed = mock(async () => {
-                await Promise.resolve();
-                return { items: [feedItem('shared')] };
-            });
-            const live = new LiveSignals(deps({
-                bskyClient:        bskyClient({ getFeed }),
-                idleSignalsConfig: { ...NO_FEATURES, bskyDiscoverEnabled: true },
-            }));
+    describe('cold signal caches', () => {
+        const sources = [
+            {
+                kind:   'bsky-discover',
+                create: () => {
+                    const load = mock(async () => ({ items: [feedItem('cached post')] }));
+                    const overrides = {
+                        bskyClient:        bskyClient({ getFeed: load }),
+                        idleSignalsConfig: { ...NO_FEATURES, bskyDiscoverEnabled: true },
+                    };
+                    return { load, overrides };
+                },
+            },
+            {
+                kind:   'activity',
+                create: () => {
+                    const load = mock(async () => [activityItem()]);
+                    const overrides = {
+                        loadRecentActivityLog: load,
+                        idleSignalsConfig:     { ...NO_FEATURES, activityLogEnabled: true },
+                    };
+                    return { load, overrides };
+                },
+            },
+        ];
+
+        test.each(sources)('concurrent cold snapshots share one $kind fetch', async ({ kind, create }) => {
+            const { load, overrides } = create();
+            const live = new LiveSignals(deps(overrides));
 
             const [first, second] = await Promise.all([live.snapshot(), live.snapshot()]);
 
-            expect(getFeed).toHaveBeenCalledTimes(1);
-            expect(first.filter(signal => signal.kind === 'bsky-discover')).toHaveLength(1);
-            expect(second.filter(signal => signal.kind === 'bsky-discover')).toHaveLength(1);
+            expect(load).toHaveBeenCalledTimes(1);
+            expect(first.filter(signal => signal.kind === kind)).toHaveLength(1);
+            expect(second.filter(signal => signal.kind === kind)).toHaveLength(1);
         });
 
-        test('two concurrent cold snapshots share one activity-log load', async () => {
-            const loadRecentActivityLog = mock(async () => {
-                await Promise.resolve();
-                return [activityItem()];
-            });
-            const live = new LiveSignals(deps({
-                loadRecentActivityLog,
-                idleSignalsConfig: { ...NO_FEATURES, activityLogEnabled: true },
-            }));
-
-            const [first, second] = await Promise.all([live.snapshot(), live.snapshot()]);
-
-            expect(loadRecentActivityLog).toHaveBeenCalledTimes(1);
-            expect(first.filter(signal => signal.kind === 'activity')).toHaveLength(1);
-            expect(second.filter(signal => signal.kind === 'activity')).toHaveLength(1);
-        });
-    });
-
-    describe('post-wait cache read', () => {
-        test('a discover cache that is already stale by the time the cold wait ends is not served', async () => {
-            // Clock reads: before the wait, when the fetch is stamped, and when the cache is re-read.
+        test.each(sources)('omits $kind when its cache expires by the end of the cold wait', async ({ kind, create }) => {
+            // Reads before waiting, when the fetch is stamped, and when the cache is re-read.
             const nowMs = scriptedClock([1000, 1000, 1000 + TTL_MS + 1]);
-            const getFeed = mock(async () => ({ items: [feedItem('too late')] }));
+            const { load, overrides } = create();
 
-            const signals = await new LiveSignals(deps({
-                nowMs,
-                bskyClient:        bskyClient({ getFeed }),
-                idleSignalsConfig: { ...NO_FEATURES, bskyDiscoverEnabled: true },
-            })).snapshot();
+            const signals = await new LiveSignals(deps({ ...overrides, nowMs })).snapshot();
 
-            expect(getFeed).toHaveBeenCalledTimes(1);
-            expect(signals.some(signal => signal.kind === 'bsky-discover')).toBe(false);
-        });
-
-        test('an activity cache that is already stale by the time the cold wait ends is not served', async () => {
-            const nowMs = scriptedClock([1000, 1000, 1000 + TTL_MS + 1]);
-            const loadRecentActivityLog = mock(async () => [activityItem()]);
-
-            const signals = await new LiveSignals(deps({
-                nowMs,
-                loadRecentActivityLog,
-                idleSignalsConfig: { ...NO_FEATURES, activityLogEnabled: true },
-            })).snapshot();
-
-            expect(loadRecentActivityLog).toHaveBeenCalledTimes(1);
-            expect(signals.some(signal => signal.kind === 'activity')).toBe(false);
+            expect(load).toHaveBeenCalledTimes(1);
+            expect(signals.some(signal => signal.kind === kind)).toBe(false);
         });
     });
 });
