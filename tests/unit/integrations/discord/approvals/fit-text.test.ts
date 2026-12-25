@@ -9,6 +9,10 @@ describe('escapeForCard', () => {
         ['a masked link behind another bracket', '[[a](https://x.example)', String.raw`\[\[a](https://x.example)`],
         ['a masked link whose label holds a line break', '[a\nb](https://x.example)', '\\[a\nb](https://x.example)'],
         ['a backslash that would undo the escape', String.raw`\[a](https://x.example)`, String.raw`\\\[a](https://x.example)`],
+        ['emphasis after a custom emoji', '<:wave:123456789012345678> _hi_', String.raw`\<:wave:123456789012345678> \_hi\_`],
+        ['four backticks', '````x````', '\\`\\`\\`\\`x\\`\\`\\`\\`'],
+        ['a mention', '<@1>', String.raw`\<@1>`],
+        ['marks at the start of a line', '# a\n> b\n- c\n1. d', '\\# a\n\\> b\n\\- c\n1\\. d'],
     ])('makes Discord show %s literally', (_label, value, expected) => {
         expect(escapeForCard(value)).toBe(expected);
     });
@@ -101,19 +105,19 @@ describe('fieldLines', () => {
 
 describe('fitSender', () => {
     test.each([
-        ['a name and an address that fit exactly', { name: 'Al', address: 'a@b' }, 8, 'Al <a@b>', true],
-        ['a name one unit too long, which alone is cut', { name: 'Alf', address: 'a@b' }, 8, 'A… <a@b>', true],
-        ['room for one unit of the name', { name: 'Alf', address: 'a@b' }, 7, '… <a@b>', true],
-        ['no room for the name', { name: 'Alf', address: 'a@b' }, 6, 'a@b', true],
-        ['a name that is escaped before it is cut', { name: '[[[', address: 'a@b' }, 10, String.raw`\[… <a@b>`, true],
-        ['an address that is escaped', { name: 'Al', address: 'a[b' }, 20, String.raw`Al <a\[b>`, true],
+        ['a name and an address that fit exactly', { name: 'Al', address: 'a@b' }, 9, String.raw`Al \<a@b>`, true],
+        ['a name one unit too long, which alone is cut', { name: 'Alf', address: 'a@b' }, 9, String.raw`A… \<a@b>`, true],
+        ['room for one unit of the name', { name: 'Alf', address: 'a@b' }, 8, String.raw`… \<a@b>`, true],
+        ['no room for the name', { name: 'Alf', address: 'a@b' }, 7, 'a@b', true],
+        ['a name that is escaped before it is cut', { name: '[[[', address: 'a@b' }, 11, String.raw`\[… \<a@b>`, true],
+        ['an address that is escaped', { name: 'Al', address: 'a[b' }, 20, String.raw`Al \<a\[b>`, true],
         ['an address alone, exactly at the limit', { address: 'a@bcd' }, 5, 'a@bcd', true],
         ['an address alone, one unit too long', { address: 'a@bcde' }, 5, 'a@bc…', false],
         ['an address that only escaping makes too long', { address: 'a[bcd' }, 5, String.raw`a\[b…`, false],
         ['a name with an address that cannot be shown whole', { name: 'Al', address: 'a@bcde' }, 5, 'a@bc…', false],
         ['an empty name', { name: '', address: 'a@b' }, 20, 'a@b', true],
         ['no sender at all', { address: '' }, 20, '(no sender)', false],
-        ['a name without an address', { name: 'Al', address: '' }, 20, 'Al <(no sender)>', false],
+        ['a name without an address', { name: 'Al', address: '' }, 20, String.raw`Al \<(no sender)>`, false],
     ])('shows %s', (_label, sender, max, value, addressShown) => {
         expect(fitSender(sender, max)).toEqual({ value, addressShown });
     });

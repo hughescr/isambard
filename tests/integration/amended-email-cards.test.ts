@@ -286,7 +286,7 @@ test('a queued card of the old version that Discord took without an acknowledgem
     expect(titles()).toEqual([GREY, PENDING]);
 });
 
-test('when the new card cannot be posted,Izzy is told, the old card stays as it is, and a click on it sends nothing', async () => {
+test('when the new card cannot be posted, Izzy is told, the old card stays as it is, and a click on it sends nothing', async () => {
     const app = startApp();
     await app.presenter.present(OLD);
     discord.posting = 'unavailable';
