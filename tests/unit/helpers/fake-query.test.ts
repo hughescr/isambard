@@ -179,7 +179,7 @@ describe('FakeQuery', () => {
         const response = await pending;
 
         expect(settled).toBe(true);
-        expect(response).toEqual({ still_queued: [], cancelled: [] });
+        expect(response).toEqual({ still_queued: [] });
     });
 
     it('interrupt() can be scripted with a custom response', async () => {

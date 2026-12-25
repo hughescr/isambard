@@ -1896,7 +1896,7 @@ describe('createConductor', () => {
 
                 await emitAll(
                     h,
-                    frames.taskStarted({ task_id: 'task-1', description: 'run A' }),
+                    frames.taskStarted({ task_id: 'task-1', run_id: undefined, description: 'run A' }),
                     frames.backgroundTasksChanged([]),
                     frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-a' })
                 );
@@ -1909,7 +1909,7 @@ describe('createConductor', () => {
 
                 await emitAll(
                     h,
-                    frames.taskStarted({ task_id: 'task-1', description: 'run A' }),
+                    frames.taskStarted({ task_id: 'task-1', run_id: undefined, description: 'run A' }),
                     frames.backgroundTasksChanged([]),
                     frames.taskStarted({ task_id: 'task-1', run_id: 'run-b', description: 'run B' }),
                     frames.taskNotification('completed', { task_id: 'task-1', run_id: 'run-b' }),
