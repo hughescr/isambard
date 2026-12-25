@@ -27,12 +27,10 @@ const T4 = new Date('2026-09-04T12:00:03Z');
 beforeEach(() => {
     jest.useFakeTimers();
     jest.setSystemTime(SENTINEL);
-    mockLogger.debug.mockClear();
 });
 
 afterEach(() => {
     jest.useRealTimers();
-    mockLogger.debug.mockClear();
 });
 
 /** Recursively freezes an object graph so mutation shows up as a thrown TypeError in strict mode. */

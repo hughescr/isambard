@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, jest } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { SDKAuthStatusMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { flushMicrotasks } from '../../helpers/event-loop';
 import { FakeQuery, fakeQueryFn } from '../../helpers/fake-query';
 
 function authStatusFrame(output: string[]): SDKAuthStatusMessage {
@@ -41,13 +42,6 @@ function collect(query: FakeQuery): { outputs: string[][], done: Promise<void> }
     return { outputs, done: read() };
 }
 
-async function flush(): Promise<void> {
-    for(let turn = 0; turn < 10; turn += 1) {
-        // eslint-disable-next-line no-await-in-loop -- gives a frame every chance to come out too early
-        await Promise.resolve();
-    }
-}
-
 describe('FakeQuery before and after its first prompt', () => {
     it('emits nothing until the first prompt has been read, then everything in order', async () => {
         const query = new FakeQuery();
@@ -55,7 +49,7 @@ describe('FakeQuery before and after its first prompt', () => {
         query.emit(authStatusFrame(['a']));
         query.emit(authStatusFrame(['b']));
         query.end();
-        await flush();
+        flushMicrotasks();
         expect(outputs).toEqual([]);
 
         await query.capturePrompt(iterableOf([userMessage('first')]));
@@ -68,7 +62,7 @@ describe('FakeQuery before and after its first prompt', () => {
         const { outputs } = collect(query);
         query.emit(authStatusFrame(['a']));
         await query.capturePrompt(iterableOf([]));
-        await flush();
+        flushMicrotasks();
         expect(outputs).toEqual([]);
     });
 
@@ -90,7 +84,7 @@ describe('FakeQuery before and after its first prompt', () => {
         const { outputs, done } = collect(query);
         query.emit(authStatusFrame(['a']));
         query.fail(new Error('crashed'));
-        await flush();
+        flushMicrotasks();
         await query.capturePrompt(iterableOf([userMessage('first')]));
         await expect(done).rejects.toThrow('crashed');
         expect(outputs).toEqual([['a']]);
@@ -172,7 +166,7 @@ describe('FakeQuery', () => {
         });
 
         expect(query.interruptCalls).toBe(1);
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
 
         query.resolveInterrupt();
@@ -225,8 +219,7 @@ describe('FakeQuery', () => {
             return value;
         });
 
-        await Promise.resolve();
-        await Promise.resolve();
+        flushMicrotasks();
         expect(settled).toBe(false);
 
         resolve({ percentage: 77, totalTokens: 500, maxTokens: 1000 });
@@ -299,7 +292,7 @@ describe('fakeQueryFn', () => {
         const [query] = instances;
         const { outputs } = collect(query);
         query.emit(authStatusFrame(['a']));
-        await flush();
+        flushMicrotasks();
 
         expect(query.consumedPrompts.map(({ message }) => message.content)).toEqual(['first']);
         expect(outputs).toEqual([['a']]);
