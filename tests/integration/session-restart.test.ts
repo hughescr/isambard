@@ -77,7 +77,7 @@ describe.each(ROLES)('the %s session across a restart', (role) => {
                 buildPerchContext:     async () => '',
                 loadCalendarAgenda:    async () => ({ events: [], failed: [], unread: [] }),
             },
-            identityCache:       { get: async () => 'I am Izzy', onChange: () => () => undefined, revision: () => 0 },
+            identitySource:      { get: async () => 'I am Izzy', onChange: () => undefined, revision: () => 0 },
             taskListReader:      { buildTaskListSummary: async () => undefined },
             channelListProvider: async () => '#general',
             journal:             createSessionJournal({ backend: new SessionJournalBackend(db), role, clock, logger }),

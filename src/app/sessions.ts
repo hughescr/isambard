@@ -1,7 +1,7 @@
 /**
  * Assembles the long-lived conversation conductor (P9, design section 6): the conductor's own
  * MCP server instance set (role `'conversation'`), its once-per-process system prompt (identity
- * loaded from `IdentityCache`), the boot bundle wiring, and the merged hook map a session's Agent
+ * read from `IdentitySource`), the boot bundle wiring, and the merged hook map a session's Agent
  * SDK `Options` need (PreCompact/PostCompact -> ledger + `ContextPolicy.resetAll()`,
  * Stop/StopFailure lifecycle logging, task-tracking logging).
  *
@@ -70,6 +70,7 @@ import {
     type CreateBootBundleBuilderParams,
     type DeliverableEnvelope,
     type Envelope,
+    type IdentitySource,
     type LedgerStore,
     type QueryEnvelope,
     type TaskQueryEnvelope,
@@ -88,21 +89,10 @@ import { type UserId, type SessionConfig, loadRetryConfig  } from '@/config';
 import type { ServiceHealthRegistry } from '@/services';
 
 /**
- * The subset of `IdentityCache` both conductors depend on: read the current identity, hear when
- * it changes, and tell whether the value a read returned has already been superseded.
- *
- * Every member is REQUIRED on purpose (no optionals): a composition root that wires a plain
- * `{ get }` object would otherwise type-check while leaving the session's system prompt frozen at
- * its startup identity forever, which is exactly the bug this interface exists to prevent.
+ * What both conductors need of the {@link IdentitySource}. An identity that cannot be read when a
+ * conductor is built rejects the build, so no session opens without it.
  */
-interface IdentitySource {
-    /** The current identity text, loading it on a cold slot. */
-    get:      () => Promise<string>
-    /** Registers a listener fired after every identity invalidation/replacement; returns an unsubscribe. */
-    onChange: (listener: () => void) => () => void
-    /** Monotonic revision, bumped by every invalidation/replacement — see `IdentityCache.revision`. */
-    revision: () => number
-}
+type SessionIdentitySource = Omit<IdentitySource, 'changed'>;
 
 /** The subset of `ContextBuilder` the boot bundle and context policy depend on. */
 type BootContextSource = CreateBootBundleBuilderParams['contextBuilder'];
@@ -322,7 +312,7 @@ export interface CreateConversationConductorParams {
     contextBuilder:      BootContextSource & StateTopSetSource & CalendarAgendaSource
     /** Q12: drives `contextPolicy.healthNote()`/`markHealthSeen()` — the `[Service health]` envelope section pushed on change. Omit to leave the gate permanently disabled (`healthNote()` always returns `undefined`), exactly like omitting `healthRegistry` from `CreateContextPolicyParams` itself. `getAll` feeds the non-volatile change-detection fingerprint; `buildStatusSummary` renders the body. */
     healthRegistry?:     Pick<ServiceHealthRegistry, 'buildStatusSummary' | 'getAll'>
-    identityCache:       IdentitySource
+    identitySource:      SessionIdentitySource
     taskListReader:      TaskListSource
     journal:             SessionJournal
     resumeStore:         ResumeStore
@@ -390,7 +380,7 @@ export interface ConversationConductorResult {
 export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationConductorResult> {
     const {
         config, queryFn, mcpShared, emailServerFactory, contextBuilder, healthRegistry,
-        identityCache, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
+        identitySource, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
         onThinkingContentUpdate, onSessionLost,
     } = params;
 
@@ -426,8 +416,8 @@ export async function createConversationConductor(params: CreateConversationCond
     // `revisionAtStart` is captured before the await: a write landing between this read and the
     // subscription below would otherwise fire no listener anybody had registered yet, and the
     // session would stay frozen at a stale identity for the life of the process.
-    const revisionAtStart = identityCache.revision();
-    const identity = await identityCache.get();
+    const revisionAtStart = identitySource.revision();
+    const identity = await identitySource.get();
     let systemPrompt = buildSessionSystemPrompt({ role: 'conversation', identity });
     // The prompt every effort tier's sub-agents run under, from the same identity read as the
     // session's own prompt, so a session and everything it launches never disagree about who
@@ -634,9 +624,9 @@ export async function createConversationConductor(params: CreateConversationCond
         identityRefresh = (async (): Promise<void> => {
             await previous;
             try {
-                const revision = identityCache.revision();
-                const next = await identityCache.get();
-                if(identityCache.revision() !== revision) {
+                const revision = identitySource.revision();
+                const next = await identitySource.get();
+                if(identitySource.revision() !== revision) {
                     // Superseded mid-load: a newer write has already queued its own refresh, and
                     // acting on this value would install an identity known to be out of date.
                     return;
@@ -656,9 +646,8 @@ export async function createConversationConductor(params: CreateConversationCond
         })();
     }
 
-    // The unsubscribe is deliberately dropped: this subscription's lifetime is the process's.
-    identityCache.onChange(scheduleIdentityRefresh);
-    if(identityCache.revision() !== revisionAtStart) {
+    identitySource.onChange(scheduleIdentityRefresh);
+    if(identitySource.revision() !== revisionAtStart) {
         // A write landed in the startup window described above. A spurious refresh is free here,
         // because an unchanged prompt reopens nothing.
         scheduleIdentityRefresh();
@@ -699,7 +688,7 @@ export interface CreatePerchConductorParams {
     /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`) — a fresh instance for this session, exactly as the conversation conductor gets. Perch turns triage the inbox, so they need the same email tools (unified tool set; first perch soak 2026-09-06 found them missing). */
     emailServerFactory?: () => McpServerConfig
     contextBuilder:      BootContextSource
-    identityCache:       IdentitySource
+    identitySource:      SessionIdentitySource
     taskListReader:      TaskListSource
     journal:             SessionJournal
     resumeStore:         ResumeStore
@@ -779,7 +768,7 @@ export interface PerchConductorResult {
  */
 export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchConductorResult> {
     const {
-        config, queryFn, mcpShared, emailServerFactory, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
+        config, queryFn, mcpShared, emailServerFactory, contextBuilder, identitySource, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
         onThinkingContentUpdate, onSessionLost,
     } = params;
 
@@ -797,8 +786,8 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
 
     // See createConversationConductor's identical block: rebuilt on an identity change, read by
     // buildOptions at every open and reopen, with the pre-await revision closing the startup window.
-    const revisionAtStart = identityCache.revision();
-    const identity = await identityCache.get();
+    const revisionAtStart = identitySource.revision();
+    const identity = await identitySource.get();
     let systemPrompt = buildSessionSystemPrompt({ role: 'perch', identity });
     // See createConversationConductor's identical comment: one identity read feeds both prompts.
     let subagentSystemPrompt = buildSubagentSystemPrompt({ identity });
@@ -953,9 +942,9 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         identityRefresh = (async (): Promise<void> => {
             await previous;
             try {
-                const revision = identityCache.revision();
-                const next = await identityCache.get();
-                if(identityCache.revision() !== revision) {
+                const revision = identitySource.revision();
+                const next = await identitySource.get();
+                if(identitySource.revision() !== revision) {
                     return;
                 }
                 const nextSystemPrompt = buildSessionSystemPrompt({ role: 'perch', identity: next });
@@ -973,8 +962,8 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         })();
     }
 
-    identityCache.onChange(scheduleIdentityRefresh);
-    if(identityCache.revision() !== revisionAtStart) {
+    identitySource.onChange(scheduleIdentityRefresh);
+    if(identitySource.revision() !== revisionAtStart) {
         scheduleIdentityRefresh();
     }
 
