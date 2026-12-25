@@ -257,15 +257,15 @@ describe('presence-view', () => {
 
     describe('createPresenceThrottle', () => {
         test.each([
-            { name: 'an explicit 12-second window', interval: 12_000 },
-            { name: 'the default 12-second window', interval: undefined },
-        ])('admits the first update and reopens at the end of $name', ({ interval }) => {
+            { name: 'an explicit 5-second window', throttleMs: 5000, interval: 5000 },
+            { name: 'the default 12-second window', throttleMs: undefined, interval: 12_000 },
+        ])('admits the first update and reopens at the end of $name', ({ throttleMs, interval }) => {
             const clock = new FakeClock(0);
-            const throttle = createPresenceThrottle(interval, clock.now);
+            const throttle = createPresenceThrottle(throttleMs, clock.now);
 
             expect(throttle.shouldUpdate()).toBe(true);
             throttle.record();
-            clock.advance(11_999);
+            clock.advance(interval - 1);
             expect(throttle.shouldUpdate()).toBe(false);
             clock.advance(1);
             expect(throttle.shouldUpdate()).toBe(true);
