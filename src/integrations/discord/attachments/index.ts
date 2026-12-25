@@ -5,5 +5,5 @@ export {
 
 export {
     formatBytes,
-    addAttachmentInfoToContexts
+    withAttachmentNotes
 } from './formatting';

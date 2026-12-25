@@ -62,23 +62,17 @@ async function saveNonImageAttachments(
 }
 
 /**
- * Processes all attachments from Discord contexts.
+ * Processes the attachments of one Discord message.
  * Images are fetched and prepared for Claude's vision API.
  * Non-image files are saved to the scratch directory and referenced in text.
  *
- * @param contexts - Discord message contexts containing attachments
- * @returns Processed images and content additions for message text
+ * @returns Processed images and content additions for the text of the message
  */
-export async function processAttachments(contexts: DiscordMessageContext[]): Promise<ProcessedAttachments> {
-    if(contexts.length === 0) {
-        return { images: [], contentAdditions: [] };
-    }
-
-    const allAttachments = contexts.flatMap(ctx => ctx.attachments ?? []);
+export async function processAttachments({ messageId, attachments = [] }: DiscordMessageContext): Promise<ProcessedAttachments> {
     let images: FetchedImage[] = [];
     const contentAdditions: string[] = [];
 
-    const imageAttachments = allAttachments.filter(att => isSupportedImageType(att.contentType));
+    const imageAttachments = attachments.filter(att => isSupportedImageType(att.contentType));
     if(imageAttachments.length > 0) {
         const result = await fetchImages(imageAttachments);
         images = result.images;
@@ -102,10 +96,8 @@ export async function processAttachments(contexts: DiscordMessageContext[]): Pro
         }
     }
 
-    const nonImageAttachments = allAttachments.filter(att => !isSupportedImageType(att.contentType));
-    contentAdditions.push(...await saveNonImageAttachments(
-        nonImageAttachments, process.cwd(), contexts[0]!.messageId
-    ));
+    const nonImageAttachments = attachments.filter(att => !isSupportedImageType(att.contentType));
+    contentAdditions.push(...await saveNonImageAttachments(nonImageAttachments, process.cwd(), messageId));
 
     return { images, contentAdditions };
 }

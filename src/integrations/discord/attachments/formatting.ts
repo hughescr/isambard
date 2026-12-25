@@ -1,5 +1,3 @@
-import type { DiscordMessageContext } from '../types';
-
 /**
  * Format bytes as human-readable string (e.g. "1.5MB", "245KB")
  */
@@ -14,31 +12,7 @@ export function formatBytes(bytes: number): string {
     return `${Math.round(bytes / k ** i)}${sizes[i]}`;
 }
 
-/**
- * Modifies message contexts to include attachment file path information.
- * Appends attachment descriptions to the first context's content only.
- *
- * @param contexts - Original message contexts
- * @param contentAdditions - Attachment descriptions to add
- * @returns Modified contexts with attachment info
- */
-export function addAttachmentInfoToContexts(
-    contexts: DiscordMessageContext[],
-    contentAdditions: string[]
-): DiscordMessageContext[] {
-    if(contentAdditions.length === 0) {
-        return contexts;
-    }
-
-    return contexts.map((ctx, idx) => {
-        // Only add attachment info to the first context
-        // Stryker disable next-line llm: idx is Array.prototype.map's index, always a non-negative integer, so idx <= 0 and idx === 0 agree for every reachable value.
-        if(idx === 0) {
-            return {
-                ...ctx,
-                content: `${ctx.content}\n\n${contentAdditions.join('\n')}`,
-            };
-        }
-        return ctx;
-    });
+/** The text of a message, followed by the notes about its attachments, one on each line. */
+export function withAttachmentNotes(content: string, notes: string[]): string {
+    return notes.length === 0 ? content : `${content}\n\n${notes.join('\n')}`;
 }

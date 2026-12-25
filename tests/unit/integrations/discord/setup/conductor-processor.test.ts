@@ -175,7 +175,7 @@ function makeContext(overrides: Partial<DiscordMessageContext> = {}): DiscordMes
 
 /** Flushes enough microtask ticks for the processor's own promise chain (attachments, Promise.all, envelope build, submit) to settle. */
 async function flush(): Promise<void> {
-    for(let i = 0; i < 10; i += 1) {
+    for(let i = 0; i < 20; i += 1) {
         // eslint-disable-next-line no-await-in-loop -- deterministic microtask-drain helper used only in tests, not a real async loop
         await Promise.resolve();
     }
@@ -251,11 +251,19 @@ describe('createConductorProcessor', () => {
         }));
     });
 
-    it.each<{ name: string, isDM: boolean, images: FetchedImage[], contentAdditions: string[], where: string, addition: string }>([
-        { name: 'in a server, without images', isDM: false, images: [], contentAdditions: [], where: '#general (My Guild)', addition: '' },
-        { name: 'in a direct message, with one image and one file', isDM: true, images: [{ filename: 'a.png', mediaType: 'image/png', base64Data: 'AA==', originalSize: 2, width: 3, height: 4 }], contentAdditions: ['[Attached file: b.txt]'], where: 'DM', addition: '\n\n[Attached file: b.txt]' },
-    ])('puts a whole batch $name into one envelope that belongs to the first message', async ({ isDM, images, contentAdditions, where, addition }) => {
-        const processSpy = jest.spyOn(attachmentProcessingModule, 'processAttachments').mockResolvedValue({ images, contentAdditions });
+    const image = (filename: string): FetchedImage => ({ filename, mediaType: 'image/png', base64Data: 'AA==', originalSize: 2, width: 3, height: 4 });
+
+    it.each<{ name: string, isDM: boolean, attached: attachmentProcessingModule.ProcessedAttachments[], where: string, additions: string[] }>([
+        { name: 'in a server, without images', isDM: false, attached: [{ images: [], contentAdditions: [] }, { images: [], contentAdditions: [] }], where: '#general (My Guild)', additions: ['', ''] },
+        {
+            name:      'in a direct message, with images and files, each noted after its own message',
+            isDM:      true,
+            where:     'DM',
+            attached:  [{ images: [image('a.png')], contentAdditions: ['[Attached file: a.txt]'] }, { images: [image('b.png'), image('c.png')], contentAdditions: ['[Image fetch failed: big.png - timeout]', '[Attached file: b.txt]'] }],
+            additions: ['\n\n[Attached file: a.txt]', '\n\n[Image fetch failed: big.png - timeout]\n[Attached file: b.txt]'],
+        },
+    ])('puts a whole batch $name into one envelope that belongs to the first message', async ({ isDM, attached, where, additions }) => {
+        const processSpy = jest.spyOn(attachmentProcessingModule, 'processAttachments').mockResolvedValueOnce(attached[0]).mockResolvedValueOnce(attached[1]);
         const batch = [
             makeContext({ messageId: 'msg-1', userId: createUserId('user-first'), username: 'ann', content: '  padded first \n' }),
             makeContext({ messageId: 'msg-2', userId: createUserId('user-second'), username: 'bob', content: ' second  ' }),
@@ -268,19 +276,20 @@ describe('createConductorProcessor', () => {
         void processor(batch, null, new AbortController().signal);
         await flush();
 
-        expect(processSpy).toHaveBeenCalledWith(batch);
+        expect(processSpy.mock.calls).toEqual(batch.map(context => [context]));
+        const images = attached.flatMap(message => message.images);
         expect(conductor.submitCalls.map(({ envelope }) => envelope)).toEqual([{
             id:   expect.any(String) as string,
             mode: 'query',
             kind: 'discord',
             text: `[DISCORD ${where} · ${formatEnvelopeStamp(new Date(1000), 'America/Los_Angeles')} · @ann · channelId=chan-1 · authorId=user-first · messageIds=[msg-1]]`
-              + `\n\nthe time in America/Los_Angeles\n\n[Channels]\ngeneral\nrandom\n\n  padded first \n${addition}\n\n second  `,
+              + `\n\nthe time in America/Los_Angeles\n\n[Channels]\ngeneral\nrandom\n\n  padded first \n${additions[0]}\n\n second  ${additions[1]}`,
             images:       isDM ? images : undefined,
             channelId:    createChannelId('chan-1'),
             authorId:     createUserId('user-first'),
             origin:       { role: 'human', platform: 'discord' },
             createdAt:    new Date(1000),
-            synopsisSeed: `  padded first \n${addition}\n\n second  `,
+            synopsisSeed: `  padded first \n${additions[0]}\n\n second  ${additions[1]}`,
         }]);
         expect(conductor.submitCalls[0].options.requestingChannelId).toBe(createChannelId('chan-1'));
     });
