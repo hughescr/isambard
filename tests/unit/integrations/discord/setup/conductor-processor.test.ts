@@ -1042,7 +1042,7 @@ describe('createConductorProcessor', () => {
             flushMicrotasks();
 
             contextPolicy = makeContextPolicy({
-                calendarAgenda: jest.fn(() => Promise.resolve({ text: 'the whole agenda', resetCount: 0 })),
+                calendarAgenda: jest.fn(() => Promise.resolve({ text: 'the whole agenda', shownAgendas: new Map<string, string>() })),
                 healthNote:     jest.fn(() => ({ text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 })),
             });
             processor = createConductorProcessor({ conductor, contextPolicy, timeHeader: formatTimeHeader, envelopeProvider, contextBuilder, resolveTimezone, logger });
@@ -1180,7 +1180,7 @@ describe('createConductorProcessor', () => {
         });
 
         it('marks the calendar and health seen for a completed (non-withdrawn) turn', async () => {
-            const agenda = { text: 'the whole agenda', resetCount: 0 };
+            const agenda = { text: 'the whole agenda', shownAgendas: new Map<string, string>() };
             const note = { text: 'Email is offline.', stateKey: 'email:offline:', sequence: 1 };
             contextPolicy = makeContextPolicy({ calendarAgenda: jest.fn(() => Promise.resolve(agenda)), healthNote: jest.fn(() => note) });
             processor = createConductorProcessor({ conductor, contextPolicy, timeHeader: formatTimeHeader, envelopeProvider, contextBuilder, resolveTimezone, logger });

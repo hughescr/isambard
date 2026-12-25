@@ -5,7 +5,7 @@
  * the P3/P7 in-memory port doubles ({@link FakeJournal}, {@link FakeResumeStore}).
  */
 import { afterEach, describe, expect, it, jest } from 'bun:test';
-import type { SDKMessage, SDKNotificationMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKMessage, SDKNotificationMessage, SDKResultSuccess, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { eventLoopTurn, flushMicrotasks } from '../../../helpers/event-loop';
 import { FakeClock } from '../../../helpers/fake-clock';
 import { FakeJournal } from '../../../helpers/fake-journal';
@@ -2687,6 +2687,24 @@ describe('createConductor', () => {
             expect(result.envelopeId).toBe(envelope.id);
         });
 
+        it('a message that a compaction held starts as soon as the compact_boundary frame ends it, before one that a listener to that end submits', async () => {
+            const h = build();
+            await openWith(h);
+            h.conductor.compactionStarted('manual');
+            const held = catchupEnvelope();
+            void h.conductor.submit(held, { priority: 'normal' });
+            h.ledgerStore.subscribe((_ledger, event) => {
+                if(event.type === 'compaction_completed') {
+                    void h.conductor.submit(discordEnvelope(), { priority: 'urgent' });
+                }
+            });
+
+            h.instances[0].emit(frames.compactBoundary());
+            flushMicrotasks();
+
+            expect(h.conductor.status()).toMatchObject({ turn: { envelopeId: held.id }, queueLength: 1 });
+        });
+
         it('compactionStarted and compactionCompleted dispatch the lifecycle ledger events stamped with the conductor clock', async () => {
             const h = build();
             await openWith(h);
@@ -2906,6 +2924,22 @@ describe('createConductor', () => {
 
             expect(h.journal.byKind('compaction_started')).toEqual([]);
             expect(h.conductor.status()).toMatchObject({ lifecycle: 'reopening', queueLength: 1 });
+        });
+
+        it('starts no /compact ahead of a message that waits for a requested reopen', async () => {
+            const h = build();
+            await openWith(h);
+            h.instances[0].scriptContextUsage(frames.contextUsage({ percentage: 60 }));
+            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            flushMicrotasks();
+            h.instances[0].emit(frames.taskStarted({ is_backgrounded: true }));
+            h.conductor.requestReopen('an identity change');
+            void h.conductor.submit(discordEnvelope(), { priority: 'normal' });
+            h.instances[0].emit(frames.resultSuccess());
+            flushMicrotasks();
+
+            expect(h.conductor.status()).toMatchObject({ lifecycle: 'open', turn: null, queueLength: 1 });
+            expect(h.journal.byKind('compaction_started')).toEqual([]);
         });
 
         it('a turn resubmitted at once after a retryable error is not overwritten by the turn-end compaction', async () => {
@@ -3715,9 +3749,24 @@ describe('createConductor', () => {
             h.instances[0].fail(new Error('crash after shutdown'));
             flushMicrotasks();
 
-            // shuttingDown short-circuits handleMidLifeClosed before it logs or attempts a reopen.
             expect(h.instances).toHaveLength(1);
             expect(h.logger.error).not.toHaveBeenCalledWith(expect.objectContaining({ error: expect.any(Error) }), expect.stringContaining('reopening'));
+        });
+
+        it('a crash while shutdown waits for the running turn: the shutdown settles that turn, and nothing is reopened', async () => {
+            const h = build();
+            await openWith(h);
+            const reply = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            flushMicrotasks();
+            const stopping = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
+            h.instances[0].fail(new Error('killed together with the host'));
+            flushMicrotasks();
+            h.clock.advance(120_000);
+            await stopping;
+
+            await expect(Promise.race([reply, 'never settled'])).resolves.toMatchObject({ status: 'interrupted', cancellationSource: 'shutdown' });
+            expect(h.logger.error).not.toHaveBeenCalled();
+            expect(h.instances).toHaveLength(1);
         });
 
         it('a mid-life crash while a human-wait escalation timer is armed clears the timer, not leaving it dangling', async () => {
@@ -4878,6 +4927,26 @@ describe('createConductor', () => {
             await expect(h.conductor.deliver('late', send)).resolves.toEqual({ outcome: 'skipped' });
             expect(send).toHaveBeenCalledTimes(1);
             expect(h.logger.warn).toHaveBeenCalledWith({ envelopeId: 'late' }, 'Conductor.deliver: shutdown closed delivery; no marker recorded');
+        });
+
+        it('accepts a delivery that starts one turn of the event loop after the end of a slow one', async () => {
+            const h = build();
+            await openWith(h);
+            const gate = deferred<void>();
+            const deliver = (id: string): Promise<unknown> => h.conductor.deliver(id, async () => {
+                await gate.promise;
+                return { kind: 'committed', disposition: 'sent', channelId: createChannelId('chan-1'), messageIds: [id] };
+            });
+            const slow = deliver('slow');
+            const stopping = h.conductor.shutdown({ turnWaitMs: 60_000, deadlineMs: 120_000 });
+            flushMicrotasks();
+
+            gate.resolve();
+            const next = eventLoopTurn().then(() => deliver('next'));
+
+            await expect(Promise.all([slow, next])).resolves.toEqual([{ outcome: 'committed', disposition: 'sent' }, { outcome: 'committed', disposition: 'sent' }]);
+            await stopping;
+            expect(h.journal.entries().slice(-4).map(entry => entry.type)).toEqual(['response_delivered', 'response_delivered', 'session_ended', 'shutdown']);
         });
 
         it('a delivery that outlives the deadline cannot append after the terminal entries', async () => {
@@ -7063,7 +7132,7 @@ describe('createConductor', () => {
             it('stops the task\'s turn, and stops the waiting message as soon as it starts', async () => {
                 const { h, settled, envelope, reply, message, interrupting } = await interrupted();
 
-                h.instances[0].resolveInterrupt({ still_queued: [message.uuid!] });
+                h.instances[0].resolveInterrupt({ still_queued: [message.uuid!, 'a-quiet-notice'] });
                 await interrupting;
                 h.instances[0].emit(frames.resultInterrupted({ total_cost_usd: 0.1, ...frames.taskOrigin('run-a') }));
                 flushMicrotasks();
@@ -7248,6 +7317,7 @@ describe('createConductor', () => {
             const { h, reply, message } = await humanBehindTask(channelUnknown());
             h.instances[0].emit(frames.resultSuccess(frames.echoOf(message)));
             await reply;
+            expect(h.conductor.status()).toMatchObject({ turn: null, turnAhead: null });
 
             h.instances[0].emit(frames.assistantText('something else'));
             flushMicrotasks();
@@ -7732,6 +7802,7 @@ describe('createConductor', () => {
 
                 it.each([
                     ['an error', frames.resultInterrupted()],
+                    ['an error that the SDK does not flag', frames.resultInterrupted({ is_error: false })],
                     ['an error with the subtype of a success', frames.resultSuccess({ is_error: true })],
                     ['no model call', frames.resultSuccess({ num_turns: 0 })],
                 ])('is not consumed by a result of %s', async (_name, result) => {
@@ -7747,13 +7818,13 @@ describe('createConductor', () => {
 
         describe('a notice answered inside a person\'s turn', () => {
             /** A person's turn that runs a tool; the task's notice is put into it, and then the turn goes on. */
-            async function noticeInsideTurn(h: Harness, goesOn = true): Promise<{ reply: Promise<TurnResult>, message: SDKUserMessage }> {
+            async function noticeInsideTurn(h: Harness, goesOn = true, notice = task): Promise<{ reply: Promise<TurnResult>, message: SDKUserMessage }> {
                 const reply = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
                 flushMicrotasks();
                 const [message] = turnPrompts(h.instances[0]);
                 h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-host', frames.echoOf(message)));
                 flushMicrotasks();
-                h.conductor.adoptWakeTurn(task);
+                h.conductor.adoptWakeTurn(notice);
                 if(goesOn) {
                     h.instances[0].emit(frames.assistantText('both'));
                 }
@@ -7857,9 +7928,12 @@ describe('createConductor', () => {
                 expect(settled).toHaveBeenCalledWith(expect.objectContaining({ text: 'task b finished' }), expect.objectContaining({ response: 'about both' }));
             });
 
-            it('is not taken for a result that does not name its run', async () => {
+            it.each([
+                ['', task],
+                [', also when the host does not know the run either', { ...task, taskId: 'task-unknown' }],
+            ])('is not taken for a result that does not name its run%s', async (_name, notice) => {
                 const { h, settled } = await openWithEndedTask();
-                await noticeInsideTurn(h);
+                await noticeInsideTurn(h, true, notice);
 
                 h.instances[0].emit(frames.resultSuccess({ origin: { kind: 'task-notification' } }));
                 flushMicrotasks();
@@ -7955,14 +8029,17 @@ describe('createConductor', () => {
             });
         });
 
-        it('a notice that the SDK handed on to the next turn, with a message waiting, only counts its cost', async () => {
+        it.each([
+            ['a notice', 'run-a'],
+            ['a notice that nobody announced', 'run-unknown'],
+        ])('%s that the SDK handed on to the next turn, with a message waiting, only counts its cost', async (_name, runId) => {
             const { h, settled } = await openWithEndedTask();
             const envelope = discordEnvelope();
             void h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: human });
             flushMicrotasks();
             h.conductor.adoptWakeTurn(task);
 
-            h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, total_cost_usd: 0.1, ...frames.taskOrigin('run-a') }));
+            h.instances[0].emit(frames.resultSuccess({ result: '', num_turns: 0, total_cost_usd: 0.1, ...frames.taskOrigin(runId) }));
             flushMicrotasks();
 
             expect(settled).not.toHaveBeenCalled();
@@ -8203,11 +8280,19 @@ describe('createConductor', () => {
             expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
         });
 
-        it('waits behind the people who already wait', async () => {
+        it.each([
+            ['before', false],
+            ['after', true],
+        ])('waits behind the people who already wait, when the wait runs out %s the SDK has begun the running turn', async (_name, begun) => {
             const { h, sent } = await openWithTasks();
             await noticeInTurnOf(h);
             void say(h);
             void h.conductor.submit(catchupEnvelope({ text: 'waits already' }), { priority: 'normal' });
+            flushMicrotasks();
+            if(begun) {
+                h.instances[0].emit({ ...frames.init('sess-1'), ...frames.echoOf(prompts(h).at(-1)!) });
+                flushMicrotasks();
+            }
             h.clock.advance(SETTLE_MS);
             flushMicrotasks();
             void h.conductor.submit(discordEnvelope({ channelId: channelOf.b, text: 'a person' }), { priority: 'urgent', requestingChannelId: channelOf.b });
@@ -8277,6 +8362,26 @@ describe('createConductor', () => {
             expect(sent).toHaveLength(1);
         });
 
+        it('waits again when the SDK has begun a turn as the wait runs out, and asks when that was the turn of another task', async () => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            endTask(h, 'b');
+            flushMicrotasks();
+            announce(h, 'b');
+            h.instances[0].emit(frames.init('sess-1'));
+            flushMicrotasks();
+            waitOut(h);
+            expect(questions(h)).toEqual([]);
+            h.instances[0].emit(frames.assistantText('b'));
+            h.instances[0].emit(frames.resultSuccess({ result: 'b is indexed.', ...frames.taskOrigin('run-b') }));
+            flushMicrotasks();
+
+            waitOut(h);
+            answer(h, 'The photos are indexed.');
+            expect(questions(h)).toHaveLength(1);
+            expect(sent).toEqual([[channelOf.b, 'b is indexed.'], [channelOf.a, 'The photos are indexed.']]);
+        });
+
         /** The SDK has started the turn of task a; it takes in the message that `say` pushed, at its first tool call, and ends with one result for both. */
         function messageIntoTaskTurn(h: Harness): void {
             const message = prompts(h).at(-1)!;
@@ -8323,6 +8428,76 @@ describe('createConductor', () => {
             expect(questions(h)).toHaveLength(1);
             answer(h, 'The photos are indexed.');
             expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+        });
+
+        /** The task's own turn comes after all: it takes in the latest prompt of the host at its first tool call. Its result is still to come. */
+        function ownTurnTakesIn(h: Harness): Pick<SDKResultSuccess, 'origin' | 'user_message_uuid' | 'user_message_uuids'> {
+            const message = prompts(h).at(-1)!;
+            h.instances[0].emit(frames.init('sess-1'));
+            h.instances[0].emit(frames.assistantToolUse('Read', {}, 'tool-read'));
+            h.instances[0].emit(frames.assistantText('both', frames.echoOf(message)));
+            flushMicrotasks();
+            return { ...frames.taskOrigin('run-a'), ...frames.echoOf(message) };
+        }
+
+        describe('a notice seemed to go into a person\'s turn, but the task\'s own turn came and took in the next message', () => {
+            it.each([
+                ['the answer went to that channel', frames.resultSuccess({ result: 'both' }), 'both'],
+                ['Izzy chose to say nothing', frames.resultSuccess({ result: '@@NO_RESPONSE@@' }), '@@NO_RESPONSE@@'],
+            ])('of the task\'s channel: the question is withdrawn when %s', async (_name, result, response) => {
+                const { h, sent } = await openWithTasks();
+                await noticeInTurnOf(h);
+                const reply = say(h, channelOf.a);
+                flushMicrotasks();
+                h.instances[0].emit({ ...result, ...ownTurnTakesIn(h) });
+
+                await expect(reply).resolves.toMatchObject({ status: 'completed', response });
+                expectNoQuestion(h);
+                expect(sent).toEqual([]);
+            });
+
+            it.each([
+                ['the message was for another channel', other, false, frames.resultSuccess({ result: 'both' }), { status: 'completed', response: 'both' }],
+                ['the turn failed', channelOf.a, false, frames.resultInterrupted({ is_error: false }), { status: 'failed', response: null }],
+                ['the turn failed with the subtype of a success', channelOf.a, false, frames.resultSuccess({ result: 'refused', is_error: true }), { status: 'failed', response: null }],
+                ['the turn was interrupted', channelOf.a, true, frames.resultInterrupted(), { status: 'interrupted', response: null }],
+                ['the turn was interrupted too late to stop it', channelOf.a, true, frames.resultSuccess({ result: 'both' }), { status: 'interrupted', response: null }],
+                ['the answer is empty', channelOf.a, false, frames.resultSuccess({ result: '' }), { status: 'completed', response: '' }],
+                ['the answer is blank', channelOf.a, false, frames.resultSuccess({ result: ' \n' }), { status: 'completed', response: ' \n' }],
+            ])('the report is still asked for, once, when %s', async (_name, channelId, interrupted, result, settled) => {
+                const { h, sent } = await openWithTasks();
+                await noticeInTurnOf(h);
+                const reply = say(h, channelId);
+                flushMicrotasks();
+                const names = ownTurnTakesIn(h);
+                if(interrupted) {
+                    void h.conductor.interruptCurrent({ requestingChannelId: channelId });
+                }
+                h.instances[0].emit({ ...result, ...names });
+
+                await expect(reply).resolves.toMatchObject(settled);
+                waitOut(h);
+                expect(questions(h)).toHaveLength(1);
+                answer(h, 'The photos are indexed.');
+                waitOut(h);
+                expect(questions(h)).toHaveLength(1);
+                expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+            });
+
+            it('the question itself, and failed with an error that can pass: the question is sent again', async () => {
+                const { h, sent } = await openWithTasks();
+                await noticeInTurnOf(h);
+                waitOut(h);
+                expect(questions(h)).toHaveLength(1);
+                h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'overloaded', api_error_status: 529, ...ownTurnTakesIn(h) }));
+                flushMicrotasks();
+
+                h.clock.advance(FAST_RETRY_POLICY.baseDelayMs);
+                flushMicrotasks();
+                expect(questions(h)).toHaveLength(2);
+                answer(h, 'The photos are indexed.');
+                expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
+            });
         });
 
         it('asks nothing when the message that was put into the task\'s turn was for the same channel', async () => {
@@ -8730,6 +8905,7 @@ describe('createConductor', () => {
             expect(h.journal.byKind('turn_failed')).toEqual([
                 { type: 'turn_failed', at: new Date(LIMIT_MS), envelopeId: envelope.id, kind: 'discord', error: 'The session sent nothing for this turn for 30 minutes' },
             ]);
+            expect(h.logger.error).toHaveBeenCalledWith({ turnId: envelope.id }, 'The session sent nothing for the running turn for too long; ending the turn and reopening');
             flushMicrotasks();
             expect(h.instances[0].closeCalls).toBe(1);
             expect(h.instances).toHaveLength(2);
@@ -10656,6 +10832,8 @@ describe('createConductor', () => {
                     TASK_PARAGRAPH,
                     HANDSHAKE_SUFFIX,
                 ].join('\n\n'));
+                // The task still runs, so no result of it is on its way.
+                expect(callsWithMessage(h.logger.warn, UNDELIVERED_MESSAGE)).toEqual([]);
             });
 
             it('a settle window that would run past the deadline is clamped to it, and the possibly undelivered result is logged', async () => {
@@ -10676,6 +10854,46 @@ describe('createConductor', () => {
                 expect(callsWithMessage(h.logger.warn, UNDELIVERED_MESSAGE)).toEqual([
                     [{ reason: 'an identity change', waitedMs: WAIT_MS, pendingAdoptions: [], settling: true }, UNDELIVERED_MESSAGE],
                 ]);
+            });
+
+            it('a task that finishes at the very end of the wait does not extend it', async () => {
+                const h = build();
+                await openWithBackgroundTask(h);
+                // Due at the same time as the end of the wait, and set first.
+                h.clock.setTimer(() => {
+                    emitTaskCompleted(h);
+                    flushMicrotasks();
+                }, WAIT_MS);
+                h.conductor.requestReopen('an identity change');
+
+                advance(h, WAIT_MS);
+
+                expect(h.instances).toHaveLength(2);
+            });
+
+            it('a task\'s turn whose first frames were read before the overdue timer of the wait keeps the session until it has ended', async () => {
+                const timers = new FakeClock(0);
+                let overdue = 0;
+                const settled = jest.fn();
+                const h = build({ clock: { now: () => timers.now() + overdue, setTimer: timers.setTimer, clearTimer: timers.clearTimer }, onWakeTurnSettled: settled });
+                await openWithBackgroundTask(h);
+                h.conductor.requestReopen('an identity change');
+                timers.advance(WAIT_MS - 1);
+                emitTaskCompleted(h);
+                h.conductor.adoptWakeTurn({ taskId: 'task-bg-1', toolUseId: 'tool-bg-1', summary: 'archive indexed' });
+                flushMicrotasks();
+
+                overdue = 1;
+                h.instances[0].emit(frames.init('sess-1'));
+                h.instances[0].emit(frames.assistantText('indexed'));
+                flushMicrotasks();
+                timers.advance(1);
+                expect(h.instances[0].closeCalls).toBe(0);
+                h.instances[0].emit(frames.resultSuccess({ result: 'The archive is indexed.' }));
+                flushMicrotasks();
+
+                expect(settled).toHaveBeenCalledWith(expect.objectContaining({ text: 'archive indexed' }), expect.objectContaining({ response: 'The archive is indexed.' }));
+                expect(h.instances).toHaveLength(2);
             });
 
             it('a pending wake that would run past the deadline is clamped to it, and logged as undelivered', async () => {
@@ -11280,7 +11498,7 @@ describe('createConductor', () => {
             expect(h.buildBootBundle).toHaveBeenCalledTimes(2);
 
             const shutdownPromise = h.conductor.shutdown(SHUTDOWN_OPTIONS);
-            flushMicrotasks();
+            await flushShutdown();
             expect(h.conductor.status().lifecycle).toBe('closing');
             fallbackBundle.resolve('late bundle');
             await shutdownPromise;

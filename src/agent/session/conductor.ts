@@ -626,7 +626,8 @@ interface QueuedItem {
     envelope:               QueryEnvelope | AdoptedPeerEnvelope
     priority:               SubmitPriority
     requestingChannelId?:   ChannelId
-    attempts:               number
+    /** How often it was sent again after an error; absent until then. */
+    retries?:               number
     /** What the latest ended attempt that wrote anything had done; an attempt that wrote nothing leaves it as it is. */
     partialWork?:           StreamProgress
     deferred:               Deferred
@@ -708,9 +709,19 @@ function partialWorkOf(turn: ActiveTurn): StreamProgress | undefined {
     return turn.tracker.getLastWork() ?? turn.item?.partialWork;
 }
 
+/** True for the result of a turn that ended without an error. */
+function succeeded(frame: ResultFrame): frame is Extract<ResultFrame, { subtype: 'success' }> {
+    return frame.subtype === 'success' && !frame.is_error;
+}
+
+/** True when `frame`, which ends `turn`, brings a reply that is not blank. */
+function givesReply(turn: ActiveTurn, frame: ResultFrame): boolean {
+    return turn.interruptSource === undefined && succeeded(frame) && frame.result.trim() !== '';
+}
+
 /** True for the result of a notice that the SDK put into the turn after it, because two tasks ended together: an empty success without a model call. */
 function isHandedOn(frame: ResultFrame): boolean {
-    return frame.subtype === 'success' && !frame.is_error && frame.num_turns === 0;
+    return succeeded(frame) && frame.num_turns === 0;
 }
 
 /** What a turn that the host pushed fails with when its session has sent nothing for {@link TURN_SILENCE_LIMIT_MS} (#273). */
@@ -1045,7 +1056,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         try {
             const at = now();
             journal.append({ type: 'compaction_started', at });
-            beginTurn({ envelope: buildCompactEnvelope(at), priority: 'normal', attempts: 1, deferred: internalDeferred() });
+            beginTurn({ envelope: buildCompactEnvelope(at), priority: 'normal', deferred: internalDeferred() });
             return Promise.resolve();
         } catch (error) {
             return Promise.reject(toError(error, 'submitCompact failed'));
@@ -1306,7 +1317,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         if(!isBackgroundKind(turn.kind) || turn.interruptSource === undefined || partialWork === undefined) {
             return;
         }
-        pendingQueue.unshift({ envelope: buildContinuationEnvelope(buildContinuationNote(partialWork), now()), priority: 'urgent', attempts: 1, deferred: internalDeferred() });
+        pendingQueue.unshift({ envelope: buildContinuationEnvelope(buildContinuationNote(partialWork), now()), priority: 'urgent', deferred: internalDeferred() });
     }
 
     /** Retries `item` after `delayMs` on the injected clock (immediately when `delayMs` is `0`). */
@@ -1346,14 +1357,15 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function settleErroredTurn(turn: ActiveTurn, item: QueuedItem, frame: ResultFrame, contextUsagePercent: number): void {
         const error = resultFrameToError(frame);
         const classification = classifyError(error);
-        // Stryker disable next-line llm: attempts and maxAttempts are both integers (attempts starts at 1 and is only incremented; maxAttempts is z.int()), so `< maxAttempts` and `<= maxAttempts - 1` are the same comparison
-        const canRetry = (classification.category === 'transient' || classification.category === 'rate_limited') && item.attempts < retryPolicy.maxAttempts;
+        const attempts = (item.retries ?? 0) + 1;
+        // Stryker disable next-line llm: attempts and maxAttempts are both integers (maxAttempts is z.int()), so `< maxAttempts` and `<= maxAttempts - 1` are the same comparison
+        const canRetry = (classification.category === 'transient' || classification.category === 'rate_limited') && attempts < retryPolicy.maxAttempts;
         if(!canRetry || turn.wireUuid === undefined || shuttingDown) {
             failTurn(turn, item, error, contextUsagePercent);
             return;
         }
-        item.attempts += 1;
-        scheduleRetry(item, classification.retryAfterMs ?? computeBackoffDelayMs(retryPolicy, item.attempts - 1));
+        item.retries = attempts;
+        scheduleRetry(item, classification.retryAfterMs ?? computeBackoffDelayMs(retryPolicy, attempts));
     }
 
     function settleTurn(turn: ActiveTurn, frame: ResultFrame): void {
@@ -1519,7 +1531,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      */
     function buildAnnouncedTurn(entry: PendingAdoption): EnvelopeTurn {
         if(entry.kind === 'peer') {
-            return turnOf({ envelope: entry.envelope, priority: 'normal', attempts: 1, deferred: internalDeferred(), announcement: entry });
+            return turnOf({ envelope: entry.envelope, priority: 'normal', deferred: internalDeferred(), announcement: entry });
         }
         const { wake, launch } = entry;
         const envelope: TaskQueryEnvelope = {
@@ -1532,7 +1544,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             createdAt:    now(),
             synopsisSeed: toSynopsisSeed(wake.summary),
         };
-        return turnOf({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope), announcement: entry });
+        return turnOf({ envelope, priority: 'normal', deferred: buildWakeSettledDeferred(envelope), announcement: entry });
     }
 
     /** True while the next turn that the SDK starts can be that of `entry`. */
@@ -1580,7 +1592,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             const envelope = buildTaskReportEnvelope(entry.wake, entry.launch, now(), why, note);
             entry.question = envelope.id;
             const canStart = (): boolean => entry.question === envelope.id;
-            scheduleRetry({ envelope, priority: 'normal', attempts: 1, deferred: buildWakeSettledDeferred(envelope), announcement: entry, canStart }, REOPEN_WAKE_SETTLE_MS);
+            scheduleRetry({ envelope, priority: 'normal', deferred: buildWakeSettledDeferred(envelope), announcement: entry, canStart }, REOPEN_WAKE_SETTLE_MS);
         }
     }
 
@@ -1709,12 +1721,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const echoed = echoedUserMessageUuids(frame);
         const namesTurn = turn?.wireUuid !== undefined && echoed.includes(turn.wireUuid);
         if(origin !== undefined && !namesTurn && isHandedOn(frame)) {
-            const notice = announcedBy(origin);
-            if(notice !== undefined) {
-                // It goes into a turn that is still to come, whatever an earlier turn seemed to do with it.
-                notice.question = undefined;
-                passOver([notice]);
-            }
+            // It goes into a turn that is still to come, whatever an earlier turn seemed to do with it.
+            passOverNoticeOf(origin, true);
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
             return undefined;
         }
@@ -1733,9 +1741,25 @@ export function createConductor(params: CreateConductorParams): Conductor {
             logger.warn({ echoed, turnId: turn.id }, 'Ignoring a result frame that answers a different message than the current turn');
             return undefined;
         }
-        const answered = origin && announcedBy(origin);
-        passOver(pendingAdoptions.filter(entry => entry === answered || entry.ahead !== undefined));
+        if(origin !== undefined) {
+            // A reply is the report, also one that asks not to be sent. Without one, the question of
+            // an earlier turn, or the retry of the question that this turn ran, must still come. A
+            // reply to another channel leads to a new question.
+            passOverNoticeOf(origin, givesReply(turn, frame));
+        }
+        passOver(pendingAdoptions.filter(entry => entry.ahead !== undefined));
         return turn;
+    }
+
+    /** Passes over the notice that `origin` names, and withdraws the question that was already due for it when `withdrawQuestion` is set. */
+    function passOverNoticeOf(origin: SdkStartedOrigin, withdrawQuestion: boolean): void {
+        const notice = announcedBy(origin);
+        if(notice !== undefined) {
+            if(withdrawQuestion) {
+                notice.question = undefined;
+            }
+            passOver([notice]);
+        }
     }
 
     /**
@@ -2206,7 +2230,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function acknowledgeQuiet(frame: ResultFrame): void {
         for(const uuid of echoedUserMessageUuids(frame)) {
             const receipt = quietReceipts.get(uuid);
-            if(frame.is_error || frame.subtype !== 'success') {
+            if(!succeeded(frame)) {
                 quietReceipts.delete(uuid);
             } else if(receipt) {
                 receipt.acknowledged = true;
@@ -2215,8 +2239,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /** A completed query consumes the earlier acknowledged appends. */
-    function settleQuiet({ kind, quietBefore = [] }: ActiveTurn): void {
-        for(const uuid of kind === 'compact' ? [] : quietBefore) {
+    function settleQuiet({ kind, quietBefore }: ActiveTurn): void {
+        if(kind === 'compact' || quietBefore === undefined) {
+            return;
+        }
+        for(const uuid of quietBefore) {
             if(quietReceipts.get(uuid)?.acknowledged) {
                 consumeQuiet(uuid);
             }
@@ -2225,7 +2252,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     /** A successful result of a model call (so not that of a `/compact`) consumes the appends that it names, whoever started that turn; `ended` is the current turn, when the result ends it. */
     function consumeNamedQuiet(frame: ResultFrame, ended: ActiveTurn | null): void {
-        if(frame.subtype !== 'success' || frame.is_error || isHandedOn(frame) || ended?.interruptSource !== undefined) {
+        if(!succeeded(frame) || frame.num_turns === 0 || ended?.interruptSource !== undefined) {
             return;
         }
         for(const uuid of echoedUserMessageUuids(frame)) {
@@ -2790,7 +2817,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         return new Promise<TurnResult>((resolve, reject) => {
             const item: QueuedItem = {
                 // Stryker disable next-line llm: priority is a required SubmitPriority and is only ever compared with 'urgent', which 0 (like undefined) never matches
-                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, attempts: 1, deferred: { resolve, reject }, canStart: options.canStart,
+                envelope, priority: options.priority, requestingChannelId: options.requestingChannelId, deferred: { resolve, reject }, canStart: options.canStart,
             };
             const { signal } = options;
             if(signal !== undefined) {

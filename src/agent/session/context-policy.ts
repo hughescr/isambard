@@ -130,9 +130,9 @@ export interface CreateContextPolicyParams {
 /** {@link ContextPolicy.calendarAgenda}'s result: what to show, and what {@link ContextPolicy.markCalendarSeen} needs to record it as shown. */
 interface CalendarAgenda {
     /** The `[Calendar]` body: the whole agenda of the user's day, see {@link renderDayAgenda}. */
-    text:       string
-    /** How many times `resetAll()` had run when this agenda was returned. */
-    resetCount: number
+    text:         string
+    /** Each user's last shown agenda. `resetAll()` begins a new map, so what is recorded for an agenda returned before it has no effect. */
+    shownAgendas: Map<string, string>
 }
 
 /** {@link ContextPolicy.healthNote}'s result: what to show, and what {@link ContextPolicy.markHealthSeen} needs to record it as shown. */
@@ -275,9 +275,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
     /** The `readNumber` of the last read that started, with no precision limit. */
     let lastCalendarReadNumber = 0n;
     /** The agenda text that each user's settled turns showed last; absent until one has. */
-    const shownAgendas = new Map<string, string>();
-    /** How many times `resetAll()` has run. */
-    let resetCount = 0;
+    let shownAgendas = new Map<string, string>();
     // `undefined` doubles as "no mark yet" and "last known state was all-online" — see the
     // module doc's healthNote paragraph for why that collapse is deliberate, not an oversight.
     let lastHealthStateKey: string | undefined;
@@ -340,8 +338,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             reseededStateTopSet = undefined;
             settledStateReadSequence = lastStateReadSequence;
             calendarPollCache = new Map();
-            shownAgendas.clear();
-            resetCount++;
+            shownAgendas = new Map();
             lastHealthStateKey = undefined;
             settledHealthNoteSequence = lastHealthNoteSequence;
         },
@@ -408,13 +405,11 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
 
         async calendarAgenda(userId: string, timezone: string): Promise<CalendarAgenda | undefined> {
             const text = await pollAgenda(userId, timezone);
-            return text === (shownAgendas.get(userId) ?? EMPTY_DAY_AGENDA) ? undefined : { text, resetCount };
+            return text === (shownAgendas.get(userId) ?? EMPTY_DAY_AGENDA) ? undefined : { text, shownAgendas };
         },
 
         markCalendarSeen(userId: string, agenda: CalendarAgenda | undefined): void {
-            if(agenda?.resetCount === resetCount) {
-                shownAgendas.set(userId, agenda.text);
-            }
+            agenda?.shownAgendas.set(userId, agenda.text);
         },
 
         healthNote(): HealthNote | undefined {
