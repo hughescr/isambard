@@ -92,20 +92,7 @@ function findingsLine(extras: InboundCardExtras): string {
  * block, and the action buttons of {@link buildInboxActionRow}.
  */
 export function buildReviewEmbed(email: EmailMetadata, folder: EmailFolder, extras: InboundCardExtras): ReviewEmbedResult {
-    const from = fitSender(email.from, FIELD_VALUE_MAX);
-    const embed = new EmbedBuilder()
-        .setTitle('Email Review Required')
-        .setColor(ORANGE)
-        .addFields(
-            { name: 'From',    value: from.value,                inline: true },
-            { name: 'Subject', value: formatSubjectValue(email), inline: true },
-            { name: 'Date',    value: email.date.toISOString(),  inline: true }
-        )
-        .setDescription(`${findingsLine(extras)}\n\n${excerptBlock(email.bodyText)}`);
-
-    const actionRow = buildInboxActionRow(email.uid, folder, from.addressShown, extras.previewUrl);
-
-    return { embed, actionRow };
+    return buildInboundCard(email, folder, extras, { title: 'Email Review Required', color: ORANGE });
 }
 
 /**
@@ -114,18 +101,21 @@ export function buildReviewEmbed(email: EmailMetadata, folder: EmailFolder, extr
  * in a code block, and the action buttons of {@link buildInboxActionRow}.
  */
 export function buildUnsafeAlert(email: EmailMetadata, verdict: ClassifierVerdict, folder: EmailFolder, extras: InboundCardExtras): ReviewEmbedResult {
-    const description = `**Reason:** ${fitText(withoutFences(verdict.reason), REASON_MAX)}\n${findingsLine(extras)}\n\n${excerptBlock(email.bodyText)}`;
+    const reasonLine = `**Reason:** ${fitText(withoutFences(verdict.reason), REASON_MAX)}\n`;
+    return buildInboundCard(email, folder, extras, { title: 'Unsafe Email Detected', color: RED }, reasonLine);
+}
 
+function buildInboundCard(email: EmailMetadata, folder: EmailFolder, extras: InboundCardExtras, heading: { title: string, color: number }, descriptionPrefix = ''): ReviewEmbedResult {
     const from = fitSender(email.from, FIELD_VALUE_MAX);
     const embed = new EmbedBuilder()
-        .setTitle('Unsafe Email Detected')
-        .setColor(RED)
+        .setTitle(heading.title)
+        .setColor(heading.color)
         .addFields(
             { name: 'From',    value: from.value,                inline: true },
             { name: 'Subject', value: formatSubjectValue(email), inline: true },
             { name: 'Date',    value: email.date.toISOString(),  inline: true }
         )
-        .setDescription(description);
+        .setDescription(`${descriptionPrefix}${findingsLine(extras)}\n\n${excerptBlock(email.bodyText)}`);
 
     const actionRow = buildInboxActionRow(email.uid, folder, from.addressShown, extras.previewUrl);
 

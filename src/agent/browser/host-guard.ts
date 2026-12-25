@@ -8,7 +8,7 @@
  * Returns a discriminated union — callers use type narrowing. Does NOT throw.
  * The MCP tool layer converts { ok: false } results to mcpErrorResult().
  */
-import { isIP, isIPv4 } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import type { BrowserHostPolicy } from './types';
 
 // ============================================================================
@@ -23,89 +23,26 @@ type ValidateUrlResult = ValidateUrlOk | ValidateUrlError;
 // Helpers — IP range checks
 // ============================================================================
 
-/** Callers supply either isIPv4-validated hostnames or octets decoded from two hex words. */
-function ipv4Octets(addr: string): [number, number, number, number] {
-    return addr.split('.').map(part => Number.parseInt(part, 10)) as [number, number, number, number];
-}
+const BLOCKED_IPS = new BlockList();
+BLOCKED_IPS.addAddress('::1', 'ipv6');
+BLOCKED_IPS.addSubnet('fe80::', 10, 'ipv6'); // Link-local
+BLOCKED_IPS.addSubnet('fc00::', 7, 'ipv6'); // Unique local
+BLOCKED_IPS.addSubnet('64:ff9b:1::', 48, 'ipv6'); // Local-use NAT64
 
-/** Returns true if the IPv4 address is in a blocked private/loopback/link-local range. */
-function isBlockedIPv4(addr: string): boolean {
-    const octs = ipv4Octets(addr);
-    const [a, b, c, d] = octs;
-    return isBlockedIPv4Parts(a, b, c === 0 && d === 0);
-}
-
-/** Only the first two octets and whether the tail is zero affect blocked ranges. */
-function isBlockedIPv4Parts(a: number, b: number, tailIsZero: boolean): boolean {
-    // Zero address: 0.0.0.0
-    if(a === 0 && b === 0 && tailIsZero) {
-        return true;
+for(const [address, bits] of [
+    ['0.0.0.0', 32],
+    ['127.0.0.0', 8],
+    ['169.254.0.0', 16], // Link-local, including the metadata endpoint
+    ['10.0.0.0', 8],
+    ['172.16.0.0', 12],
+    ['192.168.0.0', 16],
+] as const) {
+    // BlockList also applies IPv4 rules to mapped IPv6. Project them explicitly into
+    // the other /96 prefixes: IPv4-compatible (includes ::), SIIT and well-known NAT64.
+    BLOCKED_IPS.addSubnet(address, bits, 'ipv4');
+    for(const prefix of ['::', '::ffff:0:', '64:ff9b::']) {
+        BLOCKED_IPS.addSubnet(prefix + address, 96 + bits, 'ipv6');
     }
-    // Loopback: 127.0.0.0/8
-    if(a === 127) {
-        return true;
-    }
-    // Link-local: 169.254.0.0/16 (includes cloud metadata 169.254.169.254)
-    if(a === 169 && b === 254) {
-        return true;
-    }
-    // RFC1918: 10.0.0.0/8
-    if(a === 10) {
-        return true;
-    }
-    // RFC1918: 172.16.0.0/12 (172.16 – 172.31)
-    if(a === 172 && b >= 16 && b <= 31) {
-        return true;
-    }
-    // RFC1918: 192.168.0.0/16
-    return a === 192 && b === 168;
-}
-
-/** Returns true if the canonical IPv6 address (brackets already stripped) is in a blocked range. */
-function isBlockedIPv6(addr: string): boolean {
-    // Loopback: ::1
-    if(addr === '::1') {
-        return true;
-    }
-    // Zero address: ::
-    if(addr === '::') {
-        return true;
-    }
-    // Link-local: fe80::/10 — first byte 0xfe, second byte high 2 bits = 10 → 0x80..0xbf
-    // i.e. the address starts with fe8, fe9, fea, feb
-    if(/^fe[89ab]/i.test(addr)) {
-        return true;
-    }
-    // IPv6 ULA: fc00::/7 — first byte is 0xfc (11111100) or 0xfd (11111101)
-    if(/^f[cd]/i.test(addr)) {
-        return true;
-    }
-    // Local-use NAT64: the network decides where it embeds IPv4 within this /48.
-    if(addr.startsWith('64:ff9b:1:')) {
-        return true;
-    }
-    // URL canonicalisation compresses both IPv4 words of NAT64's 0.0.0.0.
-    if(addr === '64:ff9b::') {
-        return true;
-    }
-
-    // URL canonicalisation already converts dotted input to hex words. Match exactly
-    // the mapped, SIIT, compatible, or well-known NAT64 /96 followed by two words.
-    // If compression leaves only one IPv4 word, the high word is zero and the
-    // low word is nonzero, so IPv4 policy allows it (except ::1, handled above).
-    const embedded = /^(?:::ffff:|::ffff:0:|::|64:ff9b::)([^:]+:[^:]+)$/.exec(addr)?.[1];
-    return embedded !== undefined && isBlockedEmbeddedIPv4(embedded);
-}
-
-/** Check the two hex words of a canonical embedded IPv4 suffix. */
-function isBlockedEmbeddedIPv4(rest: string): boolean {
-    // Stryker disable next-line MethodExpression: complete-match regex guarantees exactly one colon, so indexOf and lastIndexOf agree
-    const separator = rest.indexOf(':'); // guaranteed by the complete-match regex
-    const hi = Number.parseInt(rest, 16);
-    // Stryker disable next-line NumberLiteralValue,MethodExpression: lo only feeds === 0; URL canonicalization strips leading zeroes, making that predicate radix-invariant
-    const lo = Number.parseInt(rest.slice(separator + 1), 16);
-    // Stryker disable next-line EqualityOperator: Number.parseInt always returns a number, for which === and == agree
-    return isBlockedIPv4Parts(Math.floor(hi / 256), hi % 256, lo === 0);
 }
 
 // ============================================================================
@@ -149,11 +86,8 @@ function checkHostname(hostname: string): ValidateUrlError | null {
 }
 
 function checkIpRanges(hostname: string): ValidateUrlError | null {
-    if(isIPv4(hostname) && isBlockedIPv4(hostname)) {
-        return { ok: false, reason: `IP address ${hostname} is in a blocked range (loopback/private/link-local)` };
-    }
-    // Stryker disable next-line EqualityOperator: net.isIP returns only 0, 4, or 6, so !== 0 and > 0 agree
-    if(isIP(hostname) !== 0 && isBlockedIPv6(hostname)) {
+    const family = isIP(hostname);
+    if(family !== 0 && BLOCKED_IPS.check(hostname, family === 4 ? 'ipv4' : 'ipv6')) {
         return { ok: false, reason: `IP address ${hostname} is in a blocked range (loopback/private/link-local)` };
     }
     return null;

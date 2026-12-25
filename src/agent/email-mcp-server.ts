@@ -11,7 +11,7 @@ import { amendError, counted, displayName } from './email-tool-text';
 import { createToolMaker, mcpRefusal, mcpTextResult } from './mcp-helpers';
 import { EmailFolder, READABLE_EMAIL_FOLDERS } from '@/config';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The MCP server is the email integration's public agent-facing boundary.
-import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatEmailContentLines, formatMailboxMessageRef, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type ComposedEmailBody, type EmailBodyFormat, type WildDuckAttachment, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
+import { checkEmailSendDelivery, composeEmailBody, draftLockKey, draftsMailboxMessageRefSchema, emailSenderProfileSchema, formatAddressForDisplay, formatAttachmentSize, formatEmailContentLines, formatMailboxMessageRef, htmlMarker, mailboxMessageRefSchema, newPreviewToken, readDraftApprovalMeta, searchDraftsByReviewState, type EmailBodyFormat, type DraftLocks, type EmailSenderProfile, type MailboxMessageRef, type MarkdownBodyProblem, type SearchEmailAddress, type WildDuckClient, type WildDuckMessage, type WildDuckSearchParams, type WildDuckSearchRow, type WildDuckUploadPayload } from '@/integrations/email';
 import type { DeliveryCheck, ServiceHealthRegistry, ReconnectionLoop, TokenBucketRateLimiter } from '@/services';
 import type { PersonAllowlist } from '@/storage';
 import { createDeadline, openContainedForRead } from '@/utils';
@@ -190,10 +190,10 @@ const bodyFormatSchema = z.enum(['text', 'markdown']).optional();
 /** The `bodyFormat` description: plain text by default, or markdown. */
 const BODY_FORMAT_DESCRIPTION = `How body is written: "text" (the default) sends it exactly as written, as plain text only; "markdown" renders it. ${MARKDOWN_BODY_DESCRIPTION}`;
 
-/** The upload's body fields: the text, and the HTML only when the body has one (a plain-text body uploads exactly its text). */
-function bodyFields(body: ComposedEmailBody): Pick<WildDuckUploadPayload, 'text' | 'html'> {
-    // Stryker disable next-line LlmComparison: ComposedEmailBody.html is typed string | undefined and composeEmailBody never sets it to null, so == null and === undefined agree.
-    return body.html === undefined ? { text: body.text } : { text: body.text, html: body.html };
+interface NewDraftContent {
+    body:         string
+    bodyFormat?:  EmailBodyFormat
+    attachments?: string[]
 }
 
 /**
@@ -427,18 +427,25 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
         }
     }
 
-    /**
-     * What `sendEmail` and `replyToEmail` upload besides their headers, worked out before anything
-     * is uploaded: the body as composed (a markdown body rendered), then the attached files read
-     * from the working directory only; or the refusal of either, with nothing saved or sent.
-     */
-    async function prepareUpload(bodySource: string, format: EmailBodyFormat | undefined, paths: string[]): Promise<{ body: ComposedEmailBody, attachments: WildDuckAttachment[] } | CallToolResult> {
-        const body = composeEmailBody(bodySource, format);
+    /** Validate the body and attachments, then save a new draft with its own preview token. */
+    async function saveNewDraft(content: NewDraftContent, headers: Pick<WildDuckUploadPayload, 'from' | 'to' | 'subject' | 'reference'>): Promise<number | CallToolResult> {
+        const body = composeEmailBody(content.body, content.bodyFormat);
         if('problem' in body) {
             return uploadRefusal(body);
         }
-        const local = await buildAttachments(attachmentSource, paths);
-        return 'problem' in local ? uploadRefusal(local) : { body, attachments: local.attachments };
+        const local = await buildAttachments(attachmentSource, content.attachments ?? []);
+        if('problem' in local) {
+            return uploadRefusal(local);
+        }
+        const { attachments } = local;
+        return wildDuckClient.uploadMessage(EmailFolder.Drafts, {
+            ...headers,
+            text:     body.text,
+            ...(body.html === undefined ? {} : { html: body.html }),
+            ...(attachments.length > 0 ? { attachments } : {}),
+            draft:    true,
+            metaData: { previewToken: newPreviewToken(), ...htmlMarker(body.html) },
+        });
     }
 
     /** Whether a reply goes out without approval: never for replyAll (its Cc included), else when the replied-to address is allowlisted. */
@@ -706,27 +713,14 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                     // Check rate limit — warn but don't block
                     const rateLimitWarning = buildRateLimitWarning();
 
-                    // Stryker disable next-line llm: the schema yields string[] or undefined; arrays are truthy, so ?? and || agree.
-                    const prepared = await prepareUpload(args.body, args.bodyFormat, args.attachments ?? []);
-                    if('content' in prepared) {
-                        return prepared;
+                    const draft = await saveNewDraft(args, { from, to: toAddresses, subject: args.subject });
+                    if(typeof draft !== 'number') {
+                        return draft;
                     }
-                    const { body, attachments } = prepared;
-
-                    // Upload to Drafts, recording the digest of any HTML part with the new UID.
-                    const uid = await wildDuckClient.uploadMessage(EmailFolder.Drafts, {
-                        from,
-                        to:       toAddresses,
-                        subject:  args.subject,
-                        ...bodyFields(body),
-                        ...(attachments.length > 0 ? { attachments } : {}),
-                        draft:    true,
-                        metaData: { previewToken: newPreviewToken(), ...htmlMarker(body.html) },
-                    });
 
                     // Fast-path only when ALL recipients are allowlisted (cc is undefined for sendEmail)
                     const isAllAllowed = allowlist?.isAllowed('email', ...toAddresses.map(addr => addr.address)) ?? false;
-                    return submitOrRequestApproval('sendEmail', uid, isAllAllowed, rateLimitWarning, 'Sent successfully.');
+                    return submitOrRequestApproval('sendEmail', draft, isAllAllowed, rateLimitWarning, 'Sent successfully.');
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
@@ -776,30 +770,21 @@ export function createEmailMCPServer(options: EmailMCPServerOptions) {
                         return mcpRefusal(`Cannot reply: mailbox '${folder}' not found in WildDuck. Reconnect or try again.`);
                     }
 
-                    const prepared = await prepareUpload(args.body, args.bodyFormat, args.attachments ?? []);
-                    if('content' in prepared) {
-                        return prepared;
-                    }
-                    const { body, attachments } = prepared;
-
-                    // Upload to Drafts with WildDuck reference for threading, recording the
-                    // digest of any HTML part with the new UID.
-                    // WildDuck derives all recipients (To, Cc) from the reference object automatically.
-                    const uid = await wildDuckClient.uploadMessage(EmailFolder.Drafts, {
+                    // WildDuck derives all recipients (To, Cc) from the reference.
+                    const draft = await saveNewDraft(args, {
                         from,
                         subject:   `Re: ${original.subject ?? ''}`,
-                        ...bodyFields(body),
                         reference: {
                             action:  args.mode === 'replyAll' ? 'replyAll' : 'reply',
                             mailbox: mailboxWildDuckId,
                             id:      originalUid,
                         },
-                        ...(attachments.length > 0 ? { attachments } : {}),
-                        draft:    true,
-                        metaData: { previewToken: newPreviewToken(), ...htmlMarker(body.html) },
                     });
+                    if(typeof draft !== 'number') {
+                        return draft;
+                    }
 
-                    return submitOrRequestApproval('replyToEmail', uid, isReplyAllowed(args.mode, primaryTo), rateLimitWarning, `Reply sent to ${primaryTo}.`);
+                    return submitOrRequestApproval('replyToEmail', draft, isReplyAllowed(args.mode, primaryTo), rateLimitWarning, `Reply sent to ${primaryTo}.`);
                 },
                 { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }
             ),
