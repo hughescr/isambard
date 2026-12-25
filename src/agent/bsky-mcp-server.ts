@@ -3,9 +3,13 @@ import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createToolMaker, mcpErrorResult, mcpJsonResult, mcpTextResult } from './mcp-helpers';
-import { createAtUri, createCid, type BskyCheckpointManager, type BlueskyClient, type BskyConversation, type BskyFeedItem, type BskyRejectionBackend, type BskyDirectMessage, type BskyReplyInput, type BskyStrongRef } from '@/integrations/bsky';
+import { BSKY_REQUEST_TTL_DAYS, createAtUri, createCid, type BskyCheckpointManager, type BlueskyClient, type BskyConversation, type BskyFeedItem, type BskyRejectionBackend, type BskyDirectMessage, type BskyReplyInput, type BskyStrongRef } from '@/integrations/bsky';
 import type { ServiceHealthRegistry, ReconnectionLoop, TokenBucketRateLimiter } from '@/services';
 import type { PersonAllowlist } from '@/storage';
+
+/** What Izzy reads about a request that now waits for the admin. */
+const REQUEST_SENT = `Approval request sent to admin. It is valid for ${BSKY_REQUEST_TTL_DAYS} days; if nobody has decided it by then, propose it again.`;
+
 /** Shared pagination schema fields for feed tools that support checkpointing. */
 const FEED_PAGINATION_SCHEMA = {
     limit:            z.number().int().positive().optional().describe('Maximum number of items to return'),
@@ -370,7 +374,7 @@ export function createBskyMCPServer(options: BskyMCPServerOptions) {
                     if(sendApprovalRequest) {
                         try {
                             await sendApprovalRequest(args.text, targetHandle, reply);
-                            return mcpTextResult(`Reply to ${targetHandle} requires approval. Approval request sent to admin.`);
+                            return mcpTextResult(`Reply to ${targetHandle} requires approval. ${REQUEST_SENT}`);
                         } catch (error) {
                             logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send bsky approval request' });
                             return mcpErrorResult(new Error(`Reply to ${targetHandle} requires approval but failed to send approval request to admin. Please try again later.`));
@@ -492,7 +496,7 @@ export function createBskyMCPServer(options: BskyMCPServerOptions) {
                         try {
                             const allHandles = resolvedRecipients.map(r => r.handle);
                             await sendDMApprovalRequest(args.text, allHandles, convo.id);
-                            return mcpTextResult('DM requires approval. Approval request sent to admin.');
+                            return mcpTextResult(`DM requires approval. ${REQUEST_SENT}`);
                         } catch (error) {
                             logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send bsky DM approval request' });
                             return mcpErrorResult(new Error('DM requires approval but failed to send approval request to admin. Please try again later.'));

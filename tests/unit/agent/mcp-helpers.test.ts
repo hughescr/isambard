@@ -92,7 +92,7 @@ describe('mcpServiceUnavailableResult', () => {
         expect(textOf(mcpServiceUnavailableResult('caldav', entry))).toBe('The caldav service is currently offline. A later try may work.');
     });
 
-    test('state=recovering → treated as offline,message contains "retry"', () => {
+    test('state=recovering → treated as offline, message contains "retry"', () => {
         const entry = makeEntry({ state: 'recovering' });
         const result = mcpServiceUnavailableResult('bsky', entry, makeLoop());
         const text = (result.content[0] as { text: string }).text;

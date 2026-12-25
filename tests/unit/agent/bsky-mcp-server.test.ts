@@ -1426,7 +1426,7 @@ describe('createBskyMCPServer', () => {
             });
 
             expect(result.isError).toBeUndefined();
-            expect(textContent(result.content[0])).toBe('Reply to alice.bsky.social requires approval. Approval request sent to admin.');
+            expect(textContent(result.content[0])).toBe('Reply to alice.bsky.social requires approval. Approval request sent to admin. It is valid for 7 days; if nobody has decided it by then, propose it again.');
             expect(mockApproval).toHaveBeenCalledWith(
                 'Reply needing approval',
                 'alice.bsky.social',
@@ -2251,7 +2251,7 @@ describe('createBskyMCPServer', () => {
             expect(mockClient.sendDirectMessage).not.toHaveBeenCalled();
             expect(sendDMApprovalRequest).toHaveBeenCalledTimes(1);
             expect(result.isError).toBeUndefined();
-            expect(textContent(result.content[0])).toContain('approval');
+            expect(textContent(result.content[0])).toBe('DM requires approval. Approval request sent to admin. It is valid for 7 days; if nobody has decided it by then, propose it again.');
         });
 
         test('should call sendDMApprovalRequest with text, handles, and convoId', async () => {
