@@ -269,7 +269,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await summarise(await h.handle(get(`/i/review/42/${TOKEN}`)))).toEqual(plain(502, 'Could not read the message from the mail server.'));
-            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, error: 'Error', msg: 'Inbound preview could not read the message' }]]);
+            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, errorName: 'Error', msg: 'Inbound preview could not read the message' }]]);
             expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain(TOKEN);
             expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain('WildDuck down');
             expect(h.getFullMessage).not.toHaveBeenCalled();
@@ -282,7 +282,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await statusOf(h.handle(get(`/i/quarantine/42/${TOKEN}`)))).toBe(502);
-            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Quarantine', uid: 42, status: 502, error: 'string', msg: 'Inbound preview could not read the message' }]]);
+            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Quarantine', uid: 42, status: 502, errorName: 'string', msg: 'Inbound preview could not read the message' }]]);
         });
 
         test('logs a WildDuck failure as its class and upstream status, never the response body its message carries', async () => {
@@ -292,7 +292,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await statusOf(h.handle(get(`/i/review/42/${TOKEN}`)))).toBe(502);
-            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, error: 'WildDuckError', upstreamStatus: 500, msg: 'Inbound preview could not read the message' }]]);
+            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, errorName: 'WildDuckError', upstreamStatus: 500, msg: 'Inbound preview could not read the message' }]]);
             expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain('secret-upstream-body');
         });
 
@@ -303,7 +303,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await statusOf(h.handle(get(`/i/review/42/${TOKEN}`)))).toBe(502);
-            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, error: 'WildDuckAuthError', msg: 'Inbound preview could not read the message' }]]);
+            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, errorName: 'WildDuckAuthError', msg: 'Inbound preview could not read the message' }]]);
         });
 
         test.each([
@@ -316,7 +316,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await statusOf(h.handle(get(`/i/review/42/${TOKEN}`)))).toBe(502);
-            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, error: expected, msg: 'Inbound preview could not read the message' }]]);
+            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, errorName: expected, msg: 'Inbound preview could not read the message' }]]);
         });
 
         test.each([
@@ -447,7 +447,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await summarise(await h.handle(get(`/i/review/42/${TOKEN}`)))).toEqual(failure);
-            expect(mockLogger.error.mock.calls).toEqual([[{ folder: 'Review', uid: 42, error: text, msg: 'Inbound preview could not be built' }]]);
+            expect(mockLogger.error.mock.calls).toEqual([[{ folder: 'Review', uid: 42, errorName: text, msg: 'Inbound preview could not be built' }]]);
             expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain(TOKEN);
             expect(mockLogger.info.mock.calls).toEqual([[{ folder: 'Review', uid: 42, status: 500, msg: 'Inbound preview request' }]]);
         });
@@ -459,7 +459,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await summarise(await h.handle(get(`/i/review/42/${TOKEN}`)))).toEqual(failure);
-            expect(mockLogger.error.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, error: 'WildDuckError', upstreamStatus: 502, msg: 'Inbound preview could not be built' }]]);
+            expect(mockLogger.error.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, errorName: 'WildDuckError', upstreamStatus: 502, msg: 'Inbound preview could not be built' }]]);
         });
 
         test('answers 500, never a partial page, when the renderer throws', async () => {
@@ -469,7 +469,7 @@ describe('createInboundPreviewHandler', () => {
             const response = await harness().handle(get(`/i/review/42/${TOKEN}`));
 
             expect(await summarise(response)).toEqual(failure);
-            expect(mockLogger.error.mock.calls).toEqual([[{ folder: 'Review', uid: 42, error: 'Error', msg: 'Inbound preview could not be built' }]]);
+            expect(mockLogger.error.mock.calls).toEqual([[{ folder: 'Review', uid: 42, errorName: 'Error', msg: 'Inbound preview could not be built' }]]);
         });
 
         test('answers 500 when the analysis cannot read a malformed message', async () => {
@@ -594,7 +594,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await summarise(await h.handle(get(`/i/review/42/${TOKEN}/a/ATT00001`)))).toEqual(plain(502, 'Could not read the message from the mail server.'));
-            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, error: 'Error', msg: 'Inbound preview could not read the attachment' }]]);
+            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, errorName: 'Error', msg: 'Inbound preview could not read the attachment' }]]);
             expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain(TOKEN);
             expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain('stream failed');
         });
@@ -606,7 +606,7 @@ describe('createInboundPreviewHandler', () => {
             });
 
             expect(await statusOf(h.handle(get(`/i/review/42/${TOKEN}/a/ATT00001`)))).toBe(502);
-            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, error: 'WildDuckError', upstreamStatus: 503, msg: 'Inbound preview could not read the attachment' }]]);
+            expect(mockLogger.warn.mock.calls).toStrictEqual([[{ folder: 'Review', uid: 42, status: 502, errorName: 'WildDuckError', upstreamStatus: 503, msg: 'Inbound preview could not read the attachment' }]]);
         });
     });
 });

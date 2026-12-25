@@ -1,6 +1,7 @@
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
 import { stalledResponse } from '../../../helpers/stalled-response';
 import { mockHeicConvert, mockLogger, setHeicConvertImpl, resetHeicConvertImpl } from '../../../setup';
+import { withReaderText } from '@/errors';
 import { fetchImage, fetchImages, FETCH_TIMEOUT_MS } from '@/utils/media/fetcher';
 import { type MediaFetchMetadata, MAX_IMAGE_SIZE_BYTES } from '@/utils/media/types';
 
@@ -253,7 +254,7 @@ describe('Media Fetcher', () => {
                 size:        1024,
             };
 
-            mockFetch.mockRejectedValueOnce(new Error('Network error'));
+            mockFetch.mockRejectedValueOnce(withReaderText(new Error('own words'), 'Network error'));
 
             const result = await fetchImage(metadata);
 
@@ -263,13 +264,13 @@ describe('Media Fetcher', () => {
                 expect(result.failure.filename).toBe('image.jpg');
                 expect(result.failure.contentType).toBe('image/jpeg');
                 expect(result.failure.size).toBe(1024);
-                expect(result.failure.error).toContain('Network error');
+                expect(result.failure.error).toBe('Network error');
             }
             expect(mockLogger.error).toHaveBeenCalledWith({
                 filename:    'image.jpg',
                 contentType: 'image/jpeg',
                 size:        1024,
-                error:       'Network error',
+                error:       withReaderText(new Error('own words'), 'Network error'),
                 msg:         'Failed to fetch/convert image: image.jpg',
             });
         });
@@ -357,7 +358,7 @@ describe('Media Fetcher', () => {
                 filename:    'image.jpg',
                 contentType: 'image/jpeg',
                 size:        1024,
-                error:       'HTTP 404 Not Found',
+                status:      404,
                 msg:         'Failed to fetch image: image.jpg',
             });
         });
@@ -579,7 +580,7 @@ describe('Media Fetcher', () => {
                 ok:          true,
                 arrayBuffer: async () => Buffer.from('jpeg-data-1').buffer,
             } as Response);
-            mockFetch.mockRejectedValueOnce(new Error('Network error'));
+            mockFetch.mockRejectedValueOnce(withReaderText(new Error('own words'), 'Network error'));
 
             const result = await fetchImages(attachments);
 

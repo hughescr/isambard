@@ -1,5 +1,6 @@
 import { describe, test, expect, mock, beforeEach, afterEach, setSystemTime } from 'bun:test';
 import { mcpServiceUnavailableResult, mcpJsonResult, checkServiceHealth, checkWriteServiceHealth, withHealthGuard, withWriteHealthGuard, withToolErrorHandling } from '../../../src/agent/mcp-helpers';
+import { withReaderText } from '../../../src/errors';
 import type { ServiceHealthRegistry } from '../../../src/services/health-registry';
 import type { ReconnectionLoop } from '../../../src/services/reconnection-loop';
 import type { ServiceHealthEntry } from '../../../src/services/types';
@@ -525,16 +526,26 @@ describe('withToolErrorHandling', () => {
         expect(text).toBe('Error: something went wrong');
     });
 
-    test('Error thrown: logs tool name and error message via logger.warn', async () => {
+    test('Error thrown: logs tool name and the error itself via logger.warn', async () => {
+        const oops = new Error('oops');
         const handler = mock(async (_args: unknown): Promise<never> => {
-            throw new Error('oops');
+            throw oops;
         });
         const wrapped = withToolErrorHandling('myTool', handler);
         await wrapped({});
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        const [logObj] = mockLogger.warn.mock.calls[0] as [{ tool: string, error: string }, string];
+        const [logObj, text] = mockLogger.warn.mock.calls[0] as [{ tool: string, error: unknown }, string];
         expect(logObj.tool).toBe('myTool');
-        expect(logObj.error).toBe('oops');
+        expect(logObj.error).toBe(oops);
+        expect(text).toBe('MCP tool error');
+    });
+
+    test('an error with a fuller text shows it to Izzy', async () => {
+        const wrapped = withToolErrorHandling('myTool', async (): Promise<never> => {
+            throw withReaderText(new Error('short'), 'the whole story');
+        });
+
+        expect(await wrapped({})).toEqual({ content: [{ type: 'text', text: 'Error: the whole story' }], isError: true });
     });
 
     test('non-Error thrown: returns isError: true with string conversion', async () => {
@@ -548,15 +559,15 @@ describe('withToolErrorHandling', () => {
         expect(text).toBe('Error: raw string error');
     });
 
-    test('non-Error thrown: logs string representation', async () => {
+    test('non-Error thrown: logs the value', async () => {
         const handler = mock(async (_args: unknown): Promise<never> => {
             throw 42;
         });
         const wrapped = withToolErrorHandling('myTool', handler);
         await wrapped({});
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-        const [logObj] = mockLogger.warn.mock.calls[0] as [{ tool: string, error: string }, string];
-        expect(logObj.error).toBe('42');
+        const [logObj] = mockLogger.warn.mock.calls[0] as [{ tool: string, error: unknown }, string];
+        expect(logObj.error).toBe(42);
     });
 
     test('passes args through to handler', async () => {

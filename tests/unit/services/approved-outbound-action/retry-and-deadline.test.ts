@@ -306,7 +306,7 @@ describe('an action approved three days ago', () => {
         expect(check).not.toHaveBeenCalled();
         expect(onOutcomeRecorded).toHaveBeenCalledTimes(1);
         expect(logger.warn).toHaveBeenCalledWith(
-            { actionId: ID, type: 'bsky_reply', state: row.state, error: row.lastError },
+            { actionId: ID, type: 'bsky_reply', state: row.state },
             'Approved outbound action given up: it was approved more than 3 days ago'
         );
         expect(await executor.executeOnce()).toEqual(NOTHING);

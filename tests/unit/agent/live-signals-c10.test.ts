@@ -84,8 +84,7 @@ describe('LiveSignals boundary contracts', () => {
         })).snapshot();
         expect(signals.find(signal => signal.kind === 'time')?.content).toBe('late morning');
         expect(signals.some(signal => signal.kind === 'activity')).toBe(false);
-        // A non-Error rejection is stringified so the structured log's error field is always a string.
-        expect(debugSpy).toHaveBeenCalledWith({ error: 'null', msg: 'LiveSignals: signal source threw, omitting' });
+        expect(debugSpy).toHaveBeenCalledWith({ error: null, msg: 'LiveSignals: signal source threw, omitting' });
     });
 
     test('cold snapshot waits up to two seconds, then omits a blocked activity fetch', async () => {

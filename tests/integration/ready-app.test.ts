@@ -16,6 +16,7 @@ import { mockLogger, mockQuery, textContent } from '../setup';
 import { createChannelId } from '@/agent/types';
 import * as configLoader from '@/config/loader';
 import { sessionConfigSchema, type Config } from '@/config/schemas';
+import { ChannelNotAccessibleError } from '@/errors';
 import { createApp, type App } from '@/index';
 import { ChannelRegistryBackend } from '@/integrations/discord';
 import * as discordClientModule from '@/integrations/discord/client';
@@ -491,7 +492,7 @@ describe('an application whose bot becomes ready', () => {
 
         expect(discord.posts).toEqual([]);
         expect(savedAtClose!.outbox).toEqual([]);
-        expect(mockLogger.error).toHaveBeenCalledWith({ error: expect.stringContaining(ADMIN), msg: 'Could not tell the owner that a session was lost' });
+        expect(mockLogger.error).toHaveBeenCalledWith({ error: new ChannelNotAccessibleError(ADMIN), msg: 'Could not tell the owner that a session was lost' });
     });
 
     // The stop that is under way closes the sessions and the database, so an exit here would cut it short.

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { stalledResponse } from '../../../../helpers/stalled-response';
-import { MediaProcessingError } from '@/errors';
+import { MediaProcessingError, readerText } from '@/errors';
 import { isHlsUrl, downloadVideo } from '@/utils/media/video/downloader';
 import type { SpawnRunner } from '@/utils/media/video/types';
 
@@ -153,7 +153,7 @@ describe('downloadVideo', () => {
         const killedRunner: SpawnRunner = async () => ({ stdout: '', stderr: 'killed', exitCode: -1 });
 
         await expect(downloadVideo('https://example.com/stream.m3u8', `${TEST_DIR}/hls-killed`, killedRunner))
-            .rejects.toThrow('HLS download failed with exit code -1: killed');
+            .rejects.toThrow('HLS download failed with exit code -1');
     });
 
     it('arms the five-minute deadline on the direct fetch and aborts it exactly then', async () => {
@@ -172,7 +172,7 @@ describe('downloadVideo', () => {
         expect(signal?.aborted).toBe(true);
 
         gate.resolve(new Response(null, { status: 504, statusText: 'Gateway Timeout' }));
-        await expect(pending).rejects.toThrow('HTTP download failed: 504 Gateway Timeout');
+        await expect(pending).rejects.toThrow('HTTP download failed: 504');
     });
 
     it('throws MediaProcessingError when HLS download fails', async () => {
@@ -186,7 +186,7 @@ describe('downloadVideo', () => {
         expect((caught as MediaProcessingError).message).toContain('HLS download failed');
         expect((caught as MediaProcessingError).context.operation).toBe('ffmpeg-hls');
         // The diagnostic detail must be ffmpeg's stderr, not its (empty) stdout.
-        expect((caught as MediaProcessingError).context.detail).toBe('HLS error');
+        expect(readerText(caught)).toBe('HLS download failed with exit code 1: HLS error');
     });
 
     it('fetches directly for non-HLS URLs and writes to disk', async () => {
@@ -224,8 +224,8 @@ describe('downloadVideo', () => {
             caught = e;
         }
         expect(caught).toBeInstanceOf(MediaProcessingError);
-        expect((caught as MediaProcessingError).message).toBe('HTTP download failed: 404 Not Found');
+        expect((caught as MediaProcessingError).message).toBe('HTTP download failed: 404');
         expect((caught as MediaProcessingError).context.operation).toBe('http-download');
-        expect((caught as MediaProcessingError).context.detail).toBe('404 Not Found');
+        expect(readerText(caught)).toBe('HTTP download failed: 404 Not Found');
     });
 });

@@ -34,8 +34,12 @@
  */
 
 import { loadStorageDbPath } from '../src/config/loader';
+import { IsambardError, showErrorTextsOnlyOf } from '../src/errors';
 import { openExistingDatabase, selectSqliteLibrary } from '../src/storage';
 import { run } from './mark-well-known-channels-core';
+
+// The log shows the text only of Isambard's own errors (#276).
+showErrorTextsOnlyOf([IsambardError]);
 
 process.exitCode = await run(process.argv.slice(2), {
     loadStorageDbPath,

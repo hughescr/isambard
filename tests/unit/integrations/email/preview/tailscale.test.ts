@@ -134,10 +134,10 @@ describe('TailscaleCli.readSelf', () => {
         expect(await tailscale.readSelf()).toEqual({ dnsName: DNS, login: undefined });
     });
 
-    test('reports a failing command with its exit code and its stderr on one line', async () => {
+    test('reports a failing command with its exit code, not with what it printed', async () => {
         const { tailscale } = await cli({ 'status --json': [{ exitCode: 1, stderr: 'failed to connect to local tailscaled\n\n  is it running?\n' }] });
 
-        expect(await failure(tailscale.readSelf())).toBe('`tailscale status --json` failed (exit 1): failed to connect to local tailscaled is it running?');
+        expect(await failure(tailscale.readSelf())).toBe('`tailscale status --json` failed (exit 1); run it by hand to see why');
     });
 
     test.each([
@@ -146,13 +146,13 @@ describe('TailscaleCli.readSelf', () => {
     ])('reports a command that exited with the negative code %i as failed, not as having succeeded', async (exitCode) => {
         const { tailscale } = await cli({ 'status --json': [{ exitCode, stderr: 'killed' }] });
 
-        expect(await failure(tailscale.readSelf())).toBe(`\`tailscale status --json\` failed (exit ${exitCode}): killed`);
+        expect(await failure(tailscale.readSelf())).toBe(`\`tailscale status --json\` failed (exit ${exitCode}); run it by hand to see why`);
     });
 
     test.each([
-        ['an Error', new Error('timed out after 5000 ms and was killed'), 'timed out after 5000 ms and was killed'],
-        ['a non-Error', 'spawn blew up', 'spawn blew up'],
-    ])('names the command when it cannot run to completion (%s), keeping the cause', async (_label, thrown, reason) => {
+        ['an Error', new Error('timed out after 5000 ms and was killed')],
+        ['a non-Error', 'spawn blew up'],
+    ])('names the command when it cannot run to completion (%s), keeping the cause', async (_label, thrown) => {
         const { tailscale } = await cli({}, {
             run: async () => {
                 throw thrown;
@@ -160,7 +160,7 @@ describe('TailscaleCli.readSelf', () => {
         });
 
         const error = await rejection(tailscale.readSelf());
-        expect(error.message).toBe(`\`tailscale status --json\` did not finish: ${reason}`);
+        expect(error.message).toBe('`tailscale status --json` did not finish');
         expect(error.cause).toBe(thrown);
     });
 
@@ -182,7 +182,7 @@ describe('TailscaleCli.readSelf', () => {
     test('fails unless Tailscale is running', async () => {
         const { tailscale } = await cli({ 'status --json': [json({ ...STATUS, BackendState: 'NeedsLogin' })] });
 
-        expect(await failure(tailscale.readSelf())).toBe('Tailscale is not connected on this Mac (state NeedsLogin); open Tailscale and sign in');
+        expect(await failure(tailscale.readSelf())).toBe('Tailscale is not connected on this Mac; open Tailscale and sign in');
     });
 
     test.each([
@@ -238,20 +238,20 @@ describe('TailscaleCli.preflight', () => {
     });
 
     test.each([
-        ['a proxy elsewhere at the mount path', serving({ '/izzy-preview-8787': { Proxy: 'http://127.0.0.1:3000' } }), '/izzy-preview-8787', 'http://127.0.0.1:3000'],
-        ['a proxy elsewhere at the mount path with a trailing slash', serving({ '/izzy-preview-8787/': { Proxy: 'http://127.0.0.1:3000' } }), '/izzy-preview-8787/', 'http://127.0.0.1:3000'],
-        ['a handler that is not a proxy', serving({ '/izzy-preview-8787': { Path: '/Users/craig/www' } }), '/izzy-preview-8787', 'a handler that is not a proxy'],
-        ['a foreground session\'s handler', { Foreground: { abc: serving({ '/izzy-preview-8787': { Proxy: 'http://127.0.0.1:3000' } }) } }, '/izzy-preview-8787', 'http://127.0.0.1:3000'],
-    ])('refuses to replace %s', async (_label, config, path, holder) => {
+        ['a proxy elsewhere at the mount path', serving({ '/izzy-preview-8787': { Proxy: 'http://127.0.0.1:3000' } }), '/izzy-preview-8787'],
+        ['a proxy elsewhere at the mount path with a trailing slash', serving({ '/izzy-preview-8787/': { Proxy: 'http://127.0.0.1:3000' } }), '/izzy-preview-8787/'],
+        ['a handler that is not a proxy', serving({ '/izzy-preview-8787': { Path: '/Users/craig/www' } }), '/izzy-preview-8787'],
+        ['a foreground session\'s handler', { Foreground: { abc: serving({ '/izzy-preview-8787': { Proxy: 'http://127.0.0.1:3000' } }) } }, '/izzy-preview-8787'],
+    ])('refuses to replace %s', async (_label, config, path) => {
         const { tailscale } = await cli({ 'serve status --json': [json(config)] });
 
-        expect(await failure(tailscale.preflight(DNS, 8787))).toBe(`https://${HOST}${path} is already served by ${holder}, not this Izzy (${TARGET}); refusing to replace it: remove that mount or set EMAIL_PREVIEW_PORT to another port`);
+        expect(await failure(tailscale.preflight(DNS, 8787))).toBe(`https://${HOST}${path} already serves something other than this Izzy (${TARGET}); refusing to replace it: remove that mount (\`tailscale serve status\` shows it) or set EMAIL_PREVIEW_PORT to another port`);
     });
 
     test('fails when serve status fails', async () => {
         const { tailscale } = await cli({ 'serve status --json': [{ exitCode: 1, stderr: 'boom' }] });
 
-        expect(await failure(tailscale.preflight(DNS, 8787))).toBe('`tailscale serve status --json` failed (exit 1): boom');
+        expect(await failure(tailscale.preflight(DNS, 8787))).toBe('`tailscale serve status --json` failed (exit 1); run it by hand to see why');
     });
 
     test.each([
@@ -275,7 +275,7 @@ describe('TailscaleCli.serve', () => {
     test('fails when the command fails', async () => {
         const { tailscale } = await cli({ [SERVE]: [{ exitCode: 1, stderr: 'error: cannot serve web; already serving TCP' }] });
 
-        expect(await failure(tailscale.serve(8787))).toBe(`\`tailscale ${SERVE}\` failed (exit 1): error: cannot serve web; already serving TCP`);
+        expect(await failure(tailscale.serve(8787))).toBe(`\`tailscale ${SERVE}\` failed (exit 1); run it by hand to see why`);
     });
 });
 
@@ -313,7 +313,7 @@ describe('TailscaleCli.unmount', () => {
     test('fails when the command fails', async () => {
         const { tailscale } = await cli({ [UNSERVE]: [{ exitCode: 1, stderr: 'error: failed to remove web serve: handler does not exist' }] });
 
-        expect(await failure(tailscale.unmount(8787))).toBe(`\`tailscale ${UNSERVE}\` failed (exit 1): error: failed to remove web serve: handler does not exist`);
+        expect(await failure(tailscale.unmount(8787))).toBe(`\`tailscale ${UNSERVE}\` failed (exit 1); run it by hand to see why`);
     });
 });
 
@@ -341,7 +341,7 @@ describe('TailscaleCli.unmountIfOurs', () => {
     test('fails when serve status fails, removing nothing', async () => {
         const { tailscale, run } = await cli({ 'serve status --json': [{ exitCode: 1, stderr: 'boom' }] });
 
-        expect(await failure(tailscale.unmountIfOurs(DNS, 8787))).toBe('`tailscale serve status --json` failed (exit 1): boom');
+        expect(await failure(tailscale.unmountIfOurs(DNS, 8787))).toBe('`tailscale serve status --json` failed (exit 1); run it by hand to see why');
         expect(run).toHaveBeenCalledTimes(1);
     });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, jest } from 'bun:test';
 import { mockLogger } from '../../../../setup';
-import { MediaProcessingError } from '@/errors';
+import { MediaProcessingError, readerText } from '@/errors';
 import { extractMetadata, parseFfprobeOutput } from '@/utils/media/video/metadata';
 import type { SpawnRunner } from '@/utils/media/video/types';
 
@@ -271,9 +271,7 @@ describe('extractMetadata', () => {
         const runner = makeRunner('not json');
         await expect(extractMetadata('/test/video.mp4', runner)).rejects.toThrow('Failed to parse ffprobe output');
         await Promise.resolve();
-        expect(mockLogger.warn).toHaveBeenCalledWith(
-            expect.objectContaining({ msg: 'Failed to parse ffprobe output', stdout: 'not json' })
-        );
+        expect(mockLogger.warn.mock.calls).toStrictEqual([[{ err: expect.any(SyntaxError), msg: 'Failed to parse ffprobe output' }]]);
     });
 
     it('throws on valid JSON with invalid schema (streams is not an array)', async () => {
@@ -365,11 +363,18 @@ describe('parseFfprobeOutput', () => {
     });
 
     it('rejects empty ffprobe stdout instead of treating it as an empty JSON object', () => {
-        expect(() => parseFfprobeOutput('')).toThrow('Failed to parse ffprobe output: ');
+        expect(() => parseFfprobeOutput('')).toThrow('Failed to parse ffprobe output');
     });
 
-    it('includes malformed ffprobe stdout in the parse error', () => {
-        expect(() => parseFfprobeOutput('not json')).toThrow('Failed to parse ffprobe output: not json');
+    it('gives malformed ffprobe stdout to the reader only', () => {
+        let caught: unknown;
+        try {
+            parseFfprobeOutput('not json');
+        } catch (e) {
+            caught = e;
+        }
+        expect((caught as MediaProcessingError).message).toBe('Failed to parse ffprobe output');
+        expect(readerText(caught)).toBe('Failed to parse ffprobe output: not json');
     });
 
     it('throws MediaProcessingError on valid JSON with invalid schema', () => {

@@ -14,8 +14,12 @@
  * operating guide is docs/storage-operations.md.
  */
 
+import { IsambardError, showErrorTextsOnlyOf } from '../src/errors';
 import { loadVecExtension, openExistingDatabase, selectSqliteLibrary } from '../src/storage';
 import { run } from './rebuild-vectors-core';
+
+// The log shows the text only of Isambard's own errors (#276).
+showErrorTextsOnlyOf([IsambardError]);
 
 process.exitCode = run(process.argv.slice(2), {
     selectSqliteLibrary,

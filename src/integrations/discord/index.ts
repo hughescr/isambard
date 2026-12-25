@@ -121,7 +121,7 @@ export { DiscordCapabilityImpl, sendApprovalCard } from './capability';
 export type { DiscordCapability, TextSendResult } from './capability';
 
 // Direct (never queued) sends, checked on Discord when their result is ambiguous
-export { createVerifiedSender } from './direct-send';
+export { createVerifiedSender, DirectSendsStoppedError } from './direct-send';
 export type { VerifiedSender } from './direct-send';
 
 // Outbox replay

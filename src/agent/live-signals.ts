@@ -322,7 +322,7 @@ class SignalCache<T> {
             this.entry = { items, fetchedAt: this.source.now() };
         } catch (err: unknown) {
             logger.debug({
-                error: err instanceof Error ? err.message : String(err),
+                error: err,
                 msg:   `LiveSignals: ${this.source.name} fetch failed`,
             });
         }
@@ -403,7 +403,6 @@ export class LiveSignals {
                 return Promise.resolve(fn());
             } catch (err) {
                 // err is unknown here; wrap in Error if needed for the reject chain
-                // The allSettled catch branch logs result.reason as a string anyway
                 return Promise.reject(err instanceof Error ? err : new Error(String(err)));
             }
         };
@@ -438,7 +437,7 @@ export class LiveSignals {
                 this.appendSignalValue(signals, result.value);
             } else {
                 logger.debug({
-                    error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+                    error: result.reason,
                     msg:   'LiveSignals: signal source threw, omitting',
                 });
             }

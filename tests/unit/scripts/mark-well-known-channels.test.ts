@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import { run, type MarkWellKnownDeps } from '../../../scripts/mark-well-known-channels-core';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
-import { DatabaseOpenRefusedError, InvariantViolationError } from '@/errors';
+import { DatabaseOpenRefusedError, InvariantViolationError, readerText, withReaderText } from '@/errors';
 
 const DB_PATH = '/data/isambard.db';
 const CHANNEL = '777888999000111222';
@@ -135,7 +135,7 @@ describe('mark-well-known-channels run', () => {
 
     describe('failures', () => {
         it('prints the refusal for a missing database, exits 1, and has nothing to close', async () => {
-            const refusal = new DatabaseOpenRefusedError(DB_PATH, 'missing-file', 'the file does not exist');
+            const refusal = new DatabaseOpenRefusedError(DB_PATH, 'quick-check-failed', 'PRAGMA quick_check failed', new Error('disk image is malformed'));
             deps = {
                 ...deps,
                 openExistingDatabase: () => {
@@ -145,7 +145,7 @@ describe('mark-well-known-channels run', () => {
 
             expect(await run([CHANNEL, GUILD, 'general'], deps)).toBe(1);
 
-            expect(lines).toStrictEqual([`Opening the SQLite database ${DB_PATH}`, refusal.message]);
+            expect(lines).toStrictEqual([`Opening the SQLite database ${DB_PATH}`, readerText(refusal)]);
             expect(close).not.toHaveBeenCalled();
             expect(channels()).toStrictEqual([]);
         });
@@ -154,13 +154,13 @@ describe('mark-well-known-channels run', () => {
             deps = {
                 ...deps,
                 loadStorageDbPath: () => {
-                    throw new InvariantViolationError('config', 'no storage path');
+                    throw withReaderText(new InvariantViolationError('config', 'no storage path'), 'the full text');
                 },
             };
 
             expect(await run([CHANNEL, GUILD, 'general'], deps)).toBe(1);
 
-            expect(lines).toStrictEqual([`Unexpected error: ${String(new InvariantViolationError('config', 'no storage path'))}`]);
+            expect(lines).toStrictEqual(['Unexpected error: InvariantViolationError: the full text']);
             expect(calls).toStrictEqual([]);
         });
 

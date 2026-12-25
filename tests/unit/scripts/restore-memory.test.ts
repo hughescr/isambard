@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:te
 import nodePath from 'node:path';
 import { run, type RestoreMemoryDeps } from '../../../scripts/restore-memory-core';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
-import { DatabaseOpenRefusedError, InvariantViolationError } from '@/errors';
+import { DatabaseOpenRefusedError, InvariantViolationError, readerText, withReaderText } from '@/errors';
 
 const BACKUP_FILE = '/restore/isambard.sqlite';
 const LIVE_FILE = '/data/isambard.sqlite';
@@ -382,7 +382,7 @@ describe('restore-memory run', () => {
 
         it('prints the refusal for a missing live database, exits 1 and still closes the backup', () => {
             insertMemory(backup, PATH);
-            const refusal = new DatabaseOpenRefusedError(LIVE_FILE, 'missing-file', 'the file does not exist');
+            const refusal = new DatabaseOpenRefusedError(LIVE_FILE, 'quick-check-failed', 'PRAGMA quick_check failed', new Error('disk image is malformed'));
             deps = {
                 ...deps,
                 openExistingDatabase: () => {
@@ -392,7 +392,7 @@ describe('restore-memory run', () => {
 
             expect(run([BACKUP_FILE, PATH], deps)).toBe(1);
 
-            expect(lines).toStrictEqual([refusal.message]);
+            expect(lines).toStrictEqual([readerText(refusal)]);
             expect(closeBackup).toHaveBeenCalledTimes(1);
             expect(closeLive).not.toHaveBeenCalled();
         });
@@ -410,13 +410,13 @@ describe('restore-memory run', () => {
             deps = {
                 ...deps,
                 loadStorageDbPath: () => {
-                    throw new InvariantViolationError('config', 'no storage path');
+                    throw withReaderText(new InvariantViolationError('config', 'no storage path'), 'the full text');
                 },
             };
 
             expect(run([BACKUP_FILE, PATH], deps)).toBe(1);
 
-            expect(lines).toStrictEqual([expect.stringContaining('Unexpected error: ')]);
+            expect(lines).toStrictEqual(['Unexpected error: InvariantViolationError: the full text']);
             expect(calls).toStrictEqual([]);
         });
 

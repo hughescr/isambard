@@ -62,7 +62,7 @@ describe('loadIdentityContext', () => {
         } as unknown as ContextBuilder;
 
         await loadIdentityContext('test-token', mockContextBuilder);
-        expect(mockLogger.warn).toHaveBeenCalledWith('Failed to load identity context: Load failed');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ error: new Error('Load failed'), msg: 'Failed to load identity context' });
     });
 
     test('should handle non-Error thrown values', async () => {
@@ -74,6 +74,6 @@ describe('loadIdentityContext', () => {
 
         const result = await loadIdentityContext('test-token', mockContextBuilder);
         expect(result).toBe('Isambard - AI Assistant');
-        expect(mockLogger.warn).toHaveBeenCalledWith('Failed to load identity context: string error');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ error: 'string error', msg: 'Failed to load identity context' });
     });
 });

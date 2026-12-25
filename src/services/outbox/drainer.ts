@@ -402,7 +402,7 @@ export function createOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
                 }
                 // A final failure that left the outcome unknown is kept, exhausted, for its final look.
                 const retryable = item.progress.attemptCount + 1 < maxAttempts || item.progress.outcome === 'unknown';
-                logger.error({ service, itemId: item.id, error: message }, 'Failed to deliver outbox item');
+                logger.error({ service, itemId: item.id, error: failure }, 'Failed to deliver outbox item');
                 // The loss is reported before a final failure is discarded. While it cannot be,
                 // the row is kept as an exhausted marker that a later pass reports and discards.
                 const reported = retryable ? undefined : deps.reportDiscard?.(rejected, 'permanent_error');

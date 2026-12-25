@@ -297,8 +297,7 @@ export class ChannelRegistryManager {
             return metadata;
         } catch (error) {
             // Discord API failure - channel might be deleted or inaccessible
-            const errorMsg = error instanceof Error ? error.message : String(error);
-            logger.warn({ channelId, error: errorMsg, msg: 'Failed to fetch channel from Discord API' });
+            logger.warn({ channelId, error, msg: 'Failed to fetch channel from Discord API' });
             return null;
         }
     }
@@ -461,8 +460,7 @@ export class ChannelRegistryManager {
             return metadata;
         } catch (error) {
             // Discord API failure - channel might be deleted or inaccessible
-            const errorMsg = error instanceof Error ? error.message : String(error);
-            logger.warn({ channelId: storedRecord.channelId, wellKnownType: type, error: errorMsg, msg: 'Failed to fetch well-known channel from Discord API' });
+            logger.warn({ channelId: storedRecord.channelId, wellKnownType: type, error, msg: 'Failed to fetch well-known channel from Discord API' });
             return null;
         }
     }
@@ -702,8 +700,7 @@ export class ChannelRegistryManager {
 
             return this.buildChannelMetadata(record, discordChannel);
         } catch (error) {
-            const errorMsg = error instanceof Error ? error.message : String(error);
-            logger.warn({ channelId: record.channelId, error: errorMsg, msg: 'Skipping channel: Discord API error' });
+            logger.warn({ channelId: record.channelId, error, msg: 'Skipping channel: Discord API error' });
             return null;
         }
     }

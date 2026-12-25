@@ -38,6 +38,7 @@ import {
 } from './types';
 import {
     InvariantViolationError,
+    readerText,
     ZoteroError,
     ZoteroFileError,
     ZoteroNotFoundError,
@@ -195,10 +196,6 @@ function chunk<T>(values: T[], size: number): T[][] {
 
 function isDeleted(data: Record<string, unknown>): boolean {
     return data.deleted === true || data.deleted === 1;
-}
-
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -522,7 +519,7 @@ export class ZoteroClient {
             const { items } = await this.getItems(entries.map(entry => entry.key));
             fresh = new Map(items.map(item => [item.key, item]));
         } catch (error) {
-            return entries.map(entry => ({ key: entry.key, outcome: 'indeterminate', detail: `could not re-read the attachment: ${errorMessage(error)}` }));
+            return entries.map(entry => ({ key: entry.key, outcome: 'indeterminate', detail: `could not re-read the attachment: ${readerText(error)}` }));
         }
 
         const outcomes = new Map<string, PlaceholderOutcome>();
@@ -545,7 +542,7 @@ export class ZoteroClient {
             }
         } catch (error) {
             for(const entry of empty) {
-                outcomes.set(entry.key, { key: entry.key, outcome: 'indeterminate', detail: `trashing the empty placeholder failed: ${errorMessage(error)}` });
+                outcomes.set(entry.key, { key: entry.key, outcome: 'indeterminate', detail: `trashing the empty placeholder failed: ${readerText(error)}` });
             }
         }
         return entries.map(entry => outcomes.get(entry.key)!);
@@ -708,7 +705,7 @@ export class ZoteroClient {
             return response.body;
         } catch (error) {
             // A retry with the same token can get this 412 after Zotero applied the first POST.
-            if(error instanceof ZoteroVersionConflictError && /: (?:Zotero-)?Write[- ]token (?:was )?already used\b/iu.test(error.message)) {
+            if(error instanceof ZoteroVersionConflictError && /: (?:Zotero-)?Write[- ]token (?:was )?already used\b/iu.test(readerText(error))) {
                 throw new ZoteroServerError(`Zotero rejected an already-used write token on ${path} (HTTP 412)${AMBIGUOUS_WRITE}`, { idempotent: false, path });
             }
             throw error;
@@ -776,7 +773,7 @@ export class ZoteroClient {
             fresh = new Map(objects.map(object => [object.key, object]));
         } catch (error) {
             for(const write of conflicted) {
-                outcomes[write.index] = { key: write.key, status: 'failed', code: 412, message: `${write.key} changed since it was read; re-reading it failed: ${errorMessage(error)}` };
+                outcomes[write.index] = { key: write.key, status: 'failed', code: 412, message: `${write.key} changed since it was read; re-reading it failed: ${readerText(error)}` };
             }
             return;
         }

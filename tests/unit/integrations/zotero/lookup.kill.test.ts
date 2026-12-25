@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { json, recordingFetch, type FakeHandler } from '../../../helpers/zotero-fake';
-import { ZoteroMetadataError } from '@/errors';
+import { readerText, ZoteroMetadataError } from '@/errors';
 import { ArxivResolver } from '@/integrations/zotero/arxiv';
 import { CrossrefResolver } from '@/integrations/zotero/crossref';
 import {
@@ -138,7 +138,7 @@ describe('crossref.ts survivors', () => {
 
         const error = await caught(resolver.lookupDois(['10.1234/x']));
 
-        expect(error.message).toBe(`Crossref rejected the request: ${'x'.repeat(300)}`);
+        expect(readerText(error)).toBe(`Crossref rejected the request: ${'x'.repeat(300)}`);
     });
 
     // crossref.ts:109 ConditionalExpression → false (`body === null` half of the not-an-object guard).
@@ -160,7 +160,7 @@ describe('crossref.ts survivors', () => {
 
         const error = await caught(resolver.lookupDois(['10.1234/x']));
 
-        expect(error.message).toBe('Crossref rejected the request: no reason given');
+        expect(readerText(error)).toBe('Crossref rejected the request: no reason given');
     });
 
     // crossref.ts:127 ConditionalExpression → false, and 127 NumberLiteralValue → -1 (both turn off the

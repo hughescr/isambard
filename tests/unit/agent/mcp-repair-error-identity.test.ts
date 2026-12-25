@@ -20,7 +20,7 @@ async function expectDiagnosticIdentity(server: RegisteredServer, name: string, 
     mockLogger.warn.mockClear();
     const result = await handler(server, name)(args);
     expect(result.isError).toBe(true);
-    expect(mockLogger.warn).toHaveBeenCalledWith({ tool: name, error: 'backend failed' }, 'MCP tool error');
+    expect(mockLogger.warn).toHaveBeenCalledWith({ tool: name, error: new Error('backend failed') }, 'MCP tool error');
 }
 
 const throwBackendError = () => {

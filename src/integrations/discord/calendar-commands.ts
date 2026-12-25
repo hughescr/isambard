@@ -10,7 +10,7 @@ import {
     StringSelectMenuBuilder,
     type ChatInputCommandInteraction
 } from 'discord.js';
-import { AmbiguousCalendarMatchError, InvariantViolationError } from '@/errors';
+import { AmbiguousCalendarMatchError, InvariantViolationError, readerText } from '@/errors';
 import {
     createCalendarServerId,
     isAcceptableServerUrl,
@@ -332,8 +332,8 @@ export class CalendarCommandHandler {
                 components: [],
             });
         } catch (error: unknown) {
-            logger.error({ error, serverUrl }, `Failed to add ${scope.label}calendar server`);
-            const message = error instanceof Error ? error.message : String(error);
+            logger.error({ error, host: new URL(serverUrl).host }, `Failed to add ${scope.label}calendar server`);
+            const message = readerText(error);
             await interaction.editReply({ content: `Failed to add ${scope.label}server: ${message}`, components: [] });
         }
     }
@@ -443,7 +443,7 @@ export class CalendarCommandHandler {
 
     private async replyRemovalFailed(interaction: ChatInputCommandInteraction, error: unknown, input: Record<string, string>, failure: string): Promise<void> {
         if(error instanceof AmbiguousCalendarMatchError) {
-            await interaction.editReply({ content: error.message });
+            await interaction.editReply({ content: readerText(error) });
             return;
         }
         logger.error({ error, ...input }, failure);

@@ -1,18 +1,18 @@
 import { logger } from '@hughescr/logger';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { readerText } from '@/errors';
 import { type ServiceHealthRegistry, type ServiceName, type ServiceHealthEntry, type ServiceErrorCategory, type ReconnectionLoop  } from '@/services';
 import { formatShortRelativeTime } from '@/utils';
 
 /**
  * Creates an error result for an MCP tool call.
- * Extracts the error message from Error instances or converts unknown values to strings.
+ * Shows what {@link readerText} gives: the error's fuller text or message, or the value as a string.
  *
  * @param error - The caught error value
  * @returns CallToolResult with isError: true and "Error: <message>" text
  */
 export function mcpErrorResult(error: unknown): CallToolResult {
-    const message = error instanceof Error ? error.message : String(error);
-    return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true };
+    return { content: [{ type: 'text' as const, text: `Error: ${readerText(error)}` }], isError: true };
 }
 
 /**
@@ -219,9 +219,7 @@ export function withToolErrorHandling<T>(
         try {
             return await handler(args);
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            logger.warn({ tool: toolName, error: message }, 'MCP tool error');
-            // Stryker disable next-line LlmArgument: mcpErrorResult renders an Error as its message and anything else as String(value), so passing the already-derived `message` string yields the same "Error: <message>" text for every thrown value whose message or string form is stable across the two reads; only a thrown object whose toString (or an Error whose message getter) changes between calls tells them apart, and no producer in this codebase throws one.
+            logger.warn({ tool: toolName, error }, 'MCP tool error');
             return mcpErrorResult(error);
         }
     };

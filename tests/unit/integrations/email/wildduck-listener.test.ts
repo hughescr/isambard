@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
 import { mockLogger } from '../../../setup';
 import { EmailFolder } from '@/config';
+import { withReaderText } from '@/errors';
 import type { EmailProcessor } from '@/integrations/email/email-processor';
 import type { EmailMetadata } from '@/integrations/email/types';
 import type { WildDuckClient, WildDuckMessageSummary } from '@/integrations/email/wildduck-client';
@@ -102,7 +103,7 @@ describe('createWildDuckListener', () => {
         listMessages.mockRejectedValueOnce(new Error('connection refused')).mockResolvedValueOnce(inbox(1));
 
         await begin();
-        expect(mockLogger.warn.mock.calls).toEqual([[{ error: 'connection refused', msg: 'Poll cycle failed, will retry' }]]);
+        expect(mockLogger.warn.mock.calls).toEqual([[{ error: new Error('connection refused'), msg: 'Poll cycle failed, will retry' }]]);
         expect(processEmail).not.toHaveBeenCalled();
         await elapse(FIVE_MINUTES - 1);
         expect(listMessages).toHaveBeenCalledTimes(1);
@@ -139,7 +140,7 @@ describe('createWildDuckListener', () => {
 
         expect(processEmail.mock.calls).toEqual([[makeEmail(2)], [makeEmail(3)]]);
         expect(mockLogger.warn).toHaveBeenCalledTimes(2);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 1, error: 'fetch failed', msg: 'Failed to process email, continuing' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 1, error: new Error('fetch failed'), msg: 'Failed to process email, continuing' });
         expect(mockLogger.warn).toHaveBeenCalledWith({ uid: 2, error: 'plain failure', msg: 'Failed to process email, continuing' });
         expect(sendEvent).not.toHaveBeenCalled();
     });
@@ -150,7 +151,7 @@ describe('createWildDuckListener', () => {
 
         await begin();
         expect(getFullMessage).not.toHaveBeenCalled();
-        expect(mockLogger.warn.mock.calls).toEqual([[{ error: expect.any(String), msg: 'Poll cycle failed, will retry' }]]);
+        expect(mockLogger.warn.mock.calls).toEqual([[{ error: expect.any(TypeError), msg: 'Poll cycle failed, will retry' }]]);
 
         await elapse(FIVE_MINUTES);
         expect(listMessages).toHaveBeenCalledTimes(2);
@@ -282,7 +283,7 @@ describe('createWildDuckListener', () => {
             for(const ok of outcomes) {
                 listMessages.mockImplementationOnce(async () => {
                     if(!ok) {
-                        throw new Error('network down');
+                        throw withReaderText(new Error('own words'), 'network down');
                     }
                     return [];
                 });
@@ -324,7 +325,7 @@ describe('createWildDuckListener', () => {
             expect(mockLogger.warn).toHaveBeenCalledTimes(2);
 
             const stopping = listener.stop();
-            listing.reject(new Error('network down'));
+            listing.reject(withReaderText(new Error('own words'), 'network down'));
             await stopping;
 
             expect(sendEvent).not.toHaveBeenCalled();
@@ -345,7 +346,7 @@ describe('createWildDuckListener', () => {
             expect(sendEvent.mock.calls).toEqual([LOST]);
         });
 
-        test('a failure that is not an Error is reported and logged as text', async () => {
+        test('a failure that is not an Error is reported as text and logged', async () => {
             listMessages.mockRejectedValue('plain failure');
             await begin();
             await elapse(FIVE_MINUTES);
@@ -362,7 +363,7 @@ describe('createWildDuckListener', () => {
             await passes(false, false, false, false);
 
             expect(sendEvent.mock.calls).toEqual([LOST, LOST]);
-            expect(mockLogger.debug).toHaveBeenCalledWith({ error: 'registry stopped' }, 'Email poll tick threw unexpectedly; rescheduling');
+            expect(mockLogger.debug).toHaveBeenCalledWith({ error: new Error('registry stopped') }, 'Email poll tick threw unexpectedly; rescheduling');
         });
 
         test('without a health registry an outage and its end are only logged', async () => {

@@ -1,6 +1,7 @@
 import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test';
 import type { Client, TextChannel, Message, Collection, User } from 'discord.js';
 import { mockWithDiscordRetry } from '../../../../setup';
+import { readerText } from '@/errors';
 import { ErrorCode } from '@/errors/codes';
 import {
     createMessageFetcher,
@@ -605,7 +606,8 @@ describe('createMessageFetcher', () => {
                 const failure = await fetcher.fetchMessages({ channelId: '123456789012345678' }).catch((error_: unknown) => error_) as Error;
 
                 expect(failure).toBeInstanceOf(MessageFetchError);
-                expect(failure).toMatchObject({ context: { channelId: '123456789012345678', reason } });
+                expect(failure.message).toBe('Failed to fetch messages from channel 123456789012345678');
+                expect(readerText(failure)).toBe(`Failed to fetch messages from channel 123456789012345678: ${reason}`);
                 expect(failure.cause).toBe(error);
             });
 
@@ -679,10 +681,10 @@ describe('createMessageFetcher', () => {
                 const attempt = fetcher.fetchMessages({ channelId: '123456789012345678' });
 
                 await expect(attempt).rejects.toBeInstanceOf(MessageFetchError);
-                await expect(attempt).rejects.toThrow('Unknown error');
+                expect(readerText(await attempt.catch((error: unknown) => error))).toBe('Failed to fetch messages from channel 123456789012345678: Unknown error');
             });
 
-            test('wraps generic transport errors while preserving their message as the reason', async () => {
+            test('wraps generic transport errors, whose text only the reader gets', async () => {
                 const channel = {
                     id:          '123456789012345678',
                     isTextBased: () => true,
@@ -694,10 +696,10 @@ describe('createMessageFetcher', () => {
                 } as unknown as TextChannel;
                 const fetcher = createMessageFetcher(createMockClient(new Map<string, TextChannel>([['123456789012345678', channel]])));
 
-                await expect(fetcher.fetchMessages({ channelId: '123456789012345678' })).rejects.toMatchObject({
-                    name:    'MessageFetchError',
-                    context: { channelId: '123456789012345678', reason: 'connection reset' },
-                });
+                const failure = await fetcher.fetchMessages({ channelId: '123456789012345678' }).catch((error: unknown) => error);
+                expect(failure).toBeInstanceOf(MessageFetchError);
+                expect((failure as MessageFetchError).context).toEqual({ channelId: '123456789012345678' });
+                expect(readerText(failure)).toBe('Failed to fetch messages from channel 123456789012345678: connection reset');
             });
         });
     });
@@ -742,10 +744,10 @@ describe('createMessageFetcher', () => {
         });
 
         test.each([
-            ['a network failure', new Error('socket hang up'), { name: 'MessageFetchError', context: { channelId: '123456789012345678', reason: 'socket hang up' } }],
+            ['a network failure', new Error('socket hang up'), { name: 'MessageFetchError', message: 'Failed to fetch messages from channel 123456789012345678' }],
             ['lost access', Object.assign(new Error('Missing Access'), { code: 50_001 }), { name: 'ChannelNotAccessibleError' }],
-            ['undefined', undefined, { name: 'MessageFetchError', context: { reason: 'Unknown error' } }],
-            ['null', null, { name: 'MessageFetchError', context: { reason: 'Unknown error' } }],
+            ['undefined', undefined, { name: 'MessageFetchError', message: 'Failed to fetch messages from channel 123456789012345678' }],
+            ['null', null, { name: 'MessageFetchError', message: 'Failed to fetch messages from channel 123456789012345678' }],
         ])('reports %s instead of saying that the message does not exist', async (_name, error, expected) => {
             const channel = { isTextBased: () => true, messages: { fetch: mock().mockRejectedValue(error) } } as unknown as TextChannel;
             const fetcher = createMessageFetcher(createMockClient(new Map([['123456789012345678', channel]])));
@@ -892,7 +894,7 @@ describe('MessageFetchError', () => {
         const error = new MessageFetchError('123456789012345678', 'Network timeout');
         expect(error).toBeInstanceOf(Error);
         expect(error.context.channelId).toBe('123456789012345678');
-        expect(error.message).toContain('Network timeout');
+        expect(readerText(error)).toBe('Failed to fetch messages from channel 123456789012345678: Network timeout');
         expect(error.code).toBe(ErrorCode.MESSAGE_FETCH_ERROR);
     });
 });

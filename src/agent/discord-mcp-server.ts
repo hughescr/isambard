@@ -907,7 +907,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                             validatedFiles = await validateFilePaths(args.files);
                         } catch (error) {
                             if(error instanceof PathSecurityError) {
-                                logger.warn({ tool: 'sendDiscordMessage', error: error.message, path: error.context.path }, 'Discord tool returned security error');
+                                logger.warn({ tool: 'sendDiscordMessage', error, path: error.context.path }, 'Discord tool returned security error');
                                 return toolError(`Security Error: ${error.message}`);
                             }
                             throw error;
@@ -1055,6 +1055,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                         // Add reactions sequentially
                         const addedEmojis: string[] = [];
                         const failedEmojis: { emoji: string, error: string }[] = [];
+                        const failures: { emoji: string, error: unknown }[] = [];
 
                         for(const emoji of emojis) {
                             try {
@@ -1066,6 +1067,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                             } catch (error) {
                                 const errorMessage = error instanceof Error ? error.message : String(error);
                                 failedEmojis.push({ emoji, error: errorMessage });
+                                failures.push({ emoji, error });
                             }
                         }
 
@@ -1078,7 +1080,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                         };
 
                         if(failedEmojis.length > 0) {
-                            logger.warn({ tool: 'addReaction', channelId: args.channelId, messageId: args.messageId, failedEmojis }, 'Discord tool returned partial error: Some reactions failed');
+                            logger.warn({ tool: 'addReaction', channelId: args.channelId, messageId: args.messageId, failedEmojis: failures }, 'Discord tool returned partial error: Some reactions failed');
                         }
 
                         return {

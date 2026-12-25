@@ -6,6 +6,7 @@ import type { MemoryToolBackend } from '../../../src/storage/memory-tool/backend
 import { createIndexLayer, createMemoryPath } from '../../../src/storage/memory-tool/types';
 import { callSdkTool } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
+import { withReaderText } from '@/errors';
 import * as storage from '@/storage';
 
 interface SearchArgs { query: string, layer?: string, limit: number, mode: string }
@@ -250,7 +251,7 @@ describe('search_content MCP tool', () => {
 
     describe('when the query cannot be embedded', () => {
         test.each([
-            [new Error('embedding failed'), 'embedding failed'],
+            [withReaderText(new Error('own words'), 'embedding failed'), 'embedding failed'],
             [Symbol('embedding failed'), 'Symbol(embedding failed)'],
         ])('hybrid falls back to keywords with the notice and logs a warning', async (error) => {
             embedder.encode.mockRejectedValueOnce(error);
@@ -263,7 +264,7 @@ describe('search_content MCP tool', () => {
         });
 
         test.each([
-            [new Error('embedding failed'), 'embedding failed'],
+            [withReaderText(new Error('own words'), 'embedding failed'), 'embedding failed'],
             [Symbol('embedding failed'), 'Symbol(embedding failed)'],
         ])('semantic mode is an error that names the reason and reads nothing', async (error, message) => {
             embedder.encode.mockRejectedValueOnce(error);
@@ -512,7 +513,7 @@ describe('search_content MCP tool', () => {
 
     describe('errors', () => {
         test.each([
-            [new Error('keyword read failed'), 'keyword read failed'],
+            [withReaderText(new Error('own words'), 'keyword read failed'), 'keyword read failed'],
             [Symbol('keyword read failed'), 'Symbol(keyword read failed)'],
         ])('reports a failed keyword read', async (error, message) => {
             keywordSearch.mockImplementation(() => {

@@ -820,7 +820,7 @@ describe('ZoteroClient read-modify-write', () => {
             { key: 'EFGH6789', apply: retitle('x') },
         ]);
 
-        expect(outcomes[0]).toEqual({ key: 'ABCD2345', status: 'failed', code: 412, message: expect.stringContaining('changed since it was read; re-reading it failed: Zotero refused access') as unknown as string });
+        expect(outcomes[0]).toEqual({ key: 'ABCD2345', status: 'failed', code: 412, message: expect.stringMatching(/changed since it was read; re-reading it failed: Zotero refused access .* no$/u) as unknown as string });
         expect(outcomes[1]).toEqual({ key: 'EFGH6789', status: 'updated', version: 8, data: { key: 'EFGH6789', version: 8, itemType: 'book' } });
     });
 

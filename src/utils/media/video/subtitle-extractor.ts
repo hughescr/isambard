@@ -56,7 +56,7 @@ export async function extractEmbeddedSubtitles(
     if(result.exitCode !== 0) {
         const detail = result.stderr.trim() === '' ? `ffmpeg exited with code ${result.exitCode}` : result.stderr;
         throw new MediaProcessingError(
-            `Subtitle extraction failed with exit code ${result.exitCode}: ${detail}`,
+            `Subtitle extraction failed with exit code ${result.exitCode}`,
             'ffmpeg-subtitle',
             detail
         );
@@ -112,7 +112,7 @@ export async function getSubtitlesOrTranscription(
             if(!(error instanceof MediaProcessingError)) {
                 throw error;
             }
-            const reason = error.context.detail!;
+            const reason = error.detail!; // extractEmbeddedSubtitles always gives one
             return { kind: 'subtitles', subtitleOrdinal: subtitleTrack.subtitleOrdinal, outcome: { kind: 'unavailable', reason } };
         }
     }

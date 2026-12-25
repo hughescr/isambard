@@ -23,7 +23,7 @@ export async function generateSpectrogram(
 
     if(result.exitCode !== 0 || result.stdout.length === 0) {
         throw new MediaProcessingError(
-            `Spectrogram generation failed with exit code ${result.exitCode}: ${result.stderr}`,
+            `Spectrogram generation failed with exit code ${result.exitCode}`,
             'ffmpeg-spectrogram',
             result.stderr
         );

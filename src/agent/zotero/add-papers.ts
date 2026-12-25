@@ -15,6 +15,7 @@
 import pLimit, { type LimitFunction } from 'p-limit';
 import { forceExtension, lastPathSegment, storePdfs, withPdfStaging, type StagePdf, type StagedPdf, type StoredPdf } from './files';
 import type { UrlFetchResult } from './url-fetch';
+import { readerText } from '@/errors';
 import {
     classifyUrl,
     doiIdentityKey,
@@ -88,10 +89,6 @@ type Resolution = ResolvedPaper | { status: 'not_found' | 'failed', error?: stri
 
 export const UNAVAILABLE = 'duplicate check unavailable';
 
-export function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
-
 /**
  * A DOI to look up. arXiv-minted DOIs (`10.48550/arXiv.<id>`) are DataCite DOIs that Crossref does
  * not know, so they go to arXiv instead. `doi` has been through `normalizeDoi` (no whitespace), so
@@ -138,7 +135,7 @@ async function lookup(fn: (ids: string[]) => Promise<Map<string, MappedItem>>, i
     try {
         return { found: await fn(unique) };
     } catch (error) {
-        return { error: errorMessage(error) };
+        return { error: readerText(error) };
     }
 }
 
@@ -146,7 +143,7 @@ async function stageRemotePdf(stage: StagePdf, index: number, url: string, bytes
     try {
         return await stage(index, { bytes, filename: forceExtension(lastPathSegment(url), '.pdf') });
     } catch (error) {
-        return { pdf: `failed: ${errorMessage(error)}` };
+        return { pdf: `failed: ${readerText(error)}` };
     }
 }
 
@@ -160,7 +157,7 @@ async function fetchPageFor(deps: AddPapersDeps, url: string, index: number, sta
         const accessDate = zoteroTimestamp(deps.now());
         return { kind: 'html', finalUrl: fetched.finalUrl, meta: parseCitationMeta(new TextDecoder().decode(fetched.bytes), fetched.finalUrl, accessDate) };
     } catch (error) {
-        return { kind: 'error', error: errorMessage(error) };
+        return { kind: 'error', error: readerText(error) };
     }
 }
 
@@ -345,7 +342,7 @@ async function buildItems(client: ZoteroClient, entries: { index: number, mapped
     return entries.map((entry) => {
         const template = templates.get(entry.mapped.itemType)!;
         if(template instanceof Error) {
-            return { error: `no Zotero template for ${entry.mapped.itemType}: ${template.message}` };
+            return { error: `no Zotero template for ${entry.mapped.itemType}: ${readerText(template)}` };
         }
         return {
             item: fitToTemplate(entry.mapped, template, {
@@ -373,7 +370,7 @@ async function findPdf(deps: AddPapersDeps, candidates: string[]): Promise<{ byt
             lastError = error;
         }
     }
-    return { pdf: `failed: ${errorMessage(lastError)}` };
+    return { pdf: `failed: ${readerText(lastError)}` };
 }
 
 async function attachFound(deps: AddPapersDeps, added: { index: number, key: string, resolution: ResolvedPaper }[], results: PaperResult[], stage: StagePdf): Promise<void> {
@@ -414,7 +411,7 @@ async function run(deps: AddPapersDeps, papers: PaperInput[], options: AddPapers
 
     const scanning = deps.client.scanTopItems()
         .then((scan): Scan => ({ items: scan.items }))
-        .catch((error: unknown): Scan => ({ error: errorMessage(error) }));
+        .catch((error: unknown): Scan => ({ error: readerText(error) }));
     const resolutions = await resolveAll(deps, parsed, stage);
     const toCreate = triage(resolutions, await scanning, results);
     await createAndAttach(deps, toCreate, options, results, stage);
@@ -481,7 +478,7 @@ async function createAndAttach(deps: AddPapersDeps, toCreate: ToCreate, options:
         created = await deps.client.createItems(creatable.map(entry => entry.item));
     } catch (error) {
         // Zotero may have stored the papers, also behind a refusal: it can answer the repeat of a write that a 503 hid.
-        problem = errorMessage(error);
+        problem = readerText(error);
     }
     for(const failure of created.failed) {
         results[creatable[failure.index]!.index]!.error = failure.message;

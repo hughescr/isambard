@@ -1,7 +1,7 @@
 import { logger } from '@hughescr/logger';
 import { CLASSIFIER_SYSTEM_PROMPT } from './classifier-prompt';
 import { classifierVerdictSchema, formatAddressForDisplay, type EmailMetadata, type ClassifierVerdict } from './types';
-import { ClassifierError } from '@/errors';
+import { ClassifierError, withCause } from '@/errors';
 
 type GenerateText = (
     systemPrompt: string | string[],
@@ -34,10 +34,7 @@ export class EmailClassifier {
         try {
             rawText = await this.generateText(CLASSIFIER_SYSTEM_PROMPT, userMessage, { model: 'sonnet' });
         } catch (err) {
-            throw new ClassifierError(
-                `Classification API call failed: ${err instanceof Error ? err.message : String(err)}`,
-                { from: email.from.address, subject: email.subject }
-            );
+            throw withCause(new ClassifierError('Classification API call failed'), err);
         }
 
         // Stryker disable next-line llm: rawText.length === 0 is equivalent to rawText === '' for every string.

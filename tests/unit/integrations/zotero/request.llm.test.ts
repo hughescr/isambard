@@ -16,7 +16,7 @@ import {
     status,
     type FakeHandler
 } from '../../../helpers/zotero-fake';
-import { InvariantViolationError, ZoteroRateLimitError, ZoteroServerError } from '@/errors';
+import { readerText, InvariantViolationError, ZoteroRateLimitError, ZoteroServerError } from '@/errors';
 import { intHeader, ZoteroRequester } from '@/integrations/zotero/request';
 
 const ITEMS = { scope: 'library', path: '/items' } as const;
@@ -139,7 +139,7 @@ describe('ZoteroRequester LLM mutants', () => {
 
         const error = await caught(requester.request('GET', ITEMS, { idempotent: true }));
 
-        expect((error as Error).message).toBe(`Zotero rejected the request to /items (HTTP 400): ${'a'.repeat(500)}`);
+        expect(readerText(error)).toBe(`Zotero rejected the request to /items (HTTP 400): ${'a'.repeat(500)}`);
     });
 
     test('a storage host keeps its port in the error label and context', async () => {
@@ -148,7 +148,7 @@ describe('ZoteroRequester LLM mutants', () => {
         const error = await caught(requester.external('GET', 'https://storage.test:8443/file', { idempotent: false })) as ZoteroServerError;
 
         expect(error).toBeInstanceOf(ZoteroServerError);
-        expect(error.message).toStartWith('Zotero server error on storage.test:8443 (HTTP 500): down');
+        expect(readerText(error)).toStartWith('Zotero server error on storage.test:8443 (HTTP 500): down');
         expect(error.context).toMatchObject({ path: 'storage.test:8443' });
     });
 });

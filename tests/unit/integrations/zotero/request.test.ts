@@ -15,6 +15,7 @@ import {
 } from '../../../helpers/zotero-fake';
 import {
     InvariantViolationError,
+    readerText,
     ZoteroAuthError,
     ZoteroError,
     ZoteroNotFoundError,
@@ -299,11 +300,11 @@ describe('ZoteroRequester error mapping', () => {
         const post = () => caught(requester.request('POST', ITEMS, { idempotent: false }));
 
         const bad = await post() as ZoteroError;
-        expect(bad.message).toBe('Zotero rejected the request to /items (HTTP 400): bad field');
+        expect(readerText(bad)).toBe('Zotero rejected the request to /items (HTTP 400): bad field');
         expect(bad.context).toEqual({ status: 400, path: '/items' });
 
         const auth = await post() as ZoteroAuthError;
-        expect(auth.message).toBe('Zotero refused access to /items (HTTP 403): the API key is invalid or cannot reach group 6692257. Forbidden');
+        expect(readerText(auth)).toBe('Zotero refused access to /items (HTTP 403): the API key is invalid or cannot reach group 6692257. Forbidden');
         expect(auth.context).toEqual({ status: 403, path: '/items' });
 
         const missing = await post() as ZoteroNotFoundError;
@@ -311,7 +312,7 @@ describe('ZoteroRequester error mapping', () => {
         expect(missing.context).toEqual({ path: '/items' });
 
         const conflict = await post() as ZoteroVersionConflictError;
-        expect(conflict.message).toBe('Zotero rejected a version precondition on /items (HTTP 412): Item has been modified');
+        expect(readerText(conflict)).toBe('Zotero rejected a version precondition on /items (HTTP 412): Item has been modified');
         expect(conflict.context).toEqual({ currentVersion: 15, path: '/items' });
         expect((await post() as ZoteroVersionConflictError).context).toEqual({ path: '/items' });
 
@@ -320,7 +321,7 @@ describe('ZoteroRequester error mapping', () => {
         expect(quota.context).toEqual({ status: 413, path: '/items' });
 
         const server = await post() as ZoteroServerError;
-        expect(server.message).toBe('Zotero server error on /items (HTTP 500): boom; the write may or may not have been applied, so re-read before retrying');
+        expect(readerText(server)).toBe('Zotero server error on /items (HTTP 500): boom; the write may or may not have been applied, so re-read before retrying');
         expect(server.context).toEqual({ status: 500, idempotent: false, path: '/items' });
     });
 
@@ -329,7 +330,7 @@ describe('ZoteroRequester error mapping', () => {
 
         const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroError;
 
-        expect(error.message).toBe(`Zotero rejected the request to /items (HTTP 400): ${'x'.repeat(500)}`);
+        expect(readerText(error)).toBe(`Zotero rejected the request to /items (HTTP 400): ${'x'.repeat(500)}`);
     });
 
     test('an unreadable error body leaves the message without body text', async () => {
@@ -342,7 +343,7 @@ describe('ZoteroRequester error mapping', () => {
 
         const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroError;
 
-        expect(error.message).toBe('Zotero rejected the request to /items (HTTP 400): ');
+        expect(readerText(error)).toBe('Zotero rejected the request to /items (HTTP 400): ');
     });
 
     test('5xx is retried for an idempotent GET, up to three attempts', async () => {
@@ -351,7 +352,7 @@ describe('ZoteroRequester error mapping', () => {
         const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroServerError;
 
         expect(error).toBeInstanceOf(ZoteroServerError);
-        expect(error.message).toBe('Zotero server error on /items (HTTP 502): bad gateway');
+        expect(readerText(error)).toBe('Zotero server error on /items (HTTP 502): bad gateway');
         expect(error.idempotent).toBe(true);
         expect(calls).toHaveLength(3);
         expect(clock.sleeps).toHaveLength(2);
@@ -378,12 +379,12 @@ describe('ZoteroRequester error mapping', () => {
 
         const get = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroServerError;
         expect(get).toBeInstanceOf(ZoteroServerError);
-        expect(get.message).toBe('Zotero request to /items failed: fetch failed: ECONNRESET');
+        expect(readerText(get)).toBe('Zotero request to /items failed: fetch failed: ECONNRESET');
         expect(get.context).toEqual({ idempotent: true, path: '/items' });
         expect(calls).toHaveLength(3);
 
         const post = await caught(requester.request('POST', ITEMS, { idempotent: false })) as ZoteroServerError;
-        expect(post.message).toBe('Zotero request to /items failed: fetch failed: ECONNRESET; the write may or may not have been applied, so re-read before retrying');
+        expect(readerText(post)).toBe('Zotero request to /items failed: fetch failed: ECONNRESET; the write may or may not have been applied, so re-read before retrying');
         expect(calls).toHaveLength(4);
         expectNoKey(post);
     });
@@ -395,7 +396,7 @@ describe('ZoteroRequester error mapping', () => {
 
         const error = await caught(requester.request('POST', ITEMS, { idempotent: false })) as ZoteroServerError;
 
-        expect(error.message).toContain('failed: socket closed;');
+        expect(readerText(error)).toContain('failed: socket closed;');
     });
 
     test('a timeout is a ZoteroServerError flagged as a timeout', async () => {
@@ -686,7 +687,7 @@ describe('ZoteroRequester raw and external requests', () => {
 
         const error = await caught(requester.external('GET', 'https://storage.test/f?sig=secret', { idempotent: true })) as ZoteroServerError;
 
-        expect(error.message).toBe('Zotero server error on storage.test (HTTP 502): upstream');
+        expect(readerText(error)).toBe('Zotero server error on storage.test (HTTP 502): upstream');
         expect(error.context).toEqual({ status: 502, idempotent: true, path: 'storage.test' });
     });
 

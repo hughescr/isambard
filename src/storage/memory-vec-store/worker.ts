@@ -60,7 +60,8 @@ function storeVector({ db }: VecDatabase, row: PendingMemory, vector: Uint8Array
 interface PassFailures {
     failed:   number
     firstIds: number[]
-    error:    string | undefined
+    /** The first failure; undefined while there is none. */
+    error:    unknown
 }
 
 /** Encode outside the write lock. A rejected batch has no item results: isolate failures by splitting only on error. */
@@ -74,7 +75,7 @@ async function embedBatch(options: EmbeddingWorkerOptions, rows: PendingMemory[]
     } catch (error) {
         if(rows.length === 1) {
             if(failures.failed === 0) {
-                failures.error = error instanceof Error ? error.message : String(error);
+                failures.error = error;
             }
             failures.failed++;
             if(failures.firstIds.length < 10) {

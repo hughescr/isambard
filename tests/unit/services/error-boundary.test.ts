@@ -1,4 +1,5 @@
 import { describe, test, expect, spyOn, beforeEach, afterEach, jest } from 'bun:test';
+import { printedCalls } from '../../helpers/printed-log';
 import { mockLogger } from '../../setup';
 import * as errorBoundaryModule from '@/services/error-boundary';
 
@@ -65,7 +66,7 @@ describe('registerErrorBoundaries', () => {
 
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
         const [logObj, msg] = mockLogger.error.mock.calls[0] as [Record<string, unknown>, string];
-        expect(logObj).toHaveProperty('reason');
+        expect(logObj).toHaveProperty('error');
         expect(msg).toMatch(/unhandledRejection/i);
     });
 
@@ -97,10 +98,10 @@ describe('registerErrorBoundaries', () => {
 
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
         const [logObj] = mockLogger.error.mock.calls[0] as [Record<string, unknown>, string];
-        expect(logObj).toHaveProperty('reason');
+        expect(logObj).toHaveProperty('error');
     });
 
-    test('logs an Error rejection as its message and stack, under the exact rejection message', () => {
+    test('logs an Error rejection itself, under the exact rejection message', () => {
         errorBoundaryModule.registerErrorBoundaries(mockLogger);
         const calls = processOnSpy.mock.calls as [string, (...args: unknown[]) => void][];
         const handler = calls.find(([event]) => event === 'unhandledRejection')![1];
@@ -111,12 +112,12 @@ describe('registerErrorBoundaries', () => {
 
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(mockLogger.error.mock.calls[0]).toStrictEqual([
-            { reason: 'the rejection message', stack: 'the rejection stack' },
+            { error: testError },
             'unhandledRejection: a Promise was rejected without a rejection handler',
         ]);
     });
 
-    test('logs a non-Error rejection as its string form with an undefined stack, not the promise', () => {
+    test('logs a non-Error rejection itself, not the promise', () => {
         errorBoundaryModule.registerErrorBoundaries(mockLogger);
         const calls = processOnSpy.mock.calls as [string, (...args: unknown[]) => void][];
         const handler = calls.find(([event]) => event === 'unhandledRejection')![1];
@@ -124,13 +125,24 @@ describe('registerErrorBoundaries', () => {
         handler('plain rejection', Promise.resolve());
 
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
-        const [logObj] = mockLogger.error.mock.calls[0] as [{ reason: unknown, stack: unknown }, string];
-        expect(logObj.reason).toBe('plain rejection');
-        expect(logObj.stack).toBeUndefined();
-        expect(Object.hasOwn(logObj, 'stack')).toBe(true);
+        expect(mockLogger.error.mock.calls[0][0]).toStrictEqual({ error: 'plain rejection' });
     });
 
-    test('logs an uncaught exception as its message and stack, under the exact exception message', () => {
+    test.each<[string, unknown]>([
+        ['string', 'Dear Alice'],
+        ['object', { request: { headers: { authorization: 'Bearer secret' } }, body: 'Dear Alice' }],
+    ])('prints only the type of a rejection that is not an error (%s)', (type, reason) => {
+        errorBoundaryModule.registerErrorBoundaries(mockLogger);
+        const calls = processOnSpy.mock.calls as [string, (...args: unknown[]) => void][];
+
+        calls.find(([event]) => event === 'unhandledRejection')![1](reason, Promise.resolve());
+
+        const [line] = printedCalls('error');
+        expect(line).toContain(`"error":"[non-Error ${type}]"`);
+        expect(line).not.toMatch(/secret|Alice/u);
+    });
+
+    test('logs an uncaught exception itself, under the exact exception message', () => {
         errorBoundaryModule.registerErrorBoundaries(mockLogger);
         const calls = processOnSpy.mock.calls as [string, (...args: unknown[]) => void][];
         const handler = calls.find(([event]) => event === 'uncaughtException')![1];
@@ -141,7 +153,7 @@ describe('registerErrorBoundaries', () => {
 
         expect(mockLogger.error).toHaveBeenCalledTimes(1);
         expect(mockLogger.error.mock.calls[0]).toStrictEqual([
-            { err: 'the exception message', stack: 'the exception stack' },
+            { err: testError },
             'uncaughtException: an uncaught synchronous exception was thrown',
         ]);
     });

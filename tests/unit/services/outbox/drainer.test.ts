@@ -287,7 +287,7 @@ describe('createOutboxDrainer', () => {
             await drainer.drain(SERVICE);
 
             expect(outboxBackend.markFailed).toHaveBeenCalledWith(item, 'null', expect.objectContaining({ retryable: true, nextAttemptAt: expect.any(String) }));
-            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, error: 'null' }, 'Failed to deliver outbox item');
+            expect(logger.error).toHaveBeenCalledWith({ service: SERVICE, itemId: item.id, error: null }, 'Failed to deliver outbox item');
         });
 
         test('records an undefined delivery failure as an unclassified retry', async () => {
@@ -315,7 +315,7 @@ describe('createOutboxDrainer', () => {
             await drainer.drain(SERVICE);
 
             expect(logger.error).toHaveBeenCalledWith(
-                expect.objectContaining({ service: SERVICE, itemId: item.id, error: 'Boom' }),
+                expect.objectContaining({ service: SERVICE, itemId: item.id, error: new Error('Boom') }),
                 'Failed to deliver outbox item'
             );
         });

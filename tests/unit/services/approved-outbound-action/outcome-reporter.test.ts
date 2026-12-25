@@ -216,13 +216,13 @@ describe('createApprovedActionOutcomeReporter', () => {
         expect(result).toEqual({ delivered: 1, pending: 1 });
         expect(logger.warn).toHaveBeenCalledTimes(1);
         expect(logger.warn).toHaveBeenCalledWith(
-            { actionId: FIRST, error: 'describe failed' },
+            { actionId: FIRST, error: new Error('describe failed') },
             'Approved outbound action outcome report failed; will retry'
         );
         expect(markOutcomeReported.mock.calls).toEqual([[pendingRow(SECOND)]]);
     });
 
-    test('a delivery throwing a non-Error value logs its string form', async () => {
+    test('a delivery throwing a non-Error value logs that value', async () => {
         listOutcomeReportWork.mockImplementation(async () => [pendingRow(FIRST)]);
         // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- exercises the non-Error branch of the log.
         deliver.mockImplementation(() => Promise.reject('plain failure'));

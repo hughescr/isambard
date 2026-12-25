@@ -4,7 +4,8 @@ import {
     CaldavError,
     CaldavAuthError,
     CaldavFetchError,
-    CaldavTimeoutError
+    CaldavTimeoutError,
+    readerText
 } from '@/errors';
 import { IsambardError } from '@/errors/base';
 import { ErrorCode } from '@/errors/codes';
@@ -199,7 +200,8 @@ describe('AmbiguousCalendarMatchError', () => {
             { id: 'uuid-2', label: 'Apple Work' },
         ];
         const error = new AmbiguousCalendarMatchError('server', 'apple', matches);
-        expect(error.message).toBe(
+        expect(error.message).toBe('The given name matches 2 servers. Please use the exact ID.');
+        expect(readerText(error)).toBe(
             'Multiple servers match "apple": "Apple iCloud" (uuid-1), "Apple Work" (uuid-2). Please use the exact ID.'
         );
     });
@@ -210,29 +212,16 @@ describe('AmbiguousCalendarMatchError', () => {
             { id: '/cal/home2', label: 'Home Work' },
         ];
         const error = new AmbiguousCalendarMatchError('calendar', 'home', matches);
-        expect(error.message).toBe(
+        expect(error.message).toBe('The given name matches 2 calendars. Please use the exact ID.');
+        expect(readerText(error)).toBe(
             'Multiple calendars match "home": "Home Calendar" (/cal/home), "Home Work" (/cal/home2). Please use the exact ID.'
         );
     });
 
-    test('should store entityType, input, and matches in context', () => {
+    test('keeps only what was looked for and the number of matches in its context, not the names', () => {
         const matches = [{ id: 'uuid-1', label: 'Apple' }];
         const error = new AmbiguousCalendarMatchError('server', 'apple', matches);
-        expect(error.context.entityType).toBe('server');
-        expect(error.context.input).toBe('apple');
-        expect(error.context.matches).toEqual(matches);
-    });
-
-    test('should store context with entityType, input, and matches', () => {
-        const matches = [{ id: 'uuid-1', label: 'Apple' }];
-        const error = new AmbiguousCalendarMatchError('server', 'apple', matches);
-        expect(error.context).toEqual({ entityType: 'server', input: 'apple', matches });
-    });
-
-    test('should handle empty matches array', () => {
-        const error = new AmbiguousCalendarMatchError('server', 'test', []);
-        expect(error.message).toBe('Multiple servers match "test": . Please use the exact ID.');
-        expect(error.context.matches).toEqual([]);
+        expect(error.context).toEqual({ entityType: 'server', matchCount: 1 });
     });
 
     test('should not be instanceof CaldavAuthError', () => {

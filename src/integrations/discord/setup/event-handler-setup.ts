@@ -14,6 +14,7 @@ import type { IngressGate } from '../ingress-gate';
 import type { MessageCoordinator } from '../message-coordinator';
 import { createUserId, createChannelId, createGuildId, type ExchangeSpeaker } from '../types';
 import { type AnswerClassifier, type QuestionRegistry } from '@/agent';
+import { readerText } from '@/errors';
 import { createReconnectionLoop, type ServiceHealthRegistry } from '@/services';
 import { safeAsyncHandler } from '@/utils';
 
@@ -58,9 +59,8 @@ async function sendRegistryErrorNotification(
             }
         }
     } catch (notificationError) {
-        const notificationErrorMsg = notificationError instanceof Error ? notificationError.message : String(notificationError);
         logger.error({
-            error: notificationErrorMsg,
+            error: notificationError,
             msg:   'Failed to send channel registry error notification to owner',
         });
         // Continue - notification is best-effort
@@ -114,8 +114,7 @@ export function initializeChannelRegistry(
 
                 if(consecutiveFailureCount >= HYDRATION_NOTIFY_THRESHOLD && !notificationSent) {
                     notificationSent = true;
-                    const errorMsg = err instanceof Error ? err.message : String(err);
-                    void sendRegistryErrorNotification(client, responseRouter, errorMsg);
+                    void sendRegistryErrorNotification(client, responseRouter, readerText(err));
                 }
 
                 throw err;
@@ -140,14 +139,13 @@ export function initializeChannelRegistry(
                 msg:        `Channel discovery completed: ${discoveryResult.discovered} new, ${discoveryResult.updated} updated`,
             });
         } catch (error) {
-            const errorMsg = error instanceof Error ? error.message : String(error);
             logger.error({
-                error: errorMsg,
-                msg:   'Channel discovery failed after registry hydration',
+                error,
+                msg: 'Channel discovery failed after registry hydration',
             });
 
             // Send urgent notification to owner via fallback channel
-            await sendRegistryErrorNotification(client, responseRouter, errorMsg);
+            await sendRegistryErrorNotification(client, responseRouter, readerText(error));
         }
 
         // Set up event handlers for channel changes regardless of discovery outcome

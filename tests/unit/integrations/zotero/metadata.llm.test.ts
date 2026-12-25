@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { deferred, fakeClock, json, recordingFetch, status, type FakeHandler, type RecordedCall } from '../../../helpers/zotero-fake';
-import { ZoteroMetadataError } from '@/errors';
+import { readerText, ZoteroMetadataError } from '@/errors';
 import { ArxivResolver } from '@/integrations/zotero/arxiv';
 import { CrossrefResolver } from '@/integrations/zotero/crossref';
 import { parseCitationMeta } from '@/integrations/zotero/html-meta';
@@ -92,7 +92,7 @@ describe('ArxivResolver LLM mutants', () => {
 
         const error = await caughtMetadata(resolver.lookupIds([ID]));
 
-        expect(error.message).toBe(`arXiv lookup failed: export API ${text}; abs page for ${ID} ${text}`);
+        expect(readerText(error)).toBe(`arXiv lookup failed: export API ${text}; abs page for ${ID} ${text}`);
     });
 
     test('a later shorter abs Retry-After does not shorten an existing abs cooldown', async () => {
@@ -117,7 +117,7 @@ describe('ArxivResolver LLM mutants', () => {
         clock.advance(500_000 - (clock.now() - NOW));
         const third = await caughtMetadata(resolver.lookupIds([ID]));
 
-        expect(third.message).toContain('abs page for 1706.03762 backing off (Retry-After)');
+        expect(readerText(third)).toContain('abs page for 1706.03762 backing off (Retry-After)');
         expect(absHits).toBe(2);
     });
 });

@@ -379,7 +379,7 @@ export function createBskyMCPServer(options: BskyMCPServerOptions) {
                                 await sendApprovalRequest(args.text, targetHandle, reply);
                                 return mcpTextResult(`Reply to ${targetHandle} requires approval. Approval request sent to admin.`);
                             } catch (error) {
-                                logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send bsky approval request' });
+                                logger.warn({ error, msg: 'Failed to send bsky approval request' });
                                 return mcpErrorResult(new Error(`Reply to ${targetHandle} requires approval but failed to send approval request to admin. Please try again later.`));
                             }
                         }
@@ -434,7 +434,7 @@ export function createBskyMCPServer(options: BskyMCPServerOptions) {
                         try {
                             await client.markConversationRead(convo.id);
                         } catch (markError) {
-                            logger.warn({ error: markError instanceof Error ? markError.message : String(markError), msg: 'Failed to mark conversation as read' });
+                            logger.warn({ error: markError, msg: 'Failed to mark conversation as read' });
                         }
 
                         // Build DID→handle map from conversation members
@@ -504,7 +504,7 @@ export function createBskyMCPServer(options: BskyMCPServerOptions) {
                                 await sendDMApprovalRequest(args.text, allHandles, convo.id);
                                 return mcpTextResult('DM requires approval. Approval request sent to admin.');
                             } catch (error) {
-                                logger.warn({ error: error instanceof Error ? error.message : String(error), msg: 'Failed to send bsky DM approval request' });
+                                logger.warn({ error, msg: 'Failed to send bsky DM approval request' });
                                 return mcpErrorResult(new Error('DM requires approval but failed to send approval request to admin. Please try again later.'));
                             }
                         }

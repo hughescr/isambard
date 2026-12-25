@@ -275,7 +275,7 @@ describe('createZoteroMCPServer — mcp-b (lines 357-457)', () => {
                 // eslint-disable-next-line no-await-in-loop -- six sequential, independent diagnostic-identity checks; not a hot path
                 const result = await rawHandler(mcp, name)(args);
                 expect(result.isError).toBe(true);
-                expect(mockLogger.warn).toHaveBeenCalledWith({ tool: name, error: 'backend failed' }, 'MCP tool error');
+                expect(mockLogger.warn).toHaveBeenCalledWith({ tool: name, error: new Error('backend failed') }, 'MCP tool error');
             }
         });
     });

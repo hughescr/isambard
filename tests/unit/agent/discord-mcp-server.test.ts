@@ -5,9 +5,11 @@ import type { Client, Message, MessageCreateOptions } from 'discord.js';
 import { createDiscordMCPServer } from '../../../src/agent/discord-mcp-server';
 import type { DiscordMcpChannelRegistry, MCPMessageSearchService } from '../../../src/agent/discord-ports';
 import type { QuestionRegistry } from '../../../src/agent/question-registry';
+import { PathSecurityError } from '../../../src/errors';
 import type { SearchResponse, DiscordSearchResult } from '../../../src/integrations/discord/message-history/types';
 import type { ChannelId, GuildId } from '../../../src/integrations/discord/types';
 import { appendDeliveryCode, decodeDeliveryCode, deliveryTokenForBase, maxContentLengthForDeliveryCode } from '../../../src/utils/delivery-code';
+import { printedCalls } from '../../helpers/printed-log';
 import { mockFsPromises, mockLogger, resetMockFsPrefix, textContent } from '../../setup';
 
 interface ZodShapeEntry {
@@ -236,7 +238,7 @@ describe('createDiscordMCPServer', () => {
         const result = await getToolHandler(createServer(), toolName)(args);
 
         expect(result.isError).toBe(true);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: toolName, error: 'route unavailable' }, 'MCP tool error');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: toolName, error: new Error('route unavailable') }, 'MCP tool error');
     });
 
     test('listChannels reports each channel under its own id, name, guild, mute flag and well-known type', async () => {
@@ -263,7 +265,7 @@ describe('createDiscordMCPServer', () => {
         const result = await getToolHandler(createServer(), 'listChannels')({});
 
         expect(result.isError).toBe(true);
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'listChannels', error: 'registry unavailable' }, 'MCP tool error');
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'listChannels', error: new Error('registry unavailable') }, 'MCP tool error');
     });
 
     test.each(['searchMessages', 'getRecentMessages'])('%s enriches a result batch and safely leaves malformed records alone', async (toolName) => {
@@ -2070,7 +2072,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                 expect(mockLogger.warn).toHaveBeenCalledWith(
                     expect.objectContaining({
                         tool:  'sendDiscordMessage',
-                        error: expect.stringContaining('outside the working directory'),
+                        error: expect.any(PathSecurityError),
                         path:  expect.any(String),
                     }),
                     'Discord tool returned security error'
@@ -4043,12 +4045,27 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
                     channelId:    '123456789012345678',
                     messageId:    'message-123',
                     failedEmojis: [
-                        { emoji: '❤️', error: 'Invalid emoji' },
-                        { emoji: '🚫', error: 'Invalid emoji' },
+                        { emoji: '❤️', error: new Error('Invalid emoji') },
+                        { emoji: '🚫', error: new Error('Invalid emoji') },
                     ],
                 },
                 'Discord tool returned partial error: Some reactions failed'
             );
+        });
+
+        test.each<[string, unknown]>([
+            ['object', { request: { headers: { authorization: 'Bot secret' } }, body: 'Dear Alice' }],
+            ['string', 'Dear Alice'],
+        ])('prints only the type of a reaction failure that is not an error (%s)', async (type, thrown) => {
+            mockLogger.warn.mockClear();
+            const message = { id: 'message-123', react: mock().mockRejectedValue(thrown) };
+            mockClient.channels.fetch = mock(async () => ({ id: '123456789012345678', messages: { fetch: async () => message }, isTextBased: () => true }));
+
+            await getToolHandler(createServer(), 'addReaction')({ channelId: '123456789012345678', messageId: 'message-123', emoji: ['👍'] });
+
+            const [line] = printedCalls('warn');
+            expect(line).toContain(`"failedEmojis":[{"emoji":"👍","error":"[non-Error ${type}]"}]`);
+            expect(line).not.toMatch(/secret|Alice/u);
         });
 
         test('should return error when message not found', async () => {
@@ -4073,7 +4090,7 @@ Delivery: plain text messages go through a durable outbox. The result's "status"
             expect(result.isError).toBe(true);
             expect(textContent(result.content[0])).toBe('Error: Unknown Message');
             expect(mockLogger.warn).toHaveBeenCalledWith(
-                { tool: 'addReaction', error: 'Unknown Message' },
+                { tool: 'addReaction', error: new Error('Unknown Message') },
                 'MCP tool error'
             );
         });

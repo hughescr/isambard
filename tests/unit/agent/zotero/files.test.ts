@@ -1,5 +1,5 @@
 /* eslint-disable n/no-sync -- real filesystem fixtures: node:fs/promises is globally mocked in tests/setup.ts, and these tests exercise real syscalls */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,7 @@ import {
     type ZoteroFileDeps
 } from '../../../../src/agent/zotero/files';
 import type { UrlFetchResult } from '../../../../src/agent/zotero/url-fetch';
-import { ZoteroFileError } from '../../../../src/errors';
+import { withReaderText, ZoteroFileError } from '../../../../src/errors';
 import { FakeZoteroServer, STORAGE, clientFor, json, status, type RecordedCall } from '../../../helpers/zotero-fake';
 
 const PDF = new TextEncoder().encode('%PDF-1.7 paper bytes');
@@ -149,6 +149,20 @@ describe('storePdfs', () => {
         expect(results).toEqual([{ pdf: 'failed: Parent item not found' }]);
     });
 
+    test('reports a create or an upload that fails with the text for the reader', async () => {
+        const { deps } = setup();
+        const input = [{ parentKey: PARENT, title: 'T', filename: 'a.pdf', bytes: PDF }];
+        const failure = withReaderText(new Error('own words'), 'the full answer');
+
+        using upload = spyOn(deps.client, 'uploadAttachmentFile').mockRejectedValue(failure);
+        const [uploaded] = await storePdfs(deps.client, input, deps.now);
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(uploaded.pdf).toStartWith('failed: the full answer; ');
+
+        using _create = spyOn(deps.client, 'createItems').mockRejectedValue(failure);
+        expect(await storePdfs(deps.client, input, deps.now)).toEqual([{ pdf: 'failed: the full answer' }]);
+    });
+
     test('trashes an empty placeholder after a failed upload', async () => {
         const { server, deps } = setup((s) => {
             s.override = call => (call.url.startsWith(`${STORAGE}/upload/`) ? status(400) : undefined);
@@ -282,7 +296,7 @@ describe('attachPdfs', () => {
         const { deps } = setup(undefined, {
             fetchPdf: async (url) => {
                 if(url.includes('bad')) {
-                    throw new ZoteroFileError('https://bad.test/x is not a PDF (text/html)', { reason: 'not_pdf' });
+                    throw withReaderText(new ZoteroFileError('The fetched file is not a PDF', { reason: 'not_pdf' }), 'https://bad.test/x is not a PDF (text/html)');
                 }
                 return { finalUrl: url, kind: 'pdf', bytes: PDF, truncated: false };
             },
@@ -459,5 +473,14 @@ describe('downloadAttachments', () => {
         const result = await downloadAttachments(deps, ['ATTC2345']);
 
         expect(result.skipped).toEqual([{ key: 'ATTC2345', reason: 'Attachment ATTC2345 has no stored file' }]);
+    });
+
+    test('reports a download that fails with the text for the reader', async () => {
+        const { deps } = setup(s => attachment(s, 'ATTC2345', {}, PDF));
+        using _download = spyOn(deps.client, 'downloadAttachmentFile').mockRejectedValue(withReaderText(new Error('own words'), 'the full answer'));
+
+        const result = await downloadAttachments(deps, ['ATTC2345']);
+
+        expect(result.skipped).toEqual([{ key: 'ATTC2345', reason: 'the full answer' }]);
     });
 });

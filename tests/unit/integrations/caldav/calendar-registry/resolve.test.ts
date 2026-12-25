@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { AmbiguousCalendarMatchError } from '@/errors';
+import { AmbiguousCalendarMatchError, readerText } from '@/errors';
 import { resolveServer, resolveCalendar } from '@/integrations/caldav/calendar-registry/resolve';
 import { createCalendarServerId, type CalendarServerEntry } from '@/integrations/caldav/calendar-registry/types';
 
@@ -78,11 +78,8 @@ describe('resolveServer()', () => {
             thrown = e as AmbiguousCalendarMatchError;
         }
         expect(thrown).not.toBeNull();
-        expect(thrown?.context.entityType).toBe('server');
-        expect(thrown?.context.input).toBe('icloud');
-        expect(thrown?.context.matches).toHaveLength(2);
-        expect(thrown?.context.matches.map(m => m.id)).toContain(SERVER_UUID_1);
-        expect(thrown?.context.matches.map(m => m.id)).toContain(SERVER_UUID_2);
+        expect(thrown?.context).toEqual({ entityType: 'server', matchCount: 2 });
+        expect(readerText(thrown)).toBe(`Multiple servers match "icloud": "iCloud" (${SERVER_UUID_1}), "iCloud" (${SERVER_UUID_2}). Please use the exact ID.`);
     });
 
     test('UUID input does not fall back to description matching', () => {
@@ -249,10 +246,7 @@ describe('resolveCalendar()', () => {
             thrown = e as AmbiguousCalendarMatchError;
         }
         expect(thrown).not.toBeNull();
-        expect(thrown?.context.entityType).toBe('calendar');
-        expect(thrown?.context.input).toBe('home');
-        expect(thrown?.context.matches).toHaveLength(2);
-        expect(thrown?.context.matches.map(m => m.id)).toContain('/cal/home-1');
-        expect(thrown?.context.matches.map(m => m.id)).toContain('/cal/home-2');
+        expect(thrown?.context).toEqual({ entityType: 'calendar', matchCount: 2 });
+        expect(readerText(thrown)).toBe('Multiple calendars match "home": "Home" (/cal/home-1), "Home" (/cal/home-2). Please use the exact ID.');
     });
 });

@@ -413,8 +413,7 @@ export class ApprovedOutboundActionBackend {
                 actions.push(parsed.data);
             } else {
                 unreadable++;
-                // Stryker disable next-line llm: zod's ZodError.toString() is defined as () => this.message, so both spellings log the identical string.
-                logger.warn({ item: row, error: parsed.error.message }, `ApprovedOutboundActionBackend.${operation}: failed to parse action`);
+                logger.warn({ actionId: row.id, error: parsed.error, issues: parsed.error.issues.map(({ path, code }) => ({ path, code })) }, `ApprovedOutboundActionBackend.${operation}: failed to parse action`);
             }
         }
         return { actions, unreadable };

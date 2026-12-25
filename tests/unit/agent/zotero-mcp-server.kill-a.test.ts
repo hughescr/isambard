@@ -196,7 +196,7 @@ describe('createZoteroMCPServer (mcp-a: constants, schemas, validation helpers, 
         const result = await callTool(mcp, 'searchLibrary', {});
 
         expect(result.isError).toBe(true);
-        expect(mockLogger.warn).toHaveBeenLastCalledWith({ tool: 'searchLibrary', error: 'boom' }, 'MCP tool error');
+        expect(mockLogger.warn).toHaveBeenLastCalledWith({ tool: 'searchLibrary', error: new Error('boom') }, 'MCP tool error');
     });
 
     test('sends no q/qmode/tags params when none of query, mode or tags is given', async () => {

@@ -17,6 +17,7 @@ import {
 } from '../../../helpers/zotero-fake';
 import {
     InvariantViolationError,
+    readerText,
     ZoteroError,
     ZoteroRateLimitError,
     ZoteroServerError,
@@ -191,7 +192,7 @@ describe('ZoteroRequester response shape', () => {
 
         expect(error).toBeInstanceOf(ZoteroError);
         expect(error).not.toBeInstanceOf(ZoteroServerError);
-        expect((error as Error).message).toBe('Zotero rejected the request to /items (HTTP 499): weird');
+        expect(readerText(error)).toBe('Zotero rejected the request to /items (HTTP 499): weird');
     });
 
     test('API calls treat HTTP 399 as an ordinary response, not a client error', async () => {

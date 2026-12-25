@@ -153,7 +153,7 @@ async function triedOrLogged<T>(deps: PrepareInboundCardDeps, folder: EmailFolde
     try {
         return await retryAsync(operation, deps.retryDeps);
     } catch (error) {
-        logger.warn({ folder, uid, error: error instanceof Error ? error.message : String(error), msg });
+        logger.warn({ folder, uid, error, msg });
         return undefined;
     }
 }
@@ -446,7 +446,8 @@ export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransport
         reply: async (card, text): Promise<void> => {
             const result = await discordCapability.sendText(createChannelId(card.channelId), text, { replyToMessageId: card.messageId, type: 'email_notification' });
             if(result.status === 'failed') {
-                throw new DiscordError(result.error);
+                // The capability logged the failure itself; its text here is Discord's, not ours.
+                throw new DiscordError('The reply under the approval card could not be sent');
             }
             if(result.status === 'unavailable') {
                 throw new ResponseUnavailableError();
@@ -477,7 +478,7 @@ async function sendToAdminChannel(
         }
     } catch (err) {
         logger.error({
-            error: err instanceof Error ? err.message : String(err),
+            error: err,
             msg:   errorMsg,
         });
     }

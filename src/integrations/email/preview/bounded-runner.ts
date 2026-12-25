@@ -1,4 +1,5 @@
 import { buildChildEnvironment, type EnvSource } from '@/config';
+import { EmailPreviewError } from '@/errors';
 
 /** How long a timed-out command gets to exit after SIGTERM before it is sent SIGKILL. */
 export const KILL_GRACE_MS = 1000;
@@ -22,7 +23,7 @@ async function runBounded(source: EnvSource | undefined, cmd: string[], { timeou
             const escalation = setTimeout(() => proc.kill('SIGKILL'), KILL_GRACE_MS);
             const cancelEscalation = (): void => clearTimeout(escalation);
             void proc.exited.then(cancelEscalation).catch(cancelEscalation);
-            reject(new Error(`timed out after ${timeout} ms and was killed`));
+            reject(new EmailPreviewError(`timed out after ${timeout} ms and was killed`));
         }, timeout);
     });
     try {

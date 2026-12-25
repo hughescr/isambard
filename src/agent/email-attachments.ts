@@ -339,7 +339,7 @@ async function describeVideoAttachment(filePath: string, attachmentPath: string,
         });
         return videoResult.metadataMarkdown;
     } catch (videoError) {
-        logger.warn({ error: videoError instanceof Error ? videoError.message : String(videoError), filename: safeFilename, msg: 'Video processing failed, using generic attachment reference' });
+        logger.warn({ error: videoError, filename: safeFilename, msg: 'Video processing failed, using generic attachment reference' });
         return undefined;
     }
 }

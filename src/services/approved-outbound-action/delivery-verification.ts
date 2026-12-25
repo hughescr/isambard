@@ -74,10 +74,6 @@ interface Recheck {
     dueAt:     number
 }
 
-function errorMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-}
-
 /**
  * The ids of other actions of `row`'s type and content that could have been delivered inside its
  * window: from its first claim until its outcome became unknown (its `updatedAt`), widened by
@@ -133,7 +129,7 @@ export function createDeliveryVerification(deps: DeliveryVerificationDeps): Deli
             const answered = await raceDeadline(checking, timeoutMs, () => controller.abort());
             return answered?.value ?? { verdict: 'undetermined', reason: `no answer from the destination within ${timeoutMs / 1000}s` };
         } catch (err: unknown) {
-            return { verdict: 'undetermined', reason: errorMessage(err) };
+            return { verdict: 'undetermined', reason: 'the check of the destination failed', error: err };
         }
     }
 
@@ -175,7 +171,7 @@ export function createDeliveryVerification(deps: DeliveryVerificationDeps): Deli
                     const undecided = recheck?.undecided ?? 0;
                     rechecks.set(revision, { undecided: undecided + 1, dueAt: now() + interval(undecided) });
                     logger.warn(
-                        { actionId: row.id, type: row.type, reason: check.reason, undecidedChecks: undecided + 1 },
+                        { actionId: row.id, type: row.type, reason: check.reason, error: check.error, undecidedChecks: undecided + 1 },
                         'Approved outbound action delivery still unknown; will check its destination again'
                     );
                     continue;

@@ -37,11 +37,6 @@ export interface StartDraftPreviewDeps {
 
 const CLEANUP_NAME = 'email preview server';
 
-function errorText(err: unknown): string {
-    // Stryker disable next-line LlmLogical: an added `&& err.message !== undefined` differs only for an Error whose own message was forced to undefined (Object.defineProperty), never for one built by the engine or this code, whose message is always a string (Error.prototype.message is '').
-    return err instanceof Error ? err.message : String(err);
-}
-
 /** The inbound preview link under `baseUrl`, or undefined while it is unpublished or for a mailbox with no inbound preview. */
 function inboundUrl(baseUrl: string | undefined, folder: EmailFolder, uid: number, token: string): string | undefined {
     const slug = inboundSlugFor(folder);
@@ -86,7 +81,7 @@ async function removeMount(remove: () => Promise<void>): Promise<void> {
     try {
         await remove();
     } catch (err: unknown) {
-        logger.warn({ error: errorText(err), msg: 'Could not remove the draft preview from tailscale serve; the next start replaces it' });
+        logger.warn({ error: err, msg: 'Could not remove the draft preview from tailscale serve; the next start replaces it' });
     }
 }
 
@@ -139,7 +134,7 @@ function startAuto(config: EmailPreviewConfig, deps: StartDraftPreviewDeps): Dra
     }
 
     const published = publish().catch((err: unknown) => {
-        logger.warn({ reason: errorText(err), msg: 'Draft preview disabled; approval cards will carry no preview links' });
+        logger.warn({ error: err, msg: 'Draft preview disabled; approval cards will carry no preview links' });
         return undefined;
     });
 

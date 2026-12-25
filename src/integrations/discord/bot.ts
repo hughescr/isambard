@@ -705,7 +705,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         } catch (err) {
             logger.error({
                 // Stryker disable next-line llm: TypeError is a subclass of Error, so an added `|| err instanceof TypeError` disjunct is implied and cannot flip the result
-                error:           err instanceof Error ? err.message : String(err),
+                error:           err,
                 interactionType: interaction.type,
                 msg:             'Unhandled error in interaction handler',
             });
@@ -1060,7 +1060,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     logger.info({ msg: 'Admin review channel muted in channel registry' });
                 } catch (err) {
                     logger.warn({
-                        error: err instanceof Error ? err.message : String(err),
+                        error: err,
                         msg:   'Failed to mute admin review channel — messages there may reach Izzy',
                     });
                 }
@@ -1187,12 +1187,12 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 if(primaryError === undefined) {
                     primaryError = failure;
                     try {
-                        logger.warn({ error: failure.message, msg: `${phase} failed during bot shutdown` });
+                        logger.warn({ error, msg: `${phase} failed during bot shutdown` });
                     } catch{ /* Preserve the original shutdown failure even if logging fails. */ }
                     return;
                 }
                 try {
-                    logger.warn({ error: failure.message, msg: `${phase} failed after an earlier bot shutdown error` });
+                    logger.warn({ error, msg: `${phase} failed after an earlier bot shutdown error` });
                 } catch{ /* Preserve the first shutdown failure. */ }
             };
             // Stop coordinator if it exists.
@@ -1231,7 +1231,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 } catch (err) {
                     try {
                         logger.warn({
-                            error: err instanceof Error ? err.message : String(err),
+                            error: err,
                             msg:   'Conductor shutdown() failed — continuing with the rest of stop()',
                         });
                     } catch (warningError) {
@@ -1283,7 +1283,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     });
                 }
             } catch (err) {
-                logger.warn({ error: err instanceof Error ? err.message : String(err), msg: 'Reconnect catch-up trigger failed' });
+                logger.warn({ error: err, msg: 'Reconnect catch-up trigger failed' });
             }
         },
 

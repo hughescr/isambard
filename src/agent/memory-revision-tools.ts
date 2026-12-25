@@ -2,7 +2,7 @@ import { tool, type createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpTextResult } from './mcp-helpers';
-import { ItemNotFoundError } from '@/errors';
+import { ItemNotFoundError, readerText } from '@/errors';
 import type { ListRevisionsOptions, MemoryRevision, MemoryToolBackend, RestoreRevisionOutcome, RevisionCause, RevisionSummary } from '@/storage';
 
 type McpToolDefinition = NonNullable<Parameters<typeof createSdkMcpServer>[0]['tools']>[number];
@@ -31,10 +31,6 @@ const REVISION_ID_DESCRIPTION = 'Revision number, as listRevisions shows it';
 
 function errorResult(text: string): CallToolResult {
     return { content: [{ type: 'text' as const, text }], isError: true };
-}
-
-function messageOf(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 /** The word for what happened to the memory: its text was overwritten, or the memory was removed. */
@@ -74,7 +70,7 @@ function listRevisionsTool(ports: MemoryRevisionPorts): McpToolDefinition {
                 const revisions = ports.listRevisions({ path: args.path, query: args.query, limit: args.limit, nowSeconds: Math.floor(Date.now() / 1000) });
                 return mcpTextResult(revisions.length === 0 ? 'No revisions found' : revisions.map(revision => formatSummary(revision)).join('\n\n'));
             } catch (error) {
-                return errorResult(`Error listing revisions: ${messageOf(error)}`);
+                return errorResult(`Error listing revisions: ${readerText(error)}`);
             }
         },
         { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
@@ -91,7 +87,7 @@ function viewRevisionTool(ports: MemoryRevisionPorts): McpToolDefinition {
                 const found = ports.getRevision(args.revision);
                 return found ? mcpTextResult(formatRevision(found)) : errorResult(`Revision ${args.revision} not found`);
             } catch (error) {
-                return errorResult(`Error viewing revision: ${messageOf(error)}`);
+                return errorResult(`Error viewing revision: ${readerText(error)}`);
             }
         },
         { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
@@ -108,7 +104,7 @@ function restoreRevisionTool(backend: MemoryToolBackend): McpToolDefinition {
                 const { item, outcome } = await backend.restoreRevision(args.revision);
                 return mcpTextResult(`Restored revision ${args.revision} to ${item.path}. ${RESTORE_CONSEQUENCE[outcome]}`);
             } catch (error) {
-                return errorResult(error instanceof ItemNotFoundError ? `Revision ${args.revision} not found` : `Error restoring revision: ${messageOf(error)}`);
+                return errorResult(error instanceof ItemNotFoundError ? `Revision ${args.revision} not found` : `Error restoring revision: ${readerText(error)}`);
             }
         },
         { annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } }

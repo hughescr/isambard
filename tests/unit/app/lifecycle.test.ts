@@ -184,7 +184,7 @@ describe('registerSignalHandlers', () => {
         expect(exit).toHaveBeenCalledWith(1);
         expect(clock.pending()).toBe(0);
         expect(logger.error).toHaveBeenCalledWith({
-            error:  'stop failed',
+            error:  new Error('stop failed'),
             signal: 'SIGINT',
             msg:    'Shutdown failed',
         });
@@ -286,13 +286,13 @@ describe('createDiscordRecoveryHandler', () => {
         await Promise.resolve();
 
         expect(logger.warn).toHaveBeenCalledWith({
-            error: 'cache warm failed',
+            error: new Error('cache warm failed'),
             msg:   'Discord recovery phase failed',
         });
         expect(submitCatchUp).not.toHaveBeenCalled();
     });
 
-    test('logs the string form of a non-Error failure', async () => {
+    test('logs a failure that is not an Error', async () => {
         const warmCache = mock(async () => {
             throw 503;
         });
@@ -305,7 +305,7 @@ describe('createDiscordRecoveryHandler', () => {
         await Promise.resolve();
 
         expect(logger.warn).toHaveBeenCalledWith({
-            error: '503',
+            error: 503,
             msg:   'Discord recovery phase failed',
         });
     });
@@ -324,7 +324,7 @@ describe('createDiscordRecoveryHandler', () => {
         await Promise.resolve();
 
         expect(logger.warn).toHaveBeenCalledWith({
-            error: 'catch-up failed',
+            error: new Error('catch-up failed'),
             msg:   'Discord recovery phase failed',
         });
     });
@@ -340,7 +340,7 @@ describe('launchApp', () => {
             order.push(name);
         });
         const app = { start: step('start'), stop: step('stop') };
-        const logger = { error: mock((entry: { error: string, stack?: string, msg: string }) => {
+        const logger = { error: mock((entry: { error: unknown, msg: string }) => {
             order.push(entry.msg);
         }) };
         const exit = mock((code: number) => {
@@ -358,16 +358,16 @@ describe('launchApp', () => {
     });
 
     test.each([
-        ['an Error', new Error('create failed'), 'create failed'],
-        ['a reason that is not an Error', 'create refused', 'create refused'],
-    ])('a build that fails with %s is logged and exits 1; there is nothing to stop', async (_name, failure, error) => {
+        ['an Error', new Error('create failed')],
+        ['a reason that is not an Error', 'create refused'],
+    ])('a build that fails with %s is logged and exits 1; there is nothing to stop', async (_name, failure) => {
         const { order, logger, exit } = makeLaunch();
 
         const create = mock().mockRejectedValue(failure);
         await launchApp({ create, logger, exit });
 
         expect(order).toEqual([FATAL, 'exit 1']);
-        expect(logger.error).toHaveBeenCalledWith({ error, stack: failure instanceof Error ? failure.stack : undefined, msg: FATAL });
+        expect(logger.error).toHaveBeenCalledWith({ error: failure, msg: FATAL });
     });
 
     test('a failed start is stopped, and only then logged with its own reason and ended with exit code 1', async () => {
@@ -388,13 +388,13 @@ describe('launchApp', () => {
         stopping.resolve();
         await launching;
         expect(order).toEqual([FATAL, 'exit 1']);
-        expect(logger.error).toHaveBeenCalledWith({ error: 'start failed', stack: failure.stack, msg: FATAL });
+        expect(logger.error).toHaveBeenCalledWith({ error: failure, msg: FATAL });
     });
 
     test.each([
-        ['an Error', new Error('close failed'), 'close failed'],
-        ['a reason that is not an Error', 'close refused', 'close refused'],
-    ])('a stop after a failed start that fails with %s is logged on its own, before the failure of the start', async (_name, stopFailure, error) => {
+        ['an Error', new Error('close failed')],
+        ['a reason that is not an Error', 'close refused'],
+    ])('a stop after a failed start that fails with %s is logged on its own, before the failure of the start', async (_name, stopFailure) => {
         const { app, logger, exit } = makeLaunch();
         const failure = new Error('start failed');
         app.start.mockRejectedValueOnce(failure);
@@ -403,8 +403,8 @@ describe('launchApp', () => {
         await launchApp({ create: async () => app, logger, exit });
 
         expect(logger.error.mock.calls).toEqual([
-            [{ error, msg: 'Stop after a failed start failed' }],
-            [{ error: 'start failed', stack: failure.stack, msg: FATAL }],
+            [{ error: stopFailure, msg: 'Stop after a failed start failed' }],
+            [{ error: failure, msg: FATAL }],
         ]);
         expect(exit.mock.calls).toEqual([[1]]);
     });

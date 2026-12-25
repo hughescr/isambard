@@ -294,6 +294,26 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
     };
 }
 
+describe('runEntry', () => {
+    test('restricts what the log shows of errors before it launches the application', async () => {
+        const order: string[] = [];
+        const restrict = spyOn(staticAppModule, 'logOnlyOwnErrorTexts').mockImplementation(() => {
+            order.push('restrict the log');
+        });
+        const launch = mock<typeof staticAppModule.launchApp>(async () => {
+            order.push('launch');
+        });
+        try {
+            await staticIndexModule.runEntry(launch);
+        } finally {
+            restrict.mockRestore();
+        }
+
+        expect(order).toEqual(['restrict the log', 'launch']);
+        expect(launch).toHaveBeenCalledExactlyOnceWith({ create: expect.any(Function), logger: mockLogger, exit: expect.any(Function) });
+    });
+});
+
 describe('createApp', () => {
     let spies: ReturnType<typeof spyOn>[];
     /** Every app a test builds, so afterEach can stop it (#181). */
@@ -354,7 +374,7 @@ describe('createApp', () => {
 
         await expect(app.stop()).resolves.toBeUndefined();
         expect(mockLogger.error).toHaveBeenCalledWith({
-            error: 'listener stop failed',
+            error: new Error('listener stop failed'),
             msg:   'Best-effort shutdown failed: email listener',
         });
     });
@@ -448,7 +468,7 @@ describe('createApp', () => {
         expect(close).toHaveBeenCalledTimes(1);
         expect(botStop).toHaveBeenCalledTimes(1);
         expect(mockLogger.error).toHaveBeenCalledWith({
-            error: 'listener stop failed',
+            error: new Error('listener stop failed'),
             msg:   'Best-effort shutdown failed: email listener',
         });
     });
@@ -512,7 +532,7 @@ describe('createApp', () => {
 
         expect(shutdown).toHaveBeenCalledTimes(1);
         expect(cleanUp).toHaveBeenCalledTimes(1);
-        expect(mockLogger.error.mock.calls).toEqual(failure === undefined ? [] : [[{ error: 'tailscale failed', msg: 'Best-effort shutdown failed: email preview server' }]]);
+        expect(mockLogger.error.mock.calls).toEqual(failure === undefined ? [] : [[{ error: new Error('tailscale failed'), msg: 'Best-effort shutdown failed: email preview server' }]]);
     });
 
     test('waits for an in-flight email reconnect before closing its client', async () => {

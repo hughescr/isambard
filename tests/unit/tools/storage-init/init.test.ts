@@ -1,6 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test';
 import path from 'node:path';
 import { run, type StorageInitDeps } from '../../../../tools/storage-init/init';
+import { withReaderText } from '@/errors';
 
 const configured = '/test/configured.sqlite';
 const explicit = '/test/explicit.sqlite';
@@ -115,7 +116,7 @@ describe('storage init', () => {
         const { deps, order, close } = setup();
         deps.openDatabase.mockImplementation((_file, options) => {
             options.onFileReserved();
-            throw new RangeError('schema initialization failed');
+            throw withReaderText(new RangeError('own words'), 'schema initialization failed');
         });
 
         expect(run([explicit], deps)).toBe(1);

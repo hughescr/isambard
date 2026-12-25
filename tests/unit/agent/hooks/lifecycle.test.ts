@@ -28,7 +28,7 @@ describe('createSessionLifecycleHooks', () => {
         expect(mockLogger.error).toHaveBeenCalledWith({
             session_id:      'sess-lifecycle-1',
             hook_event_name: 'StopFailure',
-            error:           'server_error',
+            failure:         'server_error',
             error_details:   undefined,
             msg:             'Agent session stopped with failure',
         });

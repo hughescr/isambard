@@ -40,20 +40,14 @@ export interface ErrorBoundaryRegistration {
 export function registerErrorBoundaries(boundaryLogger: ErrorBoundaryLogger): ErrorBoundaryRegistration {
     const rejectionHandler = (reason: unknown, _promise: Promise<unknown>): void => {
         boundaryLogger.error(
-            {
-                reason: reason instanceof Error ? reason.message : String(reason),
-                stack:  reason instanceof Error ? reason.stack : undefined,
-            },
+            { error: reason },
             'unhandledRejection: a Promise was rejected without a rejection handler'
         );
     };
 
     const exceptionHandler = (err: Error): void => {
         boundaryLogger.error(
-            {
-                err:   err.message,
-                stack: err.stack,
-            },
+            { err },
             'uncaughtException: an uncaught synchronous exception was thrown'
         );
         // Exit with failure code after logging — uncaughtException means the process

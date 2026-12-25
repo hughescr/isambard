@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { describe, test, expect, beforeEach, afterEach, jest, spyOn } from 'bun:test';
 import { ZodError } from 'zod';
+import { printedCalls } from '../../../helpers/printed-log';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
 import { InvariantViolationError } from '@/errors';
@@ -1058,7 +1059,7 @@ describe('ApprovedOutboundActionBackend', () => {
             expect(mockLogger.warn).toHaveBeenCalledTimes(ids.length);
             for(const [index, id] of ids.entries()) {
                 expect(mockLogger.warn.mock.calls[index]).toEqual([
-                    { item: expect.objectContaining({ id }), error: expect.any(String) },
+                    { actionId: id, error: expect.any(ZodError), issues: expect.arrayContaining([{ path: expect.any(Array), code: expect.any(String) }]) },
                     `ApprovedOutboundActionBackend.${operation}: failed to parse action`,
                 ]);
             }
@@ -1073,7 +1074,7 @@ describe('ApprovedOutboundActionBackend', () => {
             function expectUnparseableWarning(operation: string, row: Row): void {
                 expect(mockLogger.warn).toHaveBeenCalledTimes(1);
                 expect(mockLogger.warn).toHaveBeenCalledWith(
-                    { item: { ...row, params: UNPARSEABLE_PARAMS }, error: expect.stringContaining('expected record') },
+                    { actionId: row.id, error: expect.any(ZodError), issues: [{ path: ['params'], code: 'invalid_type' }] },
                     `ApprovedOutboundActionBackend.${operation}: failed to parse action`
                 );
             }
@@ -1116,7 +1117,18 @@ describe('ApprovedOutboundActionBackend', () => {
                     unreadable: 2,
                 });
                 expectUnreadableWarnings('listAll', ['bad-1', 'zzz-bad-2']);
-                expect(mockLogger.warn.mock.calls[0][0]).toEqual({ item: rowFor({ id: 'bad-1' }), error: expect.stringContaining('Invalid UUID') });
+                expect(mockLogger.warn.mock.calls[0][0]).toEqual({ actionId: 'bad-1', error: expect.any(ZodError), issues: [{ path: ['id'], code: 'invalid_format' }] });
+            });
+
+            test('prints nothing of an unreadable row but its id and what is wrong with it', async () => {
+                insertCorrupt('bad-1', { params: '{"text":"Dear Alice"}', last_error: 'the server said: Dear Alice' });
+
+                await backend.listAll();
+
+                expect(printedCalls('warn')).toEqual([
+                    '[WARN] ApprovedOutboundActionBackend.listAll: failed to parse action '
+                    + '{"actionId":"bad-1","error":{"name":"ZodError"},"issues":[{"path":["id"],"code":"invalid_format"}]}',
+                ]);
             });
 
             test('reports no unreadable rows when every row parses, and lists expired rows too', async () => {

@@ -29,6 +29,7 @@ const FIRST_CLAIMED_AT = '2026-03-30T10:00:00.000Z';
 const SETTLED_AT = '2026-03-30T10:02:00.000Z';
 const SETTLED_MS = Date.parse(SETTLED_AT);
 const TIMEOUT_MS = 120_000;
+const CHECK_FAILED = 'the check of the destination failed';
 
 function unverified(overrides: Partial<ApprovedOutboundAction> = {}): UnverifiedApprovedOutboundAction {
     return {
@@ -325,24 +326,24 @@ describe('createDeliveryVerification', () => {
             );
         });
 
-        test('a check that throws counts as undetermined, with the error as the reason', async () => {
+        test('a check that throws counts as undetermined, and its error is logged', async () => {
             checks.bsky_dm.mockImplementation(async () => {
                 throw new Error('Failed to get message log');
             });
 
             expect(await build().verify([unverified()])).toEqual({ delivered: [], requeued: [] });
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: ROW_ID, type: 'bsky_dm', reason: 'Failed to get message log', undecidedChecks: 1 },
+                { actionId: ROW_ID, type: 'bsky_dm', reason: CHECK_FAILED, error: new Error('Failed to get message log'), undecidedChecks: 1 },
                 'Approved outbound action delivery still unknown; will check its destination again'
             );
         });
 
         test.each([
-            ['an Error with a padded message', new Error('  padded message  '), '  padded message  '],
-            ['a padded string', '  padded string  ', '  padded string  '],
-            ['null', null, 'null'],
-            ['undefined', undefined, 'undefined'],
-        ])('a check that throws %s keeps the exact text as the reason', async (_label, thrown, reason) => {
+            ['an Error', new Error('lookup failed')],
+            ['a string', 'plain text'],
+            ['null', null],
+            ['undefined', undefined],
+        ])('a check that throws %s logs what it threw next to our own reason', async (_label, thrown) => {
             checks.bsky_dm.mockImplementation(async () => {
                 throw thrown;
             });
@@ -350,7 +351,7 @@ describe('createDeliveryVerification', () => {
             await build().verify([unverified()]);
 
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: ROW_ID, type: 'bsky_dm', reason, undecidedChecks: 1 },
+                { actionId: ROW_ID, type: 'bsky_dm', reason: CHECK_FAILED, error: thrown, undecidedChecks: 1 },
                 'Approved outbound action delivery still unknown; will check its destination again'
             );
         });
@@ -362,7 +363,7 @@ describe('createDeliveryVerification', () => {
 
             await build().verify([unverified()]);
             expect(logger.warn).toHaveBeenCalledWith(
-                { actionId: ROW_ID, type: 'bsky_dm', reason: 'no client', undecidedChecks: 1 },
+                { actionId: ROW_ID, type: 'bsky_dm', reason: CHECK_FAILED, error: 'no client', undecidedChecks: 1 },
                 'Approved outbound action delivery still unknown; will check its destination again'
             );
         });

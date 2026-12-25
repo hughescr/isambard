@@ -183,10 +183,10 @@ export function isPastSendWindow(action: ApprovedOutboundAction, now: number): b
 
 /**
  * What a look at the destination found. `delivered` and `not-delivered` are definite;
- * `undetermined` (with a reason for the log) means the check could not tell, so nothing is
- * decided and the row is checked again later.
+ * `undetermined` (with a reason for the log, in our own words, and the error if the check threw one)
+ * means the check could not tell, so nothing is decided and the row is checked again later.
  */
-export type DeliveryCheck = { verdict: 'delivered' } | { verdict: 'not-delivered' } | { verdict: 'undetermined', reason: string };
+export type DeliveryCheck = { verdict: 'delivered' } | { verdict: 'not-delivered' } | { verdict: 'undetermined', reason: string, error?: unknown };
 
 /**
  * What a destination check is given: the row's params, its delivery window, and a cancel signal.

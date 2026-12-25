@@ -1,5 +1,6 @@
 import { describe, test, expect, mock, beforeEach, afterEach, jest } from 'bun:test';
 import { AppBskyFeedDefs, XRPCError } from '@atproto/api';
+import { printedError } from '../../../helpers/printed-log';
 import { mockLogger } from '../../../setup';
 import { BskyError, BskyAuthError, BskyRateLimitError, BskyValidationError } from '@/errors';
 import { BlueskyClient, type BlueskyClientApi } from '@/integrations/bsky/client';
@@ -378,13 +379,15 @@ describe('BlueskyClient', () => {
         });
 
         test('throws BskyAuthError on authentication failure (401)', async () => {
-            mockLogin.mockRejectedValueOnce(makeXRPCError(401, 'AuthenticationRequired', 'Invalid credentials'));
+            const refusal = makeXRPCError(401, 'AuthenticationRequired', 'Invalid credentials');
+            mockLogin.mockRejectedValueOnce(refusal);
             const client = new BlueskyClient(CLIENT_OPTIONS);
             await expect(client.login()).rejects.toBeInstanceOf(BskyAuthError);
         });
 
         test('throws BskyRateLimitError on rate limit (429)', async () => {
-            mockLogin.mockRejectedValueOnce(makeXRPCError(429, 'RateLimitExceeded', 'Too many requests'));
+            const refusal = makeXRPCError(429, 'RateLimitExceeded', 'Too many requests');
+            mockLogin.mockRejectedValueOnce(refusal);
             const client = new BlueskyClient(CLIENT_OPTIONS);
             await expect(client.login()).rejects.toBeInstanceOf(BskyRateLimitError);
         });
@@ -822,7 +825,8 @@ describe('BlueskyClient', () => {
             const client = new BlueskyClient(CLIENT_OPTIONS);
 
             await expect(client.getPost('at://malformed/post')).rejects.toMatchObject({
-                context: { originalMessage: expect.stringContaining('Invariant violated in getPost') },
+                context: undefined,
+                cause:   { name: 'InvariantViolationError' },
             });
         });
 
@@ -1384,8 +1388,9 @@ describe('BlueskyClient', () => {
     // -----------------------------------------------------------------------
 
     describe('error mapping', () => {
-        test('auth error includes originalMessage in context', async () => {
-            mockLogin.mockRejectedValueOnce(makeXRPCError(401, 'AuthenticationRequired', 'Invalid credentials'));
+        test('auth error keeps the refusal as its cause and leaves its text out', async () => {
+            const refusal = makeXRPCError(401, 'AuthenticationRequired', 'Invalid credentials');
+            mockLogin.mockRejectedValueOnce(refusal);
             const client = new BlueskyClient(CLIENT_OPTIONS);
             let thrownError: BskyAuthError | undefined;
             try {
@@ -1393,11 +1398,26 @@ describe('BlueskyClient', () => {
             } catch (e) {
                 thrownError = e as BskyAuthError;
             }
-            expect(thrownError?.context).toMatchObject({ originalMessage: 'Invalid credentials' });
+            expect(thrownError?.context).toBeUndefined();
+            expect(thrownError?.cause).toBe(refusal);
         });
 
-        test('rate limit error includes error code in context', async () => {
-            mockLogin.mockRejectedValueOnce(makeXRPCError(429, 'RateLimitExceeded', 'Too many requests'));
+        test.each([
+            [401, { name: 'BskyAuthError', code: 'BSKY_AUTH_ERROR' }],
+            [429, { name: 'BskyRateLimitError', code: 'BSKY_RATE_LIMIT_ERROR' }],
+            [500, { name: 'BskyError', code: 'BSKY_ERROR', context: { status: 500 } }],
+        ])('the log prints no text of a %i answer, neither its message nor its code', async (status, printed) => {
+            mockLogin.mockRejectedValueOnce(makeXRPCError(status, 'Invalid login for alice', 'Dear Alice'));
+
+            const error = await capturedError(async () => new BlueskyClient(CLIENT_OPTIONS).login());
+
+            expect(printedError(error)).toEqual({ message: 'Login failed', cause: { name: expect.any(String), status }, ...printed });
+            expect(JSON.stringify(printedError(error))).not.toMatch(/alice/iu);
+        });
+
+        test('rate limit error keeps the refusal as its cause and leaves its code, which is the server\'s text, out', async () => {
+            const refusal = makeXRPCError(429, 'RateLimitExceeded', 'Too many requests');
+            mockLogin.mockRejectedValueOnce(refusal);
             const client = new BlueskyClient(CLIENT_OPTIONS);
             let thrownError: BskyRateLimitError | undefined;
             try {
@@ -1405,7 +1425,8 @@ describe('BlueskyClient', () => {
             } catch (e) {
                 thrownError = e as BskyRateLimitError;
             }
-            expect(thrownError?.context).toMatchObject({ error: 'RateLimitExceeded' });
+            expect(thrownError?.context).toBeUndefined();
+            expect(thrownError?.cause).toBe(refusal);
         });
 
         test('plain Error logs via logger.error with error context', async () => {
@@ -1432,8 +1453,9 @@ describe('BlueskyClient', () => {
             expect(mockLogger.error).toHaveBeenCalledWith({ err: unknownErr }, expect.any(String));
         });
 
-        test('plain Error context includes originalMessage', async () => {
-            mockLogin.mockRejectedValueOnce(new Error('DNS timeout'));
+        test('a plain Error is kept as the cause and its text is left out', async () => {
+            const failure = new Error('DNS timeout');
+            mockLogin.mockRejectedValueOnce(failure);
             const client = new BlueskyClient(CLIENT_OPTIONS);
             let thrownError: BskyError | undefined;
             try {
@@ -1441,7 +1463,8 @@ describe('BlueskyClient', () => {
             } catch (e) {
                 thrownError = e as BskyError;
             }
-            expect(thrownError?.context).toMatchObject({ originalMessage: 'DNS timeout' });
+            expect(thrownError?.context).toBeUndefined();
+            expect(thrownError?.cause).toBe(failure);
         });
     });
 
@@ -2572,7 +2595,7 @@ describe('BlueskyClient', () => {
             const client = new BlueskyClient({ ...CLIENT_OPTIONS, healthRegistry });
             await client.login();
             const failure = await capturedError(async () => client.sendDirectMessage('convo-001', 'Hi'));
-            expect(failure).toMatchObject({ context: { error: 'ExpiredToken', status: 500 } });
+            expect((failure as BskyError).context).toEqual({ status: 500 });
             expect(classifyFailure(failure)).toBe('ambiguous');
             expect(mockSendEvent).not.toHaveBeenCalled();
         });
@@ -3013,7 +3036,8 @@ describe('BlueskyClient — rate-limit retry behavior', () => {
             const error = await capturedError(() => read(client));
 
             expect(error).toBeInstanceOf(BskyError);
-            expect(error).toMatchObject({ message, context: { originalMessage: 'boom', error: 'InternalServerError', status: 500 } });
+            expect(error).toMatchObject({ message, cause: { message: 'boom' } });
+            expect((error as BskyError).context).toEqual({ status: 500 });
             expect(api).toHaveBeenCalledTimes(1);
         });
 
@@ -3237,7 +3261,8 @@ describe('BlueskyClient — rate-limit retry behavior', () => {
 
             mockLogin.mockRejectedValueOnce(makeXRPCError(401, 'AuthenticationRequired', 'server detail'));
             await expect((client as unknown as BlueskyClient).login()).rejects.toMatchObject({
-                context: { originalMessage: 'server detail', error: 'AuthenticationRequired' },
+                name:  'BskyAuthError',
+                cause: { message: 'server detail' },
             });
         });
 
@@ -3245,13 +3270,15 @@ describe('BlueskyClient — rate-limit retry behavior', () => {
             const client = new BlueskyClient(CLIENT_OPTIONS);
             mockLogin.mockRejectedValueOnce(null);
             const nullError = await capturedError(() => client.login());
-            expect(nullError).toMatchObject({ message: 'Login failed', context: undefined });
+            expect(nullError).toMatchObject({ message: 'Login failed', context: undefined, cause: null });
 
-            mockLogin.mockRejectedValueOnce(Object.assign(new Error('Look-alike'), { status: 401, error: 'AuthenticationRequired' }));
+            const lookAlike = Object.assign(new Error('Look-alike'), { status: 401, error: 'AuthenticationRequired' });
+            mockLogin.mockRejectedValueOnce(lookAlike);
             const lookAlikeError = await capturedError(() => client.login());
             expect(lookAlikeError).toBeInstanceOf(BskyError);
             expect(lookAlikeError).not.toBeInstanceOf(BskyAuthError);
-            expect((lookAlikeError as BskyError).context).toEqual({ originalMessage: 'Look-alike' });
+            expect((lookAlikeError as BskyError).context).toBeUndefined();
+            expect((lookAlikeError as BskyError).cause).toBe(lookAlike);
         });
 
         test('keeps optional normalization fields only when they have meaningful values', async () => {
@@ -3333,7 +3360,7 @@ describe('BlueskyClient — rate-limit retry behavior', () => {
             mockGetPosts.mockResolvedValueOnce({ data: { posts: [undefined] } } as never);
             expect(await capturedError(() => client.getPost('at://invalid'))).toMatchObject({
                 message: 'Failed to fetch post',
-                context: { originalMessage: 'Invariant violated in getPost: posts[0] undefined after posts.length === 0 guard' },
+                cause:   { message: 'Invariant violated in getPost: posts[0] undefined after posts.length === 0 guard' },
             });
 
             mockRichTextState.graphemeLength = 301;

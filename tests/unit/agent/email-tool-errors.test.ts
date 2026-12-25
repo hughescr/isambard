@@ -1,6 +1,5 @@
 import { describe, test, expect, beforeEach } from 'bun:test';
 import {
-    EMAIL_ERROR_LOG_DETAIL_MAX_CHARS,
     EMAIL_TOOL_ERROR_SENTENCES,
     classifyEmailToolError,
     emailToolErrorText,
@@ -11,7 +10,8 @@ import {
     withEmailToolErrorHandling,
     type EmailToolErrorCode
 } from '../../../src/agent/email-tool-errors';
-import { BskyError, EmailProcessingError, WildDuckAuthError, WildDuckError } from '../../../src/errors';
+import { BskyError, EmailProcessingError, WildDuckAuthError, WildDuckError, withReaderText } from '../../../src/errors';
+import { printedCalls } from '../../helpers/printed-log';
 import { mockLogger } from '../../setup';
 
 const httpError = (status: number): WildDuckError => new WildDuckError(`WildDuck API error: ${status} Error: upstream body`, undefined, { status, kind: 'http' });
@@ -98,10 +98,10 @@ describe('failureDetail', () => {
     });
 
     test('a status-less WildDuckError, another service\'s error and any other failure are logged by name, never by message', () => {
-        expect(failureDetail(new WildDuckError('secret body', undefined, { kind: 'timeout' }))).toEqual({ error: 'WildDuckError' });
-        expect(failureDetail(new BskyError('secret body', undefined, { status: 404 }))).toEqual({ error: 'BskyError' });
-        expect(failureDetail(new TypeError('fetch failed'))).toEqual({ error: 'TypeError' });
-        expect(failureDetail('thrown text')).toEqual({ error: 'string' });
+        expect(failureDetail(new WildDuckError('secret body', undefined, { kind: 'timeout' }))).toEqual({ errorName: 'WildDuckError' });
+        expect(failureDetail(new BskyError('secret body', undefined, { status: 404 }))).toEqual({ errorName: 'BskyError' });
+        expect(failureDetail(new TypeError('fetch failed'))).toEqual({ errorName: 'TypeError' });
+        expect(failureDetail('thrown text')).toEqual({ errorName: 'string' });
     });
 });
 
@@ -140,8 +140,9 @@ describe('recordEmailToolFailure', () => {
         mockLogger.warn.mockClear();
     });
 
-    test('logs the tool, code, reference, status, kind, error name and message, and returns the code and reference', () => {
-        const failure = recordEmailToolFailure('getEmailContent', httpError(502), () => 'feedf00d');
+    test('logs the tool, code, reference, status, kind and the error itself, and returns the code and reference', () => {
+        const error = httpError(502);
+        const failure = recordEmailToolFailure('getEmailContent', error, () => 'feedf00d');
 
         expect(failure).toEqual({ code: 'unavailable', reference: 'feedf00d' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
@@ -151,42 +152,36 @@ describe('recordEmailToolFailure', () => {
             reference: 'feedf00d',
             status:    502,
             kind:      'http',
-            error:     'WildDuckError',
-            detail:    'WildDuck API error: 502 Error: upstream body',
+            error,
             msg:       'Email tool failed',
         });
     });
 
-    test('logs no status or kind for an error that has none, and a non-Error by its type and text', () => {
-        recordEmailToolFailure('searchEmail', new TypeError('fetch failed'), () => 'r1');
+    test('logs no status or kind for an error that has none, or for a value that is no error', () => {
+        const error = new TypeError('fetch failed');
+        recordEmailToolFailure('searchEmail', error, () => 'r1');
         recordEmailToolFailure('searchEmail', 'thrown text', () => 'r2');
 
         expect(mockLogger.warn.mock.calls).toEqual([
-            [{ tool: 'searchEmail', code: 'unavailable', reference: 'r1', error: 'TypeError', detail: 'fetch failed', msg: 'Email tool failed' }],
-            [{ tool: 'searchEmail', code: 'unavailable', reference: 'r2', error: 'string', detail: 'thrown text', msg: 'Email tool failed' }],
+            [{ tool: 'searchEmail', code: 'unavailable', reference: 'r1', error, msg: 'Email tool failed' }],
+            [{ tool: 'searchEmail', code: 'unavailable', reference: 'r2', error: 'thrown text', msg: 'Email tool failed' }],
         ]);
     });
 
+    test.each<[string, unknown]>([
+        ['string', 'Dear Alice'],
+        ['object', { request: { headers: { authorization: 'Bearer secret' } }, body: 'Dear Alice' }],
+    ])('prints only the type of a value that is no error (%s)', (type, thrown) => {
+        recordEmailToolFailure('searchEmail', thrown, () => 'r4');
+
+        expect(printedCalls('warn')).toEqual([`[WARN] {"tool":"searchEmail","code":"unavailable","reference":"r4","error":"[non-Error ${type}]","msg":"Email tool failed"}`]);
+    });
+
     test('logs no status or kind from another service\'s error context', () => {
-        recordEmailToolFailure('searchEmail', new BskyError('not found', undefined, { status: 404, kind: 'http' }), () => 'r3');
+        const error = new BskyError('not found', undefined, { status: 404, kind: 'http' });
+        recordEmailToolFailure('searchEmail', error, () => 'r3');
 
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'searchEmail', code: 'unavailable', reference: 'r3', error: 'BskyError', detail: 'not found', msg: 'Email tool failed' });
-    });
-
-    test('logs at most 500 characters of the detail, marking a cut one', () => {
-        recordEmailToolFailure('t', new Error('x'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS)), () => 'r');
-        recordEmailToolFailure('t', new Error('y'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS + 1)), () => 'r');
-
-        const details = mockLogger.warn.mock.calls.map(([entry]) => (entry as { detail: string }).detail);
-        expect(details).toEqual(['x'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS), `${'y'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS)}…`]);
-        expect(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS).toBe(500);
-    });
-
-    test('keeps the first characters of a cut detail, not its last', () => {
-        recordEmailToolFailure('t', new Error(`first${'m'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS)}last`), () => 'r');
-
-        const detail = (mockLogger.warn.mock.calls.at(-1)![0] as { detail: string }).detail;
-        expect(detail).toBe(`first${'m'.repeat(EMAIL_ERROR_LOG_DETAIL_MAX_CHARS - 5)}…`);
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'searchEmail', code: 'unavailable', reference: 'r3', error, msg: 'Email tool failed' });
     });
 
     test('uses a fresh random reference by default', () => {
@@ -214,16 +209,25 @@ describe('withEmailToolErrorHandling', () => {
             content: [{ type: 'text', text: 'deleteDraft failed (unavailable): The mail service is unavailable or failed while handling this, so it is not known whether a change took effect. Check the current state before trying again later; if it keeps failing, tell the admin. Reference: 0badc0de.' }],
             isError: true,
         });
-        expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'deleteDraft', reference: '0badc0de', detail: 'WildDuck API error: 500 Error: upstream body' }));
+        expect(mockLogger.warn).toHaveBeenCalledWith(expect.objectContaining({ tool: 'deleteDraft', reference: '0badc0de', error: expect.any(WildDuckError) }));
     });
 
-    test('shows an Isambard-authored EmailProcessingError as it is, logged by its message', async () => {
+    test('shows an Isambard-authored EmailProcessingError as it is, and logs it', async () => {
+        const error = new EmailProcessingError('Attachment file not found: /tmp/missing.pdf');
         const handler = withEmailToolErrorHandling('sendEmail', async () => {
-            throw new EmailProcessingError('Attachment file not found: /tmp/missing.pdf');
+            throw error;
         });
 
         expect(await handler({})).toEqual({ content: [{ type: 'text', text: 'Error: Attachment file not found: /tmp/missing.pdf' }], isError: true });
-        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'sendEmail', error: 'Attachment file not found: /tmp/missing.pdf', msg: 'Email tool failed' });
+        expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'sendEmail', error, msg: 'Email tool failed' });
+    });
+
+    test('shows the fuller text of an EmailProcessingError that has one', async () => {
+        const handler = withEmailToolErrorHandling('sendEmail', async () => {
+            throw withReaderText(new EmailProcessingError('short'), 'the whole story');
+        });
+
+        expect(await handler({})).toEqual({ content: [{ type: 'text', text: 'Error: the whole story' }], isError: true });
     });
 
     test('passes the tool arguments to the handler', async () => {

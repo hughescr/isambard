@@ -73,14 +73,6 @@ export function encryptStoredPasswords(db: Database, cipher: ColumnCipher): void
 }
 
 /**
- * A database error as plain values for a log line: the logger prints an Error object without its
- * message. Leaves out the stack, the cause and any other property.
- */
-export function databaseErrorForLog(error: unknown): { code: unknown, message: string } {
-    return { code: (error as { code?: unknown }).code, message: String(error) };
-}
-
-/**
  * Rewrites the database file once after passwords were encrypted, so that neither it nor its WAL
  * holds their plain text. A failure is logged and the next start tries again: the live passwords
  * are encrypted already, so calendars work meanwhile.
@@ -94,6 +86,6 @@ export function removePlainTextRemains(db: Database): void {
         writeProgress(db, DONE);
         logger.info({ msg: 'Database file rewritten: no plain-text calendar password remains in it' });
     } catch (error) {
-        logger.warn({ error: databaseErrorForLog(error), msg: 'Could not rewrite the database file; old plain-text calendar passwords can remain in it until a later start succeeds' });
+        logger.warn({ error, msg: 'Could not rewrite the database file; old plain-text calendar passwords can remain in it until a later start succeeds' });
     }
 }

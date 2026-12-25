@@ -1831,7 +1831,7 @@ describe('EmailApprovalInteractionAdapter over mocked operations', () => {
             unrecorded: 'detail for unrecorded',
         }[reason];
         expect(content).toBe(expectedContent);
-        expect(mockLogger.info.mock.calls).toEqual([[{ uid: 42, reason, detail: `detail for ${reason}`, msg: 'Email approval decision refused' }]]);
+        expect(mockLogger.info.mock.calls).toEqual([[{ uid: 42, reason, msg: 'Email approval decision refused' }]]);
     });
 
     test('a private reply is cut to Discord\'s 2000-character limit, and a failed one is only logged', async () => {

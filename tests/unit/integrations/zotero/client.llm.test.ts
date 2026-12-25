@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { FakeZoteroServer, TEST_API_KEY, fakeKey, json, type RecordedCall } from '../../../helpers/zotero-fake';
-import { InvariantViolationError, ZoteroError } from '@/errors';
+import { InvariantViolationError, withReaderText, ZoteroError } from '@/errors';
 import { ZoteroClient } from '@/integrations/zotero/client';
 
 function setup(configure?: (server: FakeZoteroServer) => void) {
@@ -90,12 +90,13 @@ describe('ZoteroClient LLM mutants: values passed through verbatim', () => {
     test.each([
         // eslint-disable-next-line unicorn/error-message -- the empty message is the input under test
         ['an Error with an empty message', new Error(''), ''],
+        ['an Error with a fuller text for the reader', withReaderText(new Error('own words'), 'the full text'), 'the full text'],
         ['a string', 'boom', 'boom'],
         ['undefined', undefined, 'undefined'],
         ['a symbol', Symbol('s'), 'Symbol(s)'],
         ['a plain object', { a: 1 }, '[object Object]'],
         ['a number', 42, '42'],
-    ] as [string, unknown, string][])('a re-read that rejects with %s is reported through String()', async (_label, thrown, text) => {
+    ] as [string, unknown, string][])('a re-read that rejects with %s is reported by its text for the reader', async (_label, thrown, text) => {
         const { client } = setup();
         jest.spyOn(ZoteroClient.prototype, 'getItems').mockRejectedValueOnce(thrown);
 

@@ -20,8 +20,8 @@
  */
 
 import type { LimitFunction } from 'p-limit';
-import { UNAVAILABLE, errorMessage, libraryIndex, loadTemplates, markExisting } from './add-papers';
-import { ZoteroError, ZoteroNotFoundError } from '@/errors';
+import { UNAVAILABLE, libraryIndex, loadTemplates, markExisting } from './add-papers';
+import { readerText, ZoteroError, ZoteroNotFoundError } from '@/errors';
 import {
     DATE_FIELDS,
     STRUCTURAL_FIELDS,
@@ -150,7 +150,7 @@ function isSame(a: Identity, b: Identity): boolean {
 function prepare(input: ItemInput, template: Record<string, unknown> | Error, options: AddItemsOptions): Prepared {
     const { itemType, title, date, creators, fields: others } = input;
     if(template instanceof Error) {
-        return { error: `no Zotero template for ${itemType}: ${template.message}` };
+        return { error: `no Zotero template for ${itemType}: ${readerText(template)}` };
     }
     const named: Record<string, string> = {
         [itemFieldName(template, TITLE_FIELDS) ?? 'title']: title,
@@ -202,7 +202,7 @@ async function confirm(client: ZoteroClient, pending: Map<string, Pending>, refu
         // With nothing pending this makes no request.
         ({ missing } = await client.getItems(missing));
     } catch (error) {
-        unread = errorMessage(error);
+        unread = readerText(error);
     }
     const check = unread === undefined ? 'It was not there when checked, but may still appear' : `Checking for it failed (${unread})`;
     for(const [key, { result, problem }] of pending) {
@@ -243,7 +243,7 @@ async function create(client: ZoteroClient, entries: ToCreate[]): Promise<void> 
     } catch (error) {
         refused = isRefusal(error);
         for(const entry of pending.values()) {
-            entry.problem = errorMessage(error);
+            entry.problem = readerText(error);
         }
     }
     await confirm(client, pending, refused);
@@ -313,7 +313,7 @@ async function run({ client }: AddItemsDeps, inputs: ItemInput[], options: AddIt
     } catch (error) {
         for(const [i, entry] of prepared.entries()) {
             if('item' in entry) {
-                results[i]!.error = `${UNAVAILABLE}: ${errorMessage(error)}; nothing was added`;
+                results[i]!.error = `${UNAVAILABLE}: ${readerText(error)}; nothing was added`;
             }
         }
         return results;

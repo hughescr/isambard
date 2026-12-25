@@ -10,7 +10,7 @@ import {
 } from '../../../../src/integrations/discord/contact-commands';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../setup';
-import { ContactNotFoundError, ContactLastIdentifierError } from '@/errors';
+import { ContactNotFoundError, ContactLastIdentifierError, withReaderText } from '@/errors';
 import { ContactBackend, contactFingerprint, createPersonId, type Contact, type ContactChangeRequest, PersonAllowlist, type PersonId } from '@/storage';
 
 // ---------------------------------------------------------------------------
@@ -761,7 +761,7 @@ describe('ContactCommandHandler - link subcommand', () => {
 
     test('replies with generic error message on other errors', async () => {
         backend.addIdentifier.mockImplementation(async () => {
-            throw new Error('Unknown failure');
+            throw withReaderText(new Error('own words'), 'Unknown failure');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'link', {
             person:   'alice-wonderland',
@@ -794,7 +794,7 @@ describe('ContactCommandHandler - link subcommand', () => {
 
     test('unwraps an Error message rather than stringifying the error object in the link failure reply', async () => {
         backend.addIdentifier.mockImplementation(async () => {
-            throw new Error('Unknown failure');
+            throw withReaderText(new Error('own words'), 'Unknown failure');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'link', {
             person:   'alice-wonderland',
@@ -1166,7 +1166,7 @@ describe('ContactCommandHandler - show subcommand', () => {
 
     test('replies with error message when backend throws', async () => {
         backend.getContact.mockImplementation(async () => {
-            throw new Error('Backend error');
+            throw withReaderText(new Error('own words'), 'Backend error');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'show', {
             person: 'alice-wonderland',
@@ -1211,7 +1211,7 @@ describe('ContactCommandHandler - show subcommand', () => {
 
     test('unwraps an Error message rather than its name or the stringified error in the show failure reply', async () => {
         backend.getContact.mockImplementation(async () => {
-            throw new Error('Backend error');
+            throw withReaderText(new Error('own words'), 'Backend error');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'show', {
             person: 'alice-wonderland',
@@ -1722,7 +1722,7 @@ describe('ContactCommandHandler - delete subcommand', () => {
 
     test('replies with error on backend failure', async () => {
         backend.getContact.mockImplementation(async () => {
-            throw new Error('Backend error');
+            throw withReaderText(new Error('own words'), 'Backend error');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'delete', {
             person: 'alice-wonderland',
@@ -2000,7 +2000,7 @@ describe('ContactCommandHandler - edit subcommand', () => {
     test('replies with error on putContact failure', async () => {
         backend.getContact.mockImplementation(async () => SAMPLE_CONTACT);
         backend.putContact.mockImplementation(async () => {
-            throw new Error('database failure');
+            throw withReaderText(new Error('own words'), 'database failure');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'edit', {
             person: 'alice-wonderland',
@@ -2009,9 +2009,7 @@ describe('ContactCommandHandler - edit subcommand', () => {
 
         await handler.handle(asChatInput);
 
-        expect(editReply).toHaveBeenCalledWith(
-            expect.objectContaining({ content: expect.stringContaining('Failed to edit contact') as unknown as string })
-        );
+        expect(editReply).toHaveBeenCalledWith({ content: 'Failed to edit contact: database failure' });
         expect(mockLogger.error).toHaveBeenCalledWith(expect.objectContaining({
             personRaw: 'alice-wonderland',
             msg:       'Failed to edit contact',
@@ -2100,7 +2098,7 @@ describe('Contact command public response contracts', () => {
         const backend = createMockBackend();
         const handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
         backend.createWithFreeId.mockImplementation(() => {
-            throw new Error('storage rejected contact');
+            throw withReaderText(new Error('own words'), 'storage rejected contact');
         });
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'add', { name: 'Alice' });
 
@@ -2473,7 +2471,7 @@ describe('Contact command mutation regression contracts', () => {
         const backend = createMockBackend();
         const approvals = new ContactApprovalHandler(backend as unknown as ContactBackend);
         const handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID, approvals);
-        backend.getContact.mockRejectedValue(new Error('storage offline'));
+        backend.getContact.mockRejectedValue(withReaderText(new Error('own words'), 'storage offline'));
         const { asChatInput, editReply } = createMockInteraction(ADMIN_USER_ID, 'delete', { person: 'alice-wonderland' });
 
         await handler.handle(asChatInput);
@@ -2486,7 +2484,7 @@ describe('Contact command error response contracts', () => {
     test('returns the message from an unlink failure and identifies the missing contact', async () => {
         const backend = createMockBackend();
         const handler = new ContactCommandHandler(backend as unknown as ContactBackend, ADMIN_USER_ID);
-        backend.removeIdentifier.mockRejectedValueOnce(new Error('storage offline'));
+        backend.removeIdentifier.mockRejectedValueOnce(withReaderText(new Error('own words'), 'storage offline'));
         const generic = createMockInteraction(ADMIN_USER_ID, 'unlink', { person: 'alice', platform: 'email', id: 'alice@example.com' });
 
         await handler.handle(generic.asChatInput);

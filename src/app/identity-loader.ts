@@ -26,8 +26,7 @@ export async function loadIdentityContext(
         try {
             return await contextBuilder.loadCoreIdentity() || 'Isambard - AI Assistant';
         } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : String(error);
-            logger.warn(`Failed to load identity context: ${errorMessage}`);
+            logger.warn({ error, msg: 'Failed to load identity context' });
             return 'Isambard - AI Assistant';
         }
     }

@@ -405,7 +405,7 @@ describe('DiscordCapabilityImpl.sendToChannel', () => {
             progress:    { attemptCount: 0, outcome: 'unknown', lastError: 'Discord error', deliveryToken: expect.any(String) },
         });
         expect(logger.warn).toHaveBeenCalledTimes(1);
-        expect(logger.warn).toHaveBeenCalledWith({ error: 'Discord error', channelId: 'channel-1' }, 'Discord send failed, attempting outbox queue');
+        expect(logger.warn).toHaveBeenCalledWith({ error: new Error('Discord error'), channelId: 'channel-1' }, 'Discord send failed, attempting outbox queue');
     });
 
     test('wakes the drainer only after a failed send is queued, since Discord may stay online', async () => {
@@ -924,7 +924,7 @@ describe('DiscordCapabilityImpl.fetchChannel', () => {
 
         const result = await cap.fetchChannel(createChannelId('ch-1'));
         expect(result).toBeNull();
-        expect(logger.warn).toHaveBeenCalledWith({ error: 'network error', channelId: 'ch-1' }, 'Discord fetchChannel failed, returning null');
+        expect(logger.warn).toHaveBeenCalledWith({ error: new Error('network error'), channelId: 'ch-1' }, 'Discord fetchChannel failed, returning null');
     });
 
     test('when Discord says that the channel does not exist: passes its error on', async () => {

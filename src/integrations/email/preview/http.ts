@@ -38,11 +38,6 @@ export function text(status: number, message: string, headers: Record<string, st
     return respond(status, message, { 'Content-Type': 'text/plain; charset=utf-8', ...headers });
 }
 
-export function errorText(err: unknown): string {
-    // Stryker disable next-line LlmLogical: an added `&& err.message !== undefined` differs only for an Error whose own message was forced to undefined (Object.defineProperty), never for one built by the engine or this code, whose message is always a string (Error.prototype.message is '').
-    return err instanceof Error ? err.message : String(err);
-}
-
 /**
  * The checks every preview request starts with: GET only (405), then the optional Tailscale login
  * allowlist (403). Undefined when the request passes both.
@@ -58,9 +53,9 @@ export function refuseRequest(request: Request, allowedLogins: readonly string[]
     return undefined;
 }
 
-/** The log fields that describe a failure: its message, which is what the draft preview logs. */
-function failureFields(err: unknown): Record<string, unknown> {
-    return { error: errorText(err) };
+/** The log fields that describe a failure: the error itself, which is what the draft preview logs. */
+function failureFields(error: unknown): Record<string, unknown> {
+    return { error };
 }
 
 export interface AttachmentResponseOptions {
@@ -77,7 +72,7 @@ export interface AttachmentResponseOptions {
     logFields:          Record<string, unknown>
     /** The warn line's message when WildDuck cannot be read. */
     logMessage:         string
-    /** The log fields that describe the failure; by default its message as `error`. */
+    /** The log fields that describe the failure; by default the error as `error`. */
     describeFailure?:   (err: unknown) => Record<string, unknown>
     /** The body of the 502 when WildDuck cannot be read. */
     failureText:        string

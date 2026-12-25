@@ -138,7 +138,7 @@ describe('createBskyMCPServer', () => {
 
         expect(result.isError).toBe(true);
         expect(mockLogger.warn).toHaveBeenCalledWith(
-            { tool: toolName, error: failure.message },
+            { tool: toolName, error: failure },
             'MCP tool error'
         );
     });
@@ -163,7 +163,7 @@ describe('createBskyMCPServer', () => {
 
         expect(result.isError).toBe(true);
         expect(mockLogger.warn).toHaveBeenCalledWith(
-            { tool: toolName, error: failure.message },
+            { tool: toolName, error: failure },
             'MCP tool error'
         );
     });
@@ -319,7 +319,7 @@ describe('createBskyMCPServer', () => {
 
             expect(result.isError).toBe(true);
             expect(textContent(result.content[0])).toBe('Error: Network error');
-            expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'getFeed', error: 'Network error' }, 'MCP tool error');
+            expect(mockLogger.warn).toHaveBeenCalledWith({ tool: 'getFeed', error: new Error('Network error') }, 'MCP tool error');
         });
 
         test('should handle non-Error rejection', async () => {
@@ -1506,7 +1506,7 @@ describe('createBskyMCPServer', () => {
             expect(result.isError).toBe(true);
             expect(textContent(result.content[0])).toContain('failed to send approval request');
             expect(mockLogger.warn).toHaveBeenCalledWith({
-                error: 'Discord unavailable',
+                error: new Error('Discord unavailable'),
                 msg:   'Failed to send bsky approval request',
             });
         });
@@ -1988,7 +1988,7 @@ describe('createBskyMCPServer', () => {
             const parsed = JSON.parse(textContent(result.content[0])) as { messages: unknown[] };
             expect(parsed.messages).toHaveLength(1);
             expect(mockLogger.warn).toHaveBeenCalledWith({
-                error: 'Mark read failed',
+                error: new Error('Mark read failed'),
                 msg:   'Failed to mark conversation as read',
             });
         });
@@ -2313,7 +2313,7 @@ describe('createBskyMCPServer', () => {
             expect(result.isError).toBe(true);
             expect(textContent(result.content[0])).toContain('DM requires approval but failed to send approval request to admin. Please try again later.');
             expect(mockLogger.warn).toHaveBeenCalledWith({
-                error: 'Discord channel not found',
+                error: new Error('Discord channel not found'),
                 msg:   'Failed to send bsky DM approval request',
             });
         });

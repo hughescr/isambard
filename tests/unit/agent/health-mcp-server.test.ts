@@ -50,7 +50,7 @@ describe('createHealthMCPServer', () => {
 
             expect(result.isError).toBe(true);
             expect(mockLogger.warn).toHaveBeenCalledWith(
-                { tool: 'getServiceHealth', error: 'registry unavailable' },
+                { tool: 'getServiceHealth', error: new Error('registry unavailable') },
                 'MCP tool error'
             );
         });

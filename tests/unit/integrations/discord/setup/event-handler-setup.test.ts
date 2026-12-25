@@ -9,6 +9,7 @@
 import { describe, test, expect, mock, spyOn, afterEach, beforeEach, jest } from 'bun:test';
 import * as loggerModule from '@hughescr/logger';
 import type { Client, Message } from 'discord.js';
+import { withReaderText } from '@/errors';
 import * as channelRegistryModule from '@/integrations/discord/channel-registry/discovery';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
 import { ResponseRouter } from '@/integrations/discord/channel-registry/response-router';
@@ -223,7 +224,7 @@ describe('initializeChannelRegistry', () => {
         const client         = makeClient();
         const responseRouter = makeResponseRouter();
 
-        const discoverError = new Error('dns failure');
+        const discoverError = withReaderText(new Error('own words'), 'dns failure');
         spies.push(
             spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(discoverError),
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
@@ -321,7 +322,7 @@ describe('initializeChannelRegistry', () => {
         expect(send.mock.calls as unknown[]).toEqual([['error message']]);
     });
 
-    test('logs a non-Error send rejection by its plain text', async () => {
+    test('logs a send rejection that is not an Error as it is', async () => {
         const registry = makeRegistry(Promise.resolve());
         const client = makeClient(jest.fn().mockRejectedValue('send exploded'));
         const errorSpy = spyOn(loggerModule.logger, 'error');
@@ -387,7 +388,7 @@ describe('initializeChannelRegistry', () => {
 
         spies.push(
             errorSpy,
-            spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('dns failure')),
+            spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(withReaderText(new Error('own words'), 'dns failure')),
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockReturnValue(undefined)
         );
 
@@ -397,9 +398,8 @@ describe('initializeChannelRegistry', () => {
             await Promise.resolve();
         }
 
-        // The Error's own message (not its stack, not an `Error: `-prefixed toString) reaches the operator log.
         expect(errorSpy).toHaveBeenCalledWith({
-            error: 'send exploded',
+            error: new Error('send exploded'),
             msg:   'Failed to send channel registry error notification to owner',
         });
     });
@@ -414,7 +414,7 @@ describe('initializeChannelRegistry', () => {
         const responseRouter = makeResponseRouter();
 
         spies.push(
-            spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(new Error('dns failure')),
+            spyOn(channelRegistryModule, 'discoverAllChannels').mockRejectedValue(withReaderText(new Error('own words'), 'dns failure')),
             spyOn(channelRegistryModule, 'setupChannelEventHandlers').mockImplementation(() => {
                 callOrder.push('setupChannelEventHandlers');
             })
@@ -529,7 +529,7 @@ describe('initializeChannelRegistry', () => {
         const healthRegistry = makeHealthRegistry();
 
         // warmCache always throws
-        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('database down'));
+        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(withReaderText(new Error('own words'), 'database down'));
 
         spies.push(
             spyOn(channelRegistryModule, 'discoverAllChannels').mockResolvedValue({ discovered: 0, updated: 0, errors: [] }),
@@ -640,7 +640,7 @@ describe('initializeChannelRegistry', () => {
         const healthRegistry = makeHealthRegistry();
 
         // A plain Error — NOT a TypeError — so `err instanceof Error` is the only branch that reads .message.
-        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(new Error('database down'));
+        (registry.warmCache as ReturnType<typeof mock>).mockRejectedValue(withReaderText(new Error('own words'), 'database down'));
         // Pin the backoff jitter so the retry delays are exactly 1000 / 2000 / 4000ms.
         spies.push(
             spyOn(Math, 'random').mockReturnValue(0.5),
