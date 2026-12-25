@@ -7,9 +7,7 @@ import {
     createGuildId,
     createChannelId,
     createUserId,
-    isGuildId,
-    isChannelId,
-    isUserId,
+
     channelScopeSchema,
     DM_SCOPE,
     isDmScope,
@@ -20,9 +18,9 @@ import {
 } from '@/integrations/discord/types';
 
 const idSchemas = [
-    ['GuildId', guildIdSchema, '123456789012345678', 12_345, createGuildId, isGuildId, 'Discord ID must be a decimal snowflake'],
-    ['ChannelId', channelIdSchema, '987654321098765432', 98_765, createChannelId, isChannelId, 'Channel ID cannot be empty'],
-    ['UserId', userIdSchema, '111222333444555666', 11_122, createUserId, isUserId, 'User ID cannot be empty'],
+    ['GuildId', guildIdSchema, '123456789012345678', 12_345, createGuildId, 'Discord ID must be a decimal snowflake'],
+    ['ChannelId', channelIdSchema, '987654321098765432', 98_765, createChannelId, 'Channel ID cannot be empty'],
+    ['UserId', userIdSchema, '111222333444555666', 11_122, createUserId, 'User ID cannot be empty'],
 ] as const;
 
 describe('branded ID schemas', () => {
@@ -31,7 +29,7 @@ describe('branded ID schemas', () => {
         expect(result.success).toBe(true);
     });
 
-    test.each(idSchemas)('%s schema should reject empty string with its documented diagnostic', (_name, schema, _validId, _invalidNumber, _create, _is, emptyDiagnostic) => {
+    test.each(idSchemas)('%s schema should reject empty string with its documented diagnostic', (_name, schema, _validId, _invalidNumber, _create, emptyDiagnostic) => {
         const result = schema.safeParse('');
         expect(result.success).toBe(false);
         if(!result.success) {
@@ -163,27 +161,5 @@ describe('ID creator functions', () => {
         // Non-string input
         // @ts-expect-error - testing runtime validation
         expect(() => creator(invalidNumber)).toThrow();
-    });
-});
-
-describe('ID predicate functions', () => {
-    test.each(idSchemas)('is%s should return true for valid ID', (_name, _schema, validId, _invalidNumber, creator, predicate) => {
-        // Valid branded type
-        const id = creator(validId);
-        expect(predicate(id)).toBe(true);
-
-        // Valid string
-        expect(predicate(validId)).toBe(true);
-    });
-
-    test.each(idSchemas)('is%s should return false for invalid input', (_name, _schema, _validId, invalidNumber, _creator, predicate) => {
-        // Empty string
-        expect(predicate('')).toBe(false);
-
-        // Non-string values
-        expect(predicate(invalidNumber)).toBe(false);
-        expect(predicate(null)).toBe(false);
-        expect(predicate(undefined)).toBe(false);
-        expect(predicate({})).toBe(false);
     });
 });

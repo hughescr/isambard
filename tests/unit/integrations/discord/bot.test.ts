@@ -14,7 +14,7 @@ import { createConductor } from '@/agent/session/conductor';
 import { createLedgerStore } from '@/agent/session/ledger';
 import { createProducerJoin, createSessionSupervisor, startSessions, stopSessions, type SessionSupervisor } from '@/app/runtime';
 import { createStartupChain } from '@/app/startup-chain';
-import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
+import { retryConfigSchema } from '@/config/retry-config';
 import { DEFAULT_TASK_BOARD_CONFIG, sessionConfigSchema, type DiscordConfig } from '@/config/schemas';
 import { InvariantViolationError } from '@/errors';
 import type { AllowlistCommandHandler } from '@/integrations/discord/allowlist-commands';
@@ -187,9 +187,9 @@ describe('createDiscordBot', () => {
 
     // Setup common mocks
     const mockConfig: DiscordConfig = {
-        botToken:      'test-bot-token',
-        applicationId: 'test-app-id',
-        homeGuildId:   createGuildId('111222333444555666'),
+        botToken: 'test-bot-token',
+
+        homeGuildId: createGuildId('111222333444555666'),
     };
 
     const mockChannelRegistry = {
@@ -656,8 +656,8 @@ describe('createDiscordBot', () => {
             return {
                 ...mockConfig,
                 presence: {
-                    updateThrottleMs:      2000,
-                    idleTimeoutMs:         60_000,
+                    updateThrottleMs: 2000,
+
                     idleRefreshIntervalMs: 300_000,
                 },
             };
@@ -692,8 +692,8 @@ describe('createDiscordBot', () => {
             const call = setupConductorPresenceSpy.mock.calls[0]?.[0];
             expect(call.identityContext).toBe('Test identity');
             expect(call.presenceConfig).toEqual({
-                updateThrottleMs:      2000,
-                idleTimeoutMs:         60_000,
+                updateThrottleMs: 2000,
+
                 idleRefreshIntervalMs: 300_000,
             });
         });
@@ -939,7 +939,7 @@ describe('createDiscordBot', () => {
             let reactionSawSubscribedPresence: boolean | undefined;
             try {
                 const bot = createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
@@ -1097,9 +1097,9 @@ describe('createDiscordBot', () => {
             const perchConductor = makeFakeConductor();
             const deps = conductorDeps({ ledgerStore, perchConductor, perchLedgerStore, perchJournal: { append: mock(() => undefined), readSince: mock(() => []) } });
             const bot = createDiscordBot({
-                config:           { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                config:           { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                 client, channelRegistry, identityContext:  'Test identity',
-                perchConfig:      { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45 },
+                perchConfig:      { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45 },
                 questionRegistry: { stop: failure('question registry') } as unknown as DiscordBotOptions['questionRegistry'],
                 ...deps,
             });
@@ -1720,7 +1720,7 @@ describe('createDiscordBot', () => {
                 spyOn(taskBoardSetupModule, 'setupTaskBoard').mockReturnValue(taskBoard)
             );
             const bot = createDiscordBot({
-                config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                 client,
                 channelRegistry,
                 identityContext: 'Test identity',
@@ -1978,7 +1978,7 @@ describe('createDiscordBot', () => {
 
         describe('P11: ledger-driven ring buffers', () => {
             const minimalPerchConfig = {
-                enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45,
+                enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45,
             };
 
             /** Spies on `agentModule.LiveSignals`'s constructor and captures the `getRecentTools`/`getRecentChannels` closures it was built with. */
@@ -2166,7 +2166,7 @@ describe('createDiscordBot', () => {
                 const deps = conductorDeps({ ledgerStore, perchLedgerStore });
 
                 createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
@@ -2192,7 +2192,7 @@ describe('createDiscordBot', () => {
                 const deps = conductorDeps({ conversationConductor: undefined });
 
                 createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
@@ -2219,7 +2219,7 @@ describe('createDiscordBot', () => {
                 const deps = conductorDeps({ ledgerStore });
 
                 createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
@@ -2246,7 +2246,7 @@ describe('createDiscordBot', () => {
                 const deps = conductorDeps({ ledgerStore });
 
                 createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
@@ -2275,11 +2275,11 @@ describe('createDiscordBot', () => {
                 const isPerchPaused = (): boolean => true;
 
                 createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
-                    perchConfig:     { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
+                    perchConfig:     { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     isPerchPaused,
                     ...deps,
                 });
@@ -2306,11 +2306,11 @@ describe('createDiscordBot', () => {
                 const isPerchPaused = (): boolean => true;
 
                 createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
-                    perchConfig:     { enabled: false, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
+                    perchConfig:     { enabled: false, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     isPerchPaused,
                     ...deps,
                 });
@@ -2336,7 +2336,7 @@ describe('createDiscordBot', () => {
                 const deps = conductorDeps({ ledgerStore });
 
                 const bot = createDiscordBot({
-                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                    config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                     client,
                     channelRegistry: mockChannelRegistry,
                     identityContext: 'Test identity',
@@ -2382,7 +2382,7 @@ describe('createDiscordBot', () => {
                     const deps = conductorDeps({ ledgerStore });
 
                     createDiscordBot({
-                        config:          { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                        config:          { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                         client,
                         channelRegistry: mockChannelRegistry,
                         identityContext: 'Test identity',
@@ -2465,7 +2465,7 @@ describe('createDiscordBot', () => {
                     config:          { ...mockConfig, taskBoard: { enabled: true, editIntervalMs: 250, refreshIntervalMs: 750 } },
                     client,
                     channelRegistry: mockChannelRegistry,
-                    perchConfig:     { enabled: true, timezone: 'Pacific/Auckland', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
+                    perchConfig:     { enabled: true, timezone: 'Pacific/Auckland',  slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                     ...deps,
                 });
 
@@ -2644,7 +2644,7 @@ describe('createDiscordBot', () => {
 
         describe('Perch conductor (P12)', () => {
             const minimalPerchConfig = {
-                enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2,
+                enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2,
             };
 
             function fakePerchDriver() {
@@ -3036,7 +3036,7 @@ describe('createDiscordBot', () => {
                     ledgerStore:  ledger,
                     logger:       mockLogger,
                     config:       sessionConfigSchema.parse({}),
-                    retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+                    retryPolicy:  retryConfigSchema.parse({}).claude,
                     resumeStore:  new FakeResumeStore(),
                     buildOptions: () => ({}),
                 });
@@ -3253,7 +3253,7 @@ describe('createDiscordBot', () => {
                 });
 
                 createDiscordBot({
-                    config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 }, setPerchWakeTurnDelivery, ...deps,
+                    config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 }, setPerchWakeTurnDelivery, ...deps,
                 });
                 await triggerReady(client);
 
@@ -3314,7 +3314,7 @@ describe('createDiscordBot', () => {
                 });
 
                 createDiscordBot({
-                    config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 }, ...deps,
+                    config: mockConfig, client, channelRegistry: mockChannelRegistry, perchConfig: { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 }, ...deps,
                 });
 
                 await expect(triggerReady(client)).resolves.toBeUndefined();
@@ -3423,12 +3423,12 @@ describe('createDiscordBot', () => {
             );
             const channelRegistry = { ...mockChannelRegistry, ensureMuted: mock(push('mute')), startHydration: mock(push('registry')) } as unknown as ChannelRegistryManager;
             const bot = buildBot({
-                config:               { ...mockConfig, presence: { updateThrottleMs: 12_000, idleTimeoutMs: 60_000, idleRefreshIntervalMs: 300_000 } },
+                config:               { ...mockConfig, presence: { updateThrottleMs: 12_000,  idleRefreshIntervalMs: 300_000 } },
                 client,
                 channelRegistry,
                 identityContext:      'Test identity',
                 adminReviewChannelId: createChannelId('333444555666777888'),
-                perchConfig:          { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
+                perchConfig:          { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                 ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),
             });
             await fireReady(client, bot);
@@ -3500,7 +3500,7 @@ describe('createDiscordBot', () => {
                 config:          mockConfig,
                 client,
                 channelRegistry: mockChannelRegistry,
-                perchConfig:     { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2 },
+                perchConfig:     { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: 45, interruptGraceMinutes: 2 },
                 ...conductorDeps({ perchConductor: makeFakeConductor(), perchLedgerStore: makeFakeLedgerStore('perch') }),
             });
             await fireReady(client, bot);
@@ -3521,7 +3521,7 @@ describe('createDiscordBot', () => {
                 role:         'conversation',
                 logger:       mockLogger,
                 config:       sessionConfigSchema.parse({}),
-                retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+                retryPolicy:  retryConfigSchema.parse({}).claude,
                 resumeStore:  new FakeResumeStore(),
                 buildOptions: () => ({}),
             });

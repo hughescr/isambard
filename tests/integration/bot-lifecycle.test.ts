@@ -111,9 +111,9 @@ describe('Bot Lifecycle Integration', () => {
 
         // Mock Discord configuration
         mockDiscordConfig = {
-            botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
-            applicationId: '123456789012345678',
-            homeGuildId:   createGuildId('111222333444555666'),
+            botToken: 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
+
+            homeGuildId: createGuildId('111222333444555666'),
         };
 
         // Mock Agent configuration
@@ -354,7 +354,7 @@ describe('Bot Lifecycle Integration', () => {
 
     describe('Perch conductor component wiring (P12, P13b: the only path)', () => {
         const mockPerchConfig = {
-            enabled: true, timezone: 'UTC', intervalMinutes: 60, slotWindowMinutes: 45, interruptGraceMinutes: 2,
+            enabled: true, timezone: 'UTC',  slotWindowMinutes: 45, interruptGraceMinutes: 2,
         };
 
         function fakeConductor(sessionId: string): Conductor {
@@ -911,7 +911,7 @@ describe('Bot Lifecycle Integration', () => {
     });
 
     describe('Health-outage notification wiring (Q6)', () => {
-        it('subscribes the health-outage notification listener once during createApp() and survives a full start/stop cycle', async () => {
+        it('creates the health notifier once during createApp() and survives a full start/stop cycle', async () => {
             spies.push(
                 spyOn(configLoader, 'loadConfig').mockReturnValue({
                     discord: mockDiscordConfig,
@@ -924,17 +924,17 @@ describe('Bot Lifecycle Integration', () => {
             // Deliberately no mockImplementation: this calls through to the real factory, so the
             // assertion below proves the composition root actually reaches it (not just that the
             // call was skipped) while still counting invocations.
-            const createListenerSpy = spyOn(agentIndexModule, 'createHealthNotificationListener');
-            spies.push(createListenerSpy);
+            const createNotifierSpy = spyOn(agentIndexModule, 'createHealthNotifier');
+            spies.push(createNotifierSpy);
 
             const app = await createApp();
 
-            expect(createListenerSpy).toHaveBeenCalledTimes(1);
+            expect(createNotifierSpy).toHaveBeenCalledTimes(1);
 
             await app.start();
             await app.stop();
 
-            // The real health-outage listener/coalescer/bridge chain completes a full
+            // The real health notifier and bridge chain completes a full
             // start/stop cycle against in-memory storage and a stub Discord bot.
             expect(mockDiscordBot.stop).toHaveBeenCalledTimes(1);
         });

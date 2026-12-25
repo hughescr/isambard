@@ -22,8 +22,8 @@ import { IDLE_SETTLE_MS, setupConductorPresence } from '@/integrations/discord/s
 
 /** Minimal presence config for tests — required fields only, all others use defaults */
 const MINIMAL_PRESENCE_CONFIG: NonNullable<DiscordConfig['presence']> = {
-    updateThrottleMs:      12_000,
-    idleTimeoutMs:         60_000,
+    updateThrottleMs: 12_000,
+
     idleRefreshIntervalMs: 300_000,
 };
 

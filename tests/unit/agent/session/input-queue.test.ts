@@ -140,23 +140,6 @@ describe('InputQueue', () => {
         expect(pushAfterClose).toThrow('Invariant violated in InputQueue.push: push called after close()');
     });
 
-    test('size() reflects queued-but-undrained messages', async () => {
-        const queue = new InputQueue();
-        expect(queue.size()).toBe(0);
-
-        queue.push(userMessage('a'));
-        // eslint-disable-next-line unicorn/prefer-single-call -- InputQueue.push takes exactly one message; this isn't Array#push, so there's no multi-arg call to consolidate into
-        queue.push(userMessage('b'));
-        expect(queue.size()).toBe(2);
-
-        const iterator = queue[Symbol.asyncIterator]();
-        await iterator.next();
-        expect(queue.size()).toBe(1);
-
-        await iterator.next();
-        expect(queue.size()).toBe(0);
-    });
-
     test('a message carrying shouldQuery:false passes through, stamped and otherwise untouched', async () => {
         const queue = new InputQueue();
         const message = userMessage('quiet', { shouldQuery: false });
@@ -177,7 +160,7 @@ describe('InputQueue', () => {
         const taken = queue.takePending();
 
         expect(taken).toEqual([stamped(a, 'a'), stamped(b, 'b')]);
-        expect(queue.size()).toBe(0);
+
         expect(queue.takePending()).toEqual([]);
     });
 

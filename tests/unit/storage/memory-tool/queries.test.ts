@@ -6,7 +6,7 @@ import { ValidationError } from '@/errors';
 import { createEpochSeconds } from '@/storage/expiry';
 import { epochSecondsOf, MEMORY_ROW_COLUMNS, MemoryToolBackend, memoriesFromRows, NOT_EXPIRED_SQL } from '@/storage/memory-tool/backend';
 import { getStateItemsScored, type MemoryQuerySource } from '@/storage/memory-tool/queries';
-import { createIndexLayer, createLayerName, createMemoryPath, type ListResult } from '@/storage/memory-tool/types';
+import { pathNamespaceSchema, createLayerName, createMemoryPath, type ListResult } from '@/storage/memory-tool/types';
 
 const BEFORE = '2026-12-01T09:00:00.000Z';
 const EARLY = '2026-12-01T10:00:00.000Z';
@@ -551,7 +551,7 @@ describe('SQLite memory list and search', () => {
         clock = new Date(LATE);
         const content = `${'x'.repeat(99)}😀rest`;
         await backend.update(path, { content, ttl: createEpochSeconds(NOW_SECONDS) });
-        const result = await backend.searchByTags(new Set([tag.toUpperCase(), '']), createIndexLayer('users'), { startDate: LATE, endDate: LATE });
+        const result = await backend.searchByTags(new Set([tag.toUpperCase(), '']), pathNamespaceSchema.parse('users'), { startDate: LATE, endDate: LATE });
         expect(result).toEqual({ items: [{
             memoryPath: path, layer: 'users', updatedAt: LATE, tags: new Set([tag, '']), contentPreview: content.slice(0, 100), TTL: createEpochSeconds(NOW_SECONDS),
         }] });
@@ -661,7 +661,7 @@ describe('SQLite memory list and search', () => {
         const base = { startDate: BEFORE, endDate: AFTER };
         const early = '2026-12-01T08:00:00.000Z';
         const late = '2026-12-01T13:00:00.000Z';
-        const users = createIndexLayer('users');
+        const users = pathNamespaceSchema.parse('users');
         test.each([
             ['tag set', new Set(['two']), STATE, base, 1],
             ['larger tag set', new Set(['match', 'two']), STATE, base, 1],

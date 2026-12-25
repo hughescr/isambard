@@ -75,14 +75,6 @@ export function createContentType(type: string): ContentType {
     return contentTypeSchema.parse(type);
 }
 
-/**
- * Type guard to check if a value is a valid ContentType.
- */
-export function isContentType(value: unknown): value is ContentType {
-    const result = contentTypeSchema.safeParse(value);
-    return result.success;
-}
-
 /** Managed metadata keys remain tolerant so legacy rows are decoded, not rejected. */
 const memoryMetadataSchema = z.record(z.string(), z.unknown());
 
@@ -140,14 +132,6 @@ export type PathNamespace = z.infer<typeof pathNamespaceSchema>;
 export type IndexLayer = PathNamespace;
 
 /**
- * Creates a validated IndexLayer (any single path segment) from a string.
- * @throws {z.ZodError} If the name is empty or contains `/`
- */
-export function createIndexLayer(name: string): IndexLayer {
-    return pathNamespaceSchema.parse(name);
-}
-
-/**
  * Layer names for organizing memory in a structured hierarchy.
  * - identity: Core beliefs, values, and self-model
  * - state: Current context and working memory
@@ -201,14 +185,6 @@ export function classifyMemoryPath(path: MemoryPath): MemoryPathClass {
  */
 export function createLayerName(name: string): LayerName {
     return layerNameSchema.parse(name);
-}
-
-/**
- * Type guard to check if a value is a valid LayerName.
- */
-export function isLayerName(value: unknown): value is LayerName {
-    const result = layerNameSchema.safeParse(value);
-    return result.success;
 }
 
 export interface CreateMemoryToolItemInput {

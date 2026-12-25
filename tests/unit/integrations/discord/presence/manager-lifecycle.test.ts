@@ -89,8 +89,8 @@ describe('PresenceManager Lifecycle', () => {
         };
 
         config = {
-            updateThrottleMs:      100,
-            idleTimeoutMs:         100,
+            updateThrottleMs: 100,
+
             idleRefreshIntervalMs: 200,
         };
     });

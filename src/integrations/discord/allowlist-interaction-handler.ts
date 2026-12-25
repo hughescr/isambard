@@ -1,11 +1,13 @@
-import { LabelBuilder, ModalBuilder, TextInputBuilder } from '@discordjs/builders';
 import { logger } from '@hughescr/logger';
 import {
     EmbedBuilder,
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
+    LabelBuilder,
     MessageFlags,
+    ModalBuilder,
+    TextInputBuilder,
     TextInputStyle,
     type ButtonInteraction,
     type ModalSubmitInteraction

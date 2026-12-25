@@ -42,18 +42,17 @@ function createMockRegistry(): ServiceHealthRegistry {
 
 function createMockBackend(getChannelsByScopeImpl: () => Promise<never[]>): ChannelRegistryBackend {
     return {
-        getAllChannels:         mock(() => Promise.resolve([])),
-        getChannel:             mock(() => Promise.resolve(null)),
-        readChannel:            mock(() => null),
-        upsertChannel:          mock(() => Promise.resolve()),
+        getAllChannels: mock(() => Promise.resolve([])),
+        getChannel:     mock(() => Promise.resolve(null)),
+        readChannel:    mock(() => null),
+
         refreshChannelMetadata: mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
         deleteChannel:          mock(() => Promise.resolve()),
         getChannelsByScope:     mock(getChannelsByScopeImpl),
         getWellKnownChannel:    mock(() => Promise.resolve(null)),
         muteChannel:            mock(() => Promise.resolve()),
         unmuteChannel:          mock(() => Promise.resolve()),
-        markAsWellKnown:        mock(() => Promise.resolve()),
-        unmarkAsWellKnown:      mock(() => Promise.resolve()),
+
     } as unknown as ChannelRegistryBackend;
 }
 
@@ -642,153 +641,6 @@ describe('ChannelRegistryManager — self-healing hydration via ReconnectionLoop
                 msg: 'onReady callback rejected',
             }));
             errorSpy.mockRestore();
-        });
-    });
-
-    // -------------------------------------------------------------------------
-    // Fix 9: offReady — unregister a registered callback
-    // -------------------------------------------------------------------------
-    describe('Fix 9: offReady removes a registered callback', () => {
-        it('removed callback does not fire after offReady', async () => {
-            const backend = createMockBackend(() => Promise.resolve([]));
-            const client = createMockClient();
-            const manager = new ChannelRegistryManager({ backend, homeGuildId, client });
-
-            let callCount = 0;
-            const cb = (): void => {
-                callCount++;
-            };
-
-            manager.onReady(cb);
-            expect((manager as unknown as { readyCallbacks: unknown[] }).readyCallbacks).toHaveLength(1);
-            manager.offReady(cb);
-            expect((manager as unknown as { readyCallbacks: unknown[] }).readyCallbacks).toHaveLength(0);
-
-            await manager.warmCache();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Callback was removed before warmCache — should not have fired
-            expect(callCount).toBe(0);
-        });
-
-        it('non-removed callback still fires after offReady for another callback', async () => {
-            const backend = createMockBackend(() => Promise.resolve([]));
-            const client = createMockClient();
-            const manager = new ChannelRegistryManager({ backend, homeGuildId, client });
-
-            let countA = 0;
-            let countB = 0;
-            const cbA = (): void => {
-                countA++;
-            };
-            const cbB = (): void => {
-                countB++;
-            };
-
-            manager.onReady(cbA);
-            manager.onReady(cbB);
-            manager.offReady(cbA); // only remove A
-
-            await manager.warmCache();
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(countA).toBe(0); // removed
-            expect(countB).toBe(1); // still fires
-        });
-
-        it('removes the requested later callback without removing an earlier registration', async () => {
-            const backend = createMockBackend(() => Promise.resolve([]));
-            const manager = new ChannelRegistryManager({ backend, homeGuildId, client: createMockClient() });
-            let countA = 0;
-            let countB = 0;
-            const cbA = (): void => {
-                countA++;
-            };
-            const cbB = (): void => {
-                countB++;
-            };
-
-            manager.onReady(cbA);
-            manager.onReady(cbB);
-            manager.offReady(cbB);
-            await manager.warmCache();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(countA).toBe(1);
-            expect(countB).toBe(0);
-        });
-
-        it('does not remove any registration when the requested callback is absent', async () => {
-            const backend = createMockBackend(() => Promise.resolve([]));
-            const manager = new ChannelRegistryManager({ backend, homeGuildId, client: createMockClient() });
-            let callCount = 0;
-            const registered = (): void => {
-                callCount++;
-            };
-            const unregistered = (): void => undefined;
-
-            manager.onReady(registered);
-            manager.offReady(unregistered);
-            await manager.warmCache();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            manager.stop();
-            await manager.warmCache();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            expect(callCount).toBe(2);
-        });
-
-        it('Fix 8: callback registered then unregistered fires 0 times even across stop/restart cycle', async () => {
-            // Regression test for Fix 8: offReady after ready resolves must prevent re-fire on next cycle
-            const backend = createMockBackend(() => Promise.resolve([]));
-            const client = createMockClient();
-            const manager = new ChannelRegistryManager({ backend, homeGuildId, client });
-
-            let callCount = 0;
-            const cb = (): void => {
-                callCount++;
-            };
-
-            // Step 1: Register callback
-            manager.onReady(cb);
-
-            // Step 2: warmCache() → ready resolves → cb fires
-            await manager.warmCache();
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(callCount).toBe(1);
-
-            // Step 3: offReady() — unregister the callback
-            manager.offReady(cb);
-
-            // Step 4: stop() resets the ready gate
-            manager.stop();
-
-            // Step 5: startHydration with a new loop + warmCache resolves
-            const loop2 = createReconnectionLoop({
-                service:   SERVICE,
-                registry,
-                connectFn: () => manager.warmCache(),
-                policy:    DETERMINISTIC_POLICY,
-            });
-            manager.startHydration(loop2);
-
-            // Flush second warmCache
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
-
-            // Step 6: cb must NOT have fired again (was offReady'd before second cycle)
-            expect(callCount).toBe(1);
-
-            manager.stop();
         });
     });
 });

@@ -100,10 +100,7 @@ export function createPerchScheduler(deps: PerchSchedulerDeps): PerchScheduler {
             }
 
             scheduleNextTrigger();
-            logger.info({
-                timezone:        config.timezone,
-                intervalMinutes: config.intervalMinutes,
-            }, 'Perch scheduler started with one trigger per hour');
+            logger.info({ timezone: config.timezone }, 'Perch scheduler started with one trigger per hour');
         },
 
         stop(): void {

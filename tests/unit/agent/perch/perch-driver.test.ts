@@ -71,9 +71,9 @@ const MINUTE_MS = 60_000;
 
 function makeConfig(overrides: Partial<PerchConfig> = {}): PerchConfig {
     return {
-        enabled:               true,
-        timezone:              'America/Los_Angeles',
-        intervalMinutes:       60,
+        enabled:  true,
+        timezone: 'America/Los_Angeles',
+
         slotWindowMinutes:     MAX_SESSION_MINUTES,
         interruptGraceMinutes: INTERRUPT_GRACE_MINUTES,
         ...overrides,

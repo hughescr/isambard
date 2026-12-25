@@ -19,14 +19,6 @@ export function createSessionId(id: string): SessionId {
 }
 
 /**
- * Type guard to check if a value is a valid SessionId.
- */
-export function isSessionId(value: unknown): value is SessionId {
-    const result = sessionIdSchema.safeParse(value);
-    return result.success;
-}
-
-/**
  * Validates a persisted session-resume record before trusting it. A malformed row (bad UUID,
  * missing fields, corrupt timestamp) is treated as "no stored session" rather than thrown —
  * this backs the boot-time resume lookup, which must always degrade to a fresh session. The

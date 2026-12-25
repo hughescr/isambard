@@ -20,9 +20,6 @@ export interface OutboxReplayDeps {
     emailApprovalCards?: Pick<EmailApprovalCardPresenter, 'isObsolete'>
 }
 
-// Re-exported so existing consumers (the Discord outbox tests) keep importing it from here.
-export { DELIVERY_TOKEN_MAX_LENGTH } from '@/utils';
-
 /** A compact token that is both a Discord nonce and invisible history correlation code. */
 export function deliveryTokenFor(item: OutboxItem, part: number): string {
     const base = item.progress.deliveryToken ?? item.id.replaceAll('-', '').slice(0, 16);

@@ -8,7 +8,6 @@
 
 export {
     type PresencePhase,
-    type StatusUpdate,
     ToolStatusMap,
     PresenceConfigSchema,
     type PresenceConfig

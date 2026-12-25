@@ -139,41 +139,15 @@ describe('InboxManager', () => {
     }
 
     describe('updateChannelMetadata', () => {
-        test('should update channel metadata cache', () => {
+        test('should log the new channel metadata', () => {
             manager.updateChannelMetadata(channelId, 'general', guildId);
 
-            // Verify metadata is cached by checking getChannelName
-            expect(manager.getChannelName(channelId)).toBe('general');
             expect(mockLogger.debug).toHaveBeenCalledWith({
                 channelId,
                 channelName: 'general',
                 guildId,
                 msg:         'Channel metadata updated',
             });
-        });
-
-        test('should handle DM channel', () => {
-            manager.updateChannelMetadata(channelId, 'DM with User', 'DM');
-
-            expect(manager.getChannelName(channelId)).toBe('DM with User');
-        });
-
-        test('should allow updating multiple channels', () => {
-            const channel1Id = createChannelId('111111111');
-            const channel2Id = createChannelId('222222222');
-
-            manager.updateChannelMetadata(channel1Id, 'general', createGuildId('999999999'));
-            manager.updateChannelMetadata(channel2Id, 'random', createGuildId('888888888'));
-
-            expect(manager.getChannelName(channel1Id)).toBe('general');
-            expect(manager.getChannelName(channel2Id)).toBe('random');
-        });
-
-        test('should overwrite existing metadata', () => {
-            manager.updateChannelMetadata(channelId, 'old-name', guildId);
-            manager.updateChannelMetadata(channelId, 'new-name', guildId);
-
-            expect(manager.getChannelName(channelId)).toBe('new-name');
         });
     });
 
@@ -1568,7 +1542,7 @@ describe('InboxManager', () => {
             await managerWithChannel.markAsRead(channelId, ['999']);
 
             expect(mockCheckpointManager.recordRead).not.toHaveBeenCalled();
-            expect(managerWithChannel.totalUnread).toBe(1);
+            expect(managerWithChannel.getUnreadOverview().totalUnread).toBe(1);
         });
     });
 
@@ -1982,266 +1956,6 @@ describe('InboxManager', () => {
         expect(recordReplayed).toHaveBeenCalledWith(channelId, '111', nowIso);
     });
 
-    describe('totalUnread getter', () => {
-        test('should return zero when no messages', () => {
-            expect(manager.totalUnread).toBe(0);
-        });
-
-        test('should return correct count with unread messages', async () => {
-            // Create mock registry with one unmuted channel
-            const mockRegistryWithChannel = {
-                getUnmutedChannels: mock(async () => [{
-                    channelId,
-                    channelName: '#test-channel',
-                    guildId,
-                    isMuted:     false,
-                }]),
-            } as unknown as ChannelRegistryManager;
-
-            const managerWithChannel = new InboxManager({
-                checkpointManager:    mockCheckpointManager,
-                messageSearchService: mockMessageSearchService,
-                channelRegistry:      mockRegistryWithChannel,
-            });
-
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:    'discord',
-                channelId,
-                guildId,
-                lastSeenAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
-                updatedAt:  nowIso,
-            };
-
-            const mockMessages = [
-                {
-                    id:          '111',
-                    channelId,
-                    guildId:     null,
-                    author:      { id: createUserId('user1'), username: 'alice', displayName: 'Alice' },
-                    content:     'First',
-                    timestamp:   nowIso,
-                    attachments: [],
-                    embeds:      [],
-                    reactions:   [],
-                },
-                {
-                    id:          '222',
-                    channelId,
-                    guildId:     null,
-                    author:      { id: createUserId('user2'), username: 'bob', displayName: 'Bob' },
-                    content:     'Second',
-                    timestamp:   nowIso,
-                    attachments: [],
-                    embeds:      [],
-                    reactions:   [],
-                },
-            ];
-
-            mockCheckpointManager.load = mock(async () => checkpoint);
-            mockMessageSearchService.searchMessages = mock(async () => ({
-                messages: mockMessages,
-                metadata: {
-                    coverage:         'complete' as const, fetched:          mockMessages.length, matchedInFetched: mockMessages.length,
-                    timeRange:        {
-                        start: mockMessages[0].timestamp,
-                        end:   mockMessages[1].timestamp,
-                    },
-                },
-            }));
-
-            await managerWithChannel.loadUnread();
-
-            expect(managerWithChannel.totalUnread).toBe(2);
-        });
-
-        test('should exclude read messages from count', async () => {
-            // Create mock registry with one unmuted channel
-            const mockRegistryWithChannel = {
-                getUnmutedChannels: mock(async () => [{
-                    channelId,
-                    channelName: '#test-channel',
-                    guildId,
-                    isMuted:     false,
-                }]),
-            } as unknown as ChannelRegistryManager;
-
-            const managerWithChannel = new InboxManager({
-                checkpointManager:    mockCheckpointManager,
-                messageSearchService: mockMessageSearchService,
-                channelRegistry:      mockRegistryWithChannel,
-            });
-
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:    'discord',
-                channelId,
-                guildId,
-                lastSeenAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
-                updatedAt:  nowIso,
-            };
-
-            const mockMessages = [
-                {
-                    id:          '111',
-                    channelId,
-                    guildId:     null,
-                    author:      { id: createUserId('user1'), username: 'alice', displayName: 'Alice' },
-                    content:     'First',
-                    timestamp:   nowIso,
-                    attachments: [],
-                    embeds:      [],
-                    reactions:   [],
-                },
-                {
-                    id:          '222',
-                    channelId,
-                    guildId:     null,
-                    author:      { id: createUserId('user2'), username: 'bob', displayName: 'Bob' },
-                    content:     'Second',
-                    timestamp:   nowIso,
-                    attachments: [],
-                    embeds:      [],
-                    reactions:   [],
-                },
-            ];
-
-            mockCheckpointManager.load = mock(async () => checkpoint);
-            mockMessageSearchService.searchMessages = mock(async () => ({
-                messages: mockMessages,
-                metadata: {
-                    coverage:         'complete' as const, fetched:          mockMessages.length, matchedInFetched: mockMessages.length,
-                    timeRange:        {
-                        start: mockMessages[0].timestamp,
-                        end:   mockMessages[1].timestamp,
-                    },
-                },
-            }));
-
-            await managerWithChannel.loadUnread();
-            await managerWithChannel.markAsRead(channelId, ['111']);
-
-            expect(managerWithChannel.totalUnread).toBe(1);
-        });
-    });
-
-    describe('hasUnread getter', () => {
-        test('should return false when no messages', () => {
-            expect(manager.hasUnread).toBe(false);
-        });
-
-        test('should return true with unread messages', async () => {
-            // Create mock registry with one unmuted channel
-            const mockRegistryWithChannel = {
-                getUnmutedChannels: mock(async () => [{
-                    channelId,
-                    channelName: '#test-channel',
-                    guildId,
-                    isMuted:     false,
-                }]),
-            } as unknown as ChannelRegistryManager;
-
-            const managerWithChannel = new InboxManager({
-                checkpointManager:    mockCheckpointManager,
-                messageSearchService: mockMessageSearchService,
-                channelRegistry:      mockRegistryWithChannel,
-            });
-
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:    'discord',
-                channelId,
-                guildId,
-                lastSeenAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
-                updatedAt:  nowIso,
-            };
-
-            const mockMessages = [
-                {
-                    id:          '111',
-                    channelId,
-                    guildId:     null,
-                    author:      { id: createUserId('user1'), username: 'alice', displayName: 'Alice' },
-                    content:     'Hello',
-                    timestamp:   nowIso,
-                    attachments: [],
-                    embeds:      [],
-                    reactions:   [],
-                },
-            ];
-
-            mockCheckpointManager.load = mock(async () => checkpoint);
-            mockMessageSearchService.searchMessages = mock(async () => ({
-                messages: mockMessages,
-                metadata: {
-                    coverage:         'complete' as const, fetched:          mockMessages.length, matchedInFetched: mockMessages.length,
-                    timeRange:        {
-                        start: mockMessages[0].timestamp,
-                        end:   mockMessages[0].timestamp,
-                    },
-                },
-            }));
-
-            await managerWithChannel.loadUnread();
-
-            expect(managerWithChannel.hasUnread).toBe(true);
-        });
-
-        test('should return false after marking all as read', async () => {
-            // Create mock registry with one unmuted channel
-            const mockRegistryWithChannel = {
-                getUnmutedChannels: mock(async () => [{
-                    channelId,
-                    channelName: '#test-channel',
-                    guildId,
-                    isMuted:     false,
-                }]),
-            } as unknown as ChannelRegistryManager;
-
-            const managerWithChannel = new InboxManager({
-                checkpointManager:    mockCheckpointManager,
-                messageSearchService: mockMessageSearchService,
-                channelRegistry:      mockRegistryWithChannel,
-            });
-
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:    'discord',
-                channelId,
-                guildId,
-                lastSeenAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
-                updatedAt:  nowIso,
-            };
-
-            const mockMessages = [
-                {
-                    id:          '111',
-                    channelId,
-                    guildId:     null,
-                    author:      { id: createUserId('user1'), username: 'alice', displayName: 'Alice' },
-                    content:     'Hello',
-                    timestamp:   nowIso,
-                    attachments: [],
-                    embeds:      [],
-                    reactions:   [],
-                },
-            ];
-
-            mockCheckpointManager.load = mock(async () => checkpoint);
-            mockMessageSearchService.searchMessages = mock(async () => ({
-                messages: mockMessages,
-                metadata: {
-                    coverage:         'complete' as const, fetched:          mockMessages.length, matchedInFetched: mockMessages.length,
-                    timeRange:        {
-                        start: mockMessages[0].timestamp,
-                        end:   mockMessages[0].timestamp,
-                    },
-                },
-            }));
-
-            await managerWithChannel.loadUnread();
-            await managerWithChannel.markChannelRead(channelId);
-
-            expect(managerWithChannel.hasUnread).toBe(false);
-        });
-    });
-
     describe('recordHandled', () => {
         test('should delegate to checkpointManager.updateHandled', async () => {
             await manager.recordHandled(channelId, '555666777', '2025-01-25T13:00:00.000Z');
@@ -2504,8 +2218,7 @@ describe('InboxManager', () => {
 
             await manager.replayUnhandled();
 
-            expect(manager.hasUnread).toBe(false);
-            expect(manager.totalUnread).toBe(0);
+            expect(manager.getUnreadOverview().totalUnread).toBe(0);
             expect(manager.getChannelMessages(channelId)).toEqual([]);
         });
     });

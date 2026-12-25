@@ -1,8 +1,8 @@
 /**
- * Pure health-outage predicate and coalescer (Q5 / plan amendment B2's shared notify contract).
+ * The health notifier (Q5 / plan amendment B2's shared notify contract): it announces every
+ * {@link ServiceHealthChange}, and only an outage wakes Izzy.
  *
- * {@link shouldNotifyHealthChange} is the sole authority on which {@link ServiceHealthChange}
- * transitions are outage-worthy — a deliberate "never silently fail to notify a boot-time
+ * {@link isOutage} decides which transitions are outages — a deliberate "never silently fail to notify a boot-time
  * outage" choice: EVERY non-offline predecessor wakes on transition into `'offline'`, including
  * `'starting'` (a service that fails during its own startup connect, reachable via the
  * lifecycle machine's `starting` state `CONNECT_FAIL`/`CONNECTION_LOST` transitions). A
@@ -11,17 +11,17 @@
  * not specifically asserted, but is also unaffected: the predicate only cares about the
  * (previous, new) pair, not which of the two is `'disabled'`.
  *
- * {@link createHealthOutageCoalescer} batches same-window offline transitions into ONE wake
+ * {@link createHealthNotifier} batches same-window offline transitions into ONE wake
  * notification naming every affected service. Per `src/services/lifecycle-orchestrator.ts`,
  * `epoch` increments only on `CONFIGURE`/`CONNECTION_LOST`, never on
  * `CONNECT_FAIL` — so a service that flaps
  * `online -> offline -> recovering -> offline` within one connection-loss episode keeps one
- * epoch throughout. The coalescer keys its own "already handled" memory on `${service}:${epoch}`
+ * epoch throughout. The notifier keys its own "already handled" memory on `${service}:${epoch}`
  * so that flap is intentionally coalesced/deduped to a single outage notice, not one per
  * transition, while a genuinely new epoch (a fresh `CONFIGURE`/`CONNECTION_LOST`) always starts
  * a new outage episode and notifies again.
  *
- * A batch is a fixed window from its first `report()`: the first report of a fresh batch starts
+ * A batch is a fixed window from its first outage: the first report of a fresh batch starts
  * a `clock.setTimer(flush, windowMs)`; later reports arriving before that timer fires just join
  * the same batch (the timer is not rescheduled) — so the batch always flushes exactly `windowMs`
  * after its first member arrived, regardless of how many more join afterward.
@@ -35,22 +35,19 @@ import type { ServiceHealthChange, HealthChangeListener } from '@/services';
 /** A low single-digit-seconds value: the outage-notification latency bound (batch window). */
 export const DEFAULT_HEALTH_OUTAGE_WINDOW_MS = 5000;
 
-/** Default capacity of the coalescer's bounded FIFO "already reported" memory — see {@link CreateHealthOutageCoalescerParams.alreadyReportedCapacity}. */
+/** Default capacity of the bounded FIFO "already reported" memory — see {@link CreateHealthNotifierParams.alreadyReportedCapacity}. */
 export const DEFAULT_HEALTH_ALREADY_REPORTED_CAPACITY = 200;
 
 /**
- * The sole authority on which `ServiceHealthChange` transitions are outage-worthy: true for
- * EVERY transition into `'offline'` from any non-`'offline'` predecessor (including
- * `'starting'`), false otherwise.
- * @param change The health transition to classify
- * @returns Whether this transition should wake a notification (directly, or via the coalescer)
+ * Whether `change` is an outage: true for EVERY transition into `'offline'` from any
+ * non-`'offline'` predecessor (including `'starting'`), false otherwise.
  */
-export function shouldNotifyHealthChange(change: ServiceHealthChange): boolean {
+function isOutage(change: ServiceHealthChange): boolean {
     return change.newState === 'offline' && change.previousState !== 'offline';
 }
 
-/** Dependencies for {@link createHealthOutageCoalescer}. */
-export interface CreateHealthOutageCoalescerParams {
+/** Dependencies for {@link createHealthNotifier}. */
+export interface CreateHealthNotifierParams {
     clock:                    Clock
     /** Batch window in ms; defaults to {@link DEFAULT_HEALTH_OUTAGE_WINDOW_MS}. */
     windowMs?:                number
@@ -59,34 +56,34 @@ export interface CreateHealthOutageCoalescerParams {
     alreadyReportedCapacity?: number
 }
 
-/** What {@link createHealthOutageCoalescer} returns. */
-export interface HealthOutageCoalescer {
-    /** Reports one outage-worthy {@link ServiceHealthChange} (see {@link shouldNotifyHealthChange}) into the coalescer's current batch. */
-    report: (change: ServiceHealthChange) => void
+/** What {@link createHealthNotifier} returns. */
+export interface HealthNotifier {
+    /** The listener for `healthRegistry.subscribe`: an outage joins the current batch, every other change is announced at once without a wake. */
+    report: HealthChangeListener
     /**
-     * Cancels this coalescer's pending flush timer, if any, without flushing it — call once at
-     * shutdown (alongside unsubscribing the listener this coalescer feeds) so a still-pending
+     * Cancels the pending flush timer, if any, without flushing it — call once at
+     * shutdown (alongside unsubscribing `report`) so a still-pending
      * batch's timer can never fire, and deliver into, a torn-down notification path, and never
      * keeps the process's event loop alive past shutdown. Any batch members still pending are
-     * dropped without notifying; `stop()` does not otherwise disable the coalescer — a `report()`
+     * dropped without notifying; `stop()` does not otherwise disable the notifier — a `report()`
      * afterward opens a fresh batch exactly as it would before `stop()` was ever called.
      */
     stop:   () => void
 }
 
-/** One epoch-keyed member of the coalescer's currently-open batch. */
+/** One epoch-keyed member of the currently-open batch. */
 interface PendingMember {
     service: string
     epoch:   number
 }
 
 /**
- * Builds the health-outage coalescer. See the module doc for the batching and epoch-keyed
+ * Builds the health notifier. See the module doc for the batching and epoch-keyed
  * dedupe semantics.
- * @param params Coalescer dependencies
- * @returns A {@link HealthOutageCoalescer}
+ * @param params Notifier dependencies
+ * @returns A {@link HealthNotifier}
  */
-export function createHealthOutageCoalescer(params: CreateHealthOutageCoalescerParams): HealthOutageCoalescer {
+export function createHealthNotifier(params: CreateHealthNotifierParams): HealthNotifier {
     const { clock, windowMs = DEFAULT_HEALTH_OUTAGE_WINDOW_MS, notify, alreadyReportedCapacity = DEFAULT_HEALTH_ALREADY_REPORTED_CAPACITY } = params;
 
     let pending = new Map<string, PendingMember>();
@@ -102,7 +99,7 @@ export function createHealthOutageCoalescer(params: CreateHealthOutageCoalescerP
     // `notify()` reports the batch actually reached (or had already reached) the conductor —
     // never eagerly from `report()`. `notify()` returns `false` while its conductor is
     // unattached or attached-but-not-yet-open (see notification-bridge.ts's module doc), which is
-    // reachable at real composition-root boot: this coalescer is subscribed at the same
+    // reachable at real composition-root boot: this notifier is subscribed at the same
     // unconditional scope as the rest of createApp()'s health listeners, before the session
     // supervisor ever calls `conductor.open()`. Marking a key "reported" before delivery was
     // even attempted would permanently lose that outage notice for the rest of the epoch (epoch
@@ -131,8 +128,8 @@ export function createHealthOutageCoalescer(params: CreateHealthOutageCoalescerP
     function flush(): void {
         flushTimer = undefined;
         // `flush` is only ever scheduled from `report()`, which always does `pending.set(...)`
-        // before arming the timer, and `pending` is emptied only here — so `members` is never
-        // empty when this runs. No emptiness guard: it would be dead code (see Q5 review finding).
+        // before arming the timer, and `pending` is emptied only here and in `stop()`, which
+        // cancels the timer too — so `members` is never empty when this runs. No emptiness guard: it would be dead code (see Q5 review finding).
         const members = [...pending.values()];
         // Stryker disable next-line llm: pending never escapes this closure and members is already snapshotted, so rebinding and clear() are indistinguishable
         pending = new Map();
@@ -154,6 +151,23 @@ export function createHealthOutageCoalescer(params: CreateHealthOutageCoalescerP
     }
 
     function report(change: ServiceHealthChange): void {
+        if(!isOutage(change)) {
+            // Intentional trade-off, not an oversight (review finding): this key carries no time
+            // component, only (service, epoch, newState). Combined with the bridge's own
+            // process-lifetime dedupe set, a service that keeps landing on the exact same
+            // (previous, new) pair within one epoch — e.g. hourly offline<->recovering churn while
+            // `epoch` itself never advances, per the module doc — is announced at most once per
+            // direction for the rest of that epoch, not re-announced on every recurrence. A coarser
+            // key (e.g. time-bucketed) would need to live in the bridge's dedupe design instead, and
+            // is a follow-on if flapping visibility turns out to matter in practice.
+            notify({
+                source: 'health',
+                wake:   false,
+                key:    `${change.service}:${change.epoch}:${change.newState}`,
+                text:   `${change.service}: ${change.previousState} -> ${change.newState}`,
+            });
+            return;
+        }
         const key = `${change.service}:${change.epoch}`;
         if(alreadyReported.has(key)) {
             return;
@@ -166,55 +180,9 @@ export function createHealthOutageCoalescer(params: CreateHealthOutageCoalescerP
         if(flushTimer !== undefined) {
             clock.clearTimer(flushTimer);
             flushTimer = undefined;
+            pending.clear();
         }
     }
 
     return { report, stop };
-}
-
-/** Dependencies for {@link createHealthNotificationListener}. */
-export interface CreateHealthNotificationListenerParams {
-    /** The sole authority on which transitions are outage-worthy — typically {@link shouldNotifyHealthChange}, injected so this file asserts nothing about outage semantics itself. */
-    shouldNotifyHealthChange: (change: ServiceHealthChange) => boolean
-    /** Receives every qualifying change verbatim — typically a {@link HealthOutageCoalescer}. */
-    coalescer:                Pick<HealthOutageCoalescer, 'report'>
-    notify:                   NotifyFn
-}
-
-/**
- * Builds the `HealthChangeListener` to subscribe on `healthRegistry`: every `ServiceHealthChange`
- * that `shouldNotifyHealthChange` classifies as outage-worthy is handed verbatim to `coalescer`;
- * every other change (including a predicate-rejected transition into `'offline'`, e.g. a failed
- * first boot connect) is turned into an immediate accumulate notification. This function performs
- * no epoch arithmetic, no time window, and keeps no per-service memory of its own — that lives in
- * the coalescer.
- * @param params Listener dependencies
- * @returns A `HealthChangeListener` suitable for `healthRegistry.subscribe`
- */
-export function createHealthNotificationListener(params: CreateHealthNotificationListenerParams): HealthChangeListener {
-    const { shouldNotifyHealthChange: isOutageWorthy, coalescer, notify } = params;
-
-    return function handleHealthChange(change: ServiceHealthChange): void {
-        if(isOutageWorthy(change)) {
-            coalescer.report(change);
-            return;
-        }
-        // Intentional trade-off, not an oversight (review finding): this key carries no time
-        // component, only (service, epoch, newState). Combined with the bridge's own
-        // process-lifetime dedupe set, a service that keeps landing on the exact same
-        // (previous, new) pair within one epoch — e.g. hourly offline<->recovering churn while
-        // `epoch` itself never advances, per the module doc — is announced at most once per
-        // direction for the rest of that epoch, not re-announced on every recurrence. Left this
-        // way deliberately: this file is required to carry no time window or per-service memory
-        // of its own (see the module doc and Q6's acceptance criteria — that belongs solely to
-        // the coalescer, and only for outage-worthy transitions). A coarser key (e.g.
-        // time-bucketed) would need to live in the bridge's dedupe design instead, and is a
-        // follow-on if flapping visibility turns out to matter in practice.
-        notify({
-            source: 'health',
-            wake:   false,
-            key:    `${change.service}:${change.epoch}:${change.newState}`,
-            text:   `${change.service}: ${change.previousState} -> ${change.newState}`,
-        });
-    };
 }

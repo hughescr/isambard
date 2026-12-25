@@ -1,7 +1,6 @@
 export {
     NATIVE_IMAGE_TYPES,
     CONVERTIBLE_IMAGE_TYPES,
-    SUPPORTED_IMAGE_TYPES,
     MAX_IMAGE_SIZE_BYTES,
     FetchedImageSchema,
     type FetchedImage,

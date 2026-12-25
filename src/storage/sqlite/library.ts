@@ -47,8 +47,6 @@ export interface SystemFallbackSqliteSelection {
 /** Which library the process uses, and why. */
 export type SqliteLibrarySelection = HomebrewSqliteSelection | DefaultSqliteSelection | SystemFallbackSqliteSelection;
 
-export type SqliteLibraryOutcome = SqliteLibrarySelection['outcome'];
-
 /** Injected so every outcome is testable without touching the real process-wide selection. */
 export interface SqliteLibraryDeps {
     /** Holds the first selection, which every later call reports. */

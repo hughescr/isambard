@@ -250,12 +250,9 @@ export {
 } from './quota-notes';
 
 export {
-    shouldNotifyHealthChange,
-    createHealthOutageCoalescer,
-    createHealthNotificationListener,
+    createHealthNotifier,
     DEFAULT_HEALTH_OUTAGE_WINDOW_MS,
     DEFAULT_HEALTH_ALREADY_REPORTED_CAPACITY,
-    type HealthOutageCoalescer,
-    type CreateHealthOutageCoalescerParams,
-    type CreateHealthNotificationListenerParams
+    type HealthNotifier,
+    type CreateHealthNotifierParams
 } from './health-notification';

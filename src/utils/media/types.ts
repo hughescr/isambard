@@ -6,9 +6,6 @@ export const NATIVE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'imag
 // Convertible formats (heic-convert handles these)
 export const CONVERTIBLE_IMAGE_TYPES = ['image/heic', 'image/heif'] as const;
 
-// All supported image types
-export const SUPPORTED_IMAGE_TYPES = [...NATIVE_IMAGE_TYPES, ...CONVERTIBLE_IMAGE_TYPES] as const;
-
 // Claude's image size limit
 export const MAX_IMAGE_SIZE_BYTES = 20 * 1024 * 1024; // 20MB
 

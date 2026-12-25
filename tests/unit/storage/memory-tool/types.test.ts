@@ -6,9 +6,9 @@ import {
     createMemoryPath,
     isMemoryPath,
     createLayerName,
-    isLayerName,
+
     createContentType,
-    isContentType,
+
     layerNameSchema,
     decodeMemoryAccessStats,
     memoryAccessStatsSchema,
@@ -20,7 +20,6 @@ import {
     type MemoryPathClass,
     type SearchableNamespace,
     classifyMemoryPath,
-    createIndexLayer,
     createSearchableNamespace,
     LAYER_NAME_VALUES,
     LAYER_NAMES,
@@ -99,8 +98,8 @@ describe('memory path namespaces', () => {
         expect(pathNamespaceSchema.safeParse('users/other').error?.issues.map(issue => issue.message)).toEqual(['Namespace cannot contain /']);
         expect(pathNamespaceSchema.parse('users') as string).toBe('users');
         expect(pathNamespaceSchema.parse('x') as string).toBe('x');
-        expect(createIndexLayer('legacy') as string).toBe('legacy');
-        expect(() => createIndexLayer('a/b')).toThrow('Namespace cannot contain /');
+        expect(pathNamespaceSchema.parse('legacy') as string).toBe('legacy');
+        expect(() => pathNamespaceSchema.parse('a/b')).toThrow('Namespace cannot contain /');
     });
 
     test('derives cognitive layers and searchable namespaces from one tuple', () => {
@@ -268,29 +267,6 @@ describe('createLayerName', () => {
     });
 });
 
-describe('isLayerName', () => {
-    test('should return true for valid layer names', () => {
-        expect(isLayerName('identity')).toBe(true);
-        expect(isLayerName('state')).toBe(true);
-        expect(isLayerName('events')).toBe(true);
-    });
-
-    test('should return false for invalid string', () => {
-        expect(isLayerName('invalid')).toBe(false);
-    });
-
-    test('should return false for empty string', () => {
-        expect(isLayerName('')).toBe(false);
-    });
-
-    test('should return false for non-string values', () => {
-        expect(isLayerName(123)).toBe(false);
-        expect(isLayerName(null)).toBe(false);
-        expect(isLayerName(undefined)).toBe(false);
-        expect(isLayerName({})).toBe(false);
-    });
-});
-
 describe('createContentType', () => {
     test('should create ContentType from "text/plain"', () => {
         const type = createContentType('text/plain');
@@ -317,29 +293,6 @@ describe('createContentType', () => {
 
     test('should throw error for non-string values', () => {
         expect(() => createContentType(123 as unknown as string)).toThrow();
-    });
-});
-
-describe('isContentType', () => {
-    test('should return true for valid content types', () => {
-        expect(isContentType('text/plain')).toBe(true);
-        expect(isContentType('text/markdown')).toBe(true);
-        expect(isContentType('application/json')).toBe(true);
-    });
-
-    test('should return false for invalid string', () => {
-        expect(isContentType('text/html')).toBe(false);
-    });
-
-    test('should return false for empty string', () => {
-        expect(isContentType('')).toBe(false);
-    });
-
-    test('should return false for non-string values', () => {
-        expect(isContentType(123)).toBe(false);
-        expect(isContentType(null)).toBe(false);
-        expect(isContentType(undefined)).toBe(false);
-        expect(isContentType({})).toBe(false);
     });
 });
 

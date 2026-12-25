@@ -4,7 +4,7 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger, setTimezone } from '@hughescr/logger';
 import env from 'env-var';
-import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthOutageCoalescer, shouldNotifyHealthChange, createHealthNotificationListener, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
+import { QuestionRegistry, syncAgentsAndSkills, createActivityLogger, PersonHistoryCoordinator, createWebViewAdapter, createTaskListReader, createCostCeiling, createCostCeilingStore, createNotificationBridge, createQuotaNotes, createHealthNotifier, systemClock, IdentityCache, createContextBuilder, type PlatformHistoryProvider, type Conductor, type LedgerStore, type ContextPolicy, type SessionJournal, type SessionRole, type CostCeilingPersistence } from '@/agent';
 import { createApprovedActionHandlers, createBrowserIntegration, createCalendarIntegration, createStorageLayer, PendingNotices, createDiscordInfrastructure, createMcpSharedDeps, createConversationConductor, createPerchConductor, createSessionAmbience, createSessionSupervisor, createProducerJoin, startSessions, stopSessions, loadIdentityContext, registerSignalHandlers, launchApp, createStartupChain, withholdDatabaseKey, type ConversationConductorResult, type PerchConductorResult, type StartupChain } from '@/app';
 import { loadConfig, type Config } from '@/config';
 import { ChannelNotAccessibleError, InvariantViolationError } from '@/errors';
@@ -1137,13 +1137,9 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
     // composition-root scope as unsubscribeOutboxDrain/unsubscribeApprovedActionRetry above — this wiring
     // never branches on session mode, and notificationBridge.notify is a safe no-op until the
     // real conductor has attached (see notification-bridge.ts's doc comment).
-    const healthOutageCoalescer = createHealthOutageCoalescer({ clock: systemClock, notify: notificationBridge.notify });
-    registerCleanup({ name: 'health outage coalescer', run: () => healthOutageCoalescer.stop() });
-    const unsubscribeHealthNotifications = healthRegistry.subscribe(createHealthNotificationListener({
-        shouldNotifyHealthChange,
-        coalescer: healthOutageCoalescer,
-        notify:    notificationBridge.notify,
-    }));
+    const healthNotifier = createHealthNotifier({ clock: systemClock, notify: notificationBridge.notify });
+    registerCleanup({ name: 'health notifier', run: () => healthNotifier.stop() });
+    const unsubscribeHealthNotifications = healthRegistry.subscribe(healthNotifier.report);
     registerCleanup({ name: 'health notification subscription', run: unsubscribeHealthNotifications });
 
     // Wire discordReconnectFn now that bot is available.
@@ -1254,7 +1250,7 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
                 { name: 'approved action retry subscription', run: unsubscribeApprovedActionRetry, onFailure: 'propagate' },
                 { name: 'approved action outcome report subscription', run: unsubscribeOutcomeReportWake, onFailure: 'propagate' },
                 { name: 'health notification subscription', run: unsubscribeHealthNotifications, onFailure: 'propagate' },
-                { name: 'health outage coalescer', run: () => healthOutageCoalescer.stop(), onFailure: 'propagate' },
+                { name: 'health notifier', run: () => healthNotifier.stop(), onFailure: 'propagate' },
                 { name: 'notification bridge', run: () => notificationBridge.detach(), onFailure: 'propagate' },
                 { name: 'Discord reconnect subscription', run: unsubscribeDiscordReconnect, onFailure: 'propagate' },
                 { name: 'email reconnect subscription', run: () => unsubscribeEmailReconnect?.(), onFailure: 'propagate' },

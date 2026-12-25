@@ -2,7 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import {
     NATIVE_IMAGE_TYPES,
     CONVERTIBLE_IMAGE_TYPES,
-    SUPPORTED_IMAGE_TYPES,
+
     MAX_IMAGE_SIZE_BYTES,
     FetchedImageSchema,
     FailedMediaSchema,
@@ -19,17 +19,6 @@ describe('Media Types', () => {
 
         test('CONVERTIBLE_IMAGE_TYPES contains correct MIME types', () => {
             expect(CONVERTIBLE_IMAGE_TYPES).toEqual(['image/heic', 'image/heif']);
-        });
-
-        test('SUPPORTED_IMAGE_TYPES is union of native and convertible types', () => {
-            expect(SUPPORTED_IMAGE_TYPES).toEqual([
-                'image/jpeg',
-                'image/png',
-                'image/gif',
-                'image/webp',
-                'image/heic',
-                'image/heif',
-            ]);
         });
 
         test('MAX_IMAGE_SIZE_BYTES is 20MB', () => {

@@ -48,18 +48,17 @@ describe('ChannelRegistryManager mutation contracts', () => {
 
     beforeEach(() => {
         backend = {
-            getAllChannels:         mock(() => Promise.resolve([])),
-            getChannel:             mock(() => Promise.resolve(null)),
-            readChannel:            mock(() => null),
-            upsertChannel:          mock(() => Promise.resolve()),
+            getAllChannels: mock(() => Promise.resolve([])),
+            getChannel:     mock(() => Promise.resolve(null)),
+            readChannel:    mock(() => null),
+
             refreshChannelMetadata: mock((input: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(input)),
             deleteChannel:          mock(() => Promise.resolve()),
             getChannelsByScope:     mock(() => Promise.resolve([])),
             getWellKnownChannel:    mock(() => Promise.resolve(null)),
             muteChannel:            mock(() => Promise.resolve()),
             unmuteChannel:          mock(() => Promise.resolve()),
-            markAsWellKnown:        mock(() => Promise.resolve()),
-            unmarkAsWellKnown:      mock(() => Promise.resolve()),
+
         } as unknown as ChannelRegistryBackend;
         client = {
             channels: {
@@ -86,29 +85,6 @@ describe('ChannelRegistryManager mutation contracts', () => {
         expect(calls).toEqual(['first', 'second']);
     });
 
-    test('offReady removes only the selected middle callback', async () => {
-        const calls: string[] = [];
-        const first = () => {
-            calls.push('first');
-        };
-        const removed = () => {
-            calls.push('removed');
-        };
-        const third = () => {
-            calls.push('third');
-        };
-        manager.onReady(first);
-        manager.onReady(removed);
-        manager.onReady(third);
-        manager.offReady(removed);
-        manager.stop();
-
-        await manager.warmCache();
-        await drainMicrotasks();
-
-        expect(calls).toEqual(['first', 'third']);
-    });
-
     test.each([
         ['upsert', (gate: ReturnType<typeof deferred<void>>) => {
             backend.refreshChannelMetadata = mock(input => gate.promise.then(() => input));
@@ -118,10 +94,7 @@ describe('ChannelRegistryManager mutation contracts', () => {
             backend.deleteChannel = mock(() => gate.promise);
             return manager.deleteChannel(channelId);
         }],
-        ['mark well known', (gate: ReturnType<typeof deferred<void>>) => {
-            backend.markAsWellKnown = mock(() => gate.promise);
-            return manager.markAsWellKnown(channelId, 'general');
-        }],
+
     ])('%s resolves only after its backend write', async (_name, start) => {
         const gate = deferred<void>();
         let completed = false;
@@ -271,7 +244,7 @@ describe('ChannelRegistryManager mutation contracts', () => {
         test.each([
             ['muteChannel', (): Promise<void> => manager.muteChannel(channelId)],
             ['unmuteChannel', (): Promise<void> => manager.unmuteChannel(channelId)],
-            ['unmarkAsWellKnown', (): Promise<void> => manager.unmarkAsWellKnown(channelId)],
+
         ])('%s stamps the cached channel with the current ISO time', async (_name, act) => {
             backend.getChannelsByScope = mock((scope: ChannelScope) => Promise.resolve(
                 scope === homeGuildId ? [record()] : []

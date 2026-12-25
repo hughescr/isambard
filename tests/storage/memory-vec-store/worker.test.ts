@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from '
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { ggufFilename } from '@/storage/memory-vec/paths';
 import { ensureVecTables, loadVecExtension, type VecDatabase } from '@/storage/memory-vec-store/vec-tables';
-import { countOrphanVectors, countPendingEmbeddings, createEmbeddingWorker } from '@/storage/memory-vec-store/worker';
+import { createEmbeddingWorker } from '@/storage/memory-vec-store/worker';
 
 const model = ggufFilename('0.6b', 'Q8_0');
 const alternate = ggufFilename('0.6b', 'Q4_K_M');
@@ -40,6 +40,18 @@ describe('database-backed embedding worker', () => {
         return db.query(`SELECT v.memory_id, v.namespace, hex(v.embedding), b.content_hash, b.model
                          FROM memory_vec v JOIN memory_embeddings b USING(memory_id) ORDER BY v.memory_id`).values();
     }
+    function countRows(from: string): number {
+        return db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${from}`).get()!.n;
+    }
+    /** How many memories that are live at second 100 have no vector of their present text by `activeModel`. */
+    function pendingCount(activeModel: string): number {
+        return countRows(`memories m WHERE (expires_at IS NULL OR expires_at > 100) AND NOT EXISTS (
+            SELECT 1 FROM memory_embeddings b WHERE b.memory_id = m.id AND b.content_hash = m.content_hash AND b.model = '${activeModel}')`);
+    }
+    /** How many vectors belong to no memory. */
+    function orphanCount(): number {
+        return countRows('memory_vec WHERE memory_id NOT IN (SELECT id FROM memories)');
+    }
     function expected(id: number, path: string, content: string, activeModel = model) {
         const bytes = vectors([`${path}\n${content}`]).data;
         return [id, path.split('/')[1], Buffer.from(bytes).toString('hex').toUpperCase(), `hash-${content}`, activeModel];
@@ -67,29 +79,29 @@ describe('database-backed embedding worker', () => {
         add('/events/b', 'bee', 101);
         add('/state/c', 'expired', 100);
         add('/users/d', 'four');
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(3);
+        expect(pendingCount(model)).toBe(3);
         await worker.runPass();
         await worker.runPass();
         expect(embedder.encode.mock.calls).toEqual([[['/state/a\na', '/events/b\nbee']], [['/users/d\nfour']]]);
         expect(indexed()).toEqual([expected(1, '/state/a', 'a'), expected(2, '/events/b', 'bee'), expected(4, '/users/d', 'four')]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(0);
+        expect(pendingCount(model)).toBe(0);
     });
 
     it('replaces vectors for a changed hash or model, with exact bookkeeping', async () => {
         add('/state/a', 'a');
         await worker.runPass();
         db.run("UPDATE memories SET content='new', content_hash='hash-new'");
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+        expect(pendingCount(model)).toBe(1);
         await worker.runPass();
         expect(indexed()).toEqual([expected(1, '/state/a', 'new')]);
         await worker.close();
         embedder = fixture();
         const replacement = create(alternate);
-        expect(countPendingEmbeddings(ready, alternate, 100)).toBe(1);
+        expect(pendingCount(alternate)).toBe(1);
         await replacement.runPass();
         await replacement.close();
         expect(indexed()).toEqual([expected(1, '/state/a', 'new', alternate)]);
-        expect(countPendingEmbeddings(ready, alternate, 100)).toBe(0);
+        expect(pendingCount(alternate)).toBe(0);
     });
 
     it('drops deleted/recreated and changed-hash results; later ids wait for the next pass', async () => {
@@ -104,8 +116,8 @@ describe('database-backed embedding worker', () => {
         });
         await worker.runPass();
         expect(indexed()).toEqual([]);
-        expect(countOrphanVectors(ready)).toBe(0);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(2);
+        expect(orphanCount()).toBe(0);
+        expect(pendingCount(model)).toBe(2);
         await worker.runPass();
         expect(indexed()).toEqual([expected(2, '/state/b', 'changed'), expected(3, '/state/a', 'a')]);
     });
@@ -120,7 +132,7 @@ describe('database-backed embedding worker', () => {
         });
         await worker.runPass();
         expect(embedder.encode.mock.calls).toEqual([[['/state/a\na', '/state/b\nb']], [['/state/c\nc']]]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+        expect(pendingCount(model)).toBe(1);
     });
 
     it('isolates a bad text from its batch and retries only the pending row on the next wake', async () => {
@@ -132,12 +144,12 @@ describe('database-backed embedding worker', () => {
         await worker.runPass();
         expect(indexed()).toEqual([expected(1, '/state/good', 'ok'), expected(3, '/state/end', 'ok')]);
         expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: 'bad text', msg: FAILURE_SUMMARY }]]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+        expect(pendingCount(model)).toBe(1);
         embedder.encode.mockImplementation(texts => Promise.resolve(vectors(texts)));
         expect(() => worker.wake()).not.toThrow();
         await worker.runPass();
         expect(embedder.encode).toHaveBeenLastCalledWith(['/state/bad\nbad']);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(0);
+        expect(pendingCount(model)).toBe(0);
     });
 
     it('logs a non-Error model rejection as text', async () => {
@@ -147,7 +159,7 @@ describe('database-backed embedding worker', () => {
         await worker.runPass();
 
         expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [1], error: 'embedding backend unavailable', msg: FAILURE_SUMMARY }]]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+        expect(pendingCount(model)).toBe(1);
     });
 
     it.each([127, 129])('logs and skips malformed output of %i bytes', async (length) => {
@@ -211,7 +223,7 @@ describe('database-backed embedding worker', () => {
         const summary = { failed: 5, firstIds: [1, 2, 3, 4, 5], error: 'first failed item', msg: FAILURE_SUMMARY };
         expect(logger.error.mock.calls).toEqual([[summary]]);
         expect(indexed()).toEqual([]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(5);
+        expect(pendingCount(model)).toBe(5);
         await worker.runPass();
         expect(embedder.encode.mock.calls).toEqual([...calls, ...calls]);
         expect(logger.error.mock.calls).toEqual([[summary], [summary]]);
@@ -229,7 +241,7 @@ describe('database-backed embedding worker', () => {
         expect(embedder.encode).toHaveBeenCalledTimes(32);
         expect(embedder.encode).toHaveBeenLastCalledWith(['/state/good\ngood']);
         expect(indexed()).toEqual([expected(17, '/state/good', 'good')]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(16);
+        expect(pendingCount(model)).toBe(16);
         expect(logger.error.mock.calls).toEqual([[{ failed: 16, firstIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], error: 'bad text', msg: FAILURE_SUMMARY }]]);
     });
 
@@ -242,7 +254,7 @@ describe('database-backed embedding worker', () => {
         await worker.runPass();
         expect(logger.error.mock.calls).toEqual([[{ failed: 1, firstIds: [2], error: 'bad text', msg: FAILURE_SUMMARY }]]);
         expect(indexed().map(row => row[0])).toEqual([1, 3, 4, 5]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+        expect(pendingCount(model)).toBe(1);
     });
 
     it('a page that embeds but is not stored (deleted meanwhile) still counts as embedded', async () => {
@@ -275,7 +287,7 @@ describe('database-backed embedding worker', () => {
         await single.runPass();
         await single.close();
         expect(embedder.encode.mock.calls).toEqual([[['/state/a\na']], [['/state/b\nb']]]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(0);
+        expect(pendingCount(model)).toBe(0);
     });
 
     it('closing before a scheduled wake does not touch the database or model', async () => {
@@ -303,18 +315,18 @@ describe('database-backed embedding worker', () => {
         await worker.runPass();
         expect(embedder.encode.mock.calls).toEqual([[['/events/a\na']], [['/events/b\nb']]]);
         expect(query.mock.calls.filter(([sql]) => sql.includes('MAX(id)'))).toHaveLength(2);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(0);
+        expect(pendingCount(model)).toBe(0);
     });
 
     it('sweeps orphans at startup only', async () => {
         add('/identity/a', 'a');
         db.run("INSERT INTO memory_vec VALUES (8, 'identity', vec_bit(?))", [new Uint8Array(128)]);
-        expect(countOrphanVectors(ready)).toBe(1);
+        expect(orphanCount()).toBe(1);
         await worker.runPass();
-        expect(countOrphanVectors(ready)).toBe(0);
+        expect(orphanCount()).toBe(0);
         db.run("INSERT INTO memory_vec VALUES (9, 'identity', vec_bit(?))", [new Uint8Array(128)]);
         await worker.runPass();
-        expect(countOrphanVectors(ready)).toBe(1);
+        expect(orphanCount()).toBe(1);
         expect(indexed()).toEqual([expected(1, '/identity/a', 'a')]);
     });
 
@@ -348,7 +360,7 @@ describe('database-backed embedding worker', () => {
         expect(embedder.close).toHaveBeenCalledTimes(1);
         expect(embedder.encode).toHaveBeenCalledTimes(1);
         expect(indexed()).toEqual([expected(1, '/state/a', 'a'), expected(2, '/state/b', 'b')]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+        expect(pendingCount(model)).toBe(1);
     });
 
     it('closing during a failing pass resolves, logs the failure once and closes the embedder once', async () => {
@@ -406,7 +418,7 @@ describe('database-backed embedding worker', () => {
         expect(joined).toBeDefined();
         await joined;
         expect(embedder.encode.mock.calls).toEqual([[['/state/a\na']], [['/state/b\nb']]]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(0);
+        expect(pendingCount(model)).toBe(0);
     });
 
     it('rolls back a failed replacement and logs a failed wake without throwing', async () => {
@@ -418,7 +430,7 @@ describe('database-backed embedding worker', () => {
         await expect(worker.runPass()).rejects.toThrow('refused');
         expect(logger.error).toHaveBeenCalledWith({ error: expect.any(Error), msg: 'Memory embedding pass failed' });
         expect(indexed()).toEqual([expected(1, '/state/a', 'a')]);
-        expect(countPendingEmbeddings(ready, model, 100)).toBe(1);
+        expect(pendingCount(model)).toBe(1);
     });
 
     it('honors a queued wake even when the preceding write failed', async () => {

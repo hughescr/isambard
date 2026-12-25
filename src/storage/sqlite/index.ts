@@ -9,7 +9,6 @@ export {
     defaultSqliteLibraryDeps,
     selectSqliteLibrary,
     type SqliteLibraryDeps,
-    type SqliteLibraryOutcome,
     type SqliteLibrarySelection
 } from './library';
 export {

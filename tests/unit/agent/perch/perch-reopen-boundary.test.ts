@@ -22,7 +22,7 @@ import { createPerchDriver } from '@/agent/perch/perch-driver';
 import type { PerchConfig } from '@/agent/perch/types';
 import { createConductor } from '@/agent/session/conductor';
 import { createLedgerStore } from '@/agent/session/ledger';
-import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
+import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema } from '@/config/schemas';
 
 /** Flushes enough microtask ticks for the conductor's promise chains to settle. */
@@ -34,9 +34,9 @@ async function flush(): Promise<void> {
 }
 
 const PERCH_CONFIG: PerchConfig = {
-    enabled:               true,
-    timezone:              'America/Los_Angeles',
-    intervalMinutes:       60,
+    enabled:  true,
+    timezone: 'America/Los_Angeles',
+
     slotWindowMinutes:     20,
     interruptGraceMinutes: 7,
 };
@@ -58,7 +58,7 @@ describe('perch slot rollover and a requested reopen', () => {
             clock,
             ledgerStore:  createLedgerStore('perch', { logger: { error: jest.fn() } }),
             config:       sessionConfigSchema.parse({}),
-            retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+            retryPolicy:  retryConfigSchema.parse({}).claude,
             journal:      new FakeJournal(),
             resumeStore:  new FakeResumeStore(),
             logger,
@@ -129,7 +129,7 @@ describe('perch slot rollover and a requested reopen', () => {
             clock,
             ledgerStore:  createLedgerStore('perch', { logger: { error: jest.fn() } }),
             config:       sessionConfigSchema.parse({}),
-            retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+            retryPolicy:  retryConfigSchema.parse({}).claude,
             journal:      new FakeJournal(),
             resumeStore:  new FakeResumeStore(),
             logger,

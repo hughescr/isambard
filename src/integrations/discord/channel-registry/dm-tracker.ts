@@ -12,13 +12,6 @@ export function formatDMChannelName(username: string): string {
 }
 
 /**
- * Checks if a channel name is a DM channel format.
- */
-export function isDMChannelName(channelName: string): boolean {
-    return channelName.startsWith('@');
-}
-
-/**
  * DM channel tracker with on-demand channel creation.
  */
 export class DMTracker {
@@ -28,14 +21,6 @@ export class DMTracker {
         private readonly manager: ChannelRegistryManager,
         private readonly client: Client
     ) {}
-
-    /**
-     * Gets an existing DM channel for a user, or undefined if not tracked.
-     */
-
-    getDMChannel(userId: UserId): ChannelId | undefined {
-        return this.dmUserMap.get(userId);
-    }
 
     /**
      * Gets or creates a DM channel with a user.

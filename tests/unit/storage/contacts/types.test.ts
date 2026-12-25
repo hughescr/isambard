@@ -5,7 +5,7 @@ import {
     contactIdentifierSchema,
     contactSchema,
     createPersonId,
-    isPersonId,
+
     normalizeIdentifierValue,
     platformTypeSchema,
     type Contact,
@@ -181,24 +181,6 @@ describe('createPersonId', () => {
 
     test('throws on empty string', () => {
         expect(() => createPersonId('')).toThrow();
-    });
-});
-
-describe('isPersonId', () => {
-    test('returns true for valid PersonId', () => {
-        expect(isPersonId('alice-smith')).toBe(true);
-    });
-
-    test('returns false for invalid PersonId', () => {
-        expect(isPersonId('Alice Smith')).toBe(false);
-    });
-
-    test('returns false for non-string', () => {
-        expect(isPersonId(123)).toBe(false);
-    });
-
-    test('returns false for empty string', () => {
-        expect(isPersonId('')).toBe(false);
     });
 });
 

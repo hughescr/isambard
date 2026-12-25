@@ -14,9 +14,6 @@ export const MEMORY_REVISIONS_FTS_TABLE = 'memory_revisions_fts';
 /** The one trigger: revisions are append-only, so only an insert needs indexing. */
 export const MEMORY_REVISIONS_FTS_TRIGGERS = ['memory_revisions_fts_ai'] as const;
 
-/** Every object of the revision keyword index; the index is complete only when all of them exist. */
-export const MEMORY_REVISIONS_FTS_OBJECTS = [MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS] as const;
-
 const CREATE_TABLE = `CREATE VIRTUAL TABLE memory_revisions_fts USING fts5(
     path, content, content='memory_revisions', content_rowid='id', tokenize='${FTS_TOKENIZER}')`;
 

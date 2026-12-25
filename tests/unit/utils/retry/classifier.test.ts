@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { defaultClassifier, createHttpStatusClassifier, classifyNetworkError } from '../../../../src/utils/retry/classifier';
+import { defaultClassifier, classifyHttpStatus, classifyNetworkError } from '../../../../src/utils/retry/classifier';
 import type { ErrorCategory } from '../../../../src/utils/retry/types';
 
 describe('defaultClassifier', () => {
@@ -261,404 +261,70 @@ describe('classifyNetworkError', () => {
 
             expect(result).toBeUndefined();
         });
+
+        it.each([
+            ['an empty string', ''],
+            ['an object', { toString: () => 'ETIMEDOUT' }],
+        ])('should return undefined when the code is %s', (_label, code) => {
+            expect(classifyNetworkError({ code, message: 'Fake timeout' })).toBeUndefined();
+        });
     });
 });
 
-describe('createHttpStatusClassifier', () => {
-    describe('Rate limited responses (429)', () => {
-        it('should classify 429 as rate_limited (kills status === 429 condition)', () => {
-            const error = { status: 429 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // CRITICAL: Must be rate_limited, not transient or permanent
-            expect(result.category).toBe('rate_limited');
-            expect(result.message).toContain('429');
-        });
-
-        it('should classify 429 as rate_limited with retryAfter', () => {
-            const error = { status: 429, retryAfter: 5000 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBe(5000);
-            expect(result.message).toContain('429');
-        });
-
-        it('should classify 429 as rate_limited even without retryAfter property in error object', () => {
-            const error = { status: 429, message: 'Rate limit exceeded' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBeUndefined();
-            expect(result.message).toBe('Rate limit exceeded');
-        });
-
-        it('converts a retry-after response header from seconds to milliseconds', () => {
-            const result = createHttpStatusClassifier()({ status: 429, headers: { 'retry-after': '3' } });
-            expect(result.retryAfterMs).toBe(3000);
-        });
-
-        it.each([null, 'retry-after: 3'])('ignores malformed response headers %s without throwing', (headers) => {
-            const result = createHttpStatusClassifier()({ status: 429, headers });
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBeUndefined();
-        });
+describe('classifyHttpStatus', () => {
+    it.each<[number | string, ErrorCategory]>([
+        [400, 'permanent'],
+        [404, 'permanent'],
+        [428, 'permanent'],
+        [430, 'permanent'],
+        [499, 'permanent'],
+        [500, 'transient'],
+        [599, 'transient'],
+        ['500', 'transient'],
+    ])('classifies status %p as %s, with the message of the error or else the status', (status, category) => {
+        expect(classifyHttpStatus({ status, message: 'From the server' })).toEqual({ category, message: 'From the server' });
+        expect(classifyHttpStatus({ status })).toEqual({ category, message: `HTTP ${status}` });
     });
 
-    describe('Transient HTTP errors (5xx)', () => {
-        it('should classify 500 as transient (lower boundary, kills >= 500 mutant)', () => {
-            const error = { status: 500 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // CRITICAL: 500 must be transient (>= 500), not permanent
-            expect(result.category).toBe('transient');
-            expect(result.retryAfterMs).toBeUndefined();
-            expect(result.message).toContain('500');
-        });
-
-        it('should classify 599 as transient (upper boundary)', () => {
-            const error = { status: 599 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.retryAfterMs).toBeUndefined();
-            expect(result.message).toContain('599');
-        });
-
-        it('should NOT classify 600 as transient (outside 5xx range)', () => {
-            const error = { status: 600, message: 'Invalid status' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // 600 is outside the 500-599 range, should fall back to defaultClassifier (transient, "Unknown error")
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should include custom message in 5xx classification', () => {
-            const error = { status: 500, message: 'Internal server error' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Internal server error');
-        });
+    it.each([200, 301, 399, 600, null, undefined, '0x1f4', 'none'])('does not classify status %p', (status) => {
+        expect(classifyHttpStatus({ status, message: 'From the server' })).toBeUndefined();
     });
 
-    describe('Permanent HTTP errors (4xx except 429)', () => {
-        it('should classify 400 as permanent (lower boundary)', () => {
-            const error = { status: 400 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('permanent');
-            expect(result.retryAfterMs).toBeUndefined();
-            expect(result.message).toContain('400');
-        });
-
-        it('should classify 499 as permanent (upper boundary)', () => {
-            const error = { status: 499 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('permanent');
-            expect(result.retryAfterMs).toBeUndefined();
-            expect(result.message).toContain('499');
-        });
-
-        it('should include custom message in 4xx classification', () => {
-            const error = { status: 404, message: 'Resource not found' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('permanent');
-            expect(result.message).toBe('Resource not found');
-        });
+    it.each([null, undefined, 'request failed', 503, { someProperty: 'value' }])('does not classify %p, which has no status', (error) => {
+        expect(classifyHttpStatus(error)).toBeUndefined();
     });
 
-    describe('Network timeout errors', () => {
-        it.each([
-            ['ECONNREFUSED', 'Connection refused'],
-            ['FailedToOpenSocket', 'Failed to open socket'],
-            ['TimeoutError', 'Request timed out'],
-            ['NetworkingError', 'Networking error occurred'],
-        ])('should classify %s as transient (network error code)', (code, message) => {
-            const error = { code, message };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe(message);
-        });
-
-        it('should classify network error without message with default message', () => {
-            const error = { code: 'ETIMEDOUT' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should fall back to default classifier when error has no matching code or name', () => {
-            const error = { message: 'Some error without code' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // defaultClassifier only extracts messages from Error instances, not plain objects
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
+    it.each([123, null, undefined, true, false, 0, ''])('gives the status when the message is %p', (message) => {
+        expect(classifyHttpStatus({ status: 500, message })).toEqual({ category: 'transient', message: 'HTTP 500' });
     });
 
-    describe('Fallback to default classifier', () => {
-        it.each([null, undefined, 'request failed', 503])('uses the default classification for primitive or nullish errors: %s', (error) => {
-            const result = createHttpStatusClassifier()(error);
-            expect(result).toEqual(defaultClassifier(error));
-        });
-
-        it.each([null, undefined])('falls through to the default classifier without throwing when status is %s', (status) => {
-            // `'status' in error` passes but the unchecked cast leaves a nullish status; the
-            // fallback message must be built with a nullish-safe conversion, never a method call.
-            const result = createHttpStatusClassifier()({ status });
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should use default classifier for non-HTTP errors', () => {
-            const error = new Error('Generic error');
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Generic error');
-        });
-
-        it('should use default classifier for objects without status', () => {
-            const error = { someProperty: 'value' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should fall through to default classifier for 2xx status codes (kills ConditionalExpression→true on 4xx check)', () => {
-            // Status 200 is not 429, not 5xx, and not 4xx — so classifyHttpStatus returns undefined
-            // and we fall back to defaultClassifier which returns transient/"Unknown error" for plain objects
-            const error = { status: 200, message: 'OK' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // If the 4xx check were mutated to `true`, 200 would be permanent — killing the mutant
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should fall through to default classifier for 3xx status codes (kills ConditionalExpression→true on 4xx check)', () => {
-            // Status 301 is not 429, not 5xx, and not 4xx — so classifyHttpStatus returns undefined
-            const error = { status: 301 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // If the 4xx check were mutated to `true`, 301 would be permanent — killing the mutant
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-    });
-
-    describe('Edge cases', () => {
-        it('should handle status as string', () => {
-            const error = { status: '500' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-        });
-
-        it('should handle retryAfter as string', () => {
-            const error = { status: 429, retryAfter: '5000' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBe(5000);
-        });
-
-        it('should handle zero retryAfter', () => {
-            const error = { status: 429, retryAfter: 0 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBe(0);
-        });
-
-        it('should handle negative retryAfter by treating as undefined', () => {
-            const error = { status: 429, retryAfter: -100 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBeUndefined();
-        });
-
-        it('lets a negative retryAfter property override a retry-after header', () => {
-            const result = createHttpStatusClassifier()({ status: 429, retryAfter: -100, headers: { 'retry-after': '7' } });
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBeUndefined();
-        });
-
-        it.each([
-            ['an undefined', undefined],
-            ['a null', null],
-        ])('falls through to the retry-after header when the retryAfter property is %s', (_label, retryAfter) => {
-            const result = createHttpStatusClassifier()({ status: 429, retryAfter, headers: { 'retry-after': '7' } });
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBe(7000);
-        });
-
-        it.each([
-            ['an undefined', undefined],
-            ['a null', null],
-        ])('has no retry delay when the retryAfter property is %s and there is no header', (_label, retryAfter) => {
-            const result = createHttpStatusClassifier()({ status: 429, retryAfter });
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBeUndefined();
-        });
-
-        it('lets a zero retryAfter property override a retry-after header', () => {
-            const result = createHttpStatusClassifier()({ status: 429, retryAfter: 0, headers: { 'retry-after': '7' } });
-
-            expect(result.retryAfterMs).toBe(0);
-        });
-
-        it('should handle decimal retryAfter values', () => {
-            const error = { status: 429, retryAfter: 1.5 };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('rate_limited');
-            expect(result.retryAfterMs).toBe(1.5);
-        });
-
-        it('keeps integer status 399 out of the permanent client-error range', () => {
-            const result = createHttpStatusClassifier()({ status: 399 });
-
-            expect(result.category).toBe('transient');
-        });
-
-        it.each<[unknown, number, ErrorCategory]>([
-            [123, 400, 'permanent'],
-            [null, 404, 'permanent'],
-            [undefined, 500, 'transient'],
-            [true, 403, 'permanent'],
-            [false, 401, 'permanent'],
-            [0, 400, 'permanent'],
-        ])('should return fallback when message property is %s', (message, status, expectedCategory) => {
-            const error = { status, message };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe(expectedCategory);
-            expect(result.message).toBe(`HTTP ${status}`);
-        });
-
-        it('should return fallback when message is empty string', () => {
-            const error = { status: 500, message: '' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('HTTP 500');
-        });
-
-        it('should not classify error with empty string code as network error', () => {
-            const error = { code: '' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should not classify error with non-network error code', () => {
-            const error = { code: 'ENOTFOUND', message: 'DNS lookup failed' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // Falls back to defaultClassifier, which requires Error instance to extract message
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should not classify error when code is object', () => {
-            const error = { code: { toString: () => 'ETIMEDOUT' }, message: 'Fake timeout' };
-            const classifier = createHttpStatusClassifier();
-            const result = classifier(error);
-
-            // Falls back to defaultClassifier, which requires Error instance to extract message
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
-        });
-
-        it('should reuse classifier instance correctly', () => {
-            const classifier = createHttpStatusClassifier();
-
-            const result1 = classifier({ status: 500 });
-            expect(result1.category).toBe('transient');
-
-            const result2 = classifier({ status: 404 });
-            expect(result2.category).toBe('permanent');
-
-            const result3 = classifier({ status: 429, retryAfter: 1000 });
-            expect(result3.category).toBe('rate_limited');
-            expect(result3.retryAfterMs).toBe(1000);
-
-            const result4 = classifier(new Error('Test error'));
-            expect(result4.category).toBe('transient');
-            expect(result4.message).toBe('Test error');
-        });
-
-        it('parses response-body retryAfter strings as base-10 integers', () => {
-            const classifier = createHttpStatusClassifier();
-
-            expect(classifier({ status: 429, retryAfter: '1.5' }).retryAfterMs).toBe(1);
-            expect(classifier({ status: 429, retryAfter: '0x10' }).retryAfterMs).toBe(0);
-        });
-
-        it.each([
-            ['1.5', 1000],
-            ['a', undefined],
-            ['9', 9000],
-            ['0x10', 0],
-        ])('parses retry-after header %s as a base-10 integer', (retryAfter, expected) => {
-            const result = createHttpStatusClassifier()({ status: 429, headers: { 'retry-after': retryAfter } });
-
-            expect(result.retryAfterMs).toBe(expected);
-        });
-
-        it('rejects retryAfter values at the negative-one boundary', () => {
-            const classifier = createHttpStatusClassifier();
-
-            expect(classifier({ status: 429, retryAfter: -1 }).retryAfterMs).toBeUndefined();
-            expect(classifier({ status: 429, headers: { 'retry-after': '-1' } }).retryAfterMs).toBeUndefined();
-        });
-
-        it('does not interpret hexadecimal status strings as HTTP status codes', () => {
-            const result = createHttpStatusClassifier()({ status: '0x1f4' });
-
-            expect(result.category).toBe('transient');
-            expect(result.message).toBe('Unknown error');
+    describe('a rate limit (429)', () => {
+        it.each<[string, object, number | undefined]>([
+            ['no delay', {}, undefined],
+            ['a delay in ms', { retryAfter: 5000 }, 5000],
+            ['a decimal delay', { retryAfter: 1.5 }, 1.5],
+            ['a zero delay', { retryAfter: 0 }, 0],
+            ['a negative delay', { retryAfter: -1 }, undefined],
+            ['a delay as text', { retryAfter: '5000' }, 5000],
+            ['a decimal delay as text', { retryAfter: '1.5' }, 1],
+            ['a hexadecimal delay as text', { retryAfter: '0x10' }, 0],
+            ['a header in seconds', { headers: { 'retry-after': '3' } }, 3000],
+            ['a zero header', { headers: { 'retry-after': '0' } }, 0],
+            ['a decimal header', { headers: { 'retry-after': '1.5' } }, 1000],
+            ['a hexadecimal header', { headers: { 'retry-after': '0x10' } }, 0],
+            ['a negative header', { headers: { 'retry-after': '-1' } }, undefined],
+            ['a header that is no number', { headers: { 'retry-after': 'a' } }, undefined],
+            ['a header that is no text', { headers: { 'retry-after': 3 } }, undefined],
+            ['other headers only', { headers: { date: '3' } }, undefined],
+            ['null headers', { headers: null }, undefined],
+            ['headers as text', { headers: 'retry-after: 3' }, undefined],
+            ['a zero delay and a header', { retryAfter: 0, headers: { 'retry-after': '7' } }, 0],
+            ['a negative delay and a header', { retryAfter: -100, headers: { 'retry-after': '7' } }, undefined],
+            ['an undefined delay and a header', { retryAfter: undefined, headers: { 'retry-after': '7' } }, 7000],
+            ['a null delay and a header', { retryAfter: null, headers: { 'retry-after': '7' } }, 7000],
+            ['a null delay', { retryAfter: null }, undefined],
+        ])('reads %s', (_label, fields, retryAfterMs) => {
+            expect(classifyHttpStatus({ status: 429, message: 'Slow down', ...fields })).toEqual({ category: 'rate_limited', retryAfterMs, message: 'Slow down' });
         });
     });
 });

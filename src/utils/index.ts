@@ -9,7 +9,6 @@ export {
     createTimeHeaderFormatter,
     resolveTimezone,
     formatLocalDateTime,
-    formatTimeSince,
     formatEnvelopeStamp
 } from './time';
 
@@ -30,7 +29,6 @@ export {
     decodeDeliveryCode,
     deliveryTokenForBase,
     singlePostNonce,
-    DELIVERY_TOKEN_MAX_LENGTH,
     type SinglePostNonce
 } from './delivery-code';
 
@@ -63,7 +61,6 @@ export {
     calculateDelay,
     retryAfterDeadline,
     defaultClassifier,
-    createHttpStatusClassifier,
     classifyNetworkError,
     classifyHttpStatus,
     type ErrorClassification,
@@ -90,7 +87,6 @@ export {
 export {
     NATIVE_IMAGE_TYPES,
     CONVERTIBLE_IMAGE_TYPES,
-    SUPPORTED_IMAGE_TYPES,
     MAX_IMAGE_SIZE_BYTES,
     FetchedImageSchema,
     type FetchedImage,

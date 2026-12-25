@@ -21,14 +21,6 @@ export function createEpochSeconds(seconds: number): EpochSeconds {
 }
 
 /**
- * Type guard to check if a value is a valid EpochSeconds.
- */
-export function isEpochSeconds(value: unknown): value is EpochSeconds {
-    const result = epochSecondsSchema.safeParse(value);
-    return result.success;
-}
-
-/**
  * The expiry (epoch seconds, floored) of a row that should expire `duration` after `base`. `base`
  * may be a `Date` or an epoch-millisecond number (e.g. `Date.now()`, or a persisted row's
  * `createdAt` to recompute the original expiry).

@@ -15,8 +15,8 @@ import {
 } from '../../../../tools/storage-check/check';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
 import {
-    ensureMemoryFts, ensureMemoryRevisionsFts, ensureVecTables, loadVecExtension, MEMORY_FTS_OBJECTS, MEMORY_FTS_TRIGGERS,
-    MEMORY_REVISIONS_FTS_OBJECTS, MEMORY_REVISIONS_FTS_TRIGGERS, openDatabase, openDatabaseReadOnly, REVISION_CAPTURE_TRIGGERS, SCHEMA_V1_SQL, SCHEMA_VERSION
+    ensureMemoryFts, ensureMemoryRevisionsFts, ensureVecTables, loadVecExtension, MEMORY_FTS_TABLE, MEMORY_FTS_TRIGGERS,
+    MEMORY_REVISIONS_FTS_TABLE, MEMORY_REVISIONS_FTS_TRIGGERS, openDatabase, openDatabaseReadOnly, REVISION_CAPTURE_TRIGGERS, SCHEMA_V1_SQL, SCHEMA_VERSION
 } from '@/storage';
 
 const SCHEMA_TABLES = [
@@ -51,8 +51,8 @@ const REVISION_TABLE_PRESENT_LINE = 'Revision history table: present';
 const REVISION_TABLE_MISSING_PROBLEM = 'revision history table memory_revisions is missing: the history of identity, state and users memories is gone, and changing or deleting those memories will fail';
 
 /** What a file Izzy has not started on since the keyword index was added reports. */
-const NO_KEYWORD_INDEX = { present: [], missing: [...MEMORY_FTS_OBJECTS], integrityError: undefined };
-const NO_REVISION_INDEX = { present: [], missing: [...MEMORY_REVISIONS_FTS_OBJECTS], integrityError: undefined };
+const NO_KEYWORD_INDEX = { present: [], missing: [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS], integrityError: undefined };
+const NO_REVISION_INDEX = { present: [], missing: [MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS], integrityError: undefined };
 const CAPTURE_PRESENT = { present: [...REVISION_CAPTURE_TRIGGERS], missing: [] };
 
 const CLEAN_RESULT: StorageCheckResult = {
@@ -360,7 +360,7 @@ describe('the keyword index', () => {
         ensureMemoryFts(db);
         insertMemory('/a/one');
         const result = checkStorage(db);
-        expect(result.keywordIndex).toEqual({ present: [...MEMORY_FTS_OBJECTS], missing: [], integrityError: undefined });
+        expect(result.keywordIndex).toEqual({ present: [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS], missing: [], integrityError: undefined });
         expect(result.unqueriedVirtualTables).toEqual([]);
         expect(result.tables.map(({ table }) => table).filter(table => table.startsWith('memory_fts'))).toEqual([]);
         expect(result.tables).toContainEqual({ table: 'memories', rows: 1 });
@@ -385,7 +385,7 @@ describe('the keyword index', () => {
         const writes = noVacuum();
         const result = checkStorage(db);
         expect(result.keywordIndex).toEqual({
-            present: MEMORY_FTS_OBJECTS.filter(name => name !== trigger), missing: [trigger], integrityError: undefined,
+            present: [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS].filter(name => name !== trigger), missing: [trigger], integrityError: undefined,
         });
         expect(problems(result)).toEqual([`keyword index is incomplete (missing ${trigger}); Izzy rebuilds it at next start`]);
         expect(formatReport('f', result)).toContain(`Keyword index: incomplete, missing ${trigger}`);
@@ -399,7 +399,7 @@ describe('the keyword index', () => {
         const writes = noVacuum();
         const result = checkStorage(db);
         expect(result.keywordIndex).toEqual({
-            present: MEMORY_FTS_OBJECTS.filter(name => name !== 'memory_fts_ad'), missing: ['memory_fts_ad'], integrityError: undefined,
+            present: [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS].filter(name => name !== 'memory_fts_ad'), missing: ['memory_fts_ad'], integrityError: undefined,
         });
         expect(problems(result)).toEqual(['keyword index is incomplete (missing memory_fts_ad); Izzy rebuilds it at next start']);
         expect(writes).not.toHaveBeenCalled();
@@ -454,8 +454,8 @@ describe('the keyword index', () => {
             const readOnly = openDatabaseReadOnly(file);
             try {
                 const result = checkStorage(readOnly);
-                expect(result.keywordIndex).toEqual({ present: [...MEMORY_FTS_OBJECTS], missing: [], integrityError: undefined });
-                expect(result.revisionIndex).toEqual({ present: [...MEMORY_REVISIONS_FTS_OBJECTS], missing: [], integrityError: undefined });
+                expect(result.keywordIndex).toEqual({ present: [MEMORY_FTS_TABLE, ...MEMORY_FTS_TRIGGERS], missing: [], integrityError: undefined });
+                expect(result.revisionIndex).toEqual({ present: [MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS], missing: [], integrityError: undefined });
                 expect(result.captureTriggers).toEqual(CAPTURE_PRESENT);
                 expect(result.unqueriedVirtualTables).toEqual(['memory_vec']);
                 expect(problems(result)).toEqual([]);
@@ -494,7 +494,7 @@ describe('the revision keyword index', () => {
         ensureMemoryRevisionsFts(db);
         revise();
         const result = checkStorage(db);
-        expect(result.revisionIndex).toEqual({ present: [...MEMORY_REVISIONS_FTS_OBJECTS], missing: [], integrityError: undefined });
+        expect(result.revisionIndex).toEqual({ present: [MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS], missing: [], integrityError: undefined });
         expect(result.unqueriedVirtualTables).toEqual([]);
         expect(result.tables.map(({ table }) => table).filter(table => table.startsWith('memory_revisions_fts'))).toEqual([]);
         expect(result.tables).toContainEqual({ table: 'memory_revisions', rows: 1 });
@@ -543,7 +543,7 @@ describe('the revision keyword index', () => {
         const serialize = spyCopy();
         const result = checkStorage(db);
         expect(result.revisionIndex).toEqual({
-            present: MEMORY_REVISIONS_FTS_OBJECTS.filter(name => name !== trigger), missing: [trigger], integrityError: undefined,
+            present: [MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS].filter(name => name !== trigger), missing: [trigger], integrityError: undefined,
         });
         expect(problems(result)).toEqual([`revision keyword index is incomplete (missing ${trigger}); Izzy rebuilds it at next start`]);
         expect(formatReport('f', result)).toContain(`Revision keyword index: incomplete, missing ${trigger}`);

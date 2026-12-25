@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import type { Channel, Client } from 'discord.js';
+import { writeChannel } from '../../../../helpers/channel-rows';
 import { createTestDatabase } from '../../../../helpers/sqlite-test-db';
 import { mockLogger } from '../../../../setup';
 import { ChannelRegistryBackend } from '@/integrations/discord/channel-registry/backend';
@@ -50,6 +51,12 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         jest.restoreAllMocks();
     });
 
+    /** Gives a channel a role in the database, as the admin script does, and lets the manager see it: a refresh of the metadata caches the stored role. */
+    const giveRole = async (id: ChannelId, role: WellKnownChannel): Promise<void> => {
+        await backend.assignWellKnownChannel(id, homeGuildId, role);
+        await manager.upsertChannel(metadata({ channelId: id }));
+    };
+
     it('refreshes an existing channel without rewriting its creation time', async () => {
         await manager.upsertChannel(metadata());
         await manager.upsertChannel(metadata({ discoveredAt: '2026-03-03T00:00:00.000Z', updatedAt: '2026-03-04T00:00:00.000Z' }));
@@ -96,9 +103,9 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         expect(await manager.getChannel(channelId)).toEqual(dm);
     });
 
-    it('stores a channel without a role when the cached copy carries one, and keeps the role set by markAsWellKnown', async () => {
+    it('stores a channel without a role when the cached copy carries one, and keeps the stored role', async () => {
         await manager.upsertChannel(metadata());
-        await manager.markAsWellKnown(channelId, 'general');
+        await giveRole(channelId, 'general');
         const marked = await backend.getChannel(channelId);
         expect(marked?.isWellKnown).toBe('general');
         const beforeRefresh = await manager.getChannel(channelId);
@@ -120,7 +127,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         expect(await manager.getWellKnownChannel('general')).toMatchObject({ channelId, isWellKnown: 'general', isMuted: false });
     });
 
-    it('does not let a cached copy that names a role write it: the stored role stays whatever markAsWellKnown last set', async () => {
+    it('does not let a cached copy that names a role write it: the stored channel gets no role', async () => {
         await manager.upsertChannel(metadata());
         await manager.upsertChannel(metadata({ channelId: otherId, isWellKnown: 'fallback' }));
 
@@ -128,17 +135,6 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         expect(stored).not.toBeNull();
         expect(stored).not.toHaveProperty('isWellKnown');
         expect(await backend.getWellKnownChannel('fallback')).toBeNull();
-    });
-
-    it('takes the role from its previous holder when markAsWellKnown names it again', async () => {
-        await manager.upsertChannel(metadata());
-        await manager.upsertChannel(metadata({ channelId: otherId }));
-        await manager.markAsWellKnown(channelId, 'general');
-        await manager.markAsWellKnown(otherId, 'general');
-
-        const holder = await backend.getWellKnownChannel('general');
-        expect(holder?.channelId).toBe(otherId);
-        expect(await backend.getChannel(channelId)).not.toHaveProperty('isWellKnown');
     });
 
     /** Holds the lookup of `slowId`: `started` resolves when it begins, and `release` ends it. */
@@ -219,7 +215,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             ['getChannel', () => manager.getChannel(channelId)],
             ['getWellKnownChannel', () => manager.getWellKnownChannel('general')],
         ])('is right when it changes during the lookup of %s', async (_name, lookUp) => {
-            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: false, isWellKnown: 'general', createdAt: AT, updatedAt: AT });
+            writeChannel(db, { channelId, guildId: homeGuildId, isMuted: false, isWellKnown: 'general', createdAt: AT, updatedAt: AT });
             const { started, release } = holdLookup(channelId);
             const lookup = lookUp();
             await started;
@@ -231,7 +227,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         });
 
         it('comes from the record before the lookup when the channel is deleted meanwhile', async () => {
-            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: true, createdAt: AT, updatedAt: AT });
+            writeChannel(db, { channelId, guildId: homeGuildId, isMuted: true, createdAt: AT, updatedAt: AT });
             const { started, release } = holdLookup(channelId);
             const lookup = manager.getChannel(channelId);
             await started;
@@ -242,7 +238,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         });
 
         it('follows the database at the next load, also for a channel whose lookup then fails', async () => {
-            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
+            writeChannel(db, { channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
             await manager.warmCache();
             await backend.muteChannel(channelId);
             held.set(channelId, () => Promise.reject(new Error('Unknown Channel')));
@@ -252,7 +248,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         });
 
         it('keeps the cached setting of a channel that is no longer stored', async () => {
-            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: true, createdAt: AT, updatedAt: AT });
+            writeChannel(db, { channelId, guildId: homeGuildId, isMuted: true, createdAt: AT, updatedAt: AT });
             await manager.warmCache();
             await backend.deleteChannel(channelId);
             await manager.warmCache();
@@ -266,7 +262,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         beforeEach(async () => {
             mockLogger.error.mockClear();
-            await backend.upsertChannel({ channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
+            writeChannel(db, { channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
         });
 
         it('follows each mute and unmute', async () => {
@@ -313,8 +309,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             ['a muted direct channel', { muted: [channelId], isDM: true }, true],
         ] as [string, { channel?: object, muted?: ChannelId[], isDM?: boolean }, boolean][])('%s', async (_label, { channel, muted = [], isDM = false }, expected) => {
             for(const id of [channelId, parentId]) {
-                // eslint-disable-next-line no-await-in-loop -- two writes to an in-memory database
-                await backend.upsertChannel({ channelId: id, guildId: homeGuildId, isMuted: muted.includes(id), createdAt: AT, updatedAt: AT });
+                writeChannel(db, { channelId: id, guildId: homeGuildId, isMuted: muted.includes(id), createdAt: AT, updatedAt: AT });
             }
             if(channel) {
                 client.channels.cache.set(channelId, channel as unknown as Channel);
@@ -351,8 +346,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
                 { channelId: mutedId, guildId: homeGuildId, isMuted: true },
                 { channelId: otherId, guildId: DM_SCOPE, isMuted: false },
             ]) {
-                // eslint-disable-next-line no-await-in-loop -- writes to an in-memory database
-                await backend.upsertChannel({ ...record, createdAt: AT, updatedAt: AT });
+                writeChannel(db, { ...record, createdAt: AT, updatedAt: AT });
             }
         });
 
@@ -380,15 +374,15 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('does not bring back a role that was moved during a later load', async () => {
             await manager.warmCache();
-            await manager.markAsWellKnown(channelId, 'fallback');
-            await manager.markAsWellKnown(slowId, 'general');
+            await giveRole(channelId, 'fallback');
+            await giveRole(slowId, 'general');
             const roles = () => manager.getAllChannels().filter(channel => channel.isWellKnown).map(channel => [channel.channelId, channel.isWellKnown]);
             const first = holdLookup(slowId);
             const second = holdLookup(mutedId);
             const warm = manager.warmCache();
             await first.started;
             expect(roles()).toEqual([[channelId, 'fallback'], [slowId, 'general']]);
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(channelId, 'general');
             first.release();
             await second.started;
 
@@ -407,11 +401,11 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('forgets a role removed in the database between two warms', async () => {
             await manager.upsertChannel(metadata());
-            await backend.markAsWellKnown(channelId, 'general');
+            await backend.assignWellKnownChannel(channelId, homeGuildId, 'general');
             await manager.warmCache();
             expect(await holderOf('general')).toBe(channelId);
 
-            await backend.unmarkAsWellKnown(channelId);
+            writeChannel(db, { channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
             await manager.warmCache();
 
             // The warm rebuilds the role mapping: a vanished role leaves no entry behind.
@@ -422,7 +416,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('forgets the role of a channel deleted from the database between two warms', async () => {
             await manager.upsertChannel(metadata());
-            await backend.markAsWellKnown(channelId, 'general');
+            await backend.assignWellKnownChannel(channelId, homeGuildId, 'general');
             await manager.warmCache();
             expect(await holderOf('general')).toBe(channelId);
 
@@ -435,8 +429,8 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         it('leaves the cached roles of other channels alone when a channel is marked', async () => {
             await manager.upsertChannel(metadata());
             await manager.upsertChannel(metadata({ channelId: otherId }));
-            await manager.markAsWellKnown(otherId, 'fallback');
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(otherId, 'fallback');
+            await giveRole(channelId, 'general');
 
             expect(cachedRole(otherId)).toBe('fallback');
             expect(cachedRole(channelId)).toBe('general');
@@ -445,10 +439,10 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         it('follows a role that moved in the database between two warms, without asking the database again', async () => {
             await manager.upsertChannel(metadata());
             await manager.upsertChannel(metadata({ channelId: otherId }));
-            await backend.markAsWellKnown(channelId, 'general');
+            await backend.assignWellKnownChannel(channelId, homeGuildId, 'general');
             await manager.warmCache();
 
-            await backend.markAsWellKnown(otherId, 'general');
+            await backend.assignWellKnownChannel(otherId, homeGuildId, 'general');
             await manager.warmCache();
             const lookup = spyOn(backend, 'getWellKnownChannel');
 
@@ -460,7 +454,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('does not resurrect a role from a stale refresh after a database reassignment and warm', async () => {
             await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(channelId, 'general');
             const staleA = metadata({ isWellKnown: 'general' });
             expect(await holderOf('general')).toBe(channelId);
 
@@ -475,12 +469,12 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
         it('uses a role marked while a warm is blocked on a Discord fetch', async () => {
             await manager.upsertChannel(metadata());
             await manager.upsertChannel(metadata({ channelId: otherId }));
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(channelId, 'general');
             const { started, release } = holdLookup(channelId);
 
             const warm = manager.warmCache();
             await started;
-            await manager.markAsWellKnown(otherId, 'general');
+            await giveRole(otherId, 'general');
             release();
             await warm;
 
@@ -495,7 +489,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('clears the cached previous holder when a refresh discovers a role assigned in the database', async () => {
             await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(channelId, 'general');
             await backend.assignWellKnownChannel(otherId, homeGuildId, 'general');
 
             await manager.upsertChannel(metadata({ channelId: otherId }));
@@ -509,7 +503,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('does not clear another role from the channel referenced by a stale role mapping', async () => {
             await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(channelId, 'general');
             await backend.assignWellKnownChannel(otherId, homeGuildId, 'general');
             await backend.assignWellKnownChannel(channelId, homeGuildId, 'fallback');
             await manager.upsertChannel(metadata());
@@ -524,7 +518,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('keeps both cache entries intact when a metadata refresh fails', async () => {
             await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(channelId, 'general');
             const failure = new RangeError('write refused');
             spyOn(backend, 'refreshChannelMetadata').mockRejectedValueOnce(failure);
             const lookup = spyOn(backend, 'getWellKnownChannel');
@@ -536,44 +530,20 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
             expect(await manager.getChannel(channelId)).toMatchObject({ isMuted: false, isWellKnown: 'general' });
         });
 
-        it('takes the role from the cached previous holder when another cached channel is marked', async () => {
-            await manager.upsertChannel(metadata());
-            await manager.upsertChannel(metadata({ channelId: otherId }));
-            await manager.markAsWellKnown(channelId, 'general');
-            await manager.markAsWellKnown(otherId, 'general');
-            const lookup = spyOn(backend, 'getWellKnownChannel');
-
-            expect(cachedRole(channelId)).toBeUndefined();
-            expect(cachedRole(otherId)).toBe('general');
-            expect(await holderOf('general')).toBe(otherId);
-            expect(lookup).not.toHaveBeenCalled();
-        });
-
-        it('takes the role from the cached previous holder when the newly marked channel is not cached', async () => {
-            await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
-            await backend.refreshChannelMetadata({ channelId: otherId, guildId: homeGuildId, isMuted: false, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
-
-            await manager.markAsWellKnown(otherId, 'general');
-
-            expect(cachedRole(channelId)).toBeUndefined();
-            expect(await holderOf('general')).toBe(otherId);
-        });
-
         it('moves a channel from its old role to its new one in both cache directions', async () => {
             await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
-            await manager.markAsWellKnown(channelId, 'fallback');
+            await giveRole(channelId, 'general');
+            await giveRole(channelId, 'fallback');
 
             expect(cachedRole(channelId)).toBe('fallback');
             expect(await manager.getWellKnownChannel('general')).toBeNull();
             expect(await holderOf('fallback')).toBe(channelId);
         });
 
-        it('clears a role in both cache directions when it is unmarked', async () => {
+        it('clears a role in both cache directions when a refresh finds it removed from the database', async () => {
+            await giveRole(channelId, 'general');
+            writeChannel(db, { channelId, guildId: homeGuildId, isMuted: false, createdAt: AT, updatedAt: AT });
             await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
-            await manager.unmarkAsWellKnown(channelId);
 
             expect(cachedRole(channelId)).toBeUndefined();
             expect(await manager.getWellKnownChannel('general')).toBeNull();
@@ -581,7 +551,7 @@ describe('ChannelRegistryManager over the real SQLite backend', () => {
 
         it('looks a role up again when the cached record no longer carries it', async () => {
             await manager.upsertChannel(metadata());
-            await manager.markAsWellKnown(channelId, 'general');
+            await giveRole(channelId, 'general');
             const cached = await manager.getChannel(channelId);
             expect(cached).not.toBeNull();
             // Cached records are shared references: a change to one is a change to the cache.

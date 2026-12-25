@@ -3,7 +3,7 @@
  *
  * `ambient-lines.ts` already puts the subscription's utilization on every turn's time header, which is the
  * passive surface. This module is the active one, in the style of
- * {@link import('./health-notification').createHealthOutageCoalescer}: it watches the quota a
+ * {@link import('./health-notification').createHealthNotifier}: it watches the quota a
  * ledger carries and calls the shared notification bridge — ALWAYS `wake: false`, so a threshold
  * note accumulates into the transcript and is read on the next turn the session takes anyway,
  * and can never open a turn (and never spend quota) just to announce that quota is running out.
@@ -26,7 +26,7 @@
  *    (see `notification-bridge.ts`'s module doc), which is reachable at boot. A note is marked
  *    handled only once `notify()` reports it was actually taken, so an undelivered note is
  *    retried on the next reading instead of being lost for the life of the window — the same
- *    rule, and the same reasoning, as the health-outage coalescer's "already reported" memory.
+ *    rule, and the same reasoning, as the health notifier's "already reported" memory.
  *
  * {@link QuotaNotes.isPaused} is the perch ceiling: true once the five-hour window's peak reaches
  * `perchPauseAtPercent`. The composition root ORs it with the daily cost ceiling's own

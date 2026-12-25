@@ -18,11 +18,9 @@ type TestEnv = Record<string, string | undefined>;
  */
 function makeEnv(overrides?: TestEnv): TestEnv {
     return {
-        NODE_ENV:                 'development',
-        LOG_LEVEL:                'info',
-        PORT:                     '3000',
-        DISCORD_BOT_TOKEN:        'bot-token-123',
-        DISCORD_APPLICATION_ID:   'app-id-456',
+
+        DISCORD_BOT_TOKEN: 'bot-token-123',
+
         DISCORD_HOME_GUILD_ID:    '111222333444555666',
         CLAUDE_CODE_OAUTH_TOKEN:  'test-oauth-token-12345',
         ISAMBARD_MAIN_MODEL:      'sonnet',
@@ -67,17 +65,12 @@ describe('loadConfig', () => {
         test('should return properly typed Config object', () => {
             const config = loadConfig(makeEnv());
 
-            // App config
-            expect(config.app.nodeEnv).toBe('development');
-            expect(config.app.logLevel).toBe('info');
-            expect(config.app.port).toBe(3000);
-
             // Agent config
             expect(config.agent.oauthToken).toBe('test-oauth-token-12345');
 
             // Discord config
             expect(config.discord.botToken).toBe('bot-token-123');
-            expect(config.discord.applicationId).toBe('app-id-456');
+
             expect(String(config.discord.homeGuildId)).toBe('111222333444555666');
             expect(config.discord.taskBoard).toEqual({ enabled: true, editIntervalMs: 3000, refreshIntervalMs: 10_000 });
 
@@ -85,14 +78,6 @@ describe('loadConfig', () => {
             expect(config.email).toBeUndefined();
 
             expect(config).not.toHaveProperty('browser');
-        });
-
-        test('should map environment variable names to schema fields correctly', () => {
-            const config = loadConfig(makeEnv({ NODE_ENV: 'production', LOG_LEVEL: 'warn', PORT: '8080' }));
-
-            expect(config.app.nodeEnv).toBe('production');
-            expect(config.app.logLevel).toBe('warn');
-            expect(config.app.port).toBe(8080);
         });
 
         test('should pass custom ISAMBARD_MAIN_MODEL through to config.agent.mainModel', () => {
@@ -116,28 +101,11 @@ describe('loadConfig', () => {
         });
     });
 
-    describe('App defaults', () => {
-        test.each([
-            ['unset', undefined],
-            ['empty', ''],
-        ])('NODE_ENV, LOG_LEVEL and PORT fall back to development, debug and 3000 when %s', (_label, value) => {
-            const config = loadConfig(makeEnv({ NODE_ENV: value, LOG_LEVEL: value, PORT: value }));
-
-            expect(config.app).toEqual({ nodeEnv: 'development', logLevel: 'debug', port: 3000 });
-        });
-
-        test('accepts every log level', () => {
-            for(const level of ['debug', 'info', 'warn', 'error'] as const) {
-                expect(loadConfig(makeEnv({ LOG_LEVEL: level })).app.logLevel).toBe(level);
-            }
-        });
-    });
-
     describe('Missing values', () => {
         test.each([
             { name: 'DISCORD_BOT_TOKEN',         expectedPattern: /discord\.botToken|botToken/ },
             { name: 'CLAUDE_CODE_OAUTH_TOKEN',   expectedPattern: /agent\.oauthToken|oauthToken/ },
-            { name: 'DISCORD_APPLICATION_ID',    expectedPattern: /discord\.applicationId/ },
+
             { name: 'DISCORD_HOME_GUILD_ID',     expectedPattern: /discord\.homeGuildId/ },
             { name: 'ADMIN_DISCORD_USER_ID',     expectedPattern: /adminDiscordUserId/i },
             { name: 'ADMIN_DISCORD_CHANNEL_ID',  expectedPattern: /adminDiscordChannelId/i },
@@ -149,7 +117,7 @@ describe('loadConfig', () => {
         test.each([
             'DISCORD_BOT_TOKEN',
             'CLAUDE_CODE_OAUTH_TOKEN',
-            'DISCORD_APPLICATION_ID',
+
             'DISCORD_HOME_GUILD_ID',
             'ADMIN_DISCORD_USER_ID',
             'ADMIN_DISCORD_CHANNEL_ID',
@@ -159,14 +127,6 @@ describe('loadConfig', () => {
     });
 
     describe('Malformed Values', () => {
-        test('should throw error for invalid port', () => {
-            expect(() => loadConfig(makeEnv({ PORT: 'not-a-number' }))).toThrow(/Expected number|Invalid/i);
-        });
-
-        test('should throw error for invalid nodeEnv value', () => {
-            expect(() => loadConfig(makeEnv({ NODE_ENV: 'invalid-env' }))).toThrow(/Invalid option|expected one of/i);
-        });
-
         test('should throw error for empty CLAUDE_CODE_OAUTH_TOKEN', () => {
             expect(() => loadConfig(makeEnv({ CLAUDE_CODE_OAUTH_TOKEN: '' }))).toThrow(/\[REDACTED\]/);
         });
@@ -196,18 +156,16 @@ describe('loadConfig', () => {
             expect(errorMessage).toContain('[REDACTED]');
         });
 
-        test('should NOT redact non-sensitive field errors: app.port', () => {
-            const errorMessage = thrownMessage(makeEnv({ PORT: 'not-a-number' }));
+        test('should NOT redact non-sensitive field errors: discord.homeGuildId', () => {
+            const errorMessage = thrownMessage(makeEnv({ DISCORD_HOME_GUILD_ID: 'not-a-number' }));
 
-            expect(errorMessage).not.toContain('[REDACTED]');
-            expect(errorMessage).toContain('app.port');
-            expect(errorMessage).toMatch(/Expected number|Invalid/i);
+            expect(errorMessage).toBe('Config validation failed: [{"path":"discord.homeGuildId","message":"Discord ID must be a decimal snowflake"}]');
         });
 
         test('should handle multiple errors with mixed sensitivity', () => {
             const errorMessage = thrownMessage(makeEnv({
-                PORT:              'invalid',  // Non-sensitive
-                DISCORD_BOT_TOKEN: '',         // Sensitive
+                DISCORD_HOME_GUILD_ID: 'invalid',  // Non-sensitive
+                DISCORD_BOT_TOKEN:     '',         // Sensitive
             }));
 
             // Sensitive fields should be redacted
@@ -215,13 +173,13 @@ describe('loadConfig', () => {
             expect(errorMessage).toContain('discord.botToken');
 
             // Non-sensitive fields should show actual errors
-            expect(errorMessage).toContain('app.port');
+            expect(errorMessage).toContain('discord.homeGuildId');
 
             // Should have actual error messages for non-sensitive fields
             const parsed = JSON.parse(errorMessage.replace('Config validation failed: ', '')) as { path: string, message: string }[];
-            const portError = parsed.find(item => item.path === 'app.port');
+            const guildError = parsed.find(item => item.path === 'discord.homeGuildId');
 
-            expect(portError?.message).not.toBe('[REDACTED]');
+            expect(guildError?.message).toBe('Discord ID must be a decimal snowflake');
         });
     });
 
@@ -253,10 +211,10 @@ describe('loadConfig', () => {
         }
 
         test('an invalid plain value next to all seven secrets exposes none of the secrets', () => {
-            const source = emailEnv({ ...markers, PORT: 'not-a-number', BSKY_HANDLE: 'user.bsky.social' });
+            const source = emailEnv({ ...markers, DISCORD_HOME_GUILD_ID: 'not-a-number', BSKY_HANDLE: 'user.bsky.social' });
             const error = thrownError(source);
 
-            expect(error.context.validationErrors.map(issue => issue.path)).toEqual(['app.port']);
+            expect(error.context.validationErrors.map(issue => issue.path)).toEqual(['discord.homeGuildId']);
             for(const exposed of everythingExposedBy(error)) {
                 for(const marker of markersIn(source)) {
                     expect(exposed).not.toContain(marker);
@@ -294,7 +252,7 @@ describe('loadConfig', () => {
             // Verify presence object structure and exact values
             const presence = config.discord.presence!;
             expect(presence.updateThrottleMs).toBe(12_000);
-            expect(presence.idleTimeoutMs).toBe(60_000);
+
             expect(presence.idleRefreshIntervalMs).toBe(300_000);
         });
 
@@ -325,20 +283,32 @@ describe('loadConfig', () => {
         });
     });
 
-    describe('Type Coercion', () => {
-        test('should coerce string ports to numbers', () => {
-            const config = loadConfig(makeEnv({ PORT: '9000' }));
+    // #297: a deployment can still have these removed settings in its environment.
+    test.each(['', 'not-valid'])('ignores the removed settings NODE_ENV, LOG_LEVEL, PORT and DISCORD_APPLICATION_ID when they are %p', (value) => {
+        const config = loadConfig(makeEnv({ NODE_ENV: value, LOG_LEVEL: value, PORT: value, DISCORD_APPLICATION_ID: value }));
 
-            expect(config.app.port).toBe(9000);
-        });
+        expect(config).toStrictEqual(loadConfig(makeEnv()));
     });
 
     describe('Empty means not configured', () => {
-        test.each([
-            ['ISAMBARD_MAIN_MODEL', (config: ReturnType<typeof loadConfig>) => config.agent.mainModel, 'opus'],
-            ['ISAMBARD_FALLBACK_MODEL', (config: ReturnType<typeof loadConfig>) => config.agent.fallbackModel, 'sonnet'],
-        ] as const)('an empty %s gives the default instead of failing validation', (name, pick, expected) => {
-            expect(pick(loadConfig(makeEnv({ [name]: '' })))).toBe(expected);
+        /** The settings that have no default: other tests here check the error for an empty one. WILDDUCK_API_URL is required once email is on. */
+        const REQUIRED = new Set<string>(['DISCORD_HOME_GUILD_ID', 'ADMIN_DISCORD_USER_ID', 'ADMIN_DISCORD_CHANNEL_ID', 'WILDDUCK_API_URL']);
+        const optionalNames = PLAIN_ENV_VAR_NAMES.filter(name => !REQUIRED.has(name));
+        /** Every feature that switches on a further read, so that the loader reads every plain setting. */
+        const everyRead = emailEnv({ ZOTERO_API_KEY: 'test-zotero-key', BSKY_APP_PASSWORD: 'xxxx-xxxx-xxxx-xxxx', PERCH_TEST_MODE_TRIGGER_ON_STARTUP: 'true' });
+
+        test.each(optionalNames)('an empty %s loads the same configuration as an unset one', (name) => {
+            expect(loadConfig({ ...everyRead, [name]: '' })).toEqual(loadConfig({ ...everyRead, [name]: undefined }));
+        });
+
+        test('the start succeeds when every optional setting is empty', () => {
+            const settings = (value: string | undefined) => makeEnv(Object.fromEntries(optionalNames.map(name => [name, value])));
+
+            expect(loadConfig(settings(''))).toEqual(loadConfig(settings(undefined)));
+        });
+
+        test.each(['UTRAQUE_ENABLED', 'SESSION_TURN_WAIT_MS', 'SESSION_DAILY_COST_CEILING_USD', 'AGENT_QUOTA_NOTIFY_AT_PERCENTS', 'VECTOR_INDEX_MODEL_SLUG'])('only the empty string is unset: a space in %s is still a wrong value', (name) => {
+            expect(() => loadConfig(makeEnv({ [name]: ' ' }))).toThrow();
         });
 
         test.each([
@@ -410,16 +380,12 @@ describe('loadConfig', () => {
 });
 
 describe('loadConfig - email preview', () => {
-    const PREVIEW_KEYS = ['EMAIL_PREVIEW', 'EMAIL_PREVIEW_PORT', 'EMAIL_PREVIEW_PUBLIC_BASE_URL', 'EMAIL_PREVIEW_TTL_HOURS', 'EMAIL_PREVIEW_ALLOWED_LOGINS'];
+    test('a login list without any login counts as unset', () => {
+        expect(loadConfig(emailEnv({ EMAIL_PREVIEW_ALLOWED_LOGINS: ',' })).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
+    });
 
     test('sets the preview up automatically on port 8787 when nothing is configured', () => {
         expect(loadConfig(emailEnv()).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
-    });
-
-    test('treats empty values as unset', () => {
-        const source = emailEnv(Object.fromEntries(PREVIEW_KEYS.map(key => [key, ''])));
-
-        expect(loadConfig(source).email?.preview).toEqual({ mode: 'auto', port: 8787, ttlHours: 168, inboundTtlHours: 168 });
     });
 
     test('reads the inbound TTL from EMAIL_PREVIEW_INBOUND_TTL_HOURS, apart from the draft TTL', () => {
@@ -427,10 +393,6 @@ describe('loadConfig - email preview', () => {
 
         expect(preview?.ttlHours).toBe(5);
         expect(preview?.inboundTtlHours).toBe(24);
-    });
-
-    test('defaults the inbound TTL to 168 hours when its variable is empty', () => {
-        expect(loadConfig(emailEnv({ EMAIL_PREVIEW_INBOUND_TTL_HOURS: '' })).email?.preview?.inboundTtlHours).toBe(168);
     });
 
     test('fails validation for a zero inbound TTL, naming the setting', () => {
@@ -616,7 +578,7 @@ describe('loadConfig - Perch Config', () => {
         expect(config.perch).toBeDefined();
         expect(config.perch?.enabled).toBe(true);
         expect(config.perch?.timezone).toBe(resolveTimezone());
-        expect(config.perch?.intervalMinutes).toBe(60);
+
         expect(config.perch?.slotWindowMinutes).toBe(45);
         expect(config.perch?.testMode).toBeUndefined();
     });
@@ -743,7 +705,6 @@ describe('loadConfig - Typesafe Config', () => {
 });
 
 describe('loadConfig - Zotero Config', () => {
-    const ZOTERO_KEYS = ['ZOTERO_GROUP_ID', 'ZOTERO_USER_ID', 'ZOTERO_MAX_STORED_FILE_BYTES', 'ZOTERO_CROSSREF_MAILTO'];
     const zoteroEnv = (extra?: TestEnv) => makeEnv({ ZOTERO_API_KEY: 'test-zotero-key', ...extra });
 
     test('returns zotero = undefined when ZOTERO_API_KEY is not set', () => {
@@ -756,17 +717,6 @@ describe('loadConfig - Zotero Config', () => {
 
     test('defaults the shared group, Izzy account and stored-file cap when only the key is set', () => {
         expect(loadConfig(zoteroEnv()).zotero).toEqual({
-            apiKey:             'test-zotero-key',
-            groupId:            6_692_257,
-            userId:             21_862_647,
-            maxStoredFileBytes: 50 * 1024 * 1024,
-        });
-    });
-
-    test('treats empty env overrides as unset', () => {
-        const source = zoteroEnv(Object.fromEntries(ZOTERO_KEYS.map(key => [key, ''])));
-
-        expect(loadConfig(source).zotero).toEqual({
             apiKey:             'test-zotero-key',
             groupId:            6_692_257,
             userId:             21_862_647,

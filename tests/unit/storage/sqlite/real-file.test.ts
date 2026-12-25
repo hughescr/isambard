@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseOpenRefusedError, StorageError } from '@/errors';
-import { checkMemoryFtsIntegrity, ensureMemoryFts, inspectMemoryFts } from '@/storage/memory-fts/fts-index';
+import { checkFtsIntegrity, ensureMemoryFts, inspectMemoryFts, MEMORY_FTS_SPEC } from '@/storage/memory-fts/fts-index';
 import { openDatabase, openDatabaseReadOnly, openExistingDatabase } from '@/storage/sqlite/open';
 import { rewriteDatabaseFile } from '@/storage/sqlite/rewrite';
 import { SCHEMA_V1_SQL, migrate, readUserVersion, type SchemaStep } from '@/storage/sqlite/schema';
@@ -248,7 +248,7 @@ describe('SQLite on a real file', () => {
         expect(db.query('SELECT path, content FROM memories').all()).toEqual([{ path: '/state/old', content: 'glacier trip' }]);
         expect(db.query('SELECT tag FROM memory_tags').all()).toEqual([{ tag: 'keep' }]);
         expect(inspectMemoryFts(db).missing).toEqual([]);
-        expect(checkMemoryFtsIntegrity(db)).toBeUndefined();
+        expect(checkFtsIntegrity(db, [MEMORY_FTS_SPEC])).toEqual([undefined]);
         expect(db.query('SELECT count(*) AS n FROM memory_revisions').get()).toEqual({ n: 0 });
         db.run("UPDATE memories SET content = 'volcano' WHERE id = 1");
         db.run('DELETE FROM memories WHERE id = 1');

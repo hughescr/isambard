@@ -13,9 +13,7 @@ import { mockLogger } from '../setup';
 import {
     initialLedger,
     createNotificationBridge as importedCreateNotificationBridge,
-    createHealthOutageCoalescer as importedCreateHealthOutageCoalescer,
-    createHealthNotificationListener as importedCreateHealthNotificationListener,
-    shouldNotifyHealthChange,
+    createHealthNotifier as importedCreateHealthNotifier,
     systemClock,
     type Conductor,
     type ContextPolicy,
@@ -76,8 +74,7 @@ import * as staticSessionResumeModule from '@/storage/session-resume';
 // name (a live binding to that same export) would recurse into its own spy forever. This copy
 // is a normal value, immune to that later mutation.
 const realCreateNotificationBridge = importedCreateNotificationBridge;
-const realCreateHealthOutageCoalescer = importedCreateHealthOutageCoalescer;
-const realCreateHealthNotificationListener = importedCreateHealthNotificationListener;
+const realCreateHealthNotifier = importedCreateHealthNotifier;
 const realCreateSessionAmbience = importedCreateSessionAmbience;
 const realCreateApp = staticIndexModule.createApp;
 
@@ -106,8 +103,8 @@ const sessionConfig: SessionConfig = {
     shutdownTurnWaitMs:      60_000,
     shutdownDeadlineMs:      120_000,
     reopenTaskWaitMs:        120_000,
-    debounceMs:              250,
-    timezone:                'UTC',
+
+    timezone: 'UTC',
 };
 
 /** Top-level `config.adminDiscordChannelId` (the admin review channel) used by `wireHappyPath`. */
@@ -116,9 +113,9 @@ const ZOTERO_CONFIG = { apiKey: 'test-zotero-key', groupId: 6_692_257, userId: 2
 
 /** Default `config.perch` for `wireHappyPath` — perch enabled, matching production defaults. `perchOverrides` lets a test disable it (`{ enabled: false }`) or tweak a field. */
 const defaultPerchConfig = {
-    enabled:               true,
-    timezone:              'UTC',
-    intervalMinutes:       60,
+    enabled:  true,
+    timezone: 'UTC',
+
     slotWindowMinutes:     45,
     interruptGraceMinutes: 2,
 };
@@ -233,11 +230,7 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
         } as unknown as InstanceType<typeof staticWildDuckClientModule.WildDuckClient>)),
         emailSetupSpy,
         spyOn(staticConfigModule, 'loadConfig').mockReturnValue({
-            app: {
-                nodeEnv:  'development',
-                logLevel: 'info',
-                port:     3000,
-            },
+
             agent: {
                 oauthToken:    'test-oauth-token-123',
                 mainModel:     'configured-main',
@@ -262,12 +255,12 @@ function wireHappyPath(spies: ReturnType<typeof spyOn>[], sessionOverrides: Part
                 }
                 : {}),
             discord: {
-                botToken:      'bot-token-123',
-                applicationId: 'app-id-456',
-                homeGuildId:   createGuildId('111222333444555666'),
-                presence:      {
-                    updateThrottleMs:      2000,
-                    idleTimeoutMs:         60_000,
+                botToken: 'bot-token-123',
+
+                homeGuildId: createGuildId('111222333444555666'),
+                presence:    {
+                    updateThrottleMs: 2000,
+
                     idleRefreshIntervalMs: 300_000,
                 },
             },
@@ -1822,7 +1815,7 @@ describe('createApp', () => {
     });
 
     describe('Health-outage notification source (Q6)', () => {
-        test('subscribes exactly once to healthRegistry with a listener built from the real predicate, coalescer, and bridge notify; unsubscribes on stop()', async () => {
+        test('subscribes exactly once to healthRegistry with the health notifier, which announces through the bridge; unsubscribes on stop()', async () => {
             wireHappyPath(spies);
             let capturedBridge: NotificationBridge | undefined;
             const createBridgeSpy = spyOn(staticAgentIndexModule, 'createNotificationBridge').mockImplementation(
@@ -1833,21 +1826,12 @@ describe('createApp', () => {
                 }
             );
 
-            const coalescerReturns: ReturnType<typeof realCreateHealthOutageCoalescer>[] = [];
-            const createCoalescerSpy = spyOn(staticAgentIndexModule, 'createHealthOutageCoalescer').mockImplementation(
-                (coalescerParams: Parameters<typeof realCreateHealthOutageCoalescer>[0]) => {
-                    const coalescer = realCreateHealthOutageCoalescer(coalescerParams);
-                    coalescerReturns.push(coalescer);
-                    return coalescer;
-                }
-            );
-
-            const listenerReturns: HealthChangeListener[] = [];
-            const createListenerSpy = spyOn(staticAgentIndexModule, 'createHealthNotificationListener').mockImplementation(
-                (listenerParams: Parameters<typeof realCreateHealthNotificationListener>[0]) => {
-                    const listener = realCreateHealthNotificationListener(listenerParams);
-                    listenerReturns.push(listener);
-                    return listener;
+            const notifiers: ReturnType<typeof realCreateHealthNotifier>[] = [];
+            const createNotifierSpy = spyOn(staticAgentIndexModule, 'createHealthNotifier').mockImplementation(
+                (notifierParams: Parameters<typeof realCreateHealthNotifier>[0]) => {
+                    const notifier = realCreateHealthNotifier(notifierParams);
+                    notifiers.push(notifier);
+                    return notifier;
                 }
             );
 
@@ -1862,31 +1846,22 @@ describe('createApp', () => {
                 }
             );
 
-            spies.push(createBridgeSpy, createCoalescerSpy, createListenerSpy, subscribeSpy);
+            spies.push(createBridgeSpy, createNotifierSpy, subscribeSpy);
 
             const { createApp } = staticIndexModule;
             const app = await createApp();
 
-            // The coalescer is constructed exactly once, from systemClock and the bridge's own
+            // The notifier is constructed exactly once, from systemClock and the bridge's own
             // notify function (plan amendments B1-B2) — not a hand-rolled closure.
-            expect(createCoalescerSpy).toHaveBeenCalledTimes(1);
+            expect(createNotifierSpy).toHaveBeenCalledTimes(1);
             // toMatchObject ignores function-valued expectations, so each member is pinned by reference.
-            const coalescerParams = createCoalescerSpy.mock.calls[0]?.[0];
-            expect(coalescerParams.clock).toBe(systemClock);
-            expect(coalescerParams.notify).toBe(capturedBridge!.notify);
-
-            // The listener is built from the real (unmocked) shouldNotifyHealthChange predicate,
-            // the coalescer just constructed, and the bridge's notify — never a hand-rolled
-            // closure over the conductor.
-            expect(createListenerSpy).toHaveBeenCalledTimes(1);
-            const listenerParams = createListenerSpy.mock.calls[0]?.[0];
-            expect(listenerParams.shouldNotifyHealthChange).toBe(shouldNotifyHealthChange);
-            expect(listenerParams.notify).toBe(capturedBridge!.notify);
-            expect(listenerParams.coalescer).toBe(coalescerReturns[0]);
+            const notifierParams = createNotifierSpy.mock.calls[0]?.[0];
+            expect(notifierParams.clock).toBe(systemClock);
+            expect(notifierParams.notify).toBe(capturedBridge!.notify);
 
             // Subscribed exactly once, at the same unconditional composition-root scope as
             // unsubscribeOutboxDrain/unsubscribeSagaRetry.
-            const ourListener = listenerReturns[0];
+            const ourListener = notifiers[0].report;
             const subscriptionIndex = subscribedListeners.indexOf(ourListener);
             expect(subscribedListeners.filter(listener => listener === ourListener)).toHaveLength(1);
 

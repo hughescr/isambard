@@ -3,9 +3,9 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { getToolHandler, registeredTools, serverVersion } from '../../helpers/sdk-mcp-client';
 import { mockLogger } from '../../setup';
 import { createDiscordInboxMCPServer } from '@/agent/discord-inbox-mcp-server';
-import type { DiscordMcpChannelRegistry, MCPInboxManager } from '@/agent/discord-ports';
+import type { DiscordMcpChannelRegistry, MCPChannelSummaryResponse, MCPInboxManager } from '@/agent/discord-ports';
 import * as textGenerator from '@/agent/text-generator';
-import type { UnreadMessage, UnreadOverview, ChannelSummaryResponse } from '@/integrations/discord/inbox/types';
+import type { UnreadMessage, UnreadOverview } from '@/integrations/discord/inbox/types';
 import { createChannelId } from '@/integrations/discord/types';
 
 describe('createDiscordInboxMCPServer', () => {
@@ -183,7 +183,7 @@ describe('createDiscordInboxMCPServer', () => {
             expect(result.content).toBeDefined();
             const text = getTextContent(result);
             expect(text).toBeDefined();
-            const parsed = parseJSON<ChannelSummaryResponse>(text!);
+            const parsed = parseJSON<MCPChannelSummaryResponse>(text!);
             expect(parsed.messageCount).toBe(0);
             expect(parsed.summary).toBe('No unread messages in this channel.');
             expect(parsed.authors).toEqual([]);
@@ -241,7 +241,7 @@ Keep it factual and actionable. Izzy will decide whether to read full messages b
             expect(result.content).toBeDefined();
             const text = getTextContent(result);
             expect(text).toBeDefined();
-            const parsed = parseJSON<ChannelSummaryResponse>(text!);
+            const parsed = parseJSON<MCPChannelSummaryResponse>(text!);
 
             expect(parsed.channelId).toBe(createChannelId('123456789'));
             expect(parsed.channelName).toBe('general');
@@ -295,7 +295,7 @@ Keep it factual and actionable. Izzy will decide whether to read full messages b
 
             const text = getTextContent(result);
             expect(text).toBeDefined();
-            const parsed = parseJSON<ChannelSummaryResponse>(text!);
+            const parsed = parseJSON<MCPChannelSummaryResponse>(text!);
             expect(parsed.channelName).toBe('first-channel-name');
         });
 
@@ -411,7 +411,7 @@ Keep it factual and actionable. Izzy will decide whether to read full messages b
 
             const text = getTextContent(result);
             expect(text).toBeDefined();
-            const parsed = parseJSON<ChannelSummaryResponse>(text!);
+            const parsed = parseJSON<MCPChannelSummaryResponse>(text!);
             expect(parsed.summary).toBe('Unable to generate summary.');
         });
 
@@ -451,7 +451,7 @@ Keep it factual and actionable. Izzy will decide whether to read full messages b
 
             const text = getTextContent(result);
             expect(text).toBeDefined();
-            const parsed = parseJSON<ChannelSummaryResponse>(text!);
+            const parsed = parseJSON<MCPChannelSummaryResponse>(text!);
             expect(parsed.authors).toEqual(['Alice']);
         });
 
@@ -502,7 +502,7 @@ Keep it factual and actionable. Izzy will decide whether to read full messages b
 
             const text = getTextContent(result);
             expect(text).toBeDefined();
-            const parsed = parseJSON<ChannelSummaryResponse>(text!);
+            const parsed = parseJSON<MCPChannelSummaryResponse>(text!);
             // Verify that timeRange.start is the earliest timestamp
             expect(parsed.timeRange.start).toBe('2025-01-01T08:00:00.000Z');
             // Verify that timeRange.end is the latest timestamp

@@ -154,11 +154,6 @@ export class ZoteroRequester {
         this.#deadline = deadlineFactory(deps.timeoutSignal);
     }
 
-    /** The one group library this requester can reach. */
-    get groupId(): number {
-        return this.#groupId;
-    }
-
     /** An API request whose JSON body is parsed (and checked against `schema` when given). */
     async request<T = unknown>(method: ZoteroMethod, target: ZoteroTarget, options: ZoteroRequestOptions<T>): Promise<ZoteroResponse<T>> {
         const response = await this.requestRaw(method, target, options);

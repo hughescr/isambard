@@ -6,7 +6,7 @@
 import { describe, expect, it, mock } from 'bun:test';
 import type { Client } from 'discord.js';
 import type { ChannelRegistryManager } from '@/integrations/discord/channel-registry/manager';
-import { createChannelMetadata } from '@/integrations/discord/channel-registry/types';
+import type { ChannelMetadata } from '@/integrations/discord/channel-registry/types';
 import {
     channelListProvider,
     resolveNames,
@@ -33,18 +33,18 @@ function makeClient(guildNames: Record<string, string> = {}): Client {
     } as unknown as Client;
 }
 
-function makeChannel(overrides: Partial<Parameters<typeof createChannelMetadata>[0]> = {}) {
+function makeChannel(overrides: Partial<ChannelMetadata> = {}): ChannelMetadata {
     const now = new Date(0).toISOString();
-    return createChannelMetadata({
-        channelId:    'chan-1',
-        guildId:      '111222333444555666',
+    return {
+        channelId:    createChannelId('chan-1'),
+        guildId:      createGuildId('111222333444555666'),
         channelName:  'general',
         isMuted:      false,
         discoveredAt: now,
         lastSeenAt:   now,
         updatedAt:    now,
         ...overrides,
-    });
+    };
 }
 
 function makeContext(overrides: Partial<DiscordMessageContext> = {}): DiscordMessageContext {
@@ -75,11 +75,11 @@ describe('channelListProvider', () => {
     it('formats unmuted channels only, with a guild suffix and a well-known annotation', async () => {
         const registry = makeRegistry({
             getUnmutedChannels: mock(() => Promise.resolve([
-                makeChannel({ channelId: 'c1', guildId: '222333444555666777', channelName: 'general' }),
+                makeChannel({ channelId: createChannelId('c1'), guildId: createGuildId('222333444555666777'), channelName: 'general' }),
                 makeChannel({
-                    channelId: 'c2', guildId: '222333444555666777', channelName: 'catch-up', isWellKnown: 'catch-up',
+                    channelId: createChannelId('c2'), guildId: createGuildId('222333444555666777'), channelName: 'catch-up', isWellKnown: 'catch-up',
                 }),
-                makeChannel({ channelId: 'c3', guildId: DM_SCOPE, channelName: 'DM with Bob' }),
+                makeChannel({ channelId: createChannelId('c3'), guildId: DM_SCOPE, channelName: 'DM with Bob' }),
             ])),
         });
         const client = makeClient({ '222333444555666777': 'My Guild' });
@@ -108,7 +108,7 @@ describe('channelListProvider', () => {
 
     it('omits the guild suffix when the client has no cached guild for that id', async () => {
         const registry = makeRegistry({
-            getUnmutedChannels: mock(() => Promise.resolve([makeChannel({ guildId: '333444555666777888' })])),
+            getUnmutedChannels: mock(() => Promise.resolve([makeChannel({ guildId: createGuildId('333444555666777888') })])),
         });
         const client = makeClient();
 
@@ -121,7 +121,7 @@ describe('channelListProvider', () => {
 describe('resolveNames', () => {
     it('resolves channel name from the registry and guild name from the client for a guild message', async () => {
         const registry = makeRegistry({
-            getChannel: mock(() => Promise.resolve(makeChannel({ channelName: 'general', guildId: '222333444555666777' }))),
+            getChannel: mock(() => Promise.resolve(makeChannel({ channelName: 'general', guildId: createGuildId('222333444555666777') }))),
         });
         const client = makeClient({ '222333444555666777': 'My Guild' });
 

@@ -6,7 +6,7 @@ import {
     ensureMemoryRevisionsFts,
     inspectMemoryRevisionsFts,
     inspectRevisionCapture,
-    MEMORY_REVISIONS_FTS_OBJECTS,
+
     MEMORY_REVISIONS_FTS_SPEC,
     MEMORY_REVISIONS_FTS_TABLE,
     MEMORY_REVISIONS_FTS_TRIGGERS
@@ -47,7 +47,6 @@ describe('the revision index objects', () => {
     it('are one table and one insert trigger', () => {
         expect(MEMORY_REVISIONS_FTS_TABLE).toBe('memory_revisions_fts');
         expect(MEMORY_REVISIONS_FTS_TRIGGERS).toEqual(['memory_revisions_fts_ai']);
-        expect(MEMORY_REVISIONS_FTS_OBJECTS).toEqual(['memory_revisions_fts', 'memory_revisions_fts_ai']);
     });
 });
 
@@ -65,9 +64,9 @@ describe('the revision index table', () => {
 describe('ensureMemoryRevisionsFts', () => {
     it('builds the table and the trigger, and indexes the revisions that already exist', () => {
         const id = revise('/state/old', 'glacier trip');
-        expect(inspectMemoryRevisionsFts(db)).toEqual({ present: [], missing: [...MEMORY_REVISIONS_FTS_OBJECTS] });
+        expect(inspectMemoryRevisionsFts(db)).toEqual({ present: [], missing: [MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS] });
         expect(ensureMemoryRevisionsFts(db)).toBe(true);
-        expect(inspectMemoryRevisionsFts(db)).toEqual({ present: [...MEMORY_REVISIONS_FTS_OBJECTS], missing: [] });
+        expect(inspectMemoryRevisionsFts(db)).toEqual({ present: [MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS], missing: [] });
         expect(schemaNames()).toEqual([
             'memory_revisions_fts', 'memory_revisions_fts_ai', 'memory_revisions_fts_config', 'memory_revisions_fts_data', 'memory_revisions_fts_docsize', 'memory_revisions_fts_idx',
         ]);
@@ -124,7 +123,7 @@ describe('ensureMemoryRevisionsFts', () => {
         expect(inspectMemoryRevisionsFts(db).missing).toEqual(['memory_revisions_fts_ai']);
         db.run('DROP TABLE memory_revisions_fts');
         db.run('CREATE TABLE memory_revisions_fts (path TEXT, content TEXT)');
-        expect(inspectMemoryRevisionsFts(db).missing).toEqual([...MEMORY_REVISIONS_FTS_OBJECTS]);
+        expect(inspectMemoryRevisionsFts(db).missing).toEqual([MEMORY_REVISIONS_FTS_TABLE, ...MEMORY_REVISIONS_FTS_TRIGGERS]);
     });
 
     it('leaves no object behind when it fails part-way', () => {

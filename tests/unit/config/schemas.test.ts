@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { channelIdSchema } from '@/config/discord-ids';
 import {
-    appConfigSchema,
+
     agentConfigSchema,
     agentGatewayConfigSchema,
     emailConfigSchema,
@@ -34,42 +34,6 @@ describe('guildIdSchema', () => {
         expect(result.success).toBe(false);
         if(!result.success) {
             expect(result.error.issues[0]?.message).toBe('Discord ID must be a decimal snowflake');
-        }
-    });
-});
-
-describe('appConfigSchema', () => {
-    test('accepts error as a log level', () => {
-        const result = appConfigSchema.safeParse({ nodeEnv: 'test', logLevel: 'error', port: 3000 });
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.logLevel).toBe('error');
-        }
-    });
-    test('should coerce port from string to number', () => {
-        const configWithStringPort = {
-            nodeEnv:  'production',
-            logLevel: 'warn',
-            port:     '8080',
-        };
-
-        const result = appConfigSchema.safeParse(configWithStringPort);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.port).toBe(8080);
-        }
-    });
-
-    test('should apply default logLevel when not provided', () => {
-        const configWithoutLogLevel = {
-            nodeEnv: 'test',
-            port:    3000,
-        };
-
-        const result = appConfigSchema.safeParse(configWithoutLogLevel);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.logLevel).toBe('info');
         }
     });
 });
@@ -330,19 +294,16 @@ describe('emailConfigSchema', () => {
 
 describe('discordConfigSchema', () => {
     test('should require botToken', () => {
-        const missingToken = {
-            applicationId: '123456789012345678',
-        };
+        const result = discordConfigSchema.safeParse({ homeGuildId: '111222333444555666' });
 
-        const result = discordConfigSchema.safeParse(missingToken);
-        expect(result.success).toBe(false);
+        expect(result.error?.issues.map(issue => issue.path)).toEqual([['botToken']]);
     });
 
-    test('accepts one-character bot and application IDs', () => {
+    test('accepts a one-character bot token', () => {
         expect(discordConfigSchema.safeParse({
-            botToken:      'x',
-            applicationId: 'x',
-            homeGuildId:   createGuildId('111222333444555666'),
+            botToken: 'x',
+
+            homeGuildId: createGuildId('111222333444555666'),
         }).success).toBe(true);
     });
 
@@ -354,20 +315,20 @@ describe('discordConfigSchema', () => {
         ['guild123', false],
     ])('validates homeGuildId %s as %s', (homeGuildId, expected) => {
         expect(discordConfigSchema.safeParse({
-            botToken:      'x',
-            applicationId: 'x',
+            botToken: 'x',
+
             homeGuildId,
         }).success).toBe(expected);
     });
 
     test('should accept valid presence config', () => {
         const configWithPresence = {
-            botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
-            applicationId: '123456789012345678',
-            homeGuildId:   createGuildId('111222333444555666'),
-            presence:      {
-                updateThrottleMs:      5000,
-                idleTimeoutMs:         120_000,
+            botToken: 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
+
+            homeGuildId: createGuildId('111222333444555666'),
+            presence:    {
+                updateThrottleMs: 5000,
+
                 idleRefreshIntervalMs: 600_000,
             },
         };
@@ -376,8 +337,8 @@ describe('discordConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data.presence).toEqual({
-                updateThrottleMs:      5000,
-                idleTimeoutMs:         120_000,
+                updateThrottleMs: 5000,
+
                 idleRefreshIntervalMs: 600_000,
             });
         }
@@ -385,10 +346,10 @@ describe('discordConfigSchema', () => {
 
     test('should accept a task board config and apply its defaults', () => {
         const result = discordConfigSchema.safeParse({
-            botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
-            applicationId: '123456789012345678',
-            homeGuildId:   createGuildId('111222333444555666'),
-            taskBoard:     {},
+            botToken: 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
+
+            homeGuildId: createGuildId('111222333444555666'),
+            taskBoard:   {},
         });
 
         expect(result.success).toBe(true);
@@ -403,9 +364,9 @@ describe('discordConfigSchema', () => {
 
     test('should leave taskBoard undefined when it is not provided', () => {
         const result = discordConfigSchema.safeParse({
-            botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
-            applicationId: '123456789012345678',
-            homeGuildId:   createGuildId('111222333444555666'),
+            botToken: 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
+
+            homeGuildId: createGuildId('111222333444555666'),
         });
 
         expect(result.success).toBe(true);
@@ -416,10 +377,10 @@ describe('discordConfigSchema', () => {
 
     test('should apply presence defaults when presence is provided without values', () => {
         const configWithEmptyPresence = {
-            botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
-            applicationId: '123456789012345678',
-            homeGuildId:   createGuildId('111222333444555666'),
-            presence:      {},
+            botToken: 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
+
+            homeGuildId: createGuildId('111222333444555666'),
+            presence:    {},
         };
 
         const result = discordConfigSchema.safeParse(configWithEmptyPresence);
@@ -427,7 +388,7 @@ describe('discordConfigSchema', () => {
         if(result.success) {
             expect(result.data.presence).toEqual({
                 updateThrottleMs:      12_000,  // default (matches Discord rate limit)
-                idleTimeoutMs:         60_000, // default
+                // default
                 idleRefreshIntervalMs: 300_000, // default
             });
         }
@@ -528,9 +489,9 @@ describe('storageConfigSchema (#155)', () => {
 
     test('configSchema fills the storage block with the default when none is given', () => {
         const result = configSchema.safeParse({
-            app:                   { nodeEnv: 'test', port: 1 },
+
             agent:                 { oauthToken: 'x' },
-            discord:               { botToken: 'x', applicationId: 'x', homeGuildId: createGuildId('111222333444555666') },
+            discord:               { botToken: 'x',  homeGuildId: createGuildId('111222333444555666') },
             adminDiscordUserId:    'x',
             adminDiscordChannelId: 'x',
         });
@@ -539,9 +500,9 @@ describe('storageConfigSchema (#155)', () => {
 
     test('configSchema keeps an explicit storage block', () => {
         const result = configSchema.safeParse({
-            app:                   { nodeEnv: 'test', port: 1 },
+
             agent:                 { oauthToken: 'x' },
-            discord:               { botToken: 'x', applicationId: 'x', homeGuildId: createGuildId('111222333444555666') },
+            discord:               { botToken: 'x',  homeGuildId: createGuildId('111222333444555666') },
             adminDiscordUserId:    'x',
             adminDiscordChannelId: 'x',
             storage:               { dbPath: '/srv/x.sqlite' },
@@ -553,11 +514,7 @@ describe('storageConfigSchema (#155)', () => {
 describe('configSchema', () => {
     test('should validate complete configuration with all sections', () => {
         const validConfig = {
-            app: {
-                nodeEnv:  'development',
-                logLevel: 'info',
-                port:     3000,
-            },
+
             agent: {
                 oauthToken: 'test-oauth-token-12345',
             },
@@ -569,9 +526,9 @@ describe('configSchema', () => {
             adminDiscordUserId:    '111111111111111111',
             adminDiscordChannelId: '987654321098765432',
             discord:               {
-                botToken:      'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
-                applicationId: '123456789012345678',
-                homeGuildId:   createGuildId('111222333444555666'),
+                botToken: 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GHIJKL.abcdefghijklmnopqrstuvwxyz0123456789AB',
+
+                homeGuildId: createGuildId('111222333444555666'),
             },
         };
 
@@ -584,11 +541,7 @@ describe('configSchema', () => {
 
     test('should apply defaults in nested schemas', () => {
         const configWithoutDefaults = {
-            app: {
-                nodeEnv: 'production',
-                port:    8080,
-                // logLevel should default to 'info'
-            },
+
             agent: {
                 oauthToken: 'test-token',
             },
@@ -600,69 +553,25 @@ describe('configSchema', () => {
             adminDiscordUserId:    '111111111111111111',
             adminDiscordChannelId: '987654321098765432',
             discord:               {
-                botToken:      'token',
-                applicationId: '123',
-                homeGuildId:   createGuildId('111222333444555666'),
+                botToken: 'token',
+
+                homeGuildId: createGuildId('111222333444555666'),
             },
         };
 
         const result = configSchema.safeParse(configWithoutDefaults);
         expect(result.success).toBe(true);
         if(result.success) {
-            expect(result.data.app.logLevel).toBe('info');
             expect(result.data.session).toStrictEqual(sessionConfigSchema.parse({}));
             expect(result.data.storage).toStrictEqual({ dbPath: defaultStorageDbPath() });
         }
     });
 
-    test('should coerce nested numeric values from strings', () => {
-        const configWithStrings = {
-            app: {
-                nodeEnv:  'development',
-                logLevel: 'info',
-                port:     '3000',
-            },
-            agent: {
-                oauthToken: 'test-token',
-            },
-            adminDiscordUserId:    '111111111111111111',
-            adminDiscordChannelId: '987654321098765432',
-            discord:               {
-                botToken:      'token',
-                applicationId: '123',
-                homeGuildId:   createGuildId('111222333444555666'),
-            },
-            // Planned integrations are optional:
-            // caldav: {
-            //     url:      'https://caldav.example.com',
-            //     username: 'user@example.com',
-            //     password: 'secure-password',
-            // },
-            // email: {
-            //     imapHost:      'imap.example.com',
-            //     imapPort:      '993',
-            //     user:          'user@example.com',
-            //     password:      'secure-password',
-            //     wildDuckApiUrl: 'https://wildduck.example.com',
-            // },
-            // box: {
-            //     clientId:     'id',
-            //     clientSecret: 'secret',
-            // },
-        };
-
-        const result = configSchema.safeParse(configWithStrings);
-        expect(result.success).toBe(true);
-        if(result.success) {
-            expect(result.data.app.port).toBe(3000);
-        }
-    });
-
     test('accepts a one-character administrator ID', () => {
         expect(configSchema.safeParse({
-            app:                   { nodeEnv: 'test', port: 1 },
+
             agent:                 { oauthToken: 'x' },
-            discord:               { botToken: 'x', applicationId: 'x', homeGuildId: createGuildId('111222333444555666') },
+            discord:               { botToken: 'x',  homeGuildId: createGuildId('111222333444555666') },
             adminDiscordUserId:    'x',
             adminDiscordChannelId: 'x',
         }).success).toBe(true);
@@ -670,9 +579,9 @@ describe('configSchema', () => {
 
     describe('top-level adminDiscordChannelId (admin review channel)', () => {
         const minimalConfig = {
-            app:                { nodeEnv: 'test', port: 1 },
+
             agent:              { oauthToken: 'x' },
-            discord:            { botToken: 'x', applicationId: 'x', homeGuildId: createGuildId('111222333444555666') },
+            discord:            { botToken: 'x',  homeGuildId: createGuildId('111222333444555666') },
             adminDiscordUserId: '111111111111111111',
         };
 
@@ -712,7 +621,7 @@ describe('perchConfigSchema', () => {
         expect(result.success).toBe(true);
         if(result.success) {
             expect(result.data).toMatchObject({
-                intervalMinutes:   60,
+
                 slotWindowMinutes: 45,
             });
         }
@@ -720,8 +629,8 @@ describe('perchConfigSchema', () => {
 
     test('should apply default enabled = true when not provided', () => {
         const configWithoutEnabled = {
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
         };
 
@@ -734,9 +643,9 @@ describe('perchConfigSchema', () => {
 
     test('should accept enabled = true', () => {
         const configWithEnabled = {
-            enabled:           true,
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
         };
 
@@ -749,8 +658,8 @@ describe('perchConfigSchema', () => {
 
     test('should apply default timezone from system timezone when not provided', () => {
         const configWithoutTimezone = {
-            enabled:           true,
-            intervalMinutes:   60,
+            enabled: true,
+
             slotWindowMinutes: 45,
         };
 
@@ -763,9 +672,9 @@ describe('perchConfigSchema', () => {
 
     test('should accept custom timezone', () => {
         const configWithCustomTimezone = {
-            enabled:           true,
-            timezone:          'Europe/London',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'Europe/London',
+
             slotWindowMinutes: 45,
         };
 
@@ -778,9 +687,9 @@ describe('perchConfigSchema', () => {
 
     test('should accept testMode with forceSlot', () => {
         const configWithForceSlot = {
-            enabled:           true,
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
             testMode:          {
                 triggerOnStartup: true,
@@ -797,9 +706,9 @@ describe('perchConfigSchema', () => {
 
     test('should reject invalid forceSlot value', () => {
         const configWithInvalidForceSlot = {
-            enabled:           true,
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
             testMode:          {
                 triggerOnStartup: true,
@@ -820,9 +729,9 @@ describe('perchConfigSchema', () => {
 
         for(const slot of validSlots) {
             const config = {
-                enabled:           true,
-                timezone:          'America/Los_Angeles',
-                intervalMinutes:   60,
+                enabled:  true,
+                timezone: 'America/Los_Angeles',
+
                 slotWindowMinutes: 45,
                 testMode:          {
                     triggerOnStartup: true,
@@ -840,9 +749,9 @@ describe('perchConfigSchema', () => {
 
     test('should apply default triggerOnStartup = false when not provided', () => {
         const configWithTestMode = {
-            enabled:           true,
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
             testMode:          {},
         };
@@ -856,9 +765,9 @@ describe('perchConfigSchema', () => {
 
     test('should accept testMode.triggerOnStartup = true', () => {
         const configWithTriggerOnStartup = {
-            enabled:           true,
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
             testMode:          {
                 triggerOnStartup: true,
@@ -874,9 +783,9 @@ describe('perchConfigSchema', () => {
 
     test('should accept testMode with all options', () => {
         const configWithAllOptions = {
-            enabled:           true,
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
             testMode:          {
                 triggerOnStartup: true,
@@ -894,9 +803,9 @@ describe('perchConfigSchema', () => {
 
     test('should apply default interruptGraceMinutes = 2 when not provided', () => {
         const configWithoutInterruptGrace = {
-            enabled:           true,
-            timezone:          'America/Los_Angeles',
-            intervalMinutes:   60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes: 45,
         };
 
@@ -909,9 +818,9 @@ describe('perchConfigSchema', () => {
 
     test('should accept a custom interruptGraceMinutes', () => {
         const configWithCustomInterruptGrace = {
-            enabled:               true,
-            timezone:              'America/Los_Angeles',
-            intervalMinutes:       60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes:     45,
             interruptGraceMinutes: 7,
         };
@@ -925,9 +834,9 @@ describe('perchConfigSchema', () => {
 
     test('should reject a non-positive interruptGraceMinutes', () => {
         const configWithInvalidInterruptGrace = {
-            enabled:               true,
-            timezone:              'America/Los_Angeles',
-            intervalMinutes:       60,
+            enabled:  true,
+            timezone: 'America/Los_Angeles',
+
             slotWindowMinutes:     45,
             interruptGraceMinutes: 0,
         };
@@ -1152,10 +1061,10 @@ describe('idleSignalsConfigSchema', () => {
 
     test('PresenceConfigSchema accepts idleSignals as optional sub-key', () => {
         const result = discordConfigSchema.safeParse({
-            botToken:      'token123',
-            applicationId: '123456789012345678',
-            homeGuildId:   '987654321098765432',
-            presence:      {
+            botToken: 'token123',
+
+            homeGuildId: '987654321098765432',
+            presence:    {
                 idleSignals: { bskyDiscoverEnabled: true },
             },
         });
@@ -1168,9 +1077,9 @@ describe('idleSignalsConfigSchema', () => {
 
     test('PresenceConfigSchema works without idleSignals', () => {
         const result = discordConfigSchema.safeParse({
-            botToken:      'token123',
-            applicationId: '123456789012345678',
-            homeGuildId:   '987654321098765432',
+            botToken: 'token123',
+
+            homeGuildId: '987654321098765432',
         });
         expect(result.success).toBe(true);
         if(result.success) {
@@ -1189,8 +1098,8 @@ describe('sessionConfigSchema', () => {
             shutdownTurnWaitMs:      60_000,
             shutdownDeadlineMs:      120_000,
             reopenTaskWaitMs:        120_000,
-            debounceMs:              250,
-            timezone:                resolveTimezone(),
+
+            timezone: resolveTimezone(),
         });
     });
 

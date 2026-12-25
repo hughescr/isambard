@@ -24,4 +24,3 @@ export const serializedDiscordPayloadSchema = z.object({
      */
     replyToMessageId: z.string().min(1).optional(),
 });
-export type SerializedDiscordPayload = z.infer<typeof serializedDiscordPayloadSchema>;

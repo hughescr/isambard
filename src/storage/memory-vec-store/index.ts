@@ -8,8 +8,6 @@ export { loadVecExtension, ensureVecTables, dropVecTables, deleteMemoryVector, d
 export { searchMemoryVectors, type MemoryVectorHit, type VectorSearchOptions } from './search.js';
 export {
     createEmbeddingWorker,
-    countPendingEmbeddings,
-    countOrphanVectors,
     type EmbeddingWorker,
     type EmbeddingWorkerOptions
 } from './worker.js';

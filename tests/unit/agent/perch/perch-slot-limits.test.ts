@@ -13,7 +13,7 @@ import { createPerchDriver, type PerchDriver } from '@/agent/perch/perch-driver'
 import { createConductor, type Conductor, type TurnResult } from '@/agent/session/conductor';
 import { buildContinuationEnvelope } from '@/agent/session/envelope';
 import { createLedgerStore } from '@/agent/session/ledger';
-import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
+import { retryConfigSchema } from '@/config/retry-config';
 import { sessionConfigSchema } from '@/config/schemas';
 
 const MINUTE_MS = 60_000;
@@ -66,7 +66,7 @@ describe('perch slot limits on a real conductor', () => {
             clock,
             ledgerStore:  createLedgerStore('perch', { logger: { error: jest.fn() } }),
             config:       sessionConfigSchema.parse({}),
-            retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+            retryPolicy:  retryConfigSchema.parse({}).claude,
             journal:      new FakeJournal(),
             resumeStore:  new FakeResumeStore(),
             logger,
@@ -74,7 +74,7 @@ describe('perch slot limits on a real conductor', () => {
         driver = createPerchDriver({
             conductor,
             clock,
-            config:              { enabled: true, timezone: 'America/Los_Angeles', intervalMinutes: 60, slotWindowMinutes: SLOT_MINUTES, interruptGraceMinutes: LIMIT_MINUTES - SLOT_MINUTES },
+            config:              { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: SLOT_MINUTES, interruptGraceMinutes: LIMIT_MINUTES - SLOT_MINUTES },
             getCurrentLocalHour: () => 10,
             isPerchPaused:       () => paused,
             slotHooks:           { onSlotStart: () => undefined, onSlotEnd: () => { slotEnds += 1; } },

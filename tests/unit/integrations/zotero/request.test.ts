@@ -93,7 +93,6 @@ describe('ZoteroRequester construction and URLs', () => {
         await requester.request('GET', ITEMS, { idempotent: true });
 
         expect(calls[0].url).toBe('https://zotero.test/groups/5/items');
-        expect(requester.groupId).toBe(5);
     });
 
     test.each([0, -1, 1.5, Number.NaN])('rejects group id %p', (groupId) => {

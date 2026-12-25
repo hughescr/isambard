@@ -12,10 +12,10 @@ import {
 } from '@/config/schemas';
 
 const agent = { oauthToken: 'x' };
-const discord = { botToken: 'x', applicationId: 'x', homeGuildId: '111222333444555666' };
+const discord = { botToken: 'x',  homeGuildId: '111222333444555666' };
 const email = { user: 'x', password: 'x', wildDuckApiUrl: 'https://example.com' };
 const bsky = { handle: 'x', appPassword: 'x' };
-const config = { app: { nodeEnv: 'test', port: 1 }, agent, discord, adminDiscordUserId: 'x', adminDiscordChannelId: 'x' };
+const config = {  agent, discord, adminDiscordUserId: 'x', adminDiscordChannelId: 'x' };
 
 describe('configuration schema boundaries', () => {
     test.each([
@@ -25,7 +25,7 @@ describe('configuration schema boundaries', () => {
         ['email user', emailConfigSchema, email, 'user'],
         ['email password', emailConfigSchema, email, 'password'],
         ['discord botToken', discordConfigSchema, discord, 'botToken'],
-        ['discord applicationId', discordConfigSchema, discord, 'applicationId'],
+
         ['bsky handle', bskyConfigSchema, bsky, 'handle'],
         ['bsky appPassword', bskyConfigSchema, bsky, 'appPassword'],
         ['config adminDiscordUserId', configSchema, config, 'adminDiscordUserId'],
@@ -61,9 +61,9 @@ describe('configuration schema boundaries', () => {
 
     test('an enabled perch configuration supplies documented scheduling defaults', () => {
         expect(perchConfigSchema.parse({ timezone: 'UTC' })).toEqual({
-            enabled:               true,
-            timezone:              'UTC',
-            intervalMinutes:       60,
+            enabled:  true,
+            timezone: 'UTC',
+
             slotWindowMinutes:     45,
             interruptGraceMinutes: 2,
         });

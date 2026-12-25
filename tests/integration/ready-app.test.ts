@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import type { Client } from 'discord.js';
+import { writeChannel } from '../helpers/channel-rows';
 import { fakeQueryFn, type FakeQuery } from '../helpers/fake-query';
 import { networkGuard } from '../helpers/network-guard';
 import * as frames from '../helpers/sdk-frames';
@@ -18,7 +19,6 @@ import { createChannelId, type ChannelId } from '@/agent/types';
 import * as configLoader from '@/config/loader';
 import { sessionConfigSchema, type Config } from '@/config/schemas';
 import { createApp, type App } from '@/index';
-import { ChannelRegistryBackend } from '@/integrations/discord';
 import * as discordClientModule from '@/integrations/discord/client';
 import { CheckpointManager, InboxManager } from '@/integrations/discord/inbox';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
@@ -49,12 +49,12 @@ const AGENT = {
 };
 
 const CONFIG = {
-    app:                   { nodeEnv: 'test', logLevel: 'info', port: 1 },
-    discord:               { botToken: 't', applicationId: '1', homeGuildId: HOME },
+
+    discord:               { botToken: 't',  homeGuildId: HOME },
     agent:                 AGENT,
     session:               sessionConfigSchema.parse({}),
     storage:               { dbPath: TEST_APP_DB_PATH },
-    perch:                 { enabled: false, timezone: 'UTC', intervalMinutes: 60 },
+    perch:                 { enabled: false, timezone: 'UTC'  },
     adminDiscordUserId:    CRAIG,
     adminDiscordChannelId: ADMIN,
 } as unknown as Config; // boundary cast: plain strings stand for the branded ids of a parsed configuration
@@ -379,7 +379,7 @@ describe('an application whose bot becomes ready', () => {
     test('a stop waits for a turn that a waiting notice started, and its answer is posted and journaled before the database closes', async () => {
         await build();
         const at = new Date().toISOString();
-        await new ChannelRegistryBackend(db).upsertChannel({ channelId: ADMIN, guildId: DM_SCOPE, isMuted: false, isWellKnown: 'fallback', createdAt: at, updatedAt: at });
+        writeChannel(db, { channelId: ADMIN, guildId: DM_SCOPE, isMuted: false, isWellKnown: 'fallback', createdAt: at, updatedAt: at });
         db.query('INSERT INTO pending_notices (notice) VALUES (?)').run(JSON.stringify({ source: 'outbox', key: 'lost-1', text: 'A message was lost', wake: true, at }));
         const session = await becomeReady();
         await until('the notice reaches the session', () => session.consumedPrompts.length === 2);
@@ -547,7 +547,7 @@ describe('an application whose bot becomes ready', () => {
     test.each([['is not stored yet', false], ['is stored as not muted', true]])('ordinary messages in the admin review channel, sent while the session still opens, never reach Izzy when the channel %s; a mention there does', async (_state, isStored) => {
         await build({ ...CONFIG, adminDiscordChannelId: GARDEN });
         if(isStored) {
-            await new ChannelRegistryBackend(db).upsertChannel({ channelId: GARDEN, guildId: HOME, isMuted: false, createdAt: AT, updatedAt: AT });
+            writeChannel(db, { channelId: GARDEN, guildId: HOME, isMuted: false, createdAt: AT, updatedAt: AT });
         }
         await app!.start();
         discord.events.emit('clientReady', discord.client);
@@ -581,7 +581,7 @@ describe('an application whose bot becomes ready', () => {
     test('a perch-time channel whose lookup hangs does not hold back the other messages', async () => {
         await build({ ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } });
         discord.hanging.add(SLOW);
-        await new ChannelRegistryBackend(db).upsertChannel({ channelId: SLOW, guildId: HOME, isMuted: false, isWellKnown: 'perch-time', createdAt: AT, updatedAt: AT });
+        writeChannel(db, { channelId: SLOW, guildId: HOME, isMuted: false, isWellKnown: 'perch-time', createdAt: AT, updatedAt: AT });
         const conversation = await startOpening();
         conversation.emit(frames.init(SESSION));
         conversation.emitAck(conversation.consumedPrompts[0]);
@@ -596,12 +596,10 @@ describe('an application whose bot becomes ready', () => {
 
     describe('while the lookup of one stored channel hangs', () => {
         /** Builds the application with a stored channel whose lookup hangs. */
-        async function buildSlow(guildId: ChannelScope): Promise<ChannelRegistryBackend> {
+        async function buildSlow(guildId: ChannelScope): Promise<void> {
             await build();
             discord.hanging.add(SLOW);
-            const stored = new ChannelRegistryBackend(db);
-            await stored.upsertChannel({ channelId: SLOW, guildId, isMuted: false, createdAt: AT, updatedAt: AT });
-            return stored;
+            writeChannel(db, { channelId: SLOW, guildId, isMuted: false, createdAt: AT, updatedAt: AT });
         }
 
         test.each([['direct', DM_SCOPE], ['server', HOME]])('a message in another channel is answered once when the slow one is a %s channel', async (_kind, scope) => {
@@ -618,8 +616,8 @@ describe('an application whose bot becomes ready', () => {
         });
 
         test('a muted server channel and a thread in it stay quiet, and a mention there is still read', async () => {
-            const stored = await buildSlow(HOME);
-            await stored.upsertChannel({ channelId: GARDEN, guildId: HOME, isMuted: true, createdAt: AT, updatedAt: AT });
+            await buildSlow(HOME);
+            writeChannel(db, { channelId: GARDEN, guildId: HOME, isMuted: true, createdAt: AT, updatedAt: AT });
             const session = await becomeReady();
             discord.say('The roses are out', 'garden');
             discord.say('So are the tulips', 'thread');
@@ -638,7 +636,7 @@ describe('an application whose bot becomes ready', () => {
     describe('after the connection to Discord was lost', () => {
         /** Stores a server channel in which nothing was received yet. */
         async function storeChannel(channelId: ChannelId, isMuted: boolean): Promise<void> {
-            await new ChannelRegistryBackend(db).upsertChannel({ channelId, guildId: HOME, isMuted, createdAt: AT, updatedAt: AT });
+            writeChannel(db, { channelId, guildId: HOME, isMuted, createdAt: AT, updatedAt: AT });
         }
 
         /** An application that has answered one direct message, and that then loses the connection for one second before Craig writes. `prepare` runs just before the loss. */

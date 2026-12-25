@@ -5,7 +5,6 @@ export {
     memoryPathControlError,
     createLayerName,
     createContentType,
-    createIndexLayer,
     createSearchableNamespace,
     classifyMemoryPath,
     layerNameSchema,

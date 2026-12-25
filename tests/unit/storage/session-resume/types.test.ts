@@ -2,7 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import {
     sessionIdSchema,
     createSessionId,
-    isSessionId,
+
     sessionResumeItemSchema
 } from '@/storage/session-resume/types';
 
@@ -65,34 +65,6 @@ describe('createSessionId', () => {
 
     test('should throw error for non-string input', () => {
         expect(() => createSessionId(123 as unknown as string)).toThrow();
-    });
-});
-
-describe('isSessionId', () => {
-    test('should return true for valid UUID string', () => {
-        const validUuid = '550e8400-e29b-41d4-a716-446655440000';
-        expect(isSessionId(validUuid)).toBe(true);
-    });
-
-    test('should return true for branded SessionId', () => {
-        const validUuid = '550e8400-e29b-41d4-a716-446655440000';
-        const sessionId = createSessionId(validUuid);
-        expect(isSessionId(sessionId)).toBe(true);
-    });
-
-    test('should return false for invalid UUID', () => {
-        expect(isSessionId('not-a-uuid')).toBe(false);
-    });
-
-    test('should return false for empty string', () => {
-        expect(isSessionId('')).toBe(false);
-    });
-
-    test('should return false for non-string values', () => {
-        expect(isSessionId(123)).toBe(false);
-        expect(isSessionId(null)).toBe(false);
-        expect(isSessionId(undefined)).toBe(false);
-        expect(isSessionId({})).toBe(false);
     });
 });
 

@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
-import { createIndexLayer, createMemoryPath } from '@/storage/memory-tool/types';
+import { pathNamespaceSchema, createMemoryPath } from '@/storage/memory-tool/types';
 import { searchMemoryVectors } from '@/storage/memory-vec-store/search';
 import { ensureVecTables, loadVecExtension, type VecDatabase } from '@/storage/memory-vec-store/vec-tables';
 
@@ -42,11 +42,11 @@ describe('exact search over eligible memories', () => {
         db.close();
     });
 
-    const state = createIndexLayer('state');
+    const state = pathNamespaceSchema.parse('state');
     const a = { path: createMemoryPath('/state/a'), content: 'content 2', namespace: state, distance: 1 };
     const z = { path: createMemoryPath('/state/z'), content: 'content 3', namespace: state, distance: 1 };
     const far = { path: createMemoryPath('/state/far'), content: 'content 4', namespace: state, distance: 8 };
-    const near = { path: createMemoryPath('/states/near'), content: 'content 5', namespace: createIndexLayer('states'), distance: 0 };
+    const near = { path: createMemoryPath('/states/near'), content: 'content 5', namespace: pathNamespaceSchema.parse('states'), distance: 0 };
 
     it('filters before choosing K; a changed memory still returns its current text', () => {
         expect(searchMemoryVectors(ready, { ...options, namespace: 'state', limit: 2 })).toEqual([a, z]);

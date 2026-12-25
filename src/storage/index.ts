@@ -1,5 +1,5 @@
 // Row expiry in epoch seconds
-export { epochSecondsSchema, createEpochSeconds, isEpochSeconds, expiresAt, type EpochSeconds } from './expiry';
+export { epochSecondsSchema, createEpochSeconds, expiresAt, type EpochSeconds } from './expiry';
 
 // Shared SQLite module (#155)
 export * from './sqlite';
@@ -52,12 +52,10 @@ export {
 export {
     MEMORY_FTS_TABLE,
     MEMORY_FTS_TRIGGERS,
-    MEMORY_FTS_OBJECTS,
     MEMORY_FTS_SPEC,
     inspectMemoryFts,
     ensureMemoryFts,
     checkFtsIntegrity,
-    checkMemoryFtsIntegrity,
     compileMatchQuery,
     searchMemoryKeywords,
     EXCERPT_MAX_CHARS,
@@ -71,7 +69,6 @@ export {
 export {
     MEMORY_REVISIONS_FTS_TABLE,
     MEMORY_REVISIONS_FTS_TRIGGERS,
-    MEMORY_REVISIONS_FTS_OBJECTS,
     MEMORY_REVISIONS_FTS_SPEC,
     PREVIEW_MAX_CHARS,
     inspectMemoryRevisionsFts,
@@ -94,8 +91,6 @@ export {
     deleteMemoryVectors,
     searchMemoryVectors,
     createEmbeddingWorker,
-    countPendingEmbeddings,
-    countOrphanVectors,
     PACKED_EMBEDDING_BYTES,
     encodeOne,
     VectorIndexError,

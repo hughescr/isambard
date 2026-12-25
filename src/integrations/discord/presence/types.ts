@@ -4,12 +4,11 @@
  * Presence is modelled as a `PresenceView` composed from the conversation and perch session
  * ledgers (`presence-view.ts`: `composePresence`, rendered by `renderPresenceText`) and applied
  * to Discord by `PresenceManager.applyView`. This module owns the value types that model
- * shares: the `PresencePhase` state union, `StatusUpdate`, the tool status map, and the presence
+ * shares: the `PresencePhase` state union, the tool status map, and the presence
  * config. (The turn synopsis's `SynopsisContext` and tool descriptions live in the session core,
  * `src/agent/session/synopsis-generator.ts`.)
  */
 
-import type { ActivitiesOptions } from 'discord.js';
 import type { ActivityPhase } from '@/agent';
 
 // ============================================================================
@@ -33,20 +32,6 @@ import type { ActivityPhase } from '@/agent';
 export type PresencePhase
     = | ActivityPhase
       | { type: 'idle', since: Date };
-
-// ============================================================================
-// Status Update - What to show users
-// ============================================================================
-
-/**
- * Represents a complete status update to be applied to Discord presence.
- */
-export interface StatusUpdate {
-    /** Discord activity configuration */
-    activity: ActivitiesOptions
-    /** If true, show typing indicator */
-    typing:   boolean
-}
 
 // ============================================================================
 // Tool Mapping - Tool name → Status text
