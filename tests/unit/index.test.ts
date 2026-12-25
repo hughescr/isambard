@@ -1824,7 +1824,7 @@ describe('createApp', () => {
             expect(close).toHaveBeenCalledTimes(1);
         });
 
-        test('notify() called while createConversationConductor is still resolving is a safe no-op; once attached (after resolution) it reaches the real conductor via the createDiscordBot options', async () => {
+        test('notify() called while createConversationConductor is still resolving is a safe no-op; once attached (after resolution) it reaches the real conductor', async () => {
             wireHappyPath(spies);
             let capturedBridge: NotificationBridge | undefined;
             const createBridgeSpy = spyOn(staticAgentIndexModule, 'createNotificationBridge').mockImplementation(
@@ -1856,12 +1856,11 @@ describe('createApp', () => {
             // Mid-boot notify() (before attachConductor ran) never reached the conductor.
             expect(conductor.submit).not.toHaveBeenCalled();
 
-            // The bridge's notify is threaded through createDiscordBot's options...
-            const botOptions = createBotSpy.mock.calls[0]?.[0] as unknown as { notify?: NotifyFn };
-            expect(typeof botOptions.notify).toBe('function');
+            // The bot sends no notices itself.
+            expect(createBotSpy.mock.calls[0]?.[0]).not.toHaveProperty('notify');
 
-            // ...and, now that the conductor has resolved and been attached, reaches it for real.
-            botOptions.notify!({ source: 'post-boot', text: 'post-boot text', wake: true, key: 'post-boot-key' });
+            // Now that the conductor has resolved and been attached, a notice reaches it for real.
+            capturedBridge!.notify({ source: 'post-boot', text: 'post-boot text', wake: true, key: 'post-boot-key' });
             expect(conductor.submit).toHaveBeenCalledTimes(1);
             expect(conductor.submit.mock.calls[0]?.[1]).toEqual({ priority: 'normal' });
 
