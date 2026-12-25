@@ -119,17 +119,24 @@ export function createWildDuckListener(deps: WildDuckListenerDeps): WildDuckList
     /**
      * The unread mails to try now: first those that have not failed, then the failed ones whose pause
      * is over, each oldest first. Reads on past the failed ones until it has more new mail than one
-     * pass takes, or the end of the list.
+     * pass takes, or the end of the list. A page without other mail ends the reading too, or a server
+     * that repeats a cursor would keep this pass busy for ever.
      */
     async function listReady(): Promise<number[]> {
         const fresh: number[] = [];
         const failed: FailedMail[] = [];
+        const listed = new Set<number>();
         let next: string | undefined;
         do {
+            const listedBefore = listed.size;
             // eslint-disable-next-line no-await-in-loop -- each page's cursor comes from the one before
             const page = await wildDuckClient.listMessagesPage(EmailFolder.Inbox, { unseen: true, limit: LIST_PAGE_SIZE, next });
             // A malformed entry in the server's list fails the pass here, while no mail is in hand.
             for(const { id } of page.results) {
+                if(listed.has(id)) {
+                    continue;
+                }
+                listed.add(id);
                 const mail = failedMails.get(id);
                 if(mail === undefined) {
                     fresh.push(id);
@@ -138,6 +145,10 @@ export function createWildDuckListener(deps: WildDuckListenerDeps): WildDuckList
                 }
             }
             next = page.nextCursor;
+            if(next !== undefined && listed.size === listedBefore) {
+                logger.warn({ msg: 'The Inbox list has a next page without other mail; reading no further' });
+                break;
+            }
         } while(next !== undefined && fresh.length <= MAX_EMAILS_PER_POLL);
 
         // Only the whole list shows which failed mails have left the Inbox.

@@ -339,6 +339,39 @@ describe('createWildDuckListener', () => {
             expect(onStuck.mock.calls).toEqual([['check', [30]]]);
         });
 
+        test('a page cursor that never ends does not keep the check busy, and each mail is tried once in a check', async () => {
+            listMessagesPage.mockImplementation(async () => {
+                // Without an end to the reading this loop would hang the test run.
+                if(listMessagesPage.mock.calls.length > 10) {
+                    throw new Error('read on without end');
+                }
+                return page([1, 2], 'again');
+            });
+
+            await begin();
+            expect(tried()).toEqual([1, 2]);
+            expect(listMessagesPage.mock.calls.map(([, { next }]) => next)).toEqual([undefined, 'again']);
+            expect(mockLogger.warn).toHaveBeenCalledWith({ msg: 'The Inbox list has a next page without other mail; reading no further' });
+            await checks(1);
+
+            expect(tried()).toEqual([1, 2]);
+            expect(listMessagesPage).toHaveBeenCalledTimes(4);
+        });
+
+        test('a failed mail keeps its failures when the list breaks off', async () => {
+            unread = new Set([1]);
+            await begin();
+            await checks(1);
+            listMessagesPage.mockImplementationOnce(async () => page([], 'again'));
+            await checks(1);
+            tried();
+
+            await checks(1);
+
+            expect(tried()).toEqual([1]);
+            expect(onStuck.mock.calls).toEqual([['check', [1]]]);
+        });
+
         test('a newer mail comes before the mails that failed', async () => {
             unread = new Set(range(1, 23));
 
