@@ -710,8 +710,13 @@ function partialWorkOf(turn: ActiveTurn): StreamProgress | undefined {
 }
 
 /** True for the result of a turn that ended without an error. */
-function succeeded(frame: ResultFrame): boolean {
+function succeeded(frame: ResultFrame): frame is Extract<ResultFrame, { subtype: 'success' }> {
     return frame.subtype === 'success' && !frame.is_error;
+}
+
+/** True when `frame`, which ends `turn`, brings a reply that is not blank. */
+function givesReply(turn: ActiveTurn, frame: ResultFrame): boolean {
+    return turn.interruptSource === undefined && succeeded(frame) && frame.result.trim() !== '';
 }
 
 /** True for the result of a notice that the SDK put into the turn after it, because two tasks ended together: an empty success without a model call. */
@@ -1716,8 +1721,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const echoed = echoedUserMessageUuids(frame);
         const namesTurn = turn?.wireUuid !== undefined && echoed.includes(turn.wireUuid);
         if(origin !== undefined && !namesTurn && isHandedOn(frame)) {
-            // It goes into a turn that is still to come.
-            passOverNoticeOf(origin);
+            // It goes into a turn that is still to come, whatever an earlier turn seemed to do with it.
+            passOverNoticeOf(origin, true);
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
             return undefined;
         }
@@ -1737,17 +1742,22 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return undefined;
         }
         if(origin !== undefined) {
-            passOverNoticeOf(origin);
+            // A reply is the report, also one that asks not to be sent. Without one, the question of
+            // an earlier turn, or the retry of the question that this turn ran, must still come. A
+            // reply to another channel leads to a new question.
+            passOverNoticeOf(origin, givesReply(turn, frame));
         }
         passOver(pendingAdoptions.filter(entry => entry.ahead !== undefined));
         return turn;
     }
 
-    /** A result says where the notice of `origin` went. That counts, whatever an earlier turn seemed to do with it, so the question of that turn is withdrawn. */
-    function passOverNoticeOf(origin: SdkStartedOrigin): void {
+    /** Passes over the notice that `origin` names, and withdraws the question that was already due for it when `withdrawQuestion` is set. */
+    function passOverNoticeOf(origin: SdkStartedOrigin, withdrawQuestion: boolean): void {
         const notice = announcedBy(origin);
         if(notice !== undefined) {
-            notice.question = undefined;
+            if(withdrawQuestion) {
+                notice.question = undefined;
+            }
             passOver([notice]);
         }
     }
