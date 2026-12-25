@@ -1,4 +1,3 @@
-import { makeFinding } from './kinds';
 import { createFindingCap } from './limits';
 import type { Finding } from './types';
 
@@ -167,7 +166,7 @@ export function findLinkFindings(body: string): Finding[] {
     const findings: Finding[] = [];
     const add = (start: number, end: number, why: string, evidence: string): void => {
         if(cap.admit('link-mismatch', start, end)) {
-            findings.push(makeFinding({ kind: 'link-mismatch', field: 'body', why, heuristic: true, evidence, range: { start, end } }));
+            findings.push({ kind: 'link-mismatch', field: 'body', why, evidence, range: { start, end } });
         }
     };
     /** Parse the URL text found at `urlStart`. A URL that is too long is reported here and not parsed; one that does not parse is skipped. */

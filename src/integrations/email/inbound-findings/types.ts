@@ -1,15 +1,14 @@
-export type FindingKind = 'invisible-character' | 'bidi-control' | 'control-character' | 'tag-character' | 'mixed-script' | 'link-mismatch' | 'injection' | 'attachment' | 'analysis-incomplete' | 'past-card-excerpt' | 'past-default-cut';
+import type { FINDING_KINDS } from './kinds';
+
+/** A kind in {@link FINDING_KINDS}, which holds its label and whether it is a guess. */
+export type FindingKind = keyof typeof FINDING_KINDS;
 
 export type FindingField = 'body' | 'subject' | 'from' | 'attachment';
 
 export interface Finding {
     kind:             FindingKind
-    /** Short lower-case noun phrase used in the one-line summary, e.g. "run of invisible characters", "suspicious link". Same for every finding of one kind. */
-    label:            string
     /** One or two plain-English sentences: why this matters to someone deciding whether to let Izzy read the email. */
     why:              string
-    /** True for pattern guesses (injection wording, link labels): prompts for judgement, not verdicts. */
-    heuristic:        boolean
     field:            FindingField
     /** UTF-16 [start, end) in the uncut body; only when field is 'body'. */
     range?:           { start: number, end: number }

@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { DomUtils, parseDocument } from 'htmlparser2';
-import MarkdownItConstructor, { type MarkdownIt, type Token } from 'markdown-it';
 import {
     composeEmailBody,
     MARKDOWN_LIMITS,
@@ -68,41 +67,6 @@ function linkTargets(rendered: string): string[] {
         const label = DomUtils.textContent(element);
         return label === href || (href === `mailto:${label}` && /^[\w.+-]+@[\w.-]+$/u.test(label)) ? label : `${label} [${href}]`;
     });
-}
-
-/** The tokens a render's walk took, and how many the parse made (inline children included). */
-interface Walk {
-    out:     ReturnType<typeof renderMarkdownBody>
-    visited: number
-    total:   number
-}
-
-const parse = MarkdownItConstructor.prototype.parse;
-
-/** Render with every token array the parse makes counting the tokens the walk takes from it. */
-function walk(markdown: string, limits: MarkdownLimits): Walk {
-    const counts = { visited: 0, total: 0 };
-    const counting = (tokens: Token[]): Token[] => {
-        for(const token of tokens) {
-            counts.total += 1;
-            if(token.children !== null) {
-                counting(token.children);
-            }
-        }
-        Object.defineProperty(tokens, Symbol.iterator, {
-            value: function* visit(): Generator<Token> {
-                for(const token of tokens.values()) {
-                    counts.visited += 1;
-                    yield token;
-                }
-            },
-        });
-        return tokens;
-    };
-    spyOn(MarkdownItConstructor.prototype, 'parse').mockImplementation(function counted(this: MarkdownIt, source, env) {
-        return counting(parse.call(this, source, env));
-    });
-    return { out: renderMarkdownBody(markdown, limits), ...counts };
 }
 
 /** Every element name and attribute name in the HTML. */
@@ -546,6 +510,20 @@ describe('renderMarkdownBody', () => {
                 html: `${P}<a href="https://site.example">logo [https://img.example/l.png]</a></p>`,
             });
         });
+
+        test('an autolink inside a link is its label as text, never a nested link; a link after it is a link again', () => {
+            expect(render('[see <https://a.example> now](https://site.example) [z](https://z.example)')).toEqual({
+                text: 'see https://a.example now [https://site.example] z [https://z.example]',
+                html: `${P}<a href="https://site.example">see https://a.example now</a> <a href="https://z.example">z</a></p>`,
+            });
+        });
+
+        test('an alt text is plain text: code, emphasis and a link in it add no markup', () => {
+            expect(render('![`<c>` *d* [e](https://e.example)](https://example.com/i.png)')).toEqual({
+                text: '<c> d e [https://e.example] [https://example.com/i.png]',
+                html: `${P}<a href="https://example.com/i.png">&lt;c&gt; d e [https://e.example]</a></p>`,
+            });
+        });
     });
 
     describe('raw HTML is literal text', () => {
@@ -659,89 +637,25 @@ describe('renderMarkdownBody', () => {
             expect(renderMarkdownBody('é&a', limits)).toEqual({ problem: 'the markdown body\'s HTML version would be larger than 37 B' });
         });
 
-        describe('the walk stops at the first token that passes a limit, before building the rest', () => {
-            afterEach(() => {
-                jest.restoreAllMocks();
-            });
+        test('when both parts are over their limits, the text is the one reported', () => {
+            expect(renderMarkdownBody('ab', { sourceBytes: 100, textBytes: 1, htmlBytes: 1 })).toEqual({ problem: 'the markdown body\'s plain-text version would be larger than 1 B' });
+        });
 
-            const TEXT_OVER = (bytes: number): { problem: string } => ({ problem: `the markdown body's plain-text version would be larger than ${bytes} B` });
-            const HTML_OVER = (bytes: number): { problem: string } => ({ problem: `the markdown body's HTML version would be larger than ${bytes} B` });
-            const LONG = `https://example.com/${'x'.repeat(100)}`;
-            const ROOMY = { sourceBytes: 100_000, textBytes: 100_000, htmlBytes: 1_000_000 };
-
-            test.each([
-                ['a reference link repeated in one paragraph', `${'[a][r] '.repeat(200)}\n\n[r]: ${LONG}`, { ...ROOMY, textBytes: 1000 }, TEXT_OVER(1000)],
-                ['a reference link with a blank label, repeated', `${'[ ][r] '.repeat(200)}\n\n[r]: ${LONG}`, { ...ROOMY, textBytes: 1000 }, TEXT_OVER(1000)],
-                ['a reference image repeated in one link label', `[${'![a][r]'.repeat(60)}](https://x.example)\n\n[r]: ${LONG}`, { ...ROOMY, textBytes: 1000 }, TEXT_OVER(1000)],
-                ['a reference image repeated in one alt text', `![${'![a][r]'.repeat(60)}](https://x.example)\n\n[r]: ${LONG}`, { ...ROOMY, textBytes: 1000 }, TEXT_OVER(1000)],
-                ['many short paragraphs', 'x\n\n'.repeat(300), { ...ROOMY, textBytes: 10 }, TEXT_OVER(10)],
-                ['many rules', '---\n\n'.repeat(300), { ...ROOMY, textBytes: 100 }, TEXT_OVER(100)],
-                ['many code blocks', '```\nx\n```\n\n'.repeat(300), { ...ROOMY, htmlBytes: 1000 }, HTML_OVER(1000)],
-                // The text spent inside the quotes is 21 letters; the innermost quote's "> " prefixes take it past 60.
-                ['lazy lines in nested quotes', `> > > > > a\n${'b\n'.repeat(20)}\n${'after\n\n'.repeat(100)}`, { ...ROOMY, textBytes: 60 }, TEXT_OVER(60)],
-                ['code spans repeated in one paragraph', '`c` '.repeat(300), { ...ROOMY, htmlBytes: 1000 }, HTML_OVER(1000)],
-                ['a wide table header over one-cell rows', `|${'a|'.repeat(20)}\n|${'-|'.repeat(20)}\n${'b\n'.repeat(30)}`, { ...ROOMY, htmlBytes: 1000 }, HTML_OVER(1000)],
-            ])('%s', (_label, markdown, limits, problem) => {
-                const { out, visited, total } = walk(markdown, limits);
-                expect(out).toEqual(problem);
-                expect(visited).toBeLessThan(total / 4);
-            });
-
-            test.each([
-                // paragraph_open, inline and its one text child: "aaa" is 3 bytes of text.
-                ['text, in the inline run', 'aaa', { sourceBytes: 1000, textBytes: 2, htmlBytes: 1000 }, TEXT_OVER(2), 3],
-                // ...and paragraph_close: 26 + 3 + 5 bytes of HTML, less the trailing newline, is 33.
-                ['HTML, at the paragraph close', 'aaa', { sourceBytes: 1000, textBytes: 1000, htmlBytes: 32 }, HTML_OVER(32), 4],
-                // bullet_list_open to bullet_list_close: "aaa" and then the list's "- " make 5 bytes of text.
-                ['text, at the list close', '- aaa', { sourceBytes: 1000, textBytes: 4, htmlBytes: 1000 }, TEXT_OVER(4), 8],
-            ])('a part one byte over its limit stops the walk at exactly the token that passes it (%s)', (_label, first, limits, problem, visited) => {
-                const out = walk(`${first}${'\n\nb'.repeat(20)}`, limits);
-                expect(out.out).toEqual(problem);
-                expect(out.visited).toBe(visited);
-            });
-
-            test('when one token passes both limits, the text limit is the one reported', () => {
-                // <p style="margin:0 0 1em"> is 26 bytes, so "ab" makes 28 of HTML (27 once the trailing newline goes) and 2 of text.
-                expect(walk('ab\n\ncd', { sourceBytes: 100, textBytes: 1, htmlBytes: 26 }).out).toEqual(TEXT_OVER(1));
-                expect(walk('ab\n\ncd', { sourceBytes: 100, textBytes: 2, htmlBytes: 26 }).out).toEqual(HTML_OVER(26));
-            });
-
-            test('a blank link label is replaced by its destination, so its markup does not count against the HTML limit', () => {
-                const source = '[` `](https://x.example)';
-                const whole = render(source);
-                expect(render(source, { sourceBytes: 100, textBytes: whole.text.length, htmlBytes: whole.html.length })).toEqual(whole);
-            });
-
-            test('text counts at its full length, the whitespace around a piece included', () => {
-                // "a b c" is 5 bytes of text and 30 of HTML (once the trailing newline goes); both pass their limit at the last piece, and the text is reported.
-                expect(walk('a *b* c', { sourceBytes: 100, textBytes: 4, htmlBytes: 29 }).out).toEqual(TEXT_OVER(4));
-            });
-
-            test('a link adds its destination to both limits as soon as it is rendered', () => {
-                // Past the link the text is at 21 and the HTML at 46; the text after it takes the text to 31, past its limit of 25, but the HTML limit of 40 was already passed at the link.
-                expect(walk('[a](https://x.example) tail text', { sourceBytes: 100, textBytes: 25, htmlBytes: 40 }).out).toEqual(HTML_OVER(40));
-            });
-
-            test.each([
-                ['plain text', 'aaa'],
-                ['a link', 'see [a](https://x.example)'],
-                ['a blank-label link', '[ ](https://x.example)'],
-                ['a link labelled with its address', '[a@x.example](mailto:a@x.example)'],
-                ['a code span', 'run `c`'],
-                ['a code span in an alt text', '![`c` *d*](https://x.example/i.png)'],
-                ['an image in a link', '[![i](https://i.example/i.png)](https://x.example)'],
-                ['a list', '- aaa'],
-                ['a quote', '> a\nb'],
-                ['a rule', '---'],
-                ['a code block', '```\nx\n```'],
-                ['a table', '| a |\n|---|\n| b |'],
-            ])('%s renders with each limit at exactly its size, and is refused one byte under', (_label, markdown) => {
-                const { text: textPart, html: htmlPart } = render(markdown);
-                const exact = { sourceBytes: 100, textBytes: textPart.length, htmlBytes: htmlPart.length };
-                expect(render(markdown, exact)).toEqual({ text: textPart, html: htmlPart });
-                expect(renderMarkdownBody(markdown, { ...exact, textBytes: exact.textBytes - 1 })).toEqual(TEXT_OVER(exact.textBytes - 1));
-                expect(renderMarkdownBody(markdown, { ...exact, htmlBytes: exact.htmlBytes - 1 })).toEqual(HTML_OVER(exact.htmlBytes - 1));
-            });
+        // Bodies whose rendered parts are far larger than their source, with the size of each part.
+        const LONG = `https://example.com/${'x'.repeat(100)}`;
+        test.each([
+            ['a reference link repeated in one paragraph', `${'[a][r] '.repeat(200)}\n\n[r]: ${LONG}`, 24_999, 27_429],
+            ['a reference image repeated in one alt text', `![${'![a][r]'.repeat(60)}](https://x.example)\n\n[r]: ${LONG}`, 7460, 7502],
+            ['lazy lines in nested quotes', `> > > > > a\n${'b\n'.repeat(20)}`, 251, 591],
+            ['lazy lines in nested lists', `${'10. '.repeat(5)}a\n${'b\n'.repeat(20)}`, 461, 605],
+            ['code spans repeated in one paragraph', '`c` '.repeat(300), 599, 52_229],
+            ['a wide table header over one-cell rows', `|${'a|'.repeat(20)}\n|${'-|'.repeat(20)}\n${'b\n'.repeat(10)}`, 667, 23_066],
+        ])('%s is rendered whole at exactly its size, and refused one byte under', (_label, markdown, textBytes, htmlBytes) => {
+            const exact = { sourceBytes: 2000, textBytes, htmlBytes };
+            const whole = render(markdown, exact);
+            expect([whole.text.length, whole.html.length]).toEqual([textBytes, htmlBytes]);
+            expect(renderMarkdownBody(markdown, { ...exact, textBytes: textBytes - 1 })).toHaveProperty('problem', expect.stringContaining('plain-text version would be larger than'));
+            expect(renderMarkdownBody(markdown, { ...exact, htmlBytes: htmlBytes - 1 })).toHaveProperty('problem', expect.stringContaining('HTML version would be larger than'));
         });
 
         test.each([

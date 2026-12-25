@@ -81,13 +81,11 @@ describe('findCharacterFindings: invisible characters', () => {
         const findings = findCharacterFindings(`ab${ZWSP}cd`, 'body');
         expect(findings).toHaveLength(1);
         expect(findings[0]).toStrictEqual({
-            kind:      'invisible-character',
-            label:     'run of invisible characters',
-            why:       findings[0].why,
-            heuristic: false,
-            field:     'body',
-            range:     { start: 2, end: 3 },
-            evidence:  ZWSP
+            kind:     'invisible-character',
+            why:      findings[0].why,
+            field:    'body',
+            range:    { start: 2, end: 3 },
+            evidence: ZWSP
         });
         expect(findings[0].why).toMatch(WELL_FORMED_WHY);
     });
@@ -129,8 +127,6 @@ describe('findCharacterFindings: other kinds', () => {
             const findings = findCharacterFindings(`a${ch}b`, 'body');
             expect(summarise(findings)).toEqual([{ kind: 'bidi-control', start: 1, end: 2, evidence: ch }]);
             expect(findings[0].why).toMatch(WELL_FORMED_WHY);
-            expect(findings[0].label).toBe('run of bidi controls');
-            expect(findings[0].heuristic).toBe(false);
         }
     );
 
@@ -139,7 +135,6 @@ describe('findCharacterFindings: other kinds', () => {
             const findings = findCharacterFindings(`a${ch}b`, 'body');
             expect(summarise(findings)).toEqual([{ kind: 'control-character', start: 1, end: 1 + ch.length, evidence: ch }]);
             expect(findings[0].why).toMatch(WELL_FORMED_WHY);
-            expect(findings[0].label).toBe('run of control characters');
         }
     );
 
@@ -155,7 +150,6 @@ describe('findCharacterFindings: other kinds', () => {
         const findings = findCharacterFindings(`a${ch}b`, 'body');
         expect(summarise(findings)).toEqual([{ kind: 'tag-character', start: 1, end: 3, evidence: ch }]);
         expect(findings[0].why).toMatch(WELL_FORMED_WHY);
-        expect(findings[0].label).toBe('run of tag characters');
     });
 
     test('the first code point after the tag block is not a tag character', () => {
@@ -448,13 +442,11 @@ describe('findCharacterFindings: the cap on findings of one kind', () => {
         expect(findings.at(499)!.range).toEqual({ start: 998, end: 999 });
         const notices = findings.filter(f => f.kind === 'analysis-incomplete');
         expect(notices).toStrictEqual([{
-            kind:      'analysis-incomplete',
-            label:     'unchecked part',
-            why:       'Only the first 500 runs of invisible characters are listed. 3 more runs of invisible characters were not listed.',
-            heuristic: false,
-            field:     'body',
-            range:     { start: 1000, end: 1005 },
-            evidence:  ''
+            kind:     'analysis-incomplete',
+            why:      'Only the first 500 runs of invisible characters are listed. 3 more runs of invisible characters were not listed.',
+            field:    'body',
+            range:    { start: 1000, end: 1005 },
+            evidence: ''
         }]);
         expect(findings).toHaveLength(501);
     });
@@ -472,12 +464,10 @@ describe('findCharacterFindings: the cap on findings of one kind', () => {
         const findings = findCharacterFindings(`${ZWSP}x`.repeat(501), 'subject');
         expect(findings).toHaveLength(501);
         expect(findings.at(-1)).toStrictEqual({
-            kind:      'analysis-incomplete',
-            label:     'unchecked part',
-            why:       'Only the first 500 runs of invisible characters are listed. 1 more run of invisible characters was not listed.',
-            heuristic: false,
-            field:     'subject',
-            evidence:  ''
+            kind:     'analysis-incomplete',
+            why:      'Only the first 500 runs of invisible characters are listed. 1 more run of invisible characters was not listed.',
+            field:    'subject',
+            evidence: ''
         });
     });
 
@@ -495,13 +485,11 @@ describe('findCharacterFindings: mixed scripts', () => {
         const findings = findCharacterFindings(word, 'body');
         expect(findings).toHaveLength(1);
         expect(findings[0]).toStrictEqual({
-            kind:      'mixed-script',
-            label:     'mixed-script word',
-            why:       findings[0].why,
-            heuristic: true,
-            field:     'body',
-            range:     { start: 0, end: 6 },
-            evidence:  word
+            kind:     'mixed-script',
+            why:      findings[0].why,
+            field:    'body',
+            range:    { start: 0, end: 6 },
+            evidence: word
         });
         expect(findings[0].why).toMatch(WELL_FORMED_WHY);
     });

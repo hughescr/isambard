@@ -14,13 +14,11 @@ describe('findLinkFindings: label names a different host', () => {
         const findings = findLinkFindings(body);
         expect(findings).toHaveLength(1);
         expect(findings[0]).toStrictEqual({
-            kind:      'link-mismatch',
-            label:     'suspicious link',
-            why:       'The text in front of the link names a different site than the one the link goes to. Phishing mail often shows one site name and links to another.',
-            heuristic: true,
-            field:     'body',
-            range:     { start: 20, end: 59 },
-            evidence:  'paypal.com [https://evil.example/login]'
+            kind:     'link-mismatch',
+            why:      'The text in front of the link names a different site than the one the link goes to. Phishing mail often shows one site name and links to another.',
+            field:    'body',
+            range:    { start: 20, end: 59 },
+            evidence: 'paypal.com [https://evil.example/login]'
         });
         expect(findings[0].why).toMatch(WELL_FORMED_WHY);
     });
@@ -182,13 +180,11 @@ describe('findLinkFindings: link properties', () => {
         const findings = findLinkFindings(body);
         expect(findings).toHaveLength(1);
         expect(findings[0]).toStrictEqual({
-            kind:      'link-mismatch',
-            label:     'suspicious link',
-            why:       'This link has a user name or password in front of the host name, so that what comes before the @ can pass for the site while the link really goes to the host after it.',
-            heuristic: true,
-            field:     'body',
-            range:     { start: 9, end: 39 },
-            evidence:  'https://bank.com@evil.example/'
+            kind:     'link-mismatch',
+            why:      'This link has a user name or password in front of the host name, so that what comes before the @ can pass for the site while the link really goes to the host after it.',
+            field:    'body',
+            range:    { start: 9, end: 39 },
+            evidence: 'https://bank.com@evil.example/'
         });
         expect(findings[0].why).toMatch(WELL_FORMED_WHY);
     });
@@ -212,7 +208,7 @@ describe('findLinkFindings: link properties', () => {
     ])('flags %s as the host', (_name, url) => {
         const findings = findLinkFindings(`Open [${url}]`);
         expect(findings).toHaveLength(1);
-        expect(findings[0]).toMatchObject({ kind: 'link-mismatch', heuristic: true, range: { start: 6, end: 6 + url.length }, evidence: url });
+        expect(findings[0]).toMatchObject({ kind: 'link-mismatch', range: { start: 6, end: 6 + url.length }, evidence: url });
         expect(findings[0].why).toBe('This link goes to a raw IP address instead of a named site. Legitimate mail rarely links that way.');
     });
 
@@ -229,7 +225,7 @@ describe('findLinkFindings: link properties', () => {
     ])('flags %s', (_name, url) => {
         const findings = findLinkFindings(`Open [${url}]`);
         expect(findings).toHaveLength(1);
-        expect(findings[0]).toMatchObject({ range: { start: 6, end: 6 + url.length }, evidence: url, heuristic: true });
+        expect(findings[0]).toMatchObject({ range: { start: 6, end: 6 + url.length }, evidence: url });
         expect(findings[0].why).toBe("This link's host name is written in punycode, which is how look-alike characters get into a name that seems familiar.");
     });
 
@@ -455,13 +451,11 @@ describe('findLinkFindings: URLs too long to check', () => {
         const url = `https://u@a.example/${'p'.repeat(2049 - 'https://u@a.example/'.length)}`;
         const findings = findLinkFindings(`[${url}]`);
         expect(findings).toStrictEqual([{
-            kind:      'link-mismatch',
-            label:     'suspicious link',
-            why:       TOO_LONG,
-            heuristic: true,
-            field:     'body',
-            range:     { start: 1, end: 1 + 2049 },
-            evidence:  url.slice(0, 255)
+            kind:     'link-mismatch',
+            why:      TOO_LONG,
+            field:    'body',
+            range:    { start: 1, end: 1 + 2049 },
+            evidence: url.slice(0, 255)
         }]);
         expect(findings[0].evidence).toHaveLength(255);
     });
@@ -504,13 +498,11 @@ describe('findLinkFindings: the cap on findings', () => {
         expect(findings).toHaveLength(501);
         expect(findings[499].range!.start).toBe(499 * unit.length + 6);
         expect(findings[500]).toStrictEqual({
-            kind:      'analysis-incomplete',
-            label:     'unchecked part',
-            why:       'Only the first 500 suspicious links are listed. 1 more suspicious link was not listed.',
-            heuristic: false,
-            field:     'body',
-            range:     { start: 500 * unit.length + 6, end: 500 * unit.length + 6 + 'http://192.168.0.1/'.length },
-            evidence:  ''
+            kind:     'analysis-incomplete',
+            why:      'Only the first 500 suspicious links are listed. 1 more suspicious link was not listed.',
+            field:    'body',
+            range:    { start: 500 * unit.length + 6, end: 500 * unit.length + 6 + 'http://192.168.0.1/'.length },
+            evidence: ''
         });
     });
 });

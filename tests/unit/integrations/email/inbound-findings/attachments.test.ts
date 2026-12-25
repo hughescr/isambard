@@ -14,11 +14,11 @@ describe('findAttachmentFindings: shape', () => {
         expect(findAttachmentFindings({ filename: 'report.pdf', contentType: PDF })).toEqual([]);
     });
 
-    test('a finding names the attachment as evidence and is not a heuristic', () => {
+    test('a finding names the attachment as evidence', () => {
         const [finding, ...rest] = findAttachmentFindings({ filename: 'setup.exe', contentType: OCTET });
         expect(rest).toEqual([]);
         expect(finding).toStrictEqual({
-            kind: 'attachment', label: 'suspicious attachment', why: finding.why, heuristic: false, field: 'attachment', evidence: 'setup.exe'
+            kind: 'attachment', why: finding.why, field: 'attachment', evidence: 'setup.exe'
         });
     });
 
@@ -73,12 +73,10 @@ describe('findAttachmentFindings: names that are too long to check', () => {
         const [finding, ...rest] = findAttachmentFindings({ filename, contentType: PDF });
         expect(rest).toEqual([]);
         expect(finding).toStrictEqual({
-            kind:      'attachment',
-            label:     'suspicious attachment',
-            why:       `The file name is too long to check and was not checked. ${CAVEAT}`,
-            heuristic: false,
-            field:     'attachment',
-            evidence:  `${'a'.repeat(252)}.pd`
+            kind:     'attachment',
+            why:      `The file name is too long to check and was not checked. ${CAVEAT}`,
+            field:    'attachment',
+            evidence: `${'a'.repeat(252)}.pd`
         });
     });
 
