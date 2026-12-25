@@ -87,6 +87,11 @@ function replyCard() {
     return bskyCard({ type: 'reply', text: 'Hi *[you]*', targetHandle: 'a.bsky.social', reply: { parent: PARENT, root: ROOT } });
 }
 
+/** An answer to a post that starts its thread. */
+function rootlessReplyCard() {
+    return bskyCard({ type: 'reply', text: 'Hi', targetHandle: 'a.bsky.social', reply: { parent: PARENT } });
+}
+
 function messageCard() {
     return bskyCard({ type: 'dm', text: '> Hey', recipientHandles: ['a.bsky.social'], convoId: 'convo-1' });
 }
@@ -98,6 +103,7 @@ function emailCard() {
 
 test.each([
     ['a Bluesky reply', replyCard, ['post reply', 'Hi *[you]*', { parent: PARENT, root: ROOT }], ['Approved ✓ — posting…', 'Posted ✓']],
+    ['a Bluesky reply without a root post', rootlessReplyCard, ['post reply', 'Hi', { parent: PARENT, root: undefined }], ['Approved ✓ — posting…', 'Posted ✓']],
     ['a Bluesky message', messageCard, ['direct message', 'convo-1', '> Hey'], ['DM approved ✓ — sending…', 'DM sent ✓']],
     ['an email', emailCard, ['mail', 'Drafts', 42], ['Approved ✓ — sending…', 'Sent ✓']],
 ] as const)('one click that approves %s sends what the card showed, once, and that very card says so', async (_name, buildCard, expected, [pending, done]) => {
