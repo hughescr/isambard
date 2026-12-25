@@ -1,5 +1,5 @@
 /**
- * Quota folding in the pure ledger reducer (session-peers block 3).
+ * Quota folding in the pure ledger reducer.
  * Fake timers pin `Date.now()` to SENTINEL, far from every event's explicit `at`, so any output
  * Date that happens to equal SENTINEL proves the reducer read the clock instead of the event.
  */

@@ -1,5 +1,5 @@
 /**
- * In-memory registry of background-work launches (R2):
+ * In-memory registry of background-work launches:
  * the {@link import('../hooks/task-launch').createTaskLaunchHooks} PostToolUse hook records one
  * {@link TaskLaunch} per Agent/Workflow/Bash-background launch made during a live turn, keyed by
  * both the launch id (`taskId` — the SDK's `agentId`/`taskId`/`backgroundTaskId`) and the

@@ -1,7 +1,7 @@
 /**
- * Quota threshold notes and the perch quota ceiling (session-peers block 5).
+ * Quota threshold notes and the perch quota ceiling.
  *
- * Block 4 already puts the subscription's utilization on every turn's time header, which is the
+ * `ambient-lines.ts` already puts the subscription's utilization on every turn's time header, which is the
  * passive surface. This module is the active one, in the style of
  * {@link import('./health-notification').createHealthOutageCoalescer}: it watches the quota a
  * ledger carries and calls the shared notification bridge — ALWAYS `wake: false`, so a threshold

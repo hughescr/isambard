@@ -9,7 +9,7 @@
  * Builders whose header carries a timestamp (`buildDiscordEnvelope`, `buildPerchEnvelope`,
  * `buildNotificationEnvelope`, `buildPeerEnvelope`, `buildCatchupEnvelope`) take `now`/`timezone` and stamp the
  * header via `formatEnvelopeStamp`. The remaining builders (`buildContinuationEnvelope`,
- *`buildBootEnvelope`, `buildCompactEnvelope`) carry no stamp in their
+ * `buildBootEnvelope`, `buildCompactEnvelope`) carry no stamp in their
  * brief-specified signature, but `Envelope.createdAt` is non-optional — so each of those also
  * takes a plain `now: Date` (a small, deliberate signature addition beyond the brief) purely to
  * populate `createdAt` without reaching for `new Date()` inside a "pure builder" module.

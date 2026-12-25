@@ -1,5 +1,5 @@
 /**
- * The per-turn ambient lines (session-peers block 4).
+ * The per-turn ambient lines.
  *
  * Two facts every turn of either session should carry without asking for them:
  *

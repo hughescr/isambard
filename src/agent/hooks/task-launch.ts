@@ -1,5 +1,5 @@
 /**
- * Task-launch hooks (R2): PostToolUse records a
+ * Task-launch hooks: PostToolUse records a
  * background-work launch (Agent/Workflow/Bash `run_in_background`) into the {@link
  * import('../session').TaskLaunchRegistry} using the launching turn's own context (channel,
  * author, envelope), and UserPromptSubmit adopts the conductor's pending wake turn once the SDK
@@ -77,7 +77,7 @@ function extractSummary(prompt: string): string {
 }
 
 /**
- * Creates the PostToolUse/UserPromptSubmit hook matchers for R2's task-launch tracking.
+ * Creates the PostToolUse/UserPromptSubmit hook matchers for task-launch tracking.
  * @param params See {@link CreateTaskLaunchHooksParams}.
  * @returns A partial hook map with `PostToolUse` and `UserPromptSubmit` entries.
  */

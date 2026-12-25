@@ -118,7 +118,7 @@ export interface LedgerTask {
 
 /**
  * One rate-limit window as the ledger holds it. `utilization` is normalised to a 0-100 PERCENT:
- * both sources report a 0-1 fraction (block-0 probe P4 — the CLI reads the
+ * both sources report a 0-1 fraction (seen in a probe of 2026-09-09 — the CLI reads the
  * `anthropic-ratelimit-unified-*-utilization` headers through `n => Math.min(1, n)`), and the
  * ledger is the place that conversion happens exactly once.
  */
@@ -310,12 +310,12 @@ type TaskNotificationFrame = Extract<SDKMessage, { type: 'system', subtype: 'tas
 type BackgroundTasksChangedFrame = Extract<SDKMessage, { type: 'system', subtype: 'background_tasks_changed' }>;
 
 /**
- * A `task_progress` frame as the CLI actually emits it: the SDK `.d.ts` does not declare
- * `workflow_progress`, which every workflow progress frame carries, so it is read as `unknown`
- * and parsed defensively by {@link parseWorkflowProgress} — never cast into an assumed shape.
+ * A `task_progress` frame with the `workflow_progress` that a workflow is expected to add. The SDK
+ * `.d.ts` does not declare the field, so it is read as `unknown` and parsed defensively by
+ * {@link parseWorkflowProgress} — never cast into an assumed shape.
  *
- * Expected: an array of entries, each with a `type`. This comes from reading the CLI of SDK
- * 0.3.258; it is UNVERIFIED against a real frame, and no recorded fixture holds one.
+ * Expected, from reading the CLI of SDK 0.3.258: an array of entries, each with a `type`. This is
+ * UNVERIFIED against a real frame, and no recorded fixture holds one.
  * - `workflow_phase`: `{ index, title, kind }`; every declared phase is announced up front.
  * - `workflow_agent`: `{ index, label, phaseIndex, phaseTitle, state, agentType?, model?, tokens?,
  *   toolCalls?, startedAt?, lastProgressAt?, queuedAt?, cached?, error?, blocked? }`, with `state`
@@ -945,9 +945,9 @@ function finishForegroundTask(ledger: Ledger, toolUseId: string, failed: boolean
 }
 
 /**
- * Reads a raw reset stamp as epoch milliseconds. A number is unix SECONDS (block-0 probe P4's
- * verbatim `rate_limit_event`), not milliseconds; a string is an ISO-8601 instant, accepted
- * because the usage endpoint's shape is UNVERIFIED (probe P5) and a timestamp is the field most
+ * Reads a raw reset stamp as epoch milliseconds. A number is unix SECONDS (as in the
+ * `rate_limit_event` of the probe), not milliseconds; a string is an ISO-8601 instant, accepted
+ * because the usage endpoint's shape is UNVERIFIED and a timestamp is the field most
  * likely to arrive rendered rather than numeric — without this a parsed poll window would silently
  * lose its rollover boundary, which is the one field `quota-notes.ts` opens a new window instance
  * on. Anything unparseable (a garbage string, a non-finite number, a boolean) is no stamp at all.
@@ -973,10 +973,10 @@ function toResetsAtMs(resetsAt: unknown): number | undefined {
  * window at all.
  *
  * A value outside 0-1 is REJECTED rather than clamped. Clamping was a live hazard: the usage
- * endpoint (UNVERIFIED, probe P5) could plausibly report a percent, and an 87 clamped to 100 is
+ * endpoint (UNVERIFIED) could plausibly report a percent, and an 87 clamped to 100 is
  * not a degraded reading but a fabricated one — it would pause perch at `perchPauseAtPercent`,
  * fire the 75%/90% threshold notes, and leave no trace of having been invented. The one source
- * whose units ARE verified always delivers a 0-1 fraction (probe P4: the CLI reads the
+ * whose units ARE verified always delivers a 0-1 fraction (the CLI reads the
  * `anthropic-ratelimit-unified-*-utilization` headers through `n => Math.min(1, n)`), so nothing
  * legitimate is lost. `NaN` needs no separate test: it satisfies neither comparison.
  * @param utilization Raw 0-1 utilization fraction
@@ -1025,7 +1025,7 @@ type RateLimitFrame = Extract<SDKMessage, { type: 'rate_limit_event' }>;
 /**
  * Reads every window a `rate_limit_event` carries. `rate_limit_info.unifiedWindows` is undeclared
  * in `sdk.d.ts` (so it is read defensively, never cast into an assumed shape) but was present on
- * every frame the block-0 probe observed and carries BOTH windows, so one frame refreshes the
+ * every frame that the probe observed and carries BOTH windows, so one frame refreshes the
  * whole picture. The top-level `rateLimitType`/`utilization`/`resetsAt` names only the window
  * that tripped the emit, and is applied last so it wins for that one window.
  */

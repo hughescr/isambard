@@ -14,7 +14,7 @@
  *   then withdraws a slot that still waits, or interrupts the slot's own running turn. It never
  *   touches another turn.
  *
- * Every timing decision goes through the injected {@link Clock} (P3) — this module never reads
+ * Every timing decision goes through the injected {@link Clock} — this module never reads
  * a real timer. `runSlot` is synchronous; the submission, including building the perch context,
  * happens in a tracked async continuation. The limit is armed before that continuation starts, so
  * a slow context build does not extend the slot.
@@ -75,9 +75,9 @@ export interface PerchDriverDeps {
     isPerchPaused?:      () => boolean
     activityLogger?:     Pick<ActivityLogger, 'log'>
     /**
-     * Session-peers block 4: renders the slot envelope's time header. The composition root
-     * supplies a provider that appends the ambient other-session/quota lines; omitted, this
-     * falls back to the bare `formatTimeHeader`, exactly as before that block.
+     * Renders the slot envelope's time header. The composition root supplies a provider that
+     * appends the ambient other-session/quota lines; omitted, this falls back to the bare
+     * `formatTimeHeader`.
      */
     timeHeader?:         TimeHeaderProvider
     /** Optional slot-boundary callbacks — see {@link PerchSlotHooks}. Omitted, the driver reports no boundaries. */

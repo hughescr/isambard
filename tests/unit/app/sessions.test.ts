@@ -2416,7 +2416,7 @@ describe('createPerchConductor', () => {
 });
 
 /**
- * Session-peers block 4: the composition root's ambient-line wiring —
+ * The composition root's ambient-line wiring —
  * ONE quota poller subscribed to both ledgers, and one memoized time-header provider per role
  * that appends the ambient lines composed from its own ledger and the other role's.
  */

@@ -16,7 +16,7 @@ export const appConfigSchema = z.object({
 });
 
 /**
- * Subscription-quota thresholds and the perch ceiling (session-peers block 5). Percents are 0-100, matching
+ * Subscription-quota thresholds and the perch ceiling. Percents are 0-100, matching
  * `src/agent/session/ledger.ts`'s `QuotaWindow.utilization` (the SDK's 0-1 fraction is
  * normalised once, in the ledger). `notifyAtPercents` is coerced per element so the loader can
  * hand it the comma-separated env-var form verbatim.

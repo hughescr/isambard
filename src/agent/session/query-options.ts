@@ -4,7 +4,7 @@
  * `buildSessionQueryOptions` is the one place that assembles the full SDK `Options` object for
  * a long-lived session query, independent of Discord/perch-specific plumbing (no import from
  * '@/app' — the Oxlint boundaries policy forbids it for the agent layer). agent.ts's `buildQueryOptions`
- * delegates here immediately (P5), spreading in the one-shot path's `abortController`, which
+ * delegates here immediately, spreading in the one-shot path's `abortController`, which
  * has no place in the session core (sessions interrupt via `SessionQuery.interrupt()`, not an
  * AbortController).
  *
@@ -167,7 +167,7 @@ export function buildSubagentAgents(subagentSystemPrompt: () => string, includeC
  * The name each session role registers in the machine-wide Claude Code peer registry — the
  * string a peer passes to `SendMessage({ to })` and sees in `ListAgents`.
  *
- * Set two ways below, because they are two different things (block-0 probe,
+ * Set two ways below, because they are two different things (probe of
  * 2026-09-09): `Options.title` sets the persisted session
  * title and the `session_title` field on every hook payload, but it NEVER reaches the peer
  * registry (a peer addressed by title got `No agent named 'Izzy-probe-B' is reachable`). The
@@ -347,7 +347,7 @@ export function buildSessionQueryOptions(params: BuildSessionQueryOptionsParams)
         env:                    {
             ...buildSdkEnvironment('session', params.envSource),
             // The peer-registry identity: the name `ListAgents` shows and `SendMessage({ to })`
-            // addresses. `Options.title` does NOT set it (block-0 probe P1) — this env var is the
+            // addresses. `Options.title` does NOT set it (see SESSION_PEER_NAMES) — this env var is the
             // only knob that does, so unlike the rest of this block it is behaviour, not config,
             // and is deliberately left outside the Stryker-disabled region below.
             CLAUDE_CODE_SESSION_NAME:        SESSION_PEER_NAMES[role],
