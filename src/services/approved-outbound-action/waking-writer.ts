@@ -10,12 +10,12 @@ type ActionWriter = ApprovedOutboundActionWriter & ApprovedRequestWriter;
  * or {@link ApprovedRequestWriter} and never learns about the executor.
  */
 export function createWakingActionWriter(writer: ActionWriter, wake: () => void): ActionWriter {
-    const wakeIf = <T>(recorded: T): T => {
+    function wakeIf<T>(recorded: T): T {
         if(recorded) {
             wake();
         }
         return recorded;
-    };
+    }
     return {
         create:     async action => wakeIf(await writer.create(action)),
         createFrom: async take => wakeIf(await writer.createFrom(take)),

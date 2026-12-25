@@ -13,7 +13,7 @@ export function createArrivalOrder(): ArrivalOrder {
     /** Per channel, a promise that resolves when the next task can start. */
     const turns = new Map<string, Promise<unknown>>();
 
-    return <T>(channelId: string, task: () => Promise<T>): Promise<T> => {
+    return function runInOrder<T>(channelId: string, task: () => Promise<T>): Promise<T> {
         const result = (turns.get(channelId) ?? Promise.resolve()).then(task);
         // allSettled, because the caller of the task gets its failure.
         turns.set(channelId, Promise.allSettled([result]));
