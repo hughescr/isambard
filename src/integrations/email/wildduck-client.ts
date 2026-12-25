@@ -297,6 +297,11 @@ interface AuthResponse {
     token?:  string
 }
 
+interface RequestHandling<T> {
+    notFound?: { value: T }
+    read?:     (response: Response) => Promise<T>
+}
+
 interface MailboxEntry {
     id:   string
     path: string
@@ -402,8 +407,9 @@ interface FullMessageResponse {
 /**
  * HTTP client for the WildDuck email server REST API.
  *
- * Handles authentication token management, mailbox ID resolution,
- * and email search. Re-authenticates automatically on 401 responses.
+ * Handles authentication token management, mailbox ID resolution, and email search.
+ * Requests normally renew the login and retry once on 401. Login, logout and mailbox loading
+ * themselves are never retried.
  */
 export class WildDuckClient {
     private token:             string | null         = null;
@@ -437,7 +443,7 @@ export class WildDuckClient {
     async shutdown(): Promise<void> {
         try {
             if(this.token) {
-                await this.makeRequest<unknown>('/authenticate', {
+                await this.sendOnce('/authenticate', {
                     method:  'DELETE',
                     headers: { 'Content-Type': 'application/json' },
                 });
@@ -458,7 +464,27 @@ export class WildDuckClient {
      * {@link searchQuery}). It ignores `header.<name>` parameters.
      */
     async searchPage(request: WildDuckSearchPageRequest): Promise<WildDuckSearchPage> {
-        return this.withAuthRetry(() => this.doSearchPage(request));
+        if(request.thread !== undefined && !THREAD_ID_PATTERN.test(request.thread)) {
+            throw new WildDuckError('WildDuck: not a valid thread id', undefined, { kind: 'invalid_request' });
+        }
+        const searchParams = this.searchQuery(request);
+        searchParams.set('limit', String(request.limit));
+        if(request.next !== undefined) {
+            searchParams.set('next', request.next);
+        }
+        if(request.thread !== undefined) {
+            searchParams.set('thread', request.thread);
+        }
+        if(request.order !== undefined) {
+            searchParams.set('order', request.order);
+        }
+        const response = await this.request<SearchResponse>(`/users/me/search?${searchParams.toString()}`, { method: 'GET' });
+        const mailboxId = searchParams.get('mailbox');
+        if(mailboxId !== null && response.results.some(result => result.mailbox !== mailboxId)) {
+            throw new WildDuckError('WildDuck search returned a message from outside the mailbox searched', undefined, { kind: 'bad_response' });
+        }
+        const results = response.results.map(result => ({ ...this.mapSearchResult(result), uid: searchResultUid(result), mailboxId: result.mailbox, intro: result.intro ?? '' }));
+        return typeof response.nextCursor === 'string' && response.nextCursor !== '' ? { results, nextCursor: response.nextCursor } : { results };
     }
 
     /**
@@ -474,14 +500,15 @@ export class WildDuckClient {
      * Retrieve all email addresses for the current user.
      */
     async getUserAddresses(): Promise<WildDuckAddress[]> {
-        return this.withAuthRetry(() => this.doGetUserAddresses());
+        const response = await this.request<AddressListResponse>('/users/me/addresses', { method: 'GET' });
+        return response.results;
     }
 
     /**
      * Upload a message to a mailbox.
      */
     async uploadMessage(mailboxPath: string, payload: WildDuckUploadPayload): Promise<number> {
-        const response = await this.withAuthRetry(() => this.doUploadMessage(mailboxPath, payload));
+        const response = await this.uploadToMailbox(mailboxPath, payload);
         return response.message.id;
     }
 
@@ -494,10 +521,10 @@ export class WildDuckClient {
      * been stored.
      */
     async uploadReplacingDraft(payload: Omit<WildDuckUploadPayload, 'replacePrevious'>, previousUid: number, signal?: AbortSignal): Promise<{ id: number, previousDeleted: boolean }> {
-        const response = await this.withAuthRetry(() => this.doUploadMessage(EmailFolder.Drafts, {
+        const response = await this.uploadToMailbox(EmailFolder.Drafts, {
             ...payload,
             replacePrevious: { mailbox: EmailFolder.Drafts, id: previousUid },
-        }, signal), signal);
+        }, signal);
         return { id: response.message.id, previousDeleted: response.previousDeleted === true };
     }
 
@@ -506,14 +533,20 @@ export class WildDuckClient {
      * shared re-authentication).
      */
     async submitMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<void> {
-        await this.withAuthRetry(() => this.doSubmitMessage(mailboxPath, uid, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        await this.request(`/users/me/mailboxes/${mailboxId}/messages/${uid}/submit`, { method: 'POST', signal });
     }
 
     /**
      * Update metadata on an existing message.
      */
     async updateMessageMetadata(mailboxPath: string, uid: number, metadata: Record<string, unknown>): Promise<void> {
-        await this.withAuthRetry(() => this.doUpdateMessageMetadata(mailboxPath, uid, metadata));
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        await this.request(`/users/me/mailboxes/${mailboxId}/messages/${uid}`, {
+            method:  'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body:    JSON.stringify({ metaData: metadata }),
+        });
     }
 
     /**
@@ -523,7 +556,19 @@ export class WildDuckClient {
         if(!options.addFlags?.length && !options.removeFlags?.length) {
             return;
         }
-        await this.withAuthRetry(() => this.doUpdateMessageFlags(mailboxPath, uid, options));
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        const body: Record<string, string[]> = {};
+        if(options.addFlags) {
+            body.addFlags = options.addFlags;
+        }
+        if(options.removeFlags) {
+            body.removeFlags = options.removeFlags;
+        }
+        await this.request(`/users/me/mailboxes/${mailboxId}/messages/${uid}`, {
+            method:  'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body:    JSON.stringify(body),
+        });
     }
 
     /**
@@ -531,7 +576,8 @@ export class WildDuckClient {
      * re-authentication); a cancelled delete may still have happened.
      */
     async deleteMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<void> {
-        await this.withAuthRetry(() => this.doDeleteMessage(mailboxPath, uid, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        await this.request(`/users/me/mailboxes/${mailboxId}/messages/${uid}`, { method: 'DELETE', signal });
     }
 
     /**
@@ -541,14 +587,38 @@ export class WildDuckClient {
      * source `uid`.
      */
     async moveMessage(sourceMailbox: string, uid: number, destMailbox: string): Promise<number> {
-        return this.withAuthRetry(() => this.doMoveMessage(sourceMailbox, uid, destMailbox));
+        const sourceId = this.resolveMailboxId(sourceMailbox);
+        const destId   = this.resolveMailboxId(destMailbox);
+        const response = await this.request<MoveMessageResponse>(`/users/me/mailboxes/${sourceId}/messages/${uid}`, {
+            method:  'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body:    JSON.stringify({ moveTo: destId }),
+        });
+        const pair    = response.id?.find(([sourceUid]) => sourceUid === uid);
+        const destUid = pair?.[1];
+        if(typeof destUid !== 'number') {
+            throw new WildDuckError(
+                `WildDuck move response missing destination uid for source uid ${uid}`,
+                undefined,
+                { kind: 'bad_response', sourceMailbox, uid, destMailbox }
+            );
+        }
+        return destUid;
     }
 
     /**
      * List messages in a mailbox with optional filtering.
      */
     async listMessages(mailbox: string, options?: { unseen?: boolean, limit?: number, order?: 'asc' | 'desc' }): Promise<WildDuckMessageSummary[]> {
-        return this.withAuthRetry(() => this.doListMessages(mailbox, options));
+        const mailboxId    = this.resolveMailboxId(mailbox);
+        const opts         = { unseen: true, limit: 20, order: 'asc' as const, ...options };
+        const searchParams = new URLSearchParams({
+            unseen: String(opts.unseen),
+            limit:  String(opts.limit),
+            order:  opts.order,
+        });
+        const response = await this.request<MessageListResponse>(`/users/me/mailboxes/${mailboxId}/messages?${searchParams.toString()}`, { method: 'GET' });
+        return response.results;
     }
 
     /**
@@ -558,7 +628,11 @@ export class WildDuckClient {
      * for a shared re-authentication).
      */
     async getFullMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<WildDuckEmailMetadata | null> {
-        return this.withAuthRetry(() => this.doGetFullMessage(mailboxPath, uid, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        const response = await this.request<FullMessageResponse | null>(
+            `/users/me/mailboxes/${mailboxId}/messages/${uid}`, { method: 'GET', signal }, { notFound: { value: null } }
+        );
+        return response ? this.mapFullMessage(response) : null;
     }
 
     /**
@@ -568,7 +642,12 @@ export class WildDuckClient {
      */
     async getAttachment(mailboxPath: string, messageUid: number, attachmentId: string, signal?: AbortSignal): Promise<Buffer> {
         assertAttachmentId(attachmentId);
-        return this.withAuthRetry(() => this.doGetAttachment(mailboxPath, messageUid, attachmentId, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        return this.request<Buffer>(
+            `/users/me/mailboxes/${mailboxId}/messages/${messageUid}/attachments/${attachmentId}`,
+            { method: 'GET', signal },
+            { read: async response => Buffer.from(await response.arrayBuffer()) }
+        );
     }
 
     /**
@@ -581,14 +660,22 @@ export class WildDuckClient {
      */
     async openAttachmentStream(mailboxPath: string, uid: number, attachmentId: string, signal?: AbortSignal): Promise<AttachmentStream | null> {
         assertAttachmentId(attachmentId);
-        return this.withAuthRetry(() => this.doOpenAttachmentStream(mailboxPath, uid, attachmentId, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        const path = `/users/me/mailboxes/${mailboxId}/messages/${uid}/attachments/${attachmentId}`;
+        return this.withAuthRetry(() => this.fetchAttachmentStream(path, signal), signal);
     }
 
     /**
      * Get mailbox message counts (total and unseen).
      */
     async getMailboxCounts(mailboxPath: string): Promise<{ total: number, unseen: number }> {
-        return this.withAuthRetry(() => this.doGetMailboxCounts(mailboxPath));
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        const response = await this.request<MailboxInfoResponse>(
+            `/users/me/mailboxes/${mailboxId}`,
+            // Stryker disable next-line ObjectLiteral: omitting an explicit GET retains fetch's GET default
+            { method: 'GET' }
+        );
+        return { total: response.total, unseen: response.unseen };
     }
 
     /**
@@ -606,7 +693,10 @@ export class WildDuckClient {
      * for a shared re-authentication).
      */
     async getMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<WildDuckMessage | null> {
-        return this.withAuthRetry(() => this.doGetMessage(mailboxPath, uid, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        return this.request<WildDuckMessage | null>(
+            `/users/me/mailboxes/${mailboxId}/messages/${uid}`, { method: 'GET', signal }, { notFound: { value: null } }
+        );
     }
 
     /**
@@ -617,17 +707,44 @@ export class WildDuckClient {
      * re-authentication).
      */
     async getThreadingHeaders(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<{ inReplyTo: unknown, references: unknown } | null> {
-        return this.withAuthRetry(() => this.doGetThreadingHeaders(mailboxPath, uid, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        const searchParams = new URLSearchParams({ mailbox: mailboxId, id: String(uid), includeHeaders: 'true', limit: '1' });
+        const response = await this.request<ThreadingHeadersResponse>(`/users/me/search?${searchParams.toString()}`, { method: 'GET', signal });
+        const row = response.results.find(result => result.mailbox === mailboxId && searchResultUid(result) === uid);
+        return row === undefined ? null : { inReplyTo: row.headers?.['in-reply-to'], references: row.references };
     }
 
     /**
      * Whether a message whose Message-ID header is exactly `messageId` is among the newest
      * {@link FIND_BY_MESSAGE_ID_MAX_PAGES} pages of `mailboxPath` (read and unread alike).
-     * False means not found there, not necessarily absent from an older page. `signal` cancels
-     * the request in flight (and the wait for a shared re-authentication).
+     * False means not found there, not necessarily absent from an older page. After renewing the
+     * login, start the scan again at page one. `signal` cancels the request in flight (and the
+     * wait for a shared re-authentication).
      */
     async findMessageByMessageId(mailboxPath: string, messageId: string, signal?: AbortSignal): Promise<boolean> {
-        return this.withAuthRetry(() => this.doFindMessageByMessageId(mailboxPath, messageId, signal), signal);
+        const mailboxId = this.resolveMailboxId(mailboxPath);
+        return this.withAuthRetry(async () => {
+            let cursor: string | undefined;
+            for(let page = 0; page < FIND_BY_MESSAGE_ID_MAX_PAGES; page++) {
+                const searchParams = new URLSearchParams({ order: 'desc', limit: String(FIND_BY_MESSAGE_ID_PAGE_SIZE) });
+                if(cursor !== undefined) {
+                    searchParams.set('next', cursor);
+                }
+                // eslint-disable-next-line no-await-in-loop -- each page's cursor comes from the one before.
+                const response = await this.sendOnce<MessageIdPageResponse>(
+                    `/users/me/mailboxes/${mailboxId}/messages?${searchParams.toString()}`,
+                    { method: 'GET', signal }
+                );
+                if(response.results.some(result => result.messageId === messageId)) {
+                    return true;
+                }
+                if(typeof response.nextCursor !== 'string') {
+                    return false;
+                }
+                cursor = response.nextCursor;
+            }
+            return false;
+        }, signal);
     }
 
     // ---------------------------------------------------------------------------
@@ -693,7 +810,7 @@ export class WildDuckClient {
     }
 
     private async performAuthentication(): Promise<void> {
-        const response = await this.makeRequest<AuthResponse>('/authenticate', {
+        const response = await this.sendOnce<AuthResponse>('/authenticate', {
             method:  'POST',
             headers: { 'Content-Type': 'application/json' },
             body:    JSON.stringify({
@@ -701,7 +818,7 @@ export class WildDuckClient {
                 password: this.options.password,
                 token:    true,
             }),
-        }, /* skipAuth */ true);
+        }, { skipAuth: true });
 
         if(!response.token) {
             throw new WildDuckAuthError('Authentication failed: no token returned', { kind: 'auth' });
@@ -710,10 +827,7 @@ export class WildDuckClient {
     }
 
     private async loadMailboxes(): Promise<void> {
-        const response = await this.makeRequest<MailboxListResponse>(
-            '/users/me/mailboxes',
-            { method: 'GET' }
-        );
+        const response = await this.sendOnce<MailboxListResponse>('/users/me/mailboxes', { method: 'GET' });
 
         this.mailboxMap.clear();
         this.reverseMailboxMap.clear();
@@ -726,18 +840,11 @@ export class WildDuckClient {
     }
 
     private async createMailbox(path: string): Promise<void> {
-        await this.withAuthRetry(() => this.doCreateMailbox(path));
-    }
-
-    private async doCreateMailbox(path: string): Promise<void> {
-        await this.makeRequest<unknown>(
-            '/users/me/mailboxes',
-            {
-                method:  'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body:    JSON.stringify({ path }),
-            }
-        );
+        await this.request('/users/me/mailboxes', {
+            method:  'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body:    JSON.stringify({ path }),
+        });
     }
 
     /**
@@ -774,30 +881,6 @@ export class WildDuckClient {
         return searchParams;
     }
 
-    private async doSearchPage(request: WildDuckSearchPageRequest): Promise<WildDuckSearchPage> {
-        if(request.thread !== undefined && !THREAD_ID_PATTERN.test(request.thread)) {
-            throw new WildDuckError('WildDuck: not a valid thread id', undefined, { kind: 'invalid_request' });
-        }
-        const searchParams = this.searchQuery(request);
-        searchParams.set('limit', String(request.limit));
-        if(request.next !== undefined) {
-            searchParams.set('next', request.next);
-        }
-        if(request.thread !== undefined) {
-            searchParams.set('thread', request.thread);
-        }
-        if(request.order !== undefined) {
-            searchParams.set('order', request.order);
-        }
-        const response = await this.makeRequest<SearchResponse>(`/users/me/search?${searchParams.toString()}`, { method: 'GET' });
-        const mailboxId = searchParams.get('mailbox');
-        if(mailboxId !== null && response.results.some(result => result.mailbox !== mailboxId)) {
-            throw new WildDuckError('WildDuck search returned a message from outside the mailbox searched', undefined, { kind: 'bad_response' });
-        }
-        const results = response.results.map(result => ({ ...this.mapSearchResult(result), uid: searchResultUid(result), mailboxId: result.mailbox, intro: result.intro ?? '' }));
-        return typeof response.nextCursor === 'string' && response.nextCursor !== '' ? { results, nextCursor: response.nextCursor } : { results };
-    }
-
     private mapSearchResult(result: SearchResultEntry): WildDuckSearchResult {
         const folderName = this.mailboxMap.get(result.mailbox) ?? result.mailbox;
         const message    = formatMailboxMessageRef({ folder: folderName, uid: searchResultUid(result) });
@@ -814,21 +897,6 @@ export class WildDuckClient {
         };
     }
 
-    private async doGetUserAddresses(): Promise<WildDuckAddress[]> {
-        const response = await this.makeRequest<AddressListResponse>('/users/me/addresses', { method: 'GET' });
-        return response.results;
-    }
-
-    private async doGetMailboxCounts(mailboxPath: string): Promise<{ total: number, unseen: number }> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        const response = await this.makeRequest<MailboxInfoResponse>(
-            `/users/me/mailboxes/${mailboxId}`,
-            // Stryker disable next-line ObjectLiteral: omitting an explicit GET retains fetch's GET default
-            { method: 'GET' }
-        );
-        return { total: response.total, unseen: response.unseen };
-    }
-
     private resolveMailboxId(mailboxPath: string): string {
         const mailboxId = this.reverseMailboxMap.get(mailboxPath);
         if(!mailboxId) {
@@ -837,157 +905,17 @@ export class WildDuckClient {
         return mailboxId;
     }
 
-    private async doUploadMessage(mailboxPath: string, payload: WildDuckUploadPayload, signal?: AbortSignal): Promise<UploadMessageResponse> {
-        const mailboxId      = this.resolveMailboxId(mailboxPath);
+    private async uploadToMailbox(mailboxPath: string, payload: WildDuckUploadPayload, signal?: AbortSignal): Promise<UploadMessageResponse> {
+        const mailboxId = this.resolveMailboxId(mailboxPath);
         const resolvedPayload = payload.replacePrevious
             ? { ...payload, replacePrevious: { mailbox: this.resolveMailboxId(payload.replacePrevious.mailbox), id: payload.replacePrevious.id } }
             : payload;
-        return this.makeRequest<UploadMessageResponse>(
-            `/users/me/mailboxes/${mailboxId}/messages`,
-            {
-                method:  'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body:    JSON.stringify(resolvedPayload),
-                signal,
-            }
-        );
-    }
-
-    private async doSubmitMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<void> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        await this.makeRequest<unknown>(
-            `/users/me/mailboxes/${mailboxId}/messages/${uid}/submit`,
-            { method: 'POST', signal }
-        );
-    }
-
-    private async doUpdateMessageMetadata(mailboxPath: string, uid: number, metadata: Record<string, unknown>): Promise<void> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        await this.makeRequest<unknown>(
-            `/users/me/mailboxes/${mailboxId}/messages/${uid}`,
-            {
-                method:  'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body:    JSON.stringify({ metaData: metadata }),
-            }
-        );
-    }
-
-    private async doUpdateMessageFlags(mailboxPath: string, uid: number, options: { addFlags?: string[], removeFlags?: string[] }): Promise<void> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        const body: Record<string, string[]> = {};
-        if(options.addFlags) {
-            body.addFlags = options.addFlags;
-        }
-        if(options.removeFlags) {
-            body.removeFlags = options.removeFlags;
-        }
-        await this.makeRequest<unknown>(
-            `/users/me/mailboxes/${mailboxId}/messages/${uid}`,
-            {
-                method:  'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body:    JSON.stringify(body),
-            }
-        );
-    }
-
-    private async doDeleteMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<void> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        await this.makeRequest<unknown>(
-            `/users/me/mailboxes/${mailboxId}/messages/${uid}`,
-            { method: 'DELETE', signal }
-        );
-    }
-
-    private async doGetMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<WildDuckMessage | null> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        return this.makeRequestNullable<WildDuckMessage>(
-            `/users/me/mailboxes/${mailboxId}/messages/${uid}`,
-            { method: 'GET', signal }
-        );
-    }
-
-    private async doGetThreadingHeaders(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<{ inReplyTo: unknown, references: unknown } | null> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        const searchParams = new URLSearchParams({ mailbox: mailboxId, id: String(uid), includeHeaders: 'true', limit: '1' });
-        const response = await this.makeRequest<ThreadingHeadersResponse>(`/users/me/search?${searchParams.toString()}`, { method: 'GET', signal });
-        const row = response.results.find(result => result.mailbox === mailboxId && searchResultUid(result) === uid);
-        return row === undefined ? null : { inReplyTo: row.headers?.['in-reply-to'], references: row.references };
-    }
-
-    private async doFindMessageByMessageId(mailboxPath: string, messageId: string, signal?: AbortSignal): Promise<boolean> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        let cursor: string | undefined;
-        for(let page = 0; page < FIND_BY_MESSAGE_ID_MAX_PAGES; page++) {
-            const searchParams = new URLSearchParams({ order: 'desc', limit: String(FIND_BY_MESSAGE_ID_PAGE_SIZE) });
-            if(cursor !== undefined) {
-                searchParams.set('next', cursor);
-            }
-            // eslint-disable-next-line no-await-in-loop -- each page's cursor comes from the one before.
-            const response = await this.makeRequest<MessageIdPageResponse>(
-                `/users/me/mailboxes/${mailboxId}/messages?${searchParams.toString()}`,
-                { method: 'GET', signal }
-            );
-            if(response.results.some(result => result.messageId === messageId)) {
-                return true;
-            }
-            if(typeof response.nextCursor !== 'string') {
-                return false;
-            }
-            cursor = response.nextCursor;
-        }
-        return false;
-    }
-
-    private async doMoveMessage(sourceMailbox: string, uid: number, destMailbox: string): Promise<number> {
-        const sourceId = this.resolveMailboxId(sourceMailbox);
-        const destId   = this.resolveMailboxId(destMailbox);
-        const response = await this.makeRequest<MoveMessageResponse>(
-            `/users/me/mailboxes/${sourceId}/messages/${uid}`,
-            {
-                method:  'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body:    JSON.stringify({ moveTo: destId }),
-            }
-        );
-        const pair      = response.id?.find(([sourceUid]) => sourceUid === uid);
-        const destUid   = pair?.[1];
-        if(typeof destUid !== 'number') {
-            throw new WildDuckError(
-                `WildDuck move response missing destination uid for source uid ${uid}`,
-                undefined,
-                { kind: 'bad_response', sourceMailbox, uid, destMailbox }
-            );
-        }
-        return destUid;
-    }
-
-    private async doListMessages(mailbox: string, options?: { unseen?: boolean, limit?: number, order?: 'asc' | 'desc' }): Promise<WildDuckMessageSummary[]> {
-        const mailboxId    = this.resolveMailboxId(mailbox);
-        const opts         = { unseen: true, limit: 20, order: 'asc' as const, ...options };
-        const searchParams = new URLSearchParams({
-            unseen: String(opts.unseen),
-            limit:  String(opts.limit),
-            order:  opts.order,
+        return this.request<UploadMessageResponse>(`/users/me/mailboxes/${mailboxId}/messages`, {
+            method:  'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body:    JSON.stringify(resolvedPayload),
+            signal,
         });
-        const response = await this.makeRequest<MessageListResponse>(
-            `/users/me/mailboxes/${mailboxId}/messages?${searchParams.toString()}`,
-            { method: 'GET' }
-        );
-        return response.results;
-    }
-
-    private async doGetFullMessage(mailboxPath: string, uid: number, signal?: AbortSignal): Promise<WildDuckEmailMetadata | null> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        const response  = await this.makeRequestNullable<FullMessageResponse>(
-            `/users/me/mailboxes/${mailboxId}/messages/${uid}`,
-            { method: 'GET', signal }
-        );
-        if(!response) {
-            return null;
-        }
-        return this.mapFullMessage(response);
     }
 
     /**
@@ -1042,23 +970,14 @@ export class WildDuckClient {
         };
     }
 
-    private async doGetAttachment(mailboxPath: string, messageUid: number, attachmentId: string, signal?: AbortSignal): Promise<Buffer> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
-        return this.makeRequestBuffer(
-            `/users/me/mailboxes/${mailboxId}/messages/${messageUid}/attachments/${attachmentId}`,
-            { method: 'GET', signal }
-        );
-    }
-
-    private async doOpenAttachmentStream(mailboxPath: string, uid: number, attachmentId: string, signal?: AbortSignal): Promise<AttachmentStream | null> {
-        const mailboxId = this.resolveMailboxId(mailboxPath);
+    private async fetchAttachmentStream(path: string, signal?: AbortSignal): Promise<AttachmentStream | null> {
         const headerDeadline = new AbortController();
         const timer = setTimeout(() => {
             headerDeadline.abort(new WildDuckError('WildDuck attachment request timed out before its headers arrived', undefined, { kind: 'timeout' }));
         }, REQUEST_TIMEOUT_MS);
         let response: Response;
         try {
-            response = await fetch(`${this.options.url}/users/me/mailboxes/${mailboxId}/messages/${uid}/attachments/${attachmentId}`, {
+            response = await fetch(`${this.options.url}${path}`, {
                 method:  'GET',
                 headers: this.token === null ? {} : { 'X-Access-Token': this.token },
                 signal:  signal ? AbortSignal.any([signal, headerDeadline.signal]) : headerDeadline.signal,
@@ -1088,31 +1007,18 @@ export class WildDuckClient {
             : { status: response.status, body: response.body };
     }
 
-    /** A request whose 2xx body is an attachment's bytes (see {@link send}). */
-    private async makeRequestBuffer(path: string, options: RequestInit): Promise<Buffer> {
-        return this.send(path, options, async response => Buffer.from(await response.arrayBuffer()));
-    }
-
-    /** A request whose 2xx body is JSON, or null when WildDuck answers 404 (see {@link send}). */
-    private async makeRequestNullable<T>(path: string, options: RequestInit): Promise<T | null> {
-        return this.send<T | null>(path, options, async response => response.json() as Promise<T>, { notFound: { value: null } });
-    }
-
-    /** A request whose 2xx body is JSON (see {@link send}). */
-    private async makeRequest<T>(path: string, options: RequestInit, skipAuth = false): Promise<T> {
-        return this.send(path, options, async response => response.json() as Promise<T>, { skipAuth });
+    /** Send a request, renewing the login and repeating the request once on 401. */
+    private async request<T>(path: string, options: RequestInit, handling?: RequestHandling<T>): Promise<T> {
+        return this.withAuthRetry(() => this.sendOnce(path, options, handling), options.signal ?? undefined);
     }
 
     /**
-     * Sends one request under a {@link REQUEST_TIMEOUT_MS} deadline, composed with any
-     * `options.signal`, and returns what `read` makes of a 2xx response (or `notFound.value` for a
-     * 404, when given). A 401 throws a WildDuckAuthError; any other non-2xx a WildDuckError
-     * carrying its status and any `Retry-After`, of kind `auth` for the login itself (`skipAuth`)
-     * and `http` otherwise.
-     * The deadline covers reading the body too, so it stands down only once the response is
-     * consumed, and an unread body is released while it still stands.
+     * Send one attempt with its own deadline, including body consumption. A 401 throws a
+     * WildDuckAuthError; other non-2xx responses carry their status and any `Retry-After`, of kind
+     * `auth` for login and `http` otherwise. Decode 2xx as JSON unless a reader is supplied, and
+     * return `notFound.value` on 404 only when configured.
      */
-    private async send<T>(path: string, options: RequestInit, read: (response: Response) => Promise<T>, { skipAuth = false, notFound }: { skipAuth?: boolean, notFound?: { value: T } } = {}): Promise<T> {
+    private async sendOnce<T>(path: string, options: RequestInit, { skipAuth = false, notFound, read = async response => response.json() as Promise<T> }: RequestHandling<T> & { skipAuth?: boolean } = {}): Promise<T> {
         const headers: Record<string, string> = {
             ...options.headers as Record<string, string>,
         };

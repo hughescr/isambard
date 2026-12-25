@@ -6,9 +6,7 @@ import { FIND_BY_MESSAGE_ID_MAX_PAGES, WildDuckClient, WildDuckError, WildDuckAu
 // ---------------------------------------------------------------------------
 // Mock global fetch
 // ---------------------------------------------------------------------------
-const mockFetch = mock(async (_url: string, _options?: RequestInit): Promise<Response> => {
-    throw new Error('Fetch not mocked for this test');
-});
+const mockFetch = mock<(url: string, options?: RequestInit) => Promise<Response>>();
 
 const originalFetch = globalThis.fetch;
 
@@ -106,7 +104,9 @@ function makeErrorResponseWithBody(body: string, status = 400, headers: Record<s
 describe('WildDuckClient', () => {
     beforeEach(() => {
         jest.useFakeTimers();
-        mockFetch.mockClear();
+        mockFetch.mockReset().mockImplementation(async () => {
+            throw new Error('Fetch not mocked for this test');
+        });
         mockLogger.warn.mockClear();
         globalThis.fetch = mockFetch as unknown as typeof fetch;
     });
@@ -268,7 +268,21 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Unauthorized' }, 401));
 
             const client = new WildDuckClient(CLIENT_OPTIONS);
-            await expect(client.init()).rejects.toThrow(WildDuckAuthError);
+            await expect(client.init()).rejects.toThrow('WildDuck authentication failed (401)');
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+        });
+
+        test('does not renew the login or repeat a refused mailbox load', async () => {
+            mockFetch
+                .mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE))
+                .mockResolvedValueOnce(makeJsonResponse({ error: 'Unauthorized' }, 401));
+            const client = new WildDuckClient(CLIENT_OPTIONS);
+
+            await expect(client.init()).rejects.toThrow('WildDuck authentication failed (401)');
+            expect(mockFetch.mock.calls.map(([url, options]) => [options?.method, url])).toEqual([
+                ['POST', `${CLIENT_OPTIONS.url}/authenticate`],
+                ['GET', `${CLIENT_OPTIONS.url}/users/me/mailboxes`],
+            ]);
         });
 
         test('sends Content-Type: application/json header in POST /authenticate', async () => {
@@ -593,81 +607,6 @@ describe('WildDuckClient', () => {
             expect(options.method).toBe('GET');
         });
 
-        test('sends X-Access-Token header with search request', async () => {
-            const client = await makeSearchInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
-
-            await client.searchPage({ limit: 20 });
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            const headers = options.headers as Record<string, string>;
-            expect(headers['X-Access-Token']).toBe('test-auth-token');
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeSearchInitializedClient();
-
-            // First search attempt returns 401
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            // Re-authentication succeeds
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            // Retry search succeeds
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({
-                success: true,
-                results: [
-                    {
-                        id:      10,
-                        mailbox: 'mbx-clean',
-                        from:    { address: 'alice@example.com' },
-                        to:      [],
-                        subject: 'Found it',
-                        date:    '2025-01-01T10:00:00.000Z',
-                    },
-                ],
-            }));
-
-            const { results } = await client.searchPage({ limit: 20 });
-
-            // Should have made 3 calls: search (401), re-auth, retry search
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            expect(results).toHaveLength(1);
-            expect(results[0]?.message).toBe('CleanInbox:10');
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeSearchInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [] }));
-
-            await client.searchPage({ limit: 20 });
-
-            // Third call (retry search) should use the new token
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            const headers = options.headers as Record<string, string>;
-            expect(headers['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-200, non-401 error response', async () => {
-            const client = await makeSearchInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.searchPage({ limit: 20 })).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws if re-auth after 401 also fails', async () => {
-            const client = await makeSearchInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            // Re-auth also fails (no token returned)
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.searchPage({ limit: 20 })).rejects.toThrow(WildDuckAuthError);
-        });
-
         test('sends no header.* search param, which WildDuck\'s search would ignore', async () => {
             const client = await makeSearchInitializedClient();
 
@@ -847,17 +786,6 @@ describe('WildDuckClient', () => {
             await expect(failure).rejects.toMatchObject({ context: { kind: 'invalid_request' } });
             expect(mockFetch).not.toHaveBeenCalled();
         });
-
-        test('retries once after re-authenticating on a 401', async () => {
-            const client = await makeInitializedClient();
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, results: [row(3, 'mbx-clean')] }));
-
-            const page = await client.searchPage({ mailbox: 'CleanInbox', limit: 1 });
-
-            expect(page.results.map(result => result.uid)).toEqual([3]);
-        });
     });
 
     // -----------------------------------------------------------------------
@@ -926,6 +854,16 @@ describe('WildDuckClient', () => {
             expect(headers['Content-Type']).toBe('application/json');
         });
 
+        test('does not renew the login or repeat a refused logout', async () => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Unauthorized' }, 401));
+
+            await expect(client.shutdown()).resolves.toBeUndefined();
+            expect(mockFetch.mock.calls.map(([url, options]) => [options?.method, url])).toEqual([
+                ['DELETE', `${CLIENT_OPTIONS.url}/authenticate`],
+            ]);
+        });
+
         test('ignores errors during DELETE /authenticate', async () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse(AUTH_RESPONSE));
             mockFetch.mockResolvedValueOnce(makeJsonResponse(MAILBOX_RESPONSE));
@@ -954,10 +892,114 @@ describe('WildDuckClient', () => {
         return client;
     }
 
+    describe('authenticated requests', () => {
+        const messagePath = '/users/me/mailboxes/mbx-drafts/messages/42';
+        const address = { address: 'test@example.com' };
+        const upload = { from: address, to: [{ address: 'recipient@example.com' }], subject: 'Subject', text: 'Text' };
+        const endpoints: [name: string, call: (client: WildDuckClient) => Promise<unknown>, method: string, path: string, response: Record<string, unknown> | string, body?: unknown][] = [
+            ['searchPage', client => client.searchPage({ limit: 20 }), 'GET', '/users/me/search?limit=20', { results: [] }],
+            ['searchByKeyword', client => client.searchByKeyword('Drafts', 'flag'), 'GET', '/users/me/search?keyword=flag&mailbox=mbx-drafts&limit=250', { results: [] }],
+            ['getUserAddresses', client => client.getUserAddresses(), 'GET', '/users/me/addresses', { results: [address] }],
+            ['uploadMessage', client => client.uploadMessage('Drafts', upload), 'POST', '/users/me/mailboxes/mbx-drafts/messages', { message: { id: 43 } }, upload],
+            ['uploadReplacingDraft', client => client.uploadReplacingDraft(upload, 42), 'POST', '/users/me/mailboxes/mbx-drafts/messages', { message: { id: 43 } }, { ...upload, replacePrevious: { mailbox: 'mbx-drafts', id: 42 } }],
+            ['submitMessage', client => client.submitMessage('Drafts', 42), 'POST', `${messagePath}/submit`, { success: true }],
+            ['updateMessageMetadata', client => client.updateMessageMetadata('Drafts', 42, { state: 'ready' }), 'PUT', messagePath, { success: true }, { metaData: { state: 'ready' } }],
+            ['updateMessageFlags', client => client.updateMessageFlags('Drafts', 42, { addFlags: ['flag'] }), 'PUT', messagePath, { success: true }, { addFlags: ['flag'] }],
+            ['deleteMessage', client => client.deleteMessage('Drafts', 42), 'DELETE', messagePath, { success: true }],
+            ['moveMessage', client => client.moveMessage('Drafts', 42, 'Trash'), 'PUT', messagePath, { id: [[42, 7]] }, { moveTo: 'mbx-trash' }],
+            ['listMessages', client => client.listMessages('Drafts'), 'GET', '/users/me/mailboxes/mbx-drafts/messages?unseen=true&limit=20&order=asc', { results: [] }],
+            ['getFullMessage', client => client.getFullMessage('Drafts', 42), 'GET', messagePath, { id: 42, date: '2025-01-01T00:00:00.000Z' }],
+            ['getAttachment', client => client.getAttachment('Drafts', 42, 'ATT1'), 'GET', `${messagePath}/attachments/ATT1`, 'attachment'],
+            ['getMailboxCounts', client => client.getMailboxCounts('Drafts'), 'GET', '/users/me/mailboxes/mbx-drafts', { total: 1, unseen: 0 }],
+            ['getMessage', client => client.getMessage('Drafts', 42), 'GET', messagePath, { id: 42 }],
+            ['getThreadingHeaders', client => client.getThreadingHeaders('Drafts', 42), 'GET', '/users/me/search?mailbox=mbx-drafts&id=42&includeHeaders=true&limit=1', { results: [] }],
+        ];
+
+        const cases = endpoints.map(([name, call, method, path, response, body]) => [name, { call, method, path, response, body }] as const);
+        test.each(cases)('%s renews on 401 and replays the expected request', async (_name, { call, method, path, response, body }) => {
+            const client = await makeInitializedClient();
+            const newToken = 'new-token';
+            mockFetch
+                .mockResolvedValueOnce(makeJsonResponse({ error: 'Expired' }, 401))
+                .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: newToken }))
+                .mockResolvedValueOnce(typeof response === 'string' ? new Response(response) : makeJsonResponse(response));
+
+            await call(client);
+
+            expect(mockFetch).toHaveBeenCalledTimes(3);
+            const [initial, [renewalUrl, renewalOptions], replay] = mockFetch.mock.calls;
+            expect(renewalUrl).toBe(`${CLIENT_OPTIONS.url}/authenticate`);
+            expect(renewalOptions?.method).toBe('POST');
+            expect(new Headers(renewalOptions?.headers).get('X-Access-Token')).toBeNull();
+
+            const attempts = [[initial, AUTH_RESPONSE.token], [replay, newToken]] as const;
+            for(const [[url, options], token] of attempts) {
+                expect(url).toBe(`${CLIENT_OPTIONS.url}${path}`);
+                expect(options?.method).toBe(method);
+                const headers = new Headers(options?.headers);
+                expect(headers.get('X-Access-Token')).toBe(token);
+                expect(headers.get('Content-Type')).toBe(body === undefined ? null : 'application/json');
+                expect(typeof options?.body === 'string' ? JSON.parse(options.body) : options?.body).toEqual(body);
+            }
+        });
+
+        test('renews on 401 and repeats the identical request using the new token', async () => {
+            const client = await makeInitializedClient();
+            mockFetch
+                .mockResolvedValueOnce(makeJsonResponse({ error: 'Expired' }, 401))
+                .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }))
+                .mockResolvedValueOnce(makeJsonResponse({ message: { id: 43 } }));
+
+            expect(await client.uploadMessage('Drafts', upload)).toBe(43);
+            const path = `${CLIENT_OPTIONS.url}/users/me/mailboxes/mbx-drafts/messages`;
+            expect(mockFetch.mock.calls.map(([url, options]) => [url, options?.method, new Headers(options?.headers).get('X-Access-Token')])).toEqual([
+                [path, 'POST', 'test-auth-token'],
+                [`${CLIENT_OPTIONS.url}/authenticate`, 'POST', null],
+                [path, 'POST', 'new-token'],
+            ]);
+            expect(mockFetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify(upload));
+            expect(mockFetch.mock.calls[2]?.[1]?.body).toBe(JSON.stringify(upload));
+        });
+
+        test('throws the second 401 without another renewal or retry', async () => {
+            const client = await makeInitializedClient();
+            mockFetch
+                .mockResolvedValueOnce(makeJsonResponse({ error: 'Expired' }, 401))
+                .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }))
+                .mockResolvedValueOnce(makeJsonResponse({ error: 'Still expired' }, 401));
+
+            await expect(client.getMessage('Drafts', 42)).rejects.toEqual(new WildDuckAuthError('WildDuck authentication failed (401)', { kind: 'auth' }));
+            expect(mockFetch).toHaveBeenCalledTimes(3);
+        });
+
+        test('propagates a non-401 HTTP error without renewal or retry', async () => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('invalid upload', 400));
+
+            await expect(client.uploadMessage('Drafts', upload)).rejects.toEqual(new WildDuckError(
+                'WildDuck API error: 400 Bad Request: invalid upload', undefined, { status: 400, kind: 'http', retryAtMs: undefined }
+            ));
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+        });
+
+        test('propagates failed login renewal without repeating the refused request', async () => {
+            const client = await makeInitializedClient();
+            mockFetch
+                .mockResolvedValueOnce(makeJsonResponse({ error: 'Expired' }, 401))
+                .mockResolvedValueOnce(makeJsonResponse({ success: true }));
+
+            await expect(client.uploadMessage('Drafts', upload)).rejects.toEqual(new WildDuckAuthError('Authentication failed: no token returned', { kind: 'auth' }));
+            expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+                `${CLIENT_OPTIONS.url}/users/me/mailboxes/mbx-drafts/messages`,
+                `${CLIENT_OPTIONS.url}/authenticate`,
+            ]);
+        });
+    });
+
     // -----------------------------------------------------------------------
-    // makeRequest() — fetch options
+    // request() — fetch options
     // -----------------------------------------------------------------------
-    describe('makeRequest() fetch options', () => {
+    describe('request() fetch options', () => {
         test('allows an asynchronous response to arrive before request timeout', async () => {
             // Deferred (not synchronously-resolved) response, simulated via a manually-settled
             // promise rather than a real/fake timer — searchPage() attaches the abort listener
@@ -1213,12 +1255,6 @@ describe('WildDuckClient', () => {
     });
 
     describe('waiting for a shared re-authentication (#202)', () => {
-        afterEach(() => {
-            mockFetch.mockImplementation(async () => {
-                throw new Error('Fetch not mocked for this test');
-            });
-        });
-
         /** Every /authenticate waits on `auth`; a request with the old token gets a 401; one with the refreshed token gets `{ id: 42 }`. */
         function expiredTokenServer(auth: Promise<Response>): { authCalls: () => number } {
             let authCalls = 0;
@@ -1339,19 +1375,6 @@ describe('WildDuckClient', () => {
             ],
         };
 
-        test('calls GET /users/me/addresses with auth token', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(ADDRESSES_RESPONSE));
-
-            await client.getUserAddresses();
-
-            expect(mockFetch).toHaveBeenCalledTimes(1);
-            const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect(url).toBe('https://wildduck-api.example.com/users/me/addresses');
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('uses GET method', async () => {
             const client = await makeInitializedClient();
 
@@ -1373,51 +1396,6 @@ describe('WildDuckClient', () => {
             expect(addresses).toHaveLength(2);
             expect(addresses[0]).toEqual({ id: 'addr-1', address: 'isambard@rungie.com', name: 'Isambard', main: true,  tags: ['formal'] });
             expect(addresses[1]).toEqual({ id: 'addr-2', address: 'izzy@rungie.com',     name: 'Izzy',     main: false, tags: ['informal'] });
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(ADDRESSES_RESPONSE));
-
-            const addresses = await client.getUserAddresses();
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            expect(addresses).toHaveLength(2);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(ADDRESSES_RESPONSE));
-
-            await client.getUserAddresses();
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            const headers = options.headers as Record<string, string>;
-            expect(headers['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.getUserAddresses()).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            // Re-auth returns no token
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.getUserAddresses()).rejects.toThrow(WildDuckAuthError);
         });
     });
 
@@ -1455,17 +1433,6 @@ describe('WildDuckClient', () => {
             const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(options.method).toBe('POST');
             expect((options.headers as Record<string, string>)['Content-Type']).toBe('application/json');
-        });
-
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(UPLOAD_RESPONSE));
-
-            await client.uploadMessage('Drafts', BASE_PAYLOAD);
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
         });
 
         test('sends payload as JSON body', async () => {
@@ -1543,49 +1510,6 @@ describe('WildDuckClient', () => {
 
             await expect(client.uploadMessage('NonExistentFolder', BASE_PAYLOAD)).rejects.toThrow(WildDuckError);
         });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(UPLOAD_RESPONSE));
-
-            const uid = await client.uploadMessage('Drafts', BASE_PAYLOAD);
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            expect(uid).toBe(42);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(UPLOAD_RESPONSE));
-
-            await client.uploadMessage('Drafts', BASE_PAYLOAD);
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.uploadMessage('Drafts', BASE_PAYLOAD)).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.uploadMessage('Drafts', BASE_PAYLOAD)).rejects.toThrow(WildDuckAuthError);
-        });
     });
 
     // -----------------------------------------------------------------------
@@ -1623,16 +1547,6 @@ describe('WildDuckClient', () => {
             mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, message: { id: 56, mailbox: 'mbx-drafts', size: 1 }, ...extra }));
 
             expect(await client.uploadReplacingDraft(DRAFT_PAYLOAD, 42)).toEqual({ id: 56, previousDeleted: false });
-        });
-
-        test('retries once on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, message: { id: 57, mailbox: 'mbx-drafts', size: 1 }, previousDeleted: true }));
-
-            expect(await client.uploadReplacingDraft(DRAFT_PAYLOAD, 42)).toEqual({ id: 57, previousDeleted: true });
-            expect(mockFetch).toHaveBeenCalledTimes(3);
         });
 
         test('posts reply threading headers as WildDuck\'s headers list', async () => {
@@ -1690,16 +1604,6 @@ describe('WildDuckClient', () => {
             expect(await client.getThreadingHeaders('Drafts', 42)).toBeNull();
         });
 
-        test('re-authenticates once on a 401 and retries', async () => {
-            const client = await makeInitializedClient();
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ results: [{ id: 42, mailbox: 'mbx-drafts', headers: { 'in-reply-to': '<p@example.com>' }, references: [] }] }));
-
-            expect(await client.getThreadingHeaders('Drafts', 42)).toEqual({ inReplyTo: '<p@example.com>', references: [] });
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-
         test('throws WildDuckError for an unknown mailbox, before any request', async () => {
             const client = await makeInitializedClient();
 
@@ -1743,17 +1647,6 @@ describe('WildDuckClient', () => {
             await submitting;
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.submitMessage('Drafts', 99);
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('resolves without value on success', async () => {
             const client = await makeInitializedClient();
 
@@ -1766,48 +1659,6 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
 
             await expect(client.submitMessage('NonExistentFolder', 99)).rejects.toThrow(WildDuckError);
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.submitMessage('Drafts', 99);
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.submitMessage('Drafts', 99);
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.submitMessage('Drafts', 99)).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.submitMessage('Drafts', 99)).rejects.toThrow(WildDuckAuthError);
         });
     });
 
@@ -1852,17 +1703,6 @@ describe('WildDuckClient', () => {
             expect((options.headers as Record<string, string>)['Content-Type']).toBe('application/json');
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.updateMessageMetadata('Sent Mail', 7, METADATA);
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('resolves without value on success', async () => {
             const client = await makeInitializedClient();
 
@@ -1875,48 +1715,6 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
 
             await expect(client.updateMessageMetadata('NonExistentFolder', 7, METADATA)).rejects.toThrow(WildDuckError);
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.updateMessageMetadata('Sent Mail', 7, METADATA);
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.updateMessageMetadata('Sent Mail', 7, METADATA);
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.updateMessageMetadata('Sent Mail', 7, METADATA)).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.updateMessageMetadata('Sent Mail', 7, METADATA)).rejects.toThrow(WildDuckAuthError);
         });
     });
 
@@ -2092,14 +1890,21 @@ describe('WildDuckClient', () => {
             expect(await client.findMessageByMessageId('Sent Mail', '<a@b>')).toBe(true);
         });
 
-        test('re-authenticates once on a 401 and retries', async () => {
+        test('restarts at page one when a later page requires login renewal', async () => {
             const client = await makeInitializedClient();
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ results: [{ messageId: '<a@b>' }], nextCursor: false }));
+            mockFetch
+                .mockResolvedValueOnce(makeJsonResponse({ results: [], nextCursor: 'old cursor' }))
+                .mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401))
+                .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }))
+                .mockResolvedValueOnce(makeJsonResponse({ results: [{ messageId: '<a@b>' }], nextCursor: false }));
 
             expect(await client.findMessageByMessageId('Sent Mail', '<a@b>')).toBe(true);
-            expect(mockFetch).toHaveBeenCalledTimes(3);
+            expect(mockFetch.mock.calls.map(([url, options]) => [url, new Headers(options?.headers).get('X-Access-Token')])).toEqual([
+                [LIST_URL, 'test-auth-token'],
+                [`${LIST_URL}&next=old+cursor`, 'test-auth-token'],
+                [`${CLIENT_OPTIONS.url}/authenticate`, null],
+                [LIST_URL, 'new-token'],
+            ]);
         });
 
         test('throws WildDuckError for an unknown mailbox, before any request', async () => {
@@ -2131,17 +1936,6 @@ describe('WildDuckClient', () => {
             expect(options.method).toBe('GET');
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(MESSAGE_RESPONSE));
-
-            await client.getMessage('Sent Mail', 42);
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('returns the message on success', async () => {
             const client = await makeInitializedClient();
 
@@ -2170,32 +1964,6 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
 
             await expect(client.getMessage('NonExistentFolder', 42)).rejects.toThrow(WildDuckError);
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(MESSAGE_RESPONSE));
-
-            const msg = await client.getMessage('Sent Mail', 42);
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            expect(msg?.id).toBe(42);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(MESSAGE_RESPONSE));
-
-            await client.getMessage('Sent Mail', 42);
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
         });
 
         test('coalesces concurrent expired-token requests into one authentication', async () => {
@@ -2304,23 +2072,6 @@ describe('WildDuckClient', () => {
             expect(next?.id).toBe(42);
             expect(authCalls).toBe(2);
         });
-
-        test('throws WildDuckError on non-2xx non-401 non-404 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.getMessage('Sent Mail', 42)).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.getMessage('Sent Mail', 42)).rejects.toThrow(WildDuckAuthError);
-        });
     });
 
     // -----------------------------------------------------------------------
@@ -2386,17 +2137,6 @@ describe('WildDuckClient', () => {
             expect(options.method).toBe('DELETE');
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.deleteMessage('Drafts', 42);
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('resolves without value on success', async () => {
             const client = await makeInitializedClient();
 
@@ -2409,48 +2149,6 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
 
             await expect(client.deleteMessage('NonExistentFolder', 42)).rejects.toThrow(WildDuckError);
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.deleteMessage('Drafts', 42);
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.deleteMessage('Drafts', 42);
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.deleteMessage('Drafts', 42)).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.deleteMessage('Drafts', 42)).rejects.toThrow(WildDuckAuthError);
         });
     });
 
@@ -2526,17 +2224,6 @@ describe('WildDuckClient', () => {
             expect((options.headers as Record<string, string>)['Content-Type']).toBe('application/json');
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.updateMessageFlags('Drafts', 42, { addFlags: ['TestFlag'] });
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('resolves without value on success', async () => {
             const client = await makeInitializedClient();
 
@@ -2563,48 +2250,6 @@ describe('WildDuckClient', () => {
 
             expect(mockFetch).not.toHaveBeenCalled();
         });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.updateMessageFlags('Drafts', 42, { addFlags: ['TestFlag'] });
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await client.updateMessageFlags('Drafts', 42, { addFlags: ['TestFlag'] });
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.updateMessageFlags('Drafts', 42, { addFlags: ['TestFlag'] })).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.updateMessageFlags('Drafts', 42, { addFlags: ['TestFlag'] })).rejects.toThrow(WildDuckAuthError);
-        });
     });
 
     // -----------------------------------------------------------------------
@@ -2626,17 +2271,6 @@ describe('WildDuckClient', () => {
             expect(options.method).toBe('GET');
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(MAILBOX_INFO_RESPONSE));
-
-            await client.getMailboxCounts('CleanInbox');
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('returns total and unseen from response', async () => {
             const client = await makeInitializedClient();
 
@@ -2651,48 +2285,6 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
 
             await expect(client.getMailboxCounts('NonExistentFolder')).rejects.toThrow(WildDuckError);
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(MAILBOX_INFO_RESPONSE));
-
-            await client.getMailboxCounts('CleanInbox');
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(MAILBOX_INFO_RESPONSE));
-
-            await client.getMailboxCounts('CleanInbox');
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.getMailboxCounts('CleanInbox')).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.getMailboxCounts('CleanInbox')).rejects.toThrow(WildDuckAuthError);
         });
     });
 
@@ -2934,15 +2526,7 @@ describe('WildDuckClient', () => {
     // Error body included in WildDuckError message
     // -----------------------------------------------------------------------
     describe('error body included in WildDuckError', () => {
-        test('makeRequest includes response body in WildDuckError message when body is non-empty', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('{"error":"validation failed"}', 400));
-
-            await expect(client.searchPage({ limit: 20 })).rejects.toThrow('WildDuck API error: 400 Bad Request: {"error":"validation failed"}');
-        });
-
-        test('makeRequest does not append colon when body is empty string', async () => {
+        test('omits the error-body suffix when WildDuck returns an empty body', async () => {
             const client = await makeInitializedClient();
 
             mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('', 400));
@@ -2957,79 +2541,6 @@ describe('WildDuckClient', () => {
             expect((caughtError as WildDuckError).message).not.toContain(':Bad Request:');
             expect((caughtError as WildDuckError).message).toMatch(/400 Bad Request$/);
             expect((caughtError as WildDuckError).message).toBe('WildDuck API error: 400 Bad Request');
-        });
-
-        test('makeRequestNullable includes response body in WildDuckError message when body is non-empty', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('{"error":"mailbox not found"}', 400));
-
-            await expect(client.getMessage('Drafts', 42)).rejects.toThrow('mailbox not found');
-        });
-
-        test('makeRequestNullable does not append colon when body is empty string', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('', 400));
-
-            let caughtError: unknown;
-            try {
-                await client.getMessage('Drafts', 42);
-            } catch (err) {
-                caughtError = err;
-            }
-            expect(caughtError).toBeInstanceOf(WildDuckError);
-            expect((caughtError as WildDuckError).message).not.toContain(':Bad Request:');
-            expect((caughtError as WildDuckError).message).toMatch(/400 Bad Request$/);
-            expect((caughtError as WildDuckError).message).toBe('WildDuck API error: 400 Bad Request');
-        });
-
-        test('makeRequestBuffer preserves the authentication and response details in errors', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('attachment unavailable', 400));
-            await expect(client.getAttachment('CleanInbox', 42, 'ATT1')).rejects.toThrow('WildDuck API error: 400 Bad Request: attachment unavailable');
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-            await expect(client.getAttachment('CleanInbox', 42, 'ATT1')).rejects.toThrow('Authentication failed: no token returned');
-        });
-
-        test('makeRequestBuffer omits an error-body suffix when the attachment response body is empty', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeErrorResponseWithBody('', 400));
-
-            let caughtError: unknown;
-            try {
-                await client.getAttachment('CleanInbox', 42, 'ATT1');
-            } catch (err) {
-                caughtError = err;
-            }
-            expect(caughtError).toBeInstanceOf(WildDuckError);
-            expect((caughtError as WildDuckError).message).toBe('WildDuck API error: 400 Bad Request');
-        });
-
-        test('preserves the final 401 diagnostic after a retry for every request shape', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch
-                .mockResolvedValueOnce(makeJsonResponse({ error: 'expired' }, 401))
-                .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'retry-search' }))
-                .mockResolvedValueOnce(makeJsonResponse({ error: 'expired again' }, 401));
-            await expect(client.searchPage({ limit: 20 })).rejects.toThrow('WildDuck authentication failed (401)');
-
-            mockFetch
-                .mockResolvedValueOnce(makeJsonResponse({ error: 'expired' }, 401))
-                .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'retry-message' }))
-                .mockResolvedValueOnce(makeJsonResponse({ error: 'expired again' }, 401));
-            await expect(client.getMessage('CleanInbox', 42)).rejects.toThrow('WildDuck authentication failed (401)');
-
-            mockFetch
-                .mockResolvedValueOnce(makeJsonResponse({ error: 'expired' }, 401))
-                .mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'retry-attachment' }))
-                .mockResolvedValueOnce(makeJsonResponse({ error: 'expired again' }, 401));
-            await expect(client.getAttachment('CleanInbox', 42, 'ATT1')).rejects.toThrow('WildDuck authentication failed (401)');
         });
     });
 
@@ -3215,17 +2726,6 @@ describe('WildDuckClient', () => {
             expect((options.headers as Record<string, string>)['Content-Type']).toBe('application/json');
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, mailbox: 'mbx-archive', id: [[42, 99]] }));
-
-            await client.moveMessage('CleanInbox', 42, 'Archive');
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('resolves with the destination uid WildDuck assigned in the new mailbox', async () => {
             const client = await makeInitializedClient();
 
@@ -3305,48 +2805,6 @@ describe('WildDuckClient', () => {
 
             await expect(client.moveMessage('CleanInbox', 42, 'NonExistent')).rejects.toThrow(WildDuckError);
         });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, mailbox: 'mbx-archive', id: [[42, 99]] }));
-
-            await client.moveMessage('CleanInbox', 42, 'Archive');
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, mailbox: 'mbx-archive', id: [[42, 99]] }));
-
-            await client.moveMessage('CleanInbox', 42, 'Archive');
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.moveMessage('CleanInbox', 42, 'Archive')).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true, mailbox: 'mbx-archive', id: [[42, 99]] }));
-
-            await expect(client.moveMessage('CleanInbox', 42, 'Archive')).rejects.toThrow(WildDuckAuthError);
-        });
     });
 
     // -----------------------------------------------------------------------
@@ -3415,17 +2873,6 @@ describe('WildDuckClient', () => {
             expect(url).toContain('order=desc');
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(LIST_RESPONSE));
-
-            await client.listMessages('CleanInbox');
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('returns mapped WildDuckMessageSummary array', async () => {
             const client = await makeInitializedClient();
 
@@ -3456,49 +2903,6 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
 
             await expect(client.listMessages('NonExistentFolder')).rejects.toThrow(WildDuckError);
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(LIST_RESPONSE));
-
-            const results = await client.listMessages('CleanInbox');
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            expect(results).toHaveLength(2);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(LIST_RESPONSE));
-
-            await client.listMessages('CleanInbox');
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.listMessages('CleanInbox')).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.listMessages('CleanInbox')).rejects.toThrow(WildDuckAuthError);
         });
     });
 
@@ -3544,17 +2948,6 @@ describe('WildDuckClient', () => {
             const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
             expect(url).toBe('https://wildduck-api.example.com/users/me/mailboxes/mbx-clean/messages/42');
             expect(options.method).toBe('GET');
-        });
-
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(FULL_MESSAGE_RESPONSE));
-
-            await client.getFullMessage('CleanInbox', 42);
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
         });
 
         test('maps response to EmailMetadata', async () => {
@@ -3808,49 +3201,6 @@ describe('WildDuckClient', () => {
             await expect(client.getFullMessage('NonExistentFolder', 42)).rejects.toThrow(WildDuckError);
         });
 
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(FULL_MESSAGE_RESPONSE));
-
-            const result = await client.getFullMessage('CleanInbox', 42);
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            expect(result?.uid).toBe(42);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse(FULL_MESSAGE_RESPONSE));
-
-            await client.getFullMessage('CleanInbox', 42);
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 non-404 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Server error' }, 500));
-
-            await expect(client.getFullMessage('CleanInbox', 42)).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.getFullMessage('CleanInbox', 42)).rejects.toThrow(WildDuckAuthError);
-        });
-
         test('uses empty address when from field is absent', async () => {
             const client = await makeInitializedClient();
 
@@ -3990,18 +3340,6 @@ describe('WildDuckClient', () => {
             expect(withoutSignal.signal?.aborted).toBe(false);
         });
 
-        test('sends auth token header', async () => {
-            const client = await makeInitializedClient();
-
-            const data = Buffer.from('attachment data here');
-            mockFetch.mockResolvedValueOnce(makeBufferResponse(data));
-
-            await client.getAttachment('CleanInbox', 42, 'ATT1');
-
-            const [_url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('test-auth-token');
-        });
-
         test('returns Buffer of attachment data', async () => {
             const client = await makeInitializedClient();
 
@@ -4018,57 +3356,6 @@ describe('WildDuckClient', () => {
             const client = await makeInitializedClient();
 
             await expect(client.getAttachment('NonExistentFolder', 42, 'ATT1')).rejects.toThrow(WildDuckError);
-        });
-
-        test('retries on 401 by re-authenticating', async () => {
-            const client = await makeInitializedClient();
-
-            const data = Buffer.from('data');
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'new-token' }));
-            mockFetch.mockResolvedValueOnce(makeBufferResponse(data));
-
-            const result = await client.getAttachment('CleanInbox', 42, 'ATT1');
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            expect(result).toBeInstanceOf(Buffer);
-        });
-
-        test('uses new token on retry after 401', async () => {
-            const client = await makeInitializedClient();
-
-            const data = Buffer.from('data');
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...AUTH_RESPONSE, token: 'refreshed-token' }));
-            mockFetch.mockResolvedValueOnce(makeBufferResponse(data));
-
-            await client.getAttachment('CleanInbox', 42, 'ATT1');
-
-            const [_url, options] = mockFetch.mock.calls[2] as [string, RequestInit];
-            expect((options.headers as Record<string, string>)['X-Access-Token']).toBe('refreshed-token');
-        });
-
-        test('throws WildDuckError on non-2xx non-401 error', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce({
-                ok:         false,
-                status:     500,
-                statusText: 'Error',
-                headers:    new Headers(),
-                text:       () => 'Internal Error',
-            } as unknown as Response);
-
-            await expect(client.getAttachment('CleanInbox', 42, 'ATT1')).rejects.toThrow(WildDuckError);
-        });
-
-        test('throws WildDuckAuthError when re-auth fails after 401', async () => {
-            const client = await makeInitializedClient();
-
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ error: 'Token expired' }, 401));
-            mockFetch.mockResolvedValueOnce(makeJsonResponse({ success: true }));
-
-            await expect(client.getAttachment('CleanInbox', 42, 'ATT1')).rejects.toThrow(WildDuckAuthError);
         });
 
         test('fetches an id of ATT and several digits', async () => {
