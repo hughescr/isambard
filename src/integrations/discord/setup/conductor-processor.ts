@@ -72,7 +72,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         // Gap 1/4 (timezone): every envelope stamp and time header uses the AUTHOR's own zone —
         // resolveTimezone's fallback (server zone) only kicks in when nothing is stored for them.
         // Resolved BEFORE the Promise.all below (rather than alongside it, as loadUserTimezone
-        // used to run) because Q12's calendarAgenda() needs the resolved zone as an argument, not
+        // used to run) because calendarAgenda() needs the resolved zone as an argument, not
         // a promise of one.
         const storedTimezone = await contextBuilder.loadUserTimezone(first.userId);
         const timezone = resolveTimezone(storedTimezone);
@@ -82,18 +82,18 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             envelopeProvider.channelList(),
             contextPolicy.eventsDelta(),
             contextPolicy.stateTopSetDelta(),
-            // Q12: an unexpected calendar error must not take the whole turn down with it. An ordinary
+            // An unexpected calendar error must not take the whole turn down with it. An ordinary
             // CalDAV failure does not reject: the agenda names what could not be read.
             contextPolicy.calendarAgenda(first.userId, timezone).catch((err: unknown) => {
                 logger.warn({ err }, 'calendarAgenda failed; envelope sent without a calendar section this turn');
                 return undefined;
             }),
-            // R1: the memory block is loaded on every message (one query, as the one-shot path
+            // The memory block is loaded on every message (one query, as the one-shot path
             // always did) — the fingerprint decision below, not the query itself, gates injection.
             contextBuilder.loadUserMemories(first.userId),
         ]);
 
-        // R1: fingerprint-based, not time-windowed — true when this exact block content has never
+        // Fingerprint-based, not time-windowed — true when this exact block content has never
         // been shown to this user, or differs from what was last shown (see context-policy.ts).
         const shouldInjectMemory = contextPolicy.shouldInjectUserMemory(first.userId, memoryBlock);
         const userMemoryBlock = shouldInjectMemory ? memoryBlock : undefined;

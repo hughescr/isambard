@@ -213,7 +213,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 'Failed to send safe-but-not-allowlisted notification to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   false,
@@ -231,7 +231,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 'Failed to send email review embed to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   false,
@@ -249,7 +249,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 'Failed to send unsafe alert to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   true,
@@ -265,7 +265,7 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
                 'Failed to send auth-failure notification to admin channel'
             );
             // Fire-and-forget: a `false` return (e.g. conductor not yet open at boot) is not
-            // retried or logged here — deliberate per Q7 plan amendment B2.
+            // retried or logged here, on purpose.
             notify({
                 source: 'email',
                 wake:   false,

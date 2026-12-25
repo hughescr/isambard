@@ -39,7 +39,7 @@ export function setupConductorPresence(params: {
     presenceConfig:          NonNullable<DiscordConfig['presence']>
     readyClient:             Client
     /**
-     * The session ledgers to compose from — conventionally `[conversation, perch]` (P12: perch's
+     * The session ledgers to compose from — conventionally `[conversation, perch]` (perch's
      * own real conductor ledger, when present; design doc section 8: conversation wins when both
      * are live).
      */
@@ -100,7 +100,7 @@ export function setupConductorPresence(params: {
         idleStatusGenerator,
         setPreviousStatus,
         logger,
-        // Q3/B4: recompose fresh on every idle refresh tick (the periodic timer, not only a
+        // Recompose fresh on every idle refresh tick (the periodic timer, not only a
         // ledger-driven applyView) so the `⏸ perch` marker clears when either pause cause resets:
         // the daily cost ceiling at local midnight or the quota window at its own rollover. These
         // wall-clock events have no ledger notification, so the very next tick must replace the
