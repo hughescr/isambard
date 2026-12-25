@@ -880,9 +880,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
     let wakeSettleFrom: number | undefined;
     /**
      * True from a frame that shows the SDK at work ({@link isSdkAtWork}) until the next result: the
-     * SDK works on something, although no assistant message may have come yet.
+     * SDK works on something, although no assistant message may have come yet. Each open sets it.
      */
-    let sdkAtWork = false;
+    let sdkAtWork: boolean;
     /** True while {@link onLiveFrame} handles a result. */
     let handlingResult = false;
     /**
@@ -907,8 +907,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** The one live session and its input queue. Both are set by {@link attemptOpen} and cleared by {@link retireCurrentSession}, always together. */
     let currentHandleRef: SessionHandle | undefined;
     let currentQueue: InputQueue | undefined;
-    /** True from the start of a resumed session until its first result — see {@link restoreCostBaseline}. */
-    let costBaselineDue = false;
+    /** True from the start of a resumed session until its first result — see {@link restoreCostBaseline}. Each open sets it. */
+    let costBaselineDue: boolean;
     let currentTurn: ActiveTurn | null = null;
     const pendingQueue: QueuedItem[] = [];
     /** Items waiting out a {@link scheduleRetry} backoff: owned by neither `currentTurn` nor `pendingQueue`, so {@link rejectAllHeld} settles them from here. */
