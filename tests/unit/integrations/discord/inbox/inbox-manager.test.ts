@@ -5,6 +5,7 @@ import type { CheckpointManager } from '@/integrations/discord/inbox/checkpoint-
 import { InboxManager } from '@/integrations/discord/inbox/inbox-manager';
 import type { DiscordChannelCheckpoint } from '@/integrations/discord/inbox/types';
 import type { MessageSearchService } from '@/integrations/discord/message-history/search';
+import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import { createChannelId, createGuildId, createUserId } from '@/integrations/discord/types';
 
 describe('InboxManager', () => {
@@ -76,7 +77,8 @@ describe('InboxManager', () => {
         } as unknown as MessageSearchService;
 
         mockChannelRegistry = {
-            getUnmutedChannels: mock(async () => []),  // Empty by default, tests will populate as needed
+            getUnmutedChannels:        mock(async () => []),  // Empty by default, tests will populate as needed
+            processesOrdinaryMessages: mock(async () => true),
         } as unknown as ChannelRegistryManager;
 
         manager = new InboxManager({
@@ -105,7 +107,15 @@ describe('InboxManager', () => {
         };
     }
 
-    function managerForLoadedMessages(messages: ReturnType<typeof makeSearchMessage>[], config?: { minGapDurationMs?: number }) {
+    const searchedChannel = (id: string) => ({ channelId: createChannelId(id), channelName: `#${id}`, guildId, isMuted: false }) as Awaited<ReturnType<ChannelRegistryManager['getUnmutedChannels']>>[number];
+
+    /** Registers channels that have a checkpoint of now, so that their search succeeds without a request. */
+    function makeSearchable(...ids: string[]): void {
+        mockChannelRegistry.getUnmutedChannels = mock(async () => ids.map(id => searchedChannel(id)));
+        mockCheckpointManager.load = mock(async id => (ids.includes(id) ? { service: 'discord' as const, channelId: id, guildId, lastSeenAt: nowIso, updatedAt: nowIso } : undefined));
+    }
+
+    function managerForLoadedMessages(messages: ReturnType<typeof makeSearchMessage>[]) {
         const registry = {
             getUnmutedChannels: mock(async () => [{ channelId, channelName: '#test-channel', guildId, isMuted: false }]),
         } as unknown as ChannelRegistryManager;
@@ -113,7 +123,6 @@ describe('InboxManager', () => {
             checkpointManager:    mockCheckpointManager,
             messageSearchService: mockMessageSearchService,
             channelRegistry:      registry,
-            config,
         });
         mockCheckpointManager.load = mock(async () => ({
             service:    'discord' as const,
@@ -174,43 +183,6 @@ describe('InboxManager', () => {
             const total = await manager.loadUnread();
 
             expect(total).toBe(0);
-        });
-
-        test('should skip channels with gap smaller than minGapDurationMs', async () => {
-            // Create mock registry with one unmuted channel
-            const mockRegistryWithChannel = {
-                getUnmutedChannels: mock(async () => [{
-                    channelId,
-                    channelName: '#test-channel',
-                    guildId,
-                    isMuted:     false,
-                }]),
-            } as unknown as ChannelRegistryManager;
-
-            const managerWithChannel = new InboxManager({
-                checkpointManager:    mockCheckpointManager,
-                messageSearchService: mockMessageSearchService,
-                channelRegistry:      mockRegistryWithChannel,
-            });
-
-            const checkpoint: DiscordChannelCheckpoint = {
-                service:    'discord',
-                channelId,
-                guildId,
-                lastSeenAt: new Date(Date.now() - 5000).toISOString(), // 5 seconds ago (less than 10s default)
-                updatedAt:  nowIso,
-            };
-
-            mockCheckpointManager.load = mock(async () => checkpoint);
-
-            const total = await managerWithChannel.loadUnread();
-
-            expect(total).toBe(0);
-            expect(mockMessageSearchService.searchMessages).not.toHaveBeenCalled();
-            expect(mockLogger.debug).toHaveBeenCalledWith(expect.objectContaining({
-                channelId,
-                msg: 'Skipping channel - gap too small',
-            }));
         });
 
         test('should warn when checkpoint initialization does not produce a checkpoint', async () => {
@@ -1806,7 +1778,14 @@ describe('InboxManager', () => {
     });
 
     describe('recordActivity', () => {
-        test('should update checkpoint, with a first handled watermark just before the message', async () => {
+        const receipt = {
+            justBefore:    { messageId: '110', at: '2025-01-25T11:59:59.999Z' },
+            unreadPending: true,
+            missingSince:  undefined as string | undefined,
+            oldestAt:      '2025-01-18T12:00:00.000Z',
+        };
+
+        test('should update checkpoint, with the place just before the message', async () => {
             await manager.recordActivity(channelId, guildId, '111', nowIso);
 
             expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(
@@ -1814,7 +1793,7 @@ describe('InboxManager', () => {
                 guildId,
                 nowIso,
                 '111',
-                { messageId: '110', at: '2025-01-25T11:59:59.999Z' }
+                receipt
             );
             expect(mockLogger.debug).toHaveBeenCalledWith(expect.objectContaining({
                 channelId,
@@ -1831,9 +1810,176 @@ describe('InboxManager', () => {
                 'DM',
                 nowIso,
                 '111',
-                { messageId: '110', at: '2025-01-25T11:59:59.999Z' }
+                receipt
             );
         });
+
+        test('says that Izzy knows of the unread mail once it is reported, also when the note of that fails', async () => {
+            const failure = new Error('database is locked');
+            mockCheckpointManager.listAll = mock(async () => {
+                throw failure;
+            });
+            makeSearchable(channelId);
+            await manager.loadUnread();
+            await expect(manager.recordUnreadReported([])).rejects.toBe(failure);
+
+            await manager.recordActivity(channelId, guildId, '111', nowIso);
+
+            expect(mockCheckpointManager.updateLastSeen).toHaveBeenCalledWith(channelId, guildId, nowIso, '111', { ...receipt, unreadPending: false });
+        });
+
+        test('says whether and since when messages can be missing: since the first loss after which a new connection came', async () => {
+            const receipts = async (messageId: string): Promise<unknown> => {
+                await manager.recordActivity(channelId, guildId, messageId, nowIso);
+                const { unreadPending, missingSince } = (mockCheckpointManager.updateLastSeen as ReturnType<typeof mock>).mock.calls.at(-1)![4] as typeof receipt;
+                return [unreadPending, missingSince];
+            };
+            const loseAt = (time: string): void => {
+                jest.setSystemTime(new Date(time));
+                manager.noteConnectionLost();
+            };
+            const [resumed, first, second, third] = ['2025-01-25T12:00:30.000Z', '2025-01-25T12:01:00.000Z', '2025-01-25T12:02:00.000Z', '2025-01-25T12:03:00.000Z'];
+            await receipts('110');
+            expect(await receipts('111')).toEqual([false, undefined]);
+            loseAt(resumed);
+            await manager.noteConnectionResumed();
+            expect(await receipts('112')).toEqual([true, undefined]);
+
+            loseAt(first);
+            expect(await receipts('113')).toEqual([true, first]);
+            expect(await receipts('114')).toEqual([false, first]);
+            loseAt(second);
+            expect(await receipts('115')).toEqual([true, first]);
+            manager.noteConnectionReplaced();
+            expect(await receipts('116')).toEqual([false, first]);
+            loseAt(second);
+            manager.noteConnectionReplaced();
+            expect(await receipts('117')).toEqual([true, first]);
+
+            makeSearchable(channelId);
+            manager.noteConnectionReplaced();
+            await manager.loadUnread();
+            await manager.recordUnreadReported([]);
+            expect(await receipts('118')).toEqual([false, first]);
+            loseAt(third);
+            expect(await receipts('119')).toEqual([true, first]);
+            loseAt(third);
+            await manager.noteConnectionResumed();
+            expect(await receipts('120')).toEqual([false, first]);
+        });
+    });
+
+    describe('forgetSeen', () => {
+        const failedAt = Date.parse(nowIso);
+        const justBefore = '2025-01-25T11:59:59.999Z';
+        const messageAt = (ms: number): string => timestampToSnowflake(new Date(ms));
+        const loseAt = (ms: number): void => {
+            jest.setSystemTime(new Date(ms));
+            manager.noteConnectionLost();
+        };
+        const earlier = failedAt - 60_000;
+
+        test.each([
+            ['the message, without a loss', () => undefined, justBefore],
+            ['the message, when the connection was lost later', () => loseAt(failedAt + 1000), justBefore],
+            ['the loss, when the connection was lost earlier', () => loseAt(earlier), new Date(earlier).toISOString()],
+            ['the first message that failed', () => manager.forgetSeen(channelId, guildId, messageAt(earlier)), new Date(earlier - 1).toISOString()],
+        ])('begins a channel without a checkpoint just before %s', async (_place, before, expected) => {
+            await before();
+            await manager.forgetSeen(channelId, guildId, messageAt(failedAt));
+
+            expect((mockCheckpointManager.initializeIfMissing as ReturnType<typeof mock>).mock.calls.at(-1)).toEqual([channelId, guildId, expected]);
+        });
+
+        test('logs that this could not be saved, and the next receipt of the channel, but of no other one, still tells it', async () => {
+            const failure = new Error('database is locked');
+            mockCheckpointManager.initializeIfMissing = mock(async () => {
+                throw failure;
+            });
+            const messageId = messageAt(failedAt);
+            await manager.forgetSeen(channelId, guildId, messageId);
+            expect(mockLogger.warn.mock.calls).toEqual([
+                [{ err: failure, channelId, messageId, msg: 'Cannot save where the search for a message that failed must begin: only this process can still find it' }],
+            ]);
+
+            const other = createChannelId('987654321098765432');
+            await manager.recordActivity(channelId, guildId, messageAt(failedAt + 1000), nowIso);
+            await manager.recordActivity(other, guildId, messageAt(failedAt + 1000), nowIso);
+            const receipts = (mockCheckpointManager.updateLastSeen as ReturnType<typeof mock>).mock.calls;
+            expect(receipts.map(call => [call[0], (call[4] as { missingSince?: string }).missingSince])).toEqual([[channelId, justBefore], [other, undefined]]);
+        });
+    });
+
+    describe('recordUnreadReported', () => {
+        const unrecovered = [{ kind: 'unread', after: { at: nowIso }, through: { at: nowIso } }];
+        const failure = new Error('database is locked');
+
+        test('takes the unread mail out of every checkpoint of a searched channel that holds some, and rejects when that fails', async () => {
+            const recordUnreadReported = mock(async (id: string) => {
+                if(id === '2') {
+                    throw failure;
+                }
+            });
+            Object.assign(mockCheckpointManager, {
+                listAll: mock(async () => [{ channelId: '1' }, ...['2', '3', '4', '5'].map(id => ({ channelId: id, unrecovered }))]),
+                recordUnreadReported,
+            });
+            await manager.recordUnreadReported([]);
+            // Nothing was searched yet, so Izzy cannot know of it.
+            expect(recordUnreadReported).not.toHaveBeenCalled();
+            // Channel 4 is not in the registry, and channel 5 has no checkpoint to begin at.
+            makeSearchable('1', '2', '3');
+            mockChannelRegistry.getUnmutedChannels = mock(async () => ['1', '2', '3', '5'].map(id => searchedChannel(id)));
+            await manager.loadUnread();
+
+            await expect(manager.recordUnreadReported([])).rejects.toBe(failure);
+            expect(recordUnreadReported.mock.calls).toEqual([['2'], ['3']]);
+        });
+    });
+
+    describe('unread mail that Izzy read', () => {
+        test.each([
+            ['markAsRead', (inbox: InboxManager) => inbox.markAsRead(channelId, ['1'])],
+            ['markChannelRead', (inbox: InboxManager) => inbox.markChannelRead(channelId)],
+        ])('is not to be processed live after %s; a message that came live before is not such mail, and can still fail', async (_tool, markRead) => {
+            const inbox = managerForLoadedMessages([makeSearchMessage('1', nowIso), makeSearchMessage('2', nowIso)]);
+            await inbox.loadUnread();
+            expect(inbox.listUnread().map(({ id }) => id)).toEqual(['1', '2']);
+            expect(inbox.noteSeen(channelId, '2')).toBe(true);
+            expect(inbox.listUnread().map(({ id }) => id)).toEqual(['1']);
+            await markRead(inbox);
+
+            expect(inbox.noteSeen(channelId, '1')).toBe(false);
+            expect(inbox.noteSeen(channelId, '2')).toBe(true);
+            expect(inbox.noteSeen(channelId, '3')).toBe(true);
+            expect(inbox.listUnread()).toEqual([]);
+            await inbox.forgetSeen(channelId, guildId, '2');
+            expect(inbox.listUnread().map(({ id }) => id)).toEqual(['2']);
+        });
+
+        test('is known once it was told, but not what became unread since', async () => {
+            const inbox = managerForLoadedMessages([makeSearchMessage('1', nowIso), makeSearchMessage('2', nowIso)]);
+            inbox.noteSeen(channelId, '2');
+            await inbox.loadUnread();
+            const told = inbox.listUnread();
+            await inbox.forgetSeen(channelId, guildId, '2');
+            await inbox.recordUnreadReported(told);
+            expect(inbox.hasUnreported).toBe(true);
+
+            await inbox.recordUnreadReported(inbox.listUnread());
+            expect(inbox.hasUnreported).toBe(false);
+        });
+    });
+
+    test('recordReplayed records the message in the checkpoint, and rejects when that fails', async () => {
+        const failure = new Error('database is locked');
+        const recordReplayed = mock(async () => {
+            throw failure;
+        });
+        Object.assign(mockCheckpointManager, { recordReplayed });
+
+        await expect(manager.recordReplayed(channelId, '111', nowIso)).rejects.toBe(failure);
+        expect(recordReplayed).toHaveBeenCalledWith(channelId, '111', nowIso);
     });
 
     describe('totalUnread getter', () => {
@@ -2365,14 +2511,6 @@ describe('InboxManager', () => {
     });
 
     describe('mutation boundary contracts', () => {
-        test('loads a channel when its gap is exactly the configured minimum', async () => {
-            const managerWithChannel = managerForLoadedMessages([], { minGapDurationMs: 60_000 });
-
-            await managerWithChannel.loadUnread();
-
-            expect(mockMessageSearchService.searchMessages).toHaveBeenCalledTimes(1);
-        });
-
         test('starts the search one millisecond after the checkpoint', async () => {
             const managerWithChannel = managerForLoadedMessages([]);
 

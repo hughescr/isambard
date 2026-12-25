@@ -7,14 +7,6 @@ import { EventEmitter } from 'node:events';
 import type { Client } from 'discord.js';
 import { mockLogger } from '../../../../setup';
 import { setupReconnectCatchUp } from '@/integrations/discord/setup/reconnect-catchup';
-import { createChannelId, type ChannelId } from '@/integrations/discord/types';
-
-const positions = (at: string): ReadonlyMap<ChannelId, string> => new Map([[createChannelId('200000000000000001'), at]]);
-const BEFORE = positions('2026-01-10T12:00:00.000Z');
-/** The time of the first loss in each test. */
-const LOST_AT = new Date('2026-01-10T12:30:00.000Z');
-const LATER = positions('2026-01-10T13:00:00.000Z');
-const LATER_AT = new Date('2026-01-10T13:30:00.000Z');
 
 /** Runs the pending promise steps. */
 async function settle(): Promise<void> {
@@ -26,27 +18,43 @@ async function settle(): Promise<void> {
 
 describe('setupReconnectCatchUp', () => {
     let discord: EventEmitter;
+    /** The messages of the gateway, before the client has handled them. */
+    let gateway: EventEmitter;
     /** What the bot did, in order. */
     let steps: string[];
-    let inbox: { readPositions: ReturnType<typeof mock>, loadUnread: ReturnType<typeof mock>, totalUnread: number };
     let warmCache: ReturnType<typeof mock>;
     let submitCatchUp: ReturnType<typeof mock>;
 
-    /** Records `step`, and settles as `outcome` does. */
-    const does = <T>(step: string, outcome?: T) => mock(async () => {
+    /** Records `step`. */
+    const does = (step: string) => mock(async () => {
         steps.push(step);
-        return outcome;
     });
+    /** Records `step`, without a promise. */
+    const notes = (step: string) => mock(() => {
+        steps.push(step);
+    });
+    const createInbox = () => ({
+        noteConnectionLost:     notes('lost'),
+        noteConnectionResumed:  does('resumed'),
+        noteConnectionReplaced: notes('replaced'),
+        loadUnread:             mock(async () => {
+            steps.push('search');
+            return 0;
+        }),
+        recordUnreadReported: does('record'),
+        hasUnreported:        true,
+    });
+    let inbox: ReturnType<typeof createInbox>;
 
     beforeEach(() => {
         jest.useFakeTimers();
-        jest.setSystemTime(LOST_AT);
         mockLogger.warn.mockClear();
-        mockLogger.error.mockClear();
         // eslint-disable-next-line unicorn/prefer-event-target -- discord.js emits through Node's EventEmitter
         discord = new EventEmitter();
+        // eslint-disable-next-line unicorn/prefer-event-target -- discord.js emits through Node's EventEmitter
+        gateway = new EventEmitter();
         steps = [];
-        inbox = { readPositions: does('positions', BEFORE), loadUnread: does('search'), totalUnread: 1 };
+        inbox = createInbox();
         warmCache = does('channels');
         submitCatchUp = does('submit');
     });
@@ -57,7 +65,7 @@ describe('setupReconnectCatchUp', () => {
 
     function setup(recovered: Promise<void> = Promise.resolve()): void {
         setupReconnectCatchUp({
-            client:          discord as unknown as Client, // boundary cast: only its events are used
+            client:          Object.assign(discord, { ws: gateway }) as unknown as Client, // boundary cast: only its events are used
             inboxManager:    inbox,
             channelRegistry: { warmCache },
             recovered,
@@ -65,81 +73,106 @@ describe('setupReconnectCatchUp', () => {
         });
     }
 
-    test.each(['shardReconnecting', 'shardDisconnect'])('reads the positions at %s, and after the new connection refreshes the channels, searches and submits', async (loss) => {
+    /** Discord starts a new session, and the client has all of it at once. */
+    function replaceSession(): void {
+        gateway.emit('READY', {}, 0);
+        discord.emit('shardReady', 0);
+    }
+
+    test.each(['shardReconnecting', 'shardDisconnect'])('tells the inbox of %s at once, and after the new connection refreshes the channels, searches and submits', async (loss) => {
         setup();
         discord.emit(loss);
-        expect(steps).toEqual(['positions']);
+        expect(steps).toEqual(['lost']);
         await settle();
-        expect(steps).toEqual(['positions']);
+        expect(steps).toEqual(['lost']);
 
-        jest.setSystemTime(LATER_AT);
-        discord.emit('shardReady');
+        replaceSession();
+        expect(steps).toEqual(['lost', 'replaced']);
         await settle();
-        expect(steps).toEqual(['positions', 'channels', 'search', 'submit']);
-        expect(inbox.loadUnread.mock.calls).toEqual([[{ at: LOST_AT, positions: BEFORE }]]);
+        expect(steps).toEqual(['lost', 'replaced', 'channels', 'search', 'submit']);
         expect(mockLogger.warn).not.toHaveBeenCalled();
     });
 
-    test('searches from the first loss when the new connection fails again before it is ready', async () => {
-        inbox.readPositions.mockImplementationOnce(async () => BEFORE).mockImplementation(async () => LATER);
+    test('tells the inbox of each loss when the new connection fails again before it is ready, and searches once', async () => {
         setup();
         discord.emit('shardReconnecting');
-        jest.setSystemTime(LATER_AT);
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
 
-        expect(inbox.loadUnread.mock.calls).toEqual([[{ at: LOST_AT, positions: BEFORE }]]);
+        expect(steps).toEqual(['lost', 'lost', 'replaced', 'channels', 'search', 'submit']);
     });
 
-    test('searches nothing after a resume, and a later loss reads the positions again', async () => {
-        inbox.readPositions.mockImplementationOnce(async () => BEFORE).mockImplementation(async () => LATER);
+    test('tells the inbox of a new session at once, and searches when that session is ready', async () => {
+        setup();
+        gateway.emit('READY', {}, 0);
+        await settle();
+        expect(steps).toEqual(['replaced']);
+
+        discord.emit('shardReady', 0);
+        await settle();
+        expect(steps).toEqual(['replaced', 'channels', 'search', 'submit']);
+    });
+
+    test('searches once when a new session is lost before it is ready and then resumes, also when it is called ready later', async () => {
+        setup();
+        discord.emit('shardReconnecting');
+        gateway.emit('READY', {}, 0);
+        discord.emit('shardReconnecting');
+        discord.emit('shardResume');
+        await settle();
+        const once = ['lost', 'replaced', 'lost', 'resumed', 'channels', 'search', 'submit'];
+        expect(steps).toEqual(once);
+
+        discord.emit('shardReady', 0);
+        await settle();
+        expect(steps).toEqual(once);
+    });
+
+    test('searches nothing after a resume, but does after a later loss', async () => {
         setup();
         discord.emit('shardReconnecting');
         discord.emit('shardResume');
         await settle();
-        expect(inbox.loadUnread).not.toHaveBeenCalled();
+        expect(steps).toEqual(['lost', 'resumed']);
 
-        jest.setSystemTime(LATER_AT);
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
-        expect(inbox.loadUnread.mock.calls).toEqual([[{ at: LATER_AT, positions: LATER }]]);
+        expect(steps).toEqual(['lost', 'resumed', 'lost', 'replaced', 'channels', 'search', 'submit']);
     });
 
-    test('searches from the present positions after a new connection without a loss event, also after an earlier catch-up', async () => {
-        inbox.readPositions.mockImplementationOnce(async () => BEFORE).mockImplementation(async () => LATER);
+    test('searches after a new connection without a loss event, also after an earlier catch-up', async () => {
         setup();
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
-        jest.setSystemTime(LATER_AT);
-        discord.emit('shardReady');
+        replaceSession();
+        replaceSession();
         await settle();
 
-        expect(inbox.loadUnread.mock.calls).toEqual([[{ at: LOST_AT, positions: BEFORE }], [{ at: LATER_AT, positions: LATER }]]);
+        expect(steps).toEqual(['lost', 'replaced', 'replaced', 'channels', 'search', 'submit', 'channels', 'search', 'submit']);
     });
 
-    test('submits nothing when there is no unread mail', async () => {
-        inbox.totalUnread = 0;
+    test('submits nothing when Izzy knows of all the unread mail, and records that', async () => {
+        inbox.hasUnreported = false;
         setup();
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
 
-        expect(steps).toEqual(['positions', 'channels', 'search']);
+        expect(steps).toEqual(['lost', 'replaced', 'channels', 'search', 'record']);
     });
 
     test('waits for the boot recovery', async () => {
         const recovery = Promise.withResolvers<void>();
         setup(recovery.promise);
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
-        expect(steps).toEqual(['positions']);
+        expect(steps).toEqual(['lost', 'replaced']);
 
         recovery.resolve();
         await settle();
-        expect(steps).toEqual(['positions', 'channels', 'search', 'submit']);
+        expect(steps).toEqual(['lost', 'replaced', 'channels', 'search', 'submit']);
     });
 
     test('ends one catch-up before it starts the next', async () => {
@@ -148,72 +181,77 @@ describe('setupReconnectCatchUp', () => {
         setup();
         for(let loss = 0; loss < 2; loss += 1) {
             discord.emit('shardReconnecting');
-            discord.emit('shardReady');
+            replaceSession();
         }
+        const events = ['lost', 'replaced', 'lost', 'replaced'];
         await settle();
-        expect(steps).toEqual(['positions', 'positions', 'channels', 'search']);
+        expect(steps).toEqual([...events, 'channels', 'search']);
 
         told.resolve();
         await settle();
-        expect(steps).toEqual(['positions', 'positions', 'channels', 'search', 'channels', 'search', 'submit']);
+        expect(steps).toEqual([...events, 'channels', 'search', 'channels', 'search', 'submit']);
     });
 
     const failure = new Error('disk I/O error');
 
-    test('searches from the time of the loss when the positions at the loss cannot be read', async () => {
-        inbox.readPositions.mockRejectedValueOnce(failure);
+    test('a resume that cannot be recorded is logged, and does not stop the next catch-up', async () => {
+        inbox.noteConnectionResumed.mockRejectedValueOnce(failure);
         setup();
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        discord.emit('shardResume');
         await settle();
+        expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Cannot record that the connection to Discord resumed: a later search can list answered messages again' }]]);
 
-        expect(mockLogger.error.mock.calls).toEqual([[{ err: failure, msg: 'Cannot read the reading positions at the loss of the connection to Discord: the catch-up starts at the loss, or at an earlier saved position' }]]);
-        expect(inbox.loadUnread.mock.calls).toEqual([[{ at: LOST_AT, positions: new Map() }]]);
-        expect(submitCatchUp).toHaveBeenCalledTimes(1);
+        replaceSession();
+        await settle();
+        expect(steps.at(-1)).toBe('submit');
     });
 
     test('searches the known channels when the channel list cannot be refreshed', async () => {
         warmCache.mockRejectedValueOnce(failure);
         setup();
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
 
         expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Cannot refresh the channel list after a new connection to Discord: searching the known channels' }]]);
-        expect(steps).toEqual(['positions', 'search', 'submit']);
+        expect(steps).toEqual(['lost', 'replaced', 'search', 'submit']);
     });
 
     test('searches the known channels when the channel list is not refreshed within 15 seconds', async () => {
         warmCache.mockImplementationOnce(() => Promise.withResolvers<never>().promise);
         setup();
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
         jest.advanceTimersByTime(14_999);
         await settle();
-        expect(steps).toEqual(['positions']);
+        expect(steps).toEqual(['lost', 'replaced']);
 
         jest.advanceTimersByTime(1);
         await settle();
-        expect(steps).toEqual(['positions', 'search', 'submit']);
+        expect(steps).toEqual(['lost', 'replaced', 'search', 'submit']);
         expect(mockLogger.warn.mock.calls).toEqual([[{ limitMs: 15_000, msg: 'The refresh of the channel list after a new connection to Discord is slow: searching the known channels' }]]);
     });
 
     test.each([
-        ['search', () => inbox.loadUnread],
-        ['submission', () => submitCatchUp],
-    ])('a failed %s is logged and does not stop the next catch-up', async (_what, failing) => {
+        ['search', true, () => inbox.loadUnread],
+        ['submission', true, () => submitCatchUp],
+        ['record', false, () => inbox.recordUnreadReported],
+    ])('a failed %s is logged and does not stop the next catch-up', async (_what, hasUnreported, failing) => {
+        inbox.hasUnreported = hasUnreported;
         failing().mockRejectedValueOnce(failure);
         setup();
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
         expect(mockLogger.warn.mock.calls).toEqual([[{ err: failure, msg: 'Catch-up after a new connection to Discord failed' }]]);
         expect(steps).not.toContain('submit');
+        expect(steps).not.toContain('record');
 
         discord.emit('shardReconnecting');
-        discord.emit('shardReady');
+        replaceSession();
         await settle();
-        expect(steps.at(-1)).toBe('submit');
+        expect(steps.at(-1)).toBe(hasUnreported ? 'submit' : 'record');
     });
 });

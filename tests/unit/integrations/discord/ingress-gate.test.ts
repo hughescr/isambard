@@ -36,6 +36,15 @@ describe('createIngressGate', () => {
         expect(drained).toEqual([]);
     });
 
+    test('admit() while open drops a message that was replayed, and passes the others', () => {
+        const gate = createIngressGate<FakeMessage>({ onDrain: () => undefined });
+        gate.open(new Set(['1']));
+
+        expect(gate.admit(makeMessage('1'))).toBe('dropped');
+        expect(gate.admit(makeMessage('1'))).toBe('dropped');
+        expect(gate.admit(makeMessage('2'))).toBe('pass');
+    });
+
     test('admit() while stopped returns dropped', () => {
         const gate = createIngressGate<FakeMessage>({ onDrain: () => undefined });
         gate.stop();

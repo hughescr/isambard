@@ -20,12 +20,13 @@ import { sessionConfigSchema, type Config } from '@/config/schemas';
 import { createApp, type App } from '@/index';
 import { ChannelRegistryBackend } from '@/integrations/discord';
 import * as discordClientModule from '@/integrations/discord/client';
-import { InboxManager } from '@/integrations/discord/inbox';
+import { CheckpointManager, InboxManager } from '@/integrations/discord/inbox';
 import { timestampToSnowflake } from '@/integrations/discord/message-history/snowflake';
 import * as registerCommandsModule from '@/integrations/discord/register-commands';
 import { createGuildId, DM_SCOPE, type ChannelScope } from '@/integrations/discord/types';
 import { OutboxBackend } from '@/services';
-import { createSessionId, SessionJournalBackend, SessionResumeBackend } from '@/storage';
+import * as storage from '@/storage';
+import { createSessionId, OperationalStateBackend, SessionJournalBackend, SessionResumeBackend } from '@/storage';
 
 const BOT = '999999999999999999';
 const CRAIG = '423276934781468692';
@@ -81,13 +82,16 @@ async function settle(): Promise<void> {
     }
 }
 
-/** A Discord client that logs in at once and records what is sent to each channel. */
-function fakeDiscord() {
+/**
+ * A Discord client that logs in at once and records what is sent to each channel. `history` holds
+ * every message that Craig wrote, oldest first, whether or not Izzy received it.
+ */
+function fakeDiscord(history: { id: string, channelId: string }[] = []) {
     const posts: { channel: string, content: string }[] = [];
     // Runs before each post is accepted; a test replaces it to hold a post back, or to refuse it.
     const gate = { accept: async (): Promise<void> => undefined };
-    // Every message that Craig wrote, oldest first, whether or not Izzy received it.
-    const history: { id: string, channelId: string }[] = [];
+    // What a search of the history rejects with; a test sets it.
+    const search: { failure?: Error } = {};
     const channelOf = (id: string) => ({
         id,
         type:        1,
@@ -105,10 +109,15 @@ function fakeDiscord() {
         },
         sendTyping: async () => undefined,
         messages:   {
-            fetch: async ({ before }: { before: string }) => new Map(history
-                .filter(message => message.channelId === id && BigInt(message.id) < BigInt(before))
-                .toReversed()
-                .map(message => [message.id, message])),
+            fetch: async ({ before }: { before: string }) => {
+                if(search.failure) {
+                    throw search.failure;
+                }
+                return new Map(history
+                    .filter(message => message.channelId === id && BigInt(message.id) < BigInt(before))
+                    .toReversed()
+                    .map(message => [message.id, message]));
+            },
         },
     });
     const channels = new Map<string, ReturnType<typeof channelOf>>([DM, ADMIN].map(id => [String(id), channelOf(id)]));
@@ -125,6 +134,7 @@ function fakeDiscord() {
         destroy:  async () => undefined,
         isReady:  () => true,
         rest:     emitter(),
+        ws:       emitter(),
         user:     { id: BOT, tag: 'Izzy#1', setPresence: () => undefined, setActivity: () => undefined },
         guilds:   { cache: new Map() },
         channels: { cache: channels, fetch: async (id: string) => (hanging.has(id) ? Promise.withResolvers<never>().promise : channels.get(id)) },
@@ -132,9 +142,10 @@ function fakeDiscord() {
     });
     const places = { dm: { channel: channels.get(DM)!, guild: null }, garden: { channel: garden, guild: server }, thread: { channel: thread, guild: server } };
     /** Craig writes `content`, in their direct-message channel unless `place` says otherwise, and Izzy does not receive it. */
-    const write = (content: string, place: keyof typeof places = 'dm') => {
+    const write = (content: string, place: keyof typeof places = 'dm', more: Record<string, unknown> = {}) => {
         const message = {
-            id:               (BigInt(timestampToSnowflake(new Date())) + BigInt(history.length)).toString(),
+            // One millisecond can hold several messages, and none has the lowest id of its millisecond.
+            id:               (BigInt(timestampToSnowflake(new Date())) + BigInt(history.length) + 1n).toString(),
             content,
             cleanContent:     content,
             author:           { id: CRAIG, bot: false, username: 'craig', displayName: 'Craig' },
@@ -152,19 +163,30 @@ function fakeDiscord() {
             stickers:         new Map(),
             react:            async () => undefined,
             reactions:        { cache: new Map() },
+            ...more,
         };
         history.push(message);
         return message;
     };
+    /** Discord starts a new session. It can deliver messages from here on, before `shardReady`. */
+    const startSession = () => client.ws.emit('READY', {}, 0);
     return {
-        client: client as unknown as Client, // boundary cast: only the parts of a client that the application uses exist
-        events: client as EventEmitter,
+        client:         client as unknown as Client, // boundary cast: only the parts of a client that the application uses exist
+        events:         client as EventEmitter,
         posts,
         gate,
         hanging,
+        history,
+        search,
         write,
         /** Craig writes `content`, and Izzy receives it at once. */
-        say:    (content: string, place?: keyof typeof places) => client.emit('messageCreate', write(content, place)),
+        say:            (...what: Parameters<typeof write>) => client.emit('messageCreate', write(...what)),
+        startSession,
+        /** Discord starts a new session, and the client has all of it at once. */
+        replaceSession: () => {
+            startSession();
+            client.emit('shardReady', 0);
+        },
     };
 }
 
@@ -245,15 +267,8 @@ describe('an application whose bot becomes ready', () => {
     async function build(config: Config = CONFIG): Promise<void> {
         mockLogger.error.mockClear();
         discord = fakeDiscord();
-        const { queryFn, instances } = fakeQueryFn();
-        sessions = instances;
-        mockQuery.mockImplementation(queryFn as unknown as Parameters<typeof mockQuery.mockImplementation>[0]); // boundary cast: the shared mock has the type of its default generator
         const openDatabase = mockAppDatabase();
-        jest.spyOn(discordClientModule, 'createDiscordClient').mockReturnValue(discord.client);
-        jest.spyOn(registerCommandsModule, 'registerAllCommands').mockResolvedValue(undefined);
-        jest.spyOn(pluginLoader, 'loadPlugins').mockResolvedValue([]);
-        jest.spyOn(configLoader, 'loadConfig').mockReturnValue(config);
-        app = await createApp();
+        await launch(config);
         db = openDatabase.mock.results[0].value as Database;
         const close = db.close.bind(db);
         jest.spyOn(db, 'close').mockImplementation((...args) => {
@@ -265,6 +280,31 @@ describe('an application whose bot becomes ready', () => {
             };
             close(...args);
         });
+    }
+
+    /** Builds the application with the present fakes of Discord and the database, and a new one of the SDK. */
+    async function launch(config: Config): Promise<void> {
+        const { queryFn, instances } = fakeQueryFn();
+        sessions = instances;
+        mockQuery.mockImplementation(queryFn as unknown as Parameters<typeof mockQuery.mockImplementation>[0]); // boundary cast: the shared mock has the type of its default generator
+        jest.spyOn(discordClientModule, 'createDiscordClient').mockReturnValue(discord.client);
+        jest.spyOn(registerCommandsModule, 'registerAllCommands').mockResolvedValue(undefined);
+        jest.spyOn(pluginLoader, 'loadPlugins').mockResolvedValue([]);
+        jest.spyOn(configLoader, 'loadConfig').mockReturnValue(config);
+        app = await createApp();
+    }
+
+    /** Stops the application, and builds the next one over what the first one left in the database and in Discord. */
+    async function rebuild(): Promise<void> {
+        const closing = jest.spyOn(db, 'close');
+        const close = closing.getMockImplementation()!;
+        // The database is in memory only, so a real close would empty it.
+        closing.mockImplementation(() => undefined);
+        await finish(stop());
+        closing.mockImplementation(close);
+        jest.spyOn(storage, 'openExistingDatabase').mockReturnValue(db);
+        discord = fakeDiscord(discord.history);
+        await launch(CONFIG);
     }
 
     /** The journal's entries, oldest first, without the time and the daily cost snapshots. */
@@ -299,9 +339,17 @@ describe('an application whose bot becomes ready', () => {
         const session = await startOpening();
         session.emit(frames.init(SESSION));
         session.emitAck(session.consumedPrompts[0]);
-        await until('messages are handled', () => discord.events.listenerCount('messageCreate') > 0);
+        await sessionsAttached();
         return session;
     }
+
+    /** Waits until the bot has the opened sessions; the listener for a lost server is the last part that it adds then. */
+    async function sessionsAttached(): Promise<void> {
+        await until('the sessions are attached', () => discord.events.listenerCount('guildDelete') > 0);
+    }
+
+    /** Every prompt that the session read after its opening one, as text. */
+    const prompts = (session: FakeQuery): string[] => session.consumedPrompts.slice(1).map(prompt => JSON.stringify(prompt.message.content));
 
     /** Craig writes `text`, and the session reads it as its next prompt. */
     async function ask(session: FakeQuery, text: string): Promise<void> {
@@ -441,7 +489,7 @@ describe('an application whose bot becomes ready', () => {
         conversation.emit(frames.init(SESSION));
         const perch = await opening(1);
         perch.emit(frames.init(PERCH_SESSION));
-        await until('messages are handled', () => discord.events.listenerCount('messageCreate') > 0);
+        await sessionsAttached();
         await finish(stop());
 
         expect([conversation, perch].map(session => session.receivedParams!.options)).toMatchObject([
@@ -458,6 +506,95 @@ describe('an application whose bot becomes ready', () => {
         ]);
     });
 
+    test('a first direct message that arrives while the session still opens is saved as received at once, and then answered once', async () => {
+        await build();
+        const session = await startOpening();
+        discord.say('Hello Izzy');
+        const checkpoints = new CheckpointManager({ store: new OperationalStateBackend(db) });
+        await settle();
+        const [{ id }] = discord.history;
+        expect(await checkpoints.load(DM)).toMatchObject({ lastSeenMessageId: id, handled: { messageId: String(BigInt(id) - 1n) } });
+        expect(prompts(session)).toEqual([]);
+
+        session.emit(frames.init(SESSION));
+        session.emitAck(session.consumedPrompts[0]);
+        await until('the message reaches the session', () => prompts(session).length === 1);
+        session.emit(frames.resultSuccess({ result: 'Hello Craig' }));
+        await until('the answer is posted', () => discord.posts.length === 1);
+        await settle();
+
+        expect(prompts(session)).toEqual([expect.stringContaining('Hello Izzy')]);
+        expect(discord.posts).toEqual([{ channel: DM, content: 'Hello Craig' }]);
+    });
+
+    test('a message with only an attachment that arrives while the session still opens is answered once, with its attachment, although a search finds it too', async () => {
+        await build();
+        const session = await startOpening();
+        const attachments = new Map([['1', { url: 'https://cdn.discordapp.com/photo.png', name: 'photo.png', contentType: 'image/png', size: 10, width: 1, height: 1 }]]);
+        discord.say('', 'dm', { attachments });
+        await settle();
+        session.emit(frames.init(SESSION));
+        session.emitAck(session.consumedPrompts[0]);
+        await until('the message reaches the session', () => prompts(session).length === 1);
+        session.emit(frames.resultSuccess({ result: 'A nice photo' }));
+        await until('the answer is posted', () => discord.posts.length === 1);
+        await settle();
+
+        // The download fails, because the test has no network; Izzy is told of the attachment.
+        expect(prompts(session)).toEqual([expect.stringContaining('photo.png')]);
+        expect(requests.splice(0)).toEqual(['https://cdn.discordapp.com/photo.png']);
+    });
+
+    test.each([['is not stored yet', false], ['is stored as not muted', true]])('ordinary messages in the admin review channel, sent while the session still opens, never reach Izzy when the channel %s; a mention there does', async (_state, isStored) => {
+        await build({ ...CONFIG, adminDiscordChannelId: GARDEN });
+        if(isStored) {
+            await new ChannelRegistryBackend(db).upsertChannel({ channelId: GARDEN, guildId: HOME, isMuted: false, createdAt: AT, updatedAt: AT });
+        }
+        await app!.start();
+        discord.events.emit('clientReady', discord.client);
+        discord.say('I approve of the roses', 'garden');
+        const session = await opening(0);
+        discord.say('And of the tulips', 'garden');
+        discord.say(`<@${BOT}> water them`, 'garden');
+        session.emit(frames.init(SESSION));
+        session.emitAck(session.consumedPrompts[0]);
+        await until('the mention reaches the session', () => prompts(session).length === 1);
+        session.emit(frames.resultSuccess({ result: 'Done' }));
+        await until('the answer is posted', () => discord.posts.length === 1);
+        await settle();
+
+        expect(prompts(session)).toEqual([expect.stringContaining('water them')]);
+        expect(prompts(session)[0]).not.toMatch(/roses|tulips/);
+    });
+
+    test('an ordinary message and then a mention, sent at once, reach the session in that order', async () => {
+        await build();
+        const session = await becomeReady();
+        await settle();
+        discord.say('The roses are out', 'garden');
+        discord.say(`<@${BOT}> water them`, 'garden');
+        await until('a message reaches the session', () => prompts(session).length === 1);
+
+        expect(prompts(session)[0]).toContain('The roses are out');
+        expect(prompts(session)[0]).not.toContain('water them');
+    });
+
+    test('a perch-time channel whose lookup hangs does not hold back the other messages', async () => {
+        await build({ ...CONFIG, perch: { ...CONFIG.perch!, enabled: true } });
+        discord.hanging.add(SLOW);
+        await new ChannelRegistryBackend(db).upsertChannel({ channelId: SLOW, guildId: HOME, isMuted: false, isWellKnown: 'perch-time', createdAt: AT, updatedAt: AT });
+        const conversation = await startOpening();
+        conversation.emit(frames.init(SESSION));
+        conversation.emitAck(conversation.consumedPrompts[0]);
+        const perch = await opening(1);
+        perch.emit(frames.init(PERCH_SESSION));
+        await sessionsAttached();
+        discord.say('Hello Izzy');
+
+        await until('the message reaches the session', () => prompts(conversation).length === 1);
+        expect(prompts(conversation)).toEqual([expect.stringContaining('Hello Izzy')]);
+    });
+
     describe('while the lookup of one stored channel hangs', () => {
         /** Builds the application with a stored channel whose lookup hangs. */
         async function buildSlow(guildId: ChannelScope): Promise<ChannelRegistryBackend> {
@@ -467,9 +604,6 @@ describe('an application whose bot becomes ready', () => {
             await stored.upsertChannel({ channelId: SLOW, guildId, isMuted: false, createdAt: AT, updatedAt: AT });
             return stored;
         }
-
-        /** Every prompt that the session read after its opening one, as text. */
-        const prompts = (session: FakeQuery): string[] => session.consumedPrompts.slice(1).map(prompt => JSON.stringify(prompt.message.content));
 
         test.each([['direct', DM_SCOPE], ['server', HOME]])('a message in another channel is answered once when the slow one is a %s channel', async (_kind, scope) => {
             await buildSlow(scope);
@@ -525,7 +659,7 @@ describe('an application whose bot becomes ready', () => {
 
         /** Discord gets a new connection. Returns what the session is then told. */
         async function reconnect(session: FakeQuery): Promise<string> {
-            discord.events.emit('shardReady', 0);
+            discord.replaceSession();
             await until('the catch-up reaches the session', () => session.consumedPrompts.length === 3, 1000);
             return JSON.stringify(session.consumedPrompts[2].message.content);
         }
@@ -557,7 +691,8 @@ describe('an application whose bot becomes ready', () => {
             const session = await loseConnection();
             const missed = [discord.write('Are you there?'), discord.write('It is urgent')];
             jest.advanceTimersByTime(1000);
-            // A new connection can deliver a message before discord.js calls it ready.
+            // A new session can deliver a message before discord.js calls it ready.
+            discord.startSession();
             discord.say('Back again');
             await until('the new message reaches the session', () => session.consumedPrompts.length === 3);
             discord.events.emit('shardReady', 0);
@@ -578,6 +713,235 @@ describe('an application whose bot becomes ready', () => {
             await settle();
 
             expect(session.consumedPrompts).toHaveLength(2);
+        });
+
+        /** Ends each turn as it comes, until there is no new one for 20 seconds: a slow channel can hold a search up for 15. Returns all prompts after the opening one. */
+        async function answerAll(session: FakeQuery): Promise<string[]> {
+            for(let answered = session.consumedPrompts.length - 1, idle = 0; idle < 20; idle += 1) {
+                // eslint-disable-next-line no-await-in-loop -- one turn after the other
+                await settle();
+                jest.advanceTimersByTime(1000);
+                if(session.consumedPrompts.length - 1 > answered) {
+                    answered = session.consumedPrompts.length - 1;
+                    idle = 0;
+                }
+                session.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
+            }
+            return prompts(session);
+        }
+
+        /** The next process starts; Discord does not know the channel `unknown` during its life. Returns what its session is told. */
+        async function restart(unknown?: ChannelId): Promise<string[]> {
+            await rebuild();
+            if(unknown) {
+                discord.client.channels.cache.delete(unknown);
+            }
+            return answerAll(await becomeReady());
+        }
+
+        /** Izzy marks the whole direct-message channel as read with their tool. */
+        async function markRead(session: FakeQuery): Promise<void> {
+            await callSdkTool(session.receivedParams!.options.mcpServers!.inbox as McpSdkServerConfigWithInstance, 'markChannelRead', { channelId: DM });
+        }
+
+        test('a live message that arrives between the new connection and the search is answered once, and the missed one is unread mail once', async () => {
+            const session = await loseConnection(async () => {
+                discord.hanging.add(SLOW);
+                await storeChannel(SLOW, true);
+            });
+            discord.write('Are you there?');
+            jest.advanceTimersByTime(1000);
+            // The search waits for the lookup of the slow channel.
+            discord.replaceSession();
+            await settle();
+            discord.say('Back again');
+            await until('the new message reaches the session', () => session.consumedPrompts.length === 3);
+
+            expect(await answerAll(session)).toEqual([
+                expect.stringContaining('Hello Izzy'), expect.stringContaining('Back again'), expect.stringContaining(ONE_UNREAD),
+            ]);
+            expect(await restart()).toEqual([]);
+        });
+
+        test('a missed message that the catch-up could not search is unread mail at the next start, although a later one was answered', async () => {
+            const session = await loseConnection();
+            discord.write('Are you there?');
+            discord.search.failure = new Error('read ECONNRESET');
+            discord.replaceSession();
+            await settle();
+            jest.advanceTimersByTime(1000);
+            discord.say('Back again');
+            expect(await answerAll(session)).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining('Back again')]);
+
+            expect(await restart()).toEqual([expect.stringContaining(ONE_UNREAD)]);
+            expect(await restart()).toEqual([]);
+        });
+
+        test.each([['before', true], ['after', false]])('a message that is missed during a start is unread mail once, when the new connection comes %s the session has opened', async (_when, isBefore) => {
+            await build();
+            const session = await startOpening();
+            discord.say('Hello Izzy');
+            await settle();
+            discord.events.emit('shardReconnecting', 0);
+            jest.advanceTimersByTime(1000);
+            discord.write('Are you there?');
+            jest.advanceTimersByTime(1000);
+            if(isBefore) {
+                discord.replaceSession();
+            }
+            session.emit(frames.init(SESSION));
+            session.emitAck(session.consumedPrompts[0]);
+            await sessionsAttached();
+            await until('a message reaches the session', () => prompts(session).length === 1);
+            if(!isBefore) {
+                discord.replaceSession();
+            }
+            const told = await answerAll(session);
+
+            expect(told).toHaveLength(2);
+            expect(told.filter(prompt => prompt.includes('Hello Izzy'))).toHaveLength(1);
+            expect(told.filter(prompt => prompt.includes(ONE_UNREAD))).toHaveLength(1);
+            // Mail that stays unread as the last message of a channel would be listed again at the next start.
+            await markRead(session);
+            expect(await restart()).toEqual([]);
+        });
+
+        test('a missed message is still reported after a start that could not look its channel up', async () => {
+            const session = await loseConnection();
+            discord.write('Are you there?');
+            discord.search.failure = new Error('read ECONNRESET');
+            discord.replaceSession();
+            await settle();
+            jest.advanceTimersByTime(1000);
+            discord.say('Back again');
+            expect(await answerAll(session)).toHaveLength(2);
+
+            expect(await restart(DM)).toEqual([]);
+            expect(await restart()).toEqual([expect.stringContaining(ONE_UNREAD)]);
+            expect(await restart()).toEqual([]);
+        });
+
+        test('a missed message is reported once when the new session is lost before it is ready, and then resumes', async () => {
+            const session = await loseConnection();
+            discord.write('Are you there?');
+            jest.advanceTimersByTime(1000);
+            discord.startSession();
+            discord.say('Back again');
+            await until('the new message reaches the session', () => session.consumedPrompts.length === 3);
+            discord.events.emit('shardReconnecting', 0);
+            jest.advanceTimersByTime(1000);
+            discord.events.emit('shardResume', 0, 1);
+            // The timer of discord.js for the missing servers survives the loss.
+            discord.events.emit('shardReady', 0);
+
+            expect(await answerAll(session)).toEqual([
+                expect.stringContaining('Hello Izzy'), expect.stringContaining('Back again'), expect.stringContaining(ONE_UNREAD),
+            ]);
+            expect(await restart()).toEqual([]);
+        });
+
+        test('a missed message is reported when a new session, of whose loss discord.js said nothing, delivers a message before it is ready', async () => {
+            await build();
+            const session = await becomeReady();
+            await ask(session, 'Hello Izzy');
+            session.emit(frames.resultSuccess({ result: 'Hello Craig' }));
+            await until('the answer is posted', () => discord.posts.length === 1);
+            jest.advanceTimersByTime(1000);
+            discord.write('Are you there?');
+            jest.advanceTimersByTime(1000);
+            discord.startSession();
+            discord.say('Back again');
+            await until('the new message reaches the session', () => session.consumedPrompts.length === 3);
+            discord.events.emit('shardReady', 0);
+
+            expect(await answerAll(session)).toEqual([
+                expect.stringContaining('Hello Izzy'), expect.stringContaining('Back again'), expect.stringContaining(ONE_UNREAD),
+            ]);
+            expect(await restart()).toEqual([]);
+        });
+
+        test.each([['no later message', false], ['a later message that was answered', true]])('the first direct message ever, whose receipt fails, is unread mail at the next start with %s', async (_name, isFollowed) => {
+            await build();
+            const session = await becomeReady();
+            await settle();
+            const receipt = jest.spyOn(InboxManager.prototype, 'recordActivity').mockRejectedValueOnce(new Error('database is locked'));
+            discord.say('Hello Izzy');
+            await until('the receipt fails', () => receipt.mock.calls.length === 1);
+            jest.advanceTimersByTime(1000);
+            if(isFollowed) {
+                discord.say('Are you there?');
+            }
+            expect(await answerAll(session)).toEqual(isFollowed ? [expect.stringContaining('Are you there?')] : []);
+
+            expect(await restart()).toEqual([expect.stringContaining(ONE_UNREAD)]);
+        });
+
+        test('a live message whose receipt fails while Izzy hears of another one is reported after the next new connection', async () => {
+            const session = await loseConnection();
+            discord.write('Are you there?');
+            jest.advanceTimersByTime(1000);
+            const receipt = Promise.withResolvers<void>();
+            jest.spyOn(InboxManager.prototype, 'recordActivity').mockImplementationOnce(() => receipt.promise);
+            discord.startSession();
+            discord.say('Back again');
+            await settle();
+            discord.events.emit('shardReady', 0);
+            await until('the catch-up reaches the session', () => session.consumedPrompts.length === 3);
+            expect(prompts(session)[1]).toContain(ONE_UNREAD);
+            receipt.reject(new Error('database is locked'));
+            await settle();
+            expect(await answerAll(session)).toHaveLength(2);
+
+            discord.events.emit('shardReconnecting', 0);
+            discord.replaceSession();
+            const told = await answerAll(session);
+            expect(told).toHaveLength(3);
+            expect(told[2]).toContain('You have 2 unread messages across 1 channel.');
+        });
+
+        test('a message that Izzy read as unread mail is not answered again when Discord delivers it later', async () => {
+            const session = await loseConnection();
+            const missed = discord.write('Are you there?');
+            expect(await reconnect(session)).toContain(ONE_UNREAD);
+            await markRead(session);
+            session.emit(frames.resultSuccess({ result: 'Yes, I am here' }));
+            discord.events.emit('messageCreate', missed);
+
+            expect(await answerAll(session)).toHaveLength(2);
+            // The next message is answered as usual.
+            discord.say('Good');
+            expect(await answerAll(session)).toEqual([
+                expect.stringContaining('Hello Izzy'), expect.stringContaining(ONE_UNREAD), expect.stringContaining('Good'),
+            ]);
+        });
+
+        test('a message that is missed while Izzy hears of the unread mail of the start is reported after the new connection', async () => {
+            await build();
+            await storeChannel(GARDEN, false);
+            await new CheckpointManager({ store: new OperationalStateBackend(db) }).initializeIfMissing(GARDEN, HOME);
+            jest.advanceTimersByTime(1000);
+            discord.write('The roses are out', 'garden');
+            jest.advanceTimersByTime(1000);
+            const session = await becomeReady();
+            await until('the unread mail reaches the session', () => prompts(session).length === 1);
+            expect(prompts(session)[0]).toContain(ONE_UNREAD);
+
+            discord.events.emit('shardReconnecting', 0);
+            jest.advanceTimersByTime(1000);
+            discord.write('So are the tulips', 'garden');
+            jest.advanceTimersByTime(1000);
+            discord.say('And the lilies', 'garden');
+            await settle();
+            session.emit(frames.resultSuccess({ result: '@@NO_RESPONSE@@' }));
+            await settle();
+            discord.replaceSession();
+            const told = await answerAll(session);
+
+            expect(told).toHaveLength(3);
+            expect(told[1]).toContain('And the lilies');
+            // The first one is still unread, and Izzy is told of both.
+            expect(told[2]).toContain('You have 2 unread messages across 1 channel.');
+            expect(await restart()).toEqual([]);
         });
     });
 

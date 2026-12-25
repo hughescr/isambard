@@ -36,7 +36,6 @@ describe('createDiscordInfrastructure', () => {
             idleRefreshIntervalMs: 300_000,
         },
         inbox: {
-            minGapDurationMs:   10_000,
             maxCatchUpMessages: 100,
             maxCatchUpAgeDays:  7,
         },

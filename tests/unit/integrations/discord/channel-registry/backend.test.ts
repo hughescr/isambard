@@ -168,6 +168,16 @@ describe('ChannelRegistryBackend', () => {
         expect(await backend.getAllChannels()).toStrictEqual([first, general, dm]);
     });
 
+    test('reads a channel, and the id of the holder of a role, at once', async () => {
+        await backend.upsertChannel({ ...first, isWellKnown: 'general' });
+        await backend.upsertChannel({ ...second, isWellKnown: 'fallback' });
+
+        expect(backend.readChannel(firstId)).toStrictEqual({ ...first, isWellKnown: 'general' });
+        expect(backend.readChannel(thirdId)).toBeNull();
+        expect(backend.wellKnownChannelId('fallback')).toBe(secondId);
+        expect(backend.wellKnownChannelId('perch-time')).toBeUndefined();
+    });
+
     test('tells whether a channel is muted, and an unknown one is not', async () => {
         await backend.upsertChannel(first);
         await backend.upsertChannel(second);
@@ -199,6 +209,23 @@ describe('ChannelRegistryBackend', () => {
         expect(await backend.getChannel(firstId)).toBeNull();
         expect(await backend.getWellKnownChannel('general')).toBeNull();
         expect(await backend.getChannel(secondId)).toStrictEqual(second);
+    });
+
+    describe('ensureMuted', () => {
+        test('inserts an absent channel muted, without a role, and the clock time as creation and update time', () => {
+            backend.ensureMuted(firstId, DM_SCOPE);
+            expect(db.query('SELECT * FROM discord_channels').all()).toStrictEqual([{
+                channel_id: firstId, scope: DM_SCOPE, is_muted: 1, well_known: null, created_at: UPDATED, updated_at: UPDATED,
+            }]);
+        });
+
+        test('mutes an existing channel without rewriting its scope, role or creation time, and no other channel', async () => {
+            await backend.upsertChannel({ ...first, isMuted: false, isWellKnown: 'general' });
+            await backend.upsertChannel(second);
+            backend.ensureMuted(firstId, DM_SCOPE);
+            expect(await backend.getChannel(firstId)).toStrictEqual({ ...first, isWellKnown: 'general', updatedAt: UPDATED });
+            expect(await backend.getChannel(secondId)).toStrictEqual(second);
+        });
     });
 
     describe('assignWellKnownChannel', () => {

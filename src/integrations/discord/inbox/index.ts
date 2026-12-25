@@ -15,4 +15,4 @@
 export { CheckpointManager } from './checkpoint-manager';
 
 // Inbox Manager
-export { InboxManager, type ConnectionLoss } from './inbox-manager';
+export { InboxManager } from './inbox-manager';

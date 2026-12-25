@@ -4,33 +4,38 @@
  * channels in between, but no search goes back further than `maxAgeMs`.
  */
 export class SeenMessages {
-    /** When each id was added, in epoch milliseconds; the oldest first. */
-    private readonly addedAt = new Map<string, number>();
+    /** When each id was added, in epoch milliseconds, and on which connection; the oldest first. */
+    private readonly added = new Map<string, { at: number, connection: number }>();
 
     constructor(private readonly maxAgeMs: number) {}
 
-    /** Adds an id, and drops those that no search can find any more. */
-    add(messageId: string): void {
+    /** Adds an id with the number of the connection to Discord, and drops those that no search can find any more. */
+    add(messageId: string, connection: number): void {
         const now = Date.now();
-        this.addedAt.set(messageId, now);
-        for(const [id, addedAt] of this.addedAt) {
-            if(now - addedAt <= this.maxAgeMs) {
+        this.added.set(messageId, { at: now, connection });
+        for(const [id, { at }] of this.added) {
+            if(now - at <= this.maxAgeMs) {
                 break;
             }
-            this.addedAt.delete(id);
+            this.added.delete(id);
         }
     }
 
     has(messageId: string): boolean {
-        return this.addedAt.has(messageId);
+        return this.added.has(messageId);
+    }
+
+    /** The connection that an id was added with; undefined for an unknown id. */
+    connectionOf(messageId: string): number | undefined {
+        return this.added.get(messageId)?.connection;
     }
 
     delete(messageId: string): void {
-        this.addedAt.delete(messageId);
+        this.added.delete(messageId);
     }
 
     /** How many ids are kept. */
     get size(): number {
-        return this.addedAt.size;
+        return this.added.size;
     }
 }

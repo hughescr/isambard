@@ -1,6 +1,6 @@
 import { logger } from '@hughescr/logger';
 import type { Client, Channel, DMChannel } from 'discord.js';
-import { DM_SCOPE, isDmScope, type ChannelId, type ChannelScope, type GuildId  } from '../types';
+import { createChannelId, DM_SCOPE, isDmScope, type ChannelId, type ChannelScope, type GuildId  } from '../types';
 import type { ChannelRegistryBackend } from './backend';
 import type { ChannelMetadata, WellKnownChannel, ChannelStorageRecord } from './types';
 import { InvariantViolationError } from '@/errors';
@@ -198,15 +198,11 @@ export class ChannelRegistryManager {
         for(const [i, record] of allRecords.entries()) {
             logger.debug({ index: i + 1, total: allRecords.length, channelId: record.channelId, msg: 'Warming channel...' });
             // eslint-disable-next-line no-await-in-loop -- keep Discord requests sequential during hydration
-            const metadata = await this.fetchChannelMetadata(record);
-            if(metadata) {
-                // Its name is usable at once, but its record can be older than a role change.
-                this.channelCache.set(record.channelId, { ...metadata, isWellKnown: this.channelCache.get(record.channelId)?.isWellKnown });
-            }
+            await this.fetchAndCacheChannel(record);
         }
 
-        // Discord fetches can outlive a mute or a role reassignment. Read the settings after they
-        // finish, then publish both cache directions together without another await.
+        // The cache can hold channels that were not looked up now. Read all settings again, then
+        // publish both cache directions together without another await.
         const current = await this.backend.getAllChannels();
         const stored = new Map(current.map(record => [record.channelId, record]));
         this.wellKnownCache.clear();
@@ -292,11 +288,7 @@ export class ChannelRegistryManager {
                 return null;
             }
 
-            // Merge Discord API data with stored data
-            const metadata = this.buildChannelMetadata(storedRecord, discordChannel);
-
-            this.addToCache(metadata);
-            return metadata;
+            return this.cacheChannel(storedRecord, discordChannel);
         } catch (error) {
             // Discord API failure - channel might be deleted or inaccessible
             const errorMsg = error instanceof Error ? error.message : String(error);
@@ -448,17 +440,18 @@ export class ChannelRegistryManager {
                 return null;
             }
 
-            // Merge Discord API data with stored data
-            const metadata = this.buildChannelMetadata(storedRecord, discordChannel);
-
-            this.addToCache(metadata);
-            return metadata;
+            return this.cacheChannel(storedRecord, discordChannel);
         } catch (error) {
             // Discord API failure - channel might be deleted or inaccessible
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.warn({ channelId: storedRecord.channelId, wellKnownType: type, error: errorMsg, msg: 'Failed to fetch well-known channel from Discord API' });
             return null;
         }
+    }
+
+    /** The id of a well-known channel. Reads only the database, so that a slow Discord lookup cannot hold back a message. */
+    wellKnownChannelId(type: WellKnownChannel): ChannelId | undefined {
+        return this.backend.wellKnownChannelId(type);
     }
 
     /**
@@ -486,6 +479,18 @@ export class ChannelRegistryManager {
     }
 
     /**
+     * Whether messages of a channel are processed without an override condition: neither the channel
+     * nor, for a thread, its parent is muted. The parent comes from the Discord client, which knows
+     * a channel once it has looked it up.
+     */
+    async processesOrdinaryMessages(channelId: ChannelId, isDM: boolean): Promise<boolean> {
+        const channel = this.client.channels.cache.get(channelId);
+        const parentId = channel?.isThread() ? channel.parentId : null;
+        return await this.shouldProcess(channelId, isDM, false, false)
+          && (parentId === null || await this.shouldProcess(createChannelId(parentId), false, false, false));
+    }
+
+    /**
      * Mute a channel.
      * Updates both cache and backend.
      * If backend update fails, cache is invalidated to prevent inconsistency.
@@ -508,6 +513,16 @@ export class ChannelRegistryManager {
             // Re-throw to inform caller of failure
             throw error;
         }
+    }
+
+    /**
+     * Mutes a channel at once, also one that discovery has not stored yet, so that no message can be
+     * judged by the old setting. The cache takes the setting from the database again.
+     */
+    ensureMuted(channelId: ChannelId): void {
+        const scope = this.client.channels.cache.get(channelId)?.isDMBased() ? DM_SCOPE : this.homeGuildId;
+        this.backend.ensureMuted(channelId, scope);
+        this.invalidateCache(channelId);
     }
 
     /**
@@ -664,17 +679,18 @@ export class ChannelRegistryManager {
     }
     // Stryker restore AwaitDrop
 
-    /** Fetch Discord metadata and publish it immediately for a cache-fallback read. */
-    private async fetchAndCacheChannel(record: ChannelStorageRecord): Promise<ChannelMetadata | null> {
-        const metadata = await this.fetchChannelMetadata(record);
-        if(metadata) {
-            this.addToCache(metadata);
-        }
+    /**
+     * Caches a channel after the wait for its Discord lookup, and returns it. Its stored settings are
+     * read again, because `record`, read before the wait, can be older than a mute or a role change.
+     */
+    private cacheChannel(record: ChannelStorageRecord, discordChannel: Channel): ChannelMetadata {
+        const metadata = this.buildChannelMetadata(this.backend.readChannel(record.channelId) ?? record, discordChannel);
+        this.addToCache(metadata);
         return metadata;
     }
 
-    /** Fetch Discord channel data; log and skip missing or inaccessible channels. */
-    private async fetchChannelMetadata(record: ChannelStorageRecord): Promise<ChannelMetadata | null> {
+    /** Looks up a stored channel in Discord and caches it; logs and skips a missing or inaccessible one. */
+    private async fetchAndCacheChannel(record: ChannelStorageRecord): Promise<ChannelMetadata | null> {
         try {
             const discordChannel = await this.fetchDiscordChannel(record.channelId);
             if(!discordChannel) {
@@ -682,7 +698,7 @@ export class ChannelRegistryManager {
                 return null;
             }
 
-            return this.buildChannelMetadata(record, discordChannel);
+            return this.cacheChannel(record, discordChannel);
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.warn({ channelId: record.channelId, error: errorMsg, msg: 'Skipping channel: Discord API error' });

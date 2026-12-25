@@ -50,6 +50,7 @@ describe('ChannelRegistryManager - Additional Mutation Tests', () => {
         backend = {
             getAllChannels:         mock(() => Promise.resolve([])),
             getChannel:             mock(() => Promise.resolve(null)),
+            readChannel:            mock(() => null),
             upsertChannel:          mock(() => Promise.resolve()),
             refreshChannelMetadata: mock((record: Parameters<ChannelRegistryBackend['refreshChannelMetadata']>[0]) => Promise.resolve(record)),
             deleteChannel:          mock(() => Promise.resolve()),

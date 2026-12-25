@@ -79,12 +79,9 @@ const ACTIVITY_WINDOW_MS = 2 * 60 * 60 * 1000;
  * the handler's own scope.
  */
 interface ReadyContext {
-    readyClient:      Client
-    liveSignals:      LiveSignals | undefined
-    dmTracker:        DMTracker
-    responseRouter:   ResponseRouter
-    perchRoutingDeps: () => PerchRoutingDeps | undefined
-    onDrain:          (message: Message) => void
+    readyClient:    Client
+    liveSignals:    LiveSignals | undefined
+    responseRouter: ResponseRouter
 }
 
 async function destroyOwnedDiscordClient(client: Client, providedClient: Client | undefined, reportFailure: (error: unknown, phase: string) => void): Promise<void> {
@@ -390,15 +387,15 @@ export interface DiscordBot {
 
     /**
      * Runs the post-open Discord wiring for the session supervisor's `outcome`, in this order:
-     * presence, the live task board, the perch driver/scheduler, muting the admin review channel,
-     * the message coordinator and message processing, then the channel cleanup handlers. Keeps
+     * presence, the live task board, the perch driver/scheduler, the message coordinator, then the
+     * channel cleanup handlers. Keeps
      * `shutdown` (the supervisor's cross-session shutdown) for {@link stop}. Throws an
      * `InvariantViolationError` before {@link ready} has resolved, or when the conversation session
      * is reported open but the bot was built without its conductor, ledger or context policy.
      */
     attachSessions(outcome: SessionOpenOutcome, shutdown: Pick<Shutdown, 'run'> | undefined): Promise<void>
 
-    /** Stops the live-message ingress gate, when the conversation session opened; otherwise a no-op. The supervisor's shutdown calls this first. */
+    /** Stops the live-message ingress gate, once {@link ready} has resolved; otherwise a no-op. The supervisor's shutdown calls this first. */
     stopIngress(): void
 
     /**
@@ -477,9 +474,10 @@ const noop = (): void => undefined;
  * {@link DiscordBot.recoveryAdapter}. The bot's part:
  * 1. Creates (or reuses, across hot reloads) the Discord client and registers its error,
  *    rate-limit, health and interaction handlers
- * 2. On the first `clientReady`, builds the response router, binds the wake-turn delivery, starts
- *    the channel registry, then resolves `ready`
- * 3. `attachSessions` wires presence, the task board, perch, message processing and channel
+ * 2. On the first `clientReady`, builds the response router, binds the wake-turn delivery, mutes
+ *    the admin review channel, starts the channel registry and the message processing (whose
+ *    ingress gate holds the messages back), then resolves `ready`
+ * 3. `attachSessions` wires presence, the task board, perch, the message coordinator and channel
  *    cleanup for whichever sessions opened
  * 4. `stop()` stops its own components and runs the supervisor's shutdown at the same point in
  *    the sequence it always has
@@ -552,12 +550,11 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         : undefined;
 
     // True once attachSessions has been told the conversation session opened — gates whether
-    // setupCoordinatorIntegration/setupMessageProcessing run at all. Stays false if the
-    // conversation session was never built, or if its open failed — message processing simply
-    // does not start this process.
+    // setupCoordinatorIntegration runs at all. Stays false if the conversation session was never
+    // built, or if its open failed — the ingress gate then never lets a message pass.
     let conductorOpened = false;
-    // The ingress gate (buffers live messages during boot) — created by attachSessions alongside
-    // `conductorOpened = true`, `undefined` otherwise. The supervisor's cross-session shutdown,
+    // The ingress gate (buffers live messages during boot) — created by the first clientReady when
+    // there is a conversation conductor. The supervisor's cross-session shutdown,
     // handed over by attachSessions, `undefined` until then (and when no session opened).
     let ingressGate: IngressGate<Message> | undefined;
     let sessionShutdown: Pick<Shutdown, 'run'> | undefined;
@@ -862,8 +859,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 : undefined;
 
             // P11 fix: presence construction happens in attachSessions, after the sessions have
-            // opened (still before setupCoordinatorIntegration/setupMessageProcessing, which is all
-            // "before coordinator.setProcessor" ever required) so it can gate on `conductorOpened`
+            // opened (still before setupCoordinatorIntegration, which is all "before
+            // coordinator.setProcessor" ever required) so it can gate on `conductorOpened`
             // — whether open() actually SUCCEEDED — rather than on `ledgerStore`'s mere existence,
             // which only means the conductor was REQUESTED. Gating on `ledgerStore` left presence
             // frozen on the boot-time idle status for the process lifetime whenever open() rejected
@@ -875,16 +872,19 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             const responseRouter = new ResponseRouter({
                 manager: channelRegistry,
             });
-            if(inboxManager && conversationConductor) {
-                setupReconnectCatchUp({
-                    client, inboxManager, channelRegistry,
-                    recovered:     recovered.promise,
-                    submitCatchUp: () => submitConductorCatchUp({
-                        inboxManager, conversationConductor, responseRouter, client, rateLimiter, discordCapability,
-                        timeHeader: options.timeHeader,
-                    }),
-                });
+            function startReconnectCatchUp(): void {
+                if(inboxManager && conversationConductor) {
+                    setupReconnectCatchUp({
+                        client, inboxManager, channelRegistry,
+                        recovered:     recovered.promise,
+                        submitCatchUp: () => submitConductorCatchUp({
+                            inboxManager, conversationConductor, responseRouter, client, rateLimiter, discordCapability,
+                            timeHeader: options.timeHeader,
+                        }),
+                    });
+                }
             }
+            startReconnectCatchUp();
 
             // R2: build the Discord-backed wake-turn delivery function(s) now that
             // responseRouter/readyClient/rateLimiter exist, and late-bind them into whichever
@@ -908,6 +908,20 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 setPerchWakeTurnDelivery?.(perchWakeDelivery);
             }
 
+            // Mute the admin review channel so Craig's messages there don't reach Izzy: before the
+            // message handler exists, and at once, so that the setting is there for the first message.
+            if(adminReviewChannelId) {
+                try {
+                    channelRegistry.ensureMuted(adminReviewChannelId);
+                    logger.info({ msg: 'Admin review channel muted in channel registry' });
+                } catch (err) {
+                    logger.warn({
+                        error: err instanceof Error ? err.message : String(err),
+                        msg:   'Failed to mute admin review channel — messages there may reach Izzy',
+                    });
+                }
+            }
+
             // Starts to load the channel registry in the background: one slow lookup must not hold back
             // the messages, so nothing waits for it.
             initializeChannelRegistry(readyClient, channelRegistry, responseRouter, rateLimiter, healthRegistry);
@@ -927,21 +941,42 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     : undefined;
             }
 
-            let drainChain: Promise<void> = Promise.resolve();
-            const onDrain = (message: Message): void => {
-                if(coordinator) {
-                    const currentCoordinator = coordinator;
-                    drainChain = drainChain
-                        .then(() => dispatchAdmittedMessage(message, createUserId(readyClient.user!.id), currentCoordinator, {
-                            channelRegistry, inboxManager, perch: perchRoutingDeps(),
-                        }))
-                        .catch((err: unknown) => {
-                            logger.error({ err, msg: 'dispatchAdmittedMessage failed for a gate-drained message' });
-                        });
-                }
-            };
+            /**
+             * Handles messages from now on, although the sessions are not open yet: each receipt is
+             * saved at once, and the ingress gate holds the message until the boot sequence opens it.
+             * discord.js keeps back what arrives before clientReady. The coordinator and the perch
+             * routing are therefore read per message, after attachSessions has set them.
+             */
+            function startMessageProcessing(): void {
+                // Dispatches in the order of the calls (see dispatchAdmittedMessage), and before
+                // gate.open() returns, so a later live message cannot overtake a buffered one.
+                const onDrain = (message: Message): void => {
+                    dispatchAdmittedMessage(message, createUserId(readyClient.user!.id), coordinator!, {
+                        channelRegistry, inboxManager, perch: perchRoutingDeps(),
+                    }).catch((err: unknown) => {
+                        logger.error({ err, msg: 'dispatchAdmittedMessage failed for a gate-drained message' });
+                    });
+                };
+                ingressGate = createIngressGate<Message>({ onDrain });
+                setupMessageProcessing({
+                    client,
+                    readyClient,
+                    channelRegistry,
+                    addRecentMessage,
+                    get coordinator() { return coordinator!; },
+                    questionRegistry,
+                    answerClassifier,
+                    inboxManager,
+                    dmTracker,
+                    ingressGate,
+                    get perch() { return perchRoutingDeps(); },
+                });
+            }
+            if(conversationConductor) {
+                startMessageProcessing();
+            }
 
-            readyContext = { readyClient, liveSignals, dmTracker, responseRouter, perchRoutingDeps, onDrain };
+            readyContext = { readyClient, liveSignals, responseRouter };
             resolveReady();
         } // end if(!initialized)
     });
@@ -959,7 +994,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         if(!readyContext) {
             throw new InvariantViolationError('bot.attachSessions', 'called before the Discord client signalled readiness (bot.ready)');
         }
-        const { readyClient, liveSignals, dmTracker, responseRouter, perchRoutingDeps, onDrain } = readyContext;
+        const { readyClient, liveSignals, responseRouter } = readyContext;
         sessionShutdown = shutdown;
 
         if(outcome.conversation === 'open') {
@@ -967,23 +1002,6 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 throw new InvariantViolationError('bot.attachSessions', 'the conversation session opened, but the bot was built without its conductor, ledger store or context policy');
             }
             setLastSessionId(ledgerStore.get().sessionId);
-            // Created here (before setupCoordinatorIntegration/setupMessageProcessing pick a
-            // processor) so both are handed the SAME gate instance. `onDrain` reads the outer
-            // `coordinator` variable at CALL time (gate.open() only ever runs from the boot
-            // sequence, well after setupCoordinatorIntegration has assigned it below), not at this
-            // closure's definition time. Routed through the same `dispatchAdmittedMessage` the live
-            // handler uses, so a perch-channel message buffered during boot is answered by the
-            // perch conductor exactly like a live one, once drained.
-            //
-            // `drainChain` (see clientReady's `onDrain`) serialises dispatch across a whole drained
-            // batch: `gate.open()` calls `onDrain` synchronously per buffered message in arrival
-            // order, but each call does async work first (with perch routing active, a
-            // getWellKnownChannel lookup) whose await depth varies per message (a cache hit
-            // resolves sooner than a cache miss). Without that chain, a later message's dispatch
-            // could resolve before an earlier one's, delivering a boot-buffered burst to the
-            // coordinator out of arrival order. Each link swallows its own error (logged) so one
-            // failed dispatch never blocks the rest of the chain.
-            ingressGate = createIngressGate<Message>({ onDrain });
             conductorOpened = true;
         }
         perchConductorOpened = outcome.perch === 'open';
@@ -1094,24 +1112,8 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
         }
         configurePerch();
 
-        async function muteAdminReviewChannel(): Promise<void> {
-            // Mute the admin review channel so Craig's messages there don't reach Izzy
-            if(adminReviewChannelId) {
-                try {
-                    await channelRegistry.muteChannel(adminReviewChannelId);
-                    logger.info({ msg: 'Admin review channel muted in channel registry' });
-                } catch (err) {
-                    logger.warn({
-                        error: err instanceof Error ? err.message : String(err),
-                        msg:   'Failed to mute admin review channel — messages there may reach Izzy',
-                    });
-                }
-            }
-        }
-        await muteAdminReviewChannel();
-
-        function configureMessageProcessing(): void {
-            // Create message coordinator once the conductor has opened (MUST be before setupMessageProcessing)
+        function configureCoordinator(): void {
+            // Create message coordinator once the conductor has opened (MUST be before the ingress gate opens)
             if(conductorOpened) {
                 // The conductor's Discord-facing dependencies bind to this readyClient/
                 // channelRegistry — built here (not earlier) because both only exist from
@@ -1138,24 +1140,9 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                     inboxManager,
                     timeHeader:            options.timeHeader,
                 });
-
-                // Register message handler AFTER the coordinator is created
-                setupMessageProcessing({
-                    client,
-                    readyClient,
-                    channelRegistry,
-                    addRecentMessage,
-                    coordinator,
-                    questionRegistry,
-                    answerClassifier,
-                    inboxManager,
-                    dmTracker,
-                    ingressGate: ingressGate!,
-                    perch:       perchRoutingDeps(),
-                });
             }
         }
-        configureMessageProcessing();
+        configureCoordinator();
 
         // Register channel cleanup event handlers
         setupChannelCleanupHandlers({
@@ -1180,16 +1167,14 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
                 // perch session actually opened. If it did not, conversation's own replay keeps
                 // trying that channel too (the safer fallback).
                 //
-                // Guarded: a rejection here (the backend read inside getWellKnownChannel is not
-                // itself try/caught — see channel-registry/manager.ts) must NOT skip
-                // setupInboxAndCatchUp, or the ingress gate would never open and every Discord
-                // message would buffer forever. Degrading to "no exclusion" (conversation's replay
-                // tries that channel too) is the safe fallback, exactly like the no-perch case.
+                // Guarded: a failed database read must NOT skip setupInboxAndCatchUp, or the ingress
+                // gate would never open and every Discord message would buffer forever. Degrading to
+                // "no exclusion" (conversation's replay tries that channel too) is the safe
+                // fallback, exactly like the no-perch case.
                 let perchTimeChannelId: ChannelId | undefined;
                 if(perchConductorOpened) {
                     try {
-                        const perchTimeChannel = await channelRegistry.getWellKnownChannel('perch-time');
-                        perchTimeChannelId = perchTimeChannel?.channelId;
+                        perchTimeChannelId = channelRegistry.wellKnownChannelId('perch-time');
                     } catch (err) {
                         logger.error({ err, msg: 'Failed to resolve the well-known perch-time channel for replay exclusion — continuing without it' });
                     }

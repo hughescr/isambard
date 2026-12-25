@@ -399,6 +399,8 @@ src/
 │   │   ├── capability.ts            # Discord capability definitions
 │   │   ├── colors.ts                # Shared embed color constants (change-detector tested)
 │   │   ├── ingress-gate.ts          # Gate that opens once boot recovery has resolved before processing live turns
+│   │   ├── arrival-order.ts         # Handles the messages of each channel in the order of their arrival
+│   │   ├── mentions.ts              # Whether a message text mentions a user
 │   │   ├── map-bounded.ts           # Bounded-concurrency async map helper
 │   │   ├── outbox-replay.ts         # Replays queued outbox items as Discord sends on reconnect
 │   │   ├── contact-commands.ts      # Contact management Discord slash commands

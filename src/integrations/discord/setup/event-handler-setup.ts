@@ -173,6 +173,7 @@ interface SetupMessageProcessingParams {
     readyClient:      Client
     channelRegistry:  ChannelRegistryManager
     addRecentMessage: (content: string, author: ExchangeSpeaker) => void
+    /** Read for each message that the gate lets pass: it can exist later than the handler. */
     coordinator:      MessageCoordinator
     questionRegistry: QuestionRegistry
     answerClassifier: AnswerClassifier
@@ -180,12 +181,13 @@ interface SetupMessageProcessingParams {
     dmTracker:        DMTracker
     /** Forwarded to `createMessageHandler` — gates live messages during boot. */
     ingressGate:      IngressGate<Message>
-    /** Forwarded to `createMessageHandler` — routes a well-known `perch-time` channel message to the perch conductor instead of `coordinator`. Omitted whenever no perch conductor exists (or a rejected/omitted perch `open()`). */
+    /** Forwarded to `createMessageHandler` — routes a well-known `perch-time` channel message to the perch conductor instead of `coordinator`. Omitted whenever no perch conductor exists (or a rejected/omitted perch `open()`). Read for each message, like `coordinator`. */
     perch?:           PerchRoutingDeps
 }
 
 /**
- * Sets up message processing by registering the messageCreate handler.
+ * Sets up message processing by registering the messageCreate handler. The bot calls it before the
+ * sessions open: the ingress gate holds the messages until then.
  *
  * @param params - Configuration for message processing
  */
@@ -195,26 +197,24 @@ export function setupMessageProcessing(params: SetupMessageProcessingParams): vo
         readyClient,
         channelRegistry,
         addRecentMessage,
-        coordinator,
         questionRegistry,
         answerClassifier,
         inboxManager,
         dmTracker,
         ingressGate,
-        perch,
     } = params;
 
     client.on('messageCreate', safeAsyncHandler(createMessageHandler({
         botUserId: createUserId(readyClient.user!.id),
         channelRegistry,
         addRecentMessage,
-        coordinator,
+        get coordinator() { return params.coordinator; },
         questionRegistry,
         answerClassifier,
         inboxManager,
         dmTracker,
         ingressGate,
-        perch,
+        get perch() { return params.perch; },
     }), logger, 'messageCreate handler'));
 }
 

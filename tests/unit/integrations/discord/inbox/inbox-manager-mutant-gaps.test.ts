@@ -58,7 +58,7 @@ function makeManager(channelNames: string[], config?: ConstructorParameters<type
 
 describe('InboxManager mutation gap contracts', () => {
     test('applies caller catch-up configuration', async () => {
-        const { manager, messageSearchService } = makeManager(['one'], { minGapDurationMs: 0, maxCatchUpMessages: 7 });
+        const { manager, messageSearchService } = makeManager(['one'], { maxCatchUpMessages: 7 });
 
         await manager.loadUnread();
 
@@ -66,7 +66,7 @@ describe('InboxManager mutation gap contracts', () => {
     });
 
     test('initializes every requested channel before completing', async () => {
-        const { manager, checkpointManager } = makeManager(['1', '2', '3', '4', '5', '6'], { minGapDurationMs: 0 });
+        const { manager, checkpointManager } = makeManager(['1', '2', '3', '4', '5', '6']);
 
         await manager.loadUnread();
 
@@ -74,7 +74,7 @@ describe('InboxManager mutation gap contracts', () => {
     });
 
     test('waits for checkpoint initialization before loading it', async () => {
-        const { manager, checkpointManager } = makeManager(['one'], { minGapDurationMs: 0 });
+        const { manager, checkpointManager } = makeManager(['one']);
         const gate = deferred<void>();
         checkpointManager.initializeIfMissing = mock(async () => gate.promise) as unknown as CheckpointManager['initializeIfMissing'];
 
@@ -90,7 +90,7 @@ describe('InboxManager mutation gap contracts', () => {
     });
 
     test('reports names and aggregates every unread channel', async () => {
-        const { manager, channels } = makeManager(['first', 'second'], { minGapDurationMs: 0 });
+        const { manager, channels } = makeManager(['first', 'second']);
         manager.updateChannelMetadata(channels[0].channelId, 'renamed-first', guildId);
         await manager.loadUnread();
 
@@ -109,7 +109,7 @@ describe('InboxManager mutation gap contracts', () => {
     });
 
     test('markAsRead resolves only after its checkpoint is stored', async () => {
-        const { manager, checkpointManager, channels } = makeManager(['one'], { minGapDurationMs: 0 });
+        const { manager, checkpointManager, channels } = makeManager(['one']);
         await manager.loadUnread();
         const gate = deferred<void>();
         checkpointManager.recordRead = mock(async () => gate.promise) as unknown as CheckpointManager['recordRead'];
@@ -130,7 +130,7 @@ describe('InboxManager mutation gap contracts', () => {
     });
 
     test('markChannelRead resolves only after its checkpoint is stored', async () => {
-        const { manager, checkpointManager, channels } = makeManager(['one'], { minGapDurationMs: 0 });
+        const { manager, checkpointManager, channels } = makeManager(['one']);
         await manager.loadUnread();
         const gate = deferred<void>();
         checkpointManager.recordRead = mock(async () => gate.promise) as unknown as CheckpointManager['recordRead'];
@@ -189,7 +189,7 @@ describe('InboxManager mutation gap contracts', () => {
     });
 
     test('loads channels with at most five searches in flight', async () => {
-        const { manager, messageSearchService } = makeManager(['1', '2', '3', '4', '5', '6'], { minGapDurationMs: 0 });
+        const { manager, messageSearchService } = makeManager(['1', '2', '3', '4', '5', '6']);
         const gate = deferred<void>();
         let inFlight = 0;
         let peak = 0;
@@ -226,7 +226,7 @@ describe('InboxManager mutation gap contracts', () => {
     });
 
     test('reports unread channels in load order', async () => {
-        const { manager, channels } = makeManager(['alpha', 'beta', 'gamma'], { minGapDurationMs: 0 });
+        const { manager, channels } = makeManager(['alpha', 'beta', 'gamma']);
 
         await manager.loadUnread();
 

@@ -123,6 +123,11 @@ export class ChannelRegistryBackend {
     }
 
     async getChannel(channelId: ChannelId): Promise<ChannelStorageRecord | null> {
+        return this.readChannel(channelId);
+    }
+
+    /** As {@link getChannel}, but at once: what the caller does with the record in the same step cannot be out of date. */
+    readChannel(channelId: ChannelId): ChannelStorageRecord | null {
         const row = this.db.query<ChannelRow, { channelId: string }>(`${SELECT_CHANNELS} WHERE channel_id = $channelId`).get({ channelId });
         return row === null ? null : decodeChannel(row);
     }
@@ -137,6 +142,11 @@ export class ChannelRegistryBackend {
         return row === null ? null : decodeChannel(row);
     }
 
+    /** The id of the channel that holds a role. */
+    wellKnownChannelId(type: WellKnownChannel): ChannelId | undefined {
+        return this.db.query<{ channelId: ChannelId }, { type: string }>('SELECT channel_id AS channelId FROM discord_channels WHERE well_known = $type').get({ type })?.channelId;
+    }
+
     async getAllChannels(): Promise<ChannelStorageRecord[]> {
         const rows = this.db.query<ChannelRow, []>(`${SELECT_CHANNELS} ORDER BY channel_id`).all();
         return rows.map(row => decodeChannel(row)).filter(row => row !== null);
@@ -149,6 +159,21 @@ export class ChannelRegistryBackend {
 
     async muteChannel(channelId: ChannelId): Promise<void> {
         this.#setMuted(channelId, 1);
+    }
+
+    /**
+     * Mutes a channel at once, and creates it when it is absent (in `scope`, created now): it is then
+     * muted before any other code can see it. An existing channel keeps its scope, role and creation time.
+     */
+    ensureMuted(channelId: ChannelId, scope: ChannelScope): void {
+        const now = this.now().toISOString();
+        immediateTransaction(this.db, () => {
+            this.db.query(`
+                INSERT INTO discord_channels (channel_id, scope, is_muted, well_known, created_at, updated_at)
+                VALUES ($channelId, $scope, 1, NULL, $now, $now)
+                ON CONFLICT (channel_id) DO UPDATE SET is_muted = 1, updated_at = excluded.updated_at
+            `).run({ channelId, scope, now });
+        });
     }
 
     async unmuteChannel(channelId: ChannelId): Promise<void> {

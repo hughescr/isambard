@@ -1,7 +1,7 @@
 import { logger } from '@hughescr/logger';
-import type { Client } from 'discord.js';
+import { GatewayDispatchEvents, type Client } from 'discord.js';
 import type { ChannelRegistryManager } from '../channel-registry';
-import type { ConnectionLoss, InboxManager } from '../inbox';
+import type { InboxManager } from '../inbox';
 import { raceDeadline } from '@/services';
 
 /** How long a catch-up waits for the new channel list: one lookup that hangs must not hold up the search of the other channels. */
@@ -9,8 +9,8 @@ const REFRESH_LIMIT_MS = 15_000;
 
 /** Parameters for {@link setupReconnectCatchUp}. */
 interface SetupReconnectCatchUpParams {
-    client:          Pick<Client, 'on'>
-    inboxManager:    Pick<InboxManager, 'readPositions' | 'loadUnread' | 'totalUnread'>
+    client:          Pick<Client, 'on' | 'ws'>
+    inboxManager:    Pick<InboxManager, 'noteConnectionLost' | 'noteConnectionResumed' | 'noteConnectionReplaced' | 'loadUnread' | 'hasUnreported' | 'recordUnreadReported'>
     channelRegistry: Pick<ChannelRegistryManager, 'warmCache'>
     /** Resolves when the boot recovery has ended; a catch-up waits for it, so that the two do not handle one message twice. */
     recovered:       Promise<void>
@@ -20,30 +20,22 @@ interface SetupReconnectCatchUpParams {
 
 /**
  * Finds the messages that were sent while the connection to Discord was lost. Call it once the
- * client is ready, so that it does not see the first `shardReady`: that connection is the boot
- * recovery's work.
+ * client is ready, so that it does not see the first session: what was sent before that one is the
+ * boot recovery's work.
  *
  * `discord.js` repairs a lost connection by itself. Either it resumes the old session
- * (`shardResume`), and Discord then sends the missed events; or it starts a new one (`shardReady`),
- * and the missed messages must be searched. The health record of Discord does not show this: it
- * stays `online` unless `discord.js` gives up (`shardDisconnect`).
+ * (`shardResume`), and Discord then sends the missed events; or it starts a new one, and the missed
+ * messages must be searched. The health record of Discord does not show this: it stays `online`
+ * unless `discord.js` gives up (`shardDisconnect`).
+ *
+ * The inbox is told of a new session when the gateway's own `READY` arrives. `shardReady` is too
+ * late: it waits for the servers, and the session delivers live messages meanwhile. The search
+ * itself starts when the session is ready, or when it resumes after a loss before that. If it
+ * fails, or never runs, the next one or the next start still finds the messages.
  */
 export function setupReconnectCatchUp({ client, inboxManager, channelRegistry, recovered, submitCatchUp }: SetupReconnectCatchUpParams): void {
-    // Undefined while there is a connection. The positions are not read later, because a new
-    // connection delivers messages before `shardReady`.
-    let currentLoss: Promise<ConnectionLoss> | undefined;
     // One catch-up at a time, so that Izzy is not told twice about the same mail.
     let catchUps = recovered;
-
-    async function noteLoss(): Promise<ConnectionLoss> {
-        const at = new Date();
-        try {
-            return { at, positions: await inboxManager.readPositions() };
-        } catch (err) {
-            logger.error({ err, msg: 'Cannot read the reading positions at the loss of the connection to Discord: the catch-up starts at the loss, or at an earlier saved position' });
-            return { at, positions: new Map() };
-        }
-    }
 
     async function refreshChannels(): Promise<void> {
         try {
@@ -55,33 +47,40 @@ export function setupReconnectCatchUp({ client, inboxManager, channelRegistry, r
         }
     }
 
-    async function catchUp(loss: Promise<ConnectionLoss>): Promise<void> {
+    async function catchUp(): Promise<void> {
         await refreshChannels();
         try {
-            await inboxManager.loadUnread(await loss);
+            await inboxManager.loadUnread();
             // Without this test, every new connection would cost a turn.
-            // Stryker disable next-line llm: totalUnread is a sum of filtered array lengths, so it is never negative and `> 0` and `!== 0` agree.
-            if(inboxManager.totalUnread > 0) {
-                await submitCatchUp();
-            }
+            await (inboxManager.hasUnreported ? submitCatchUp() : inboxManager.recordUnreadReported([]));
         } catch (err) {
             logger.warn({ err, msg: 'Catch-up after a new connection to Discord failed' });
         }
     }
 
     function onLoss(): void {
-        // A new connection can fail again before it is ready: the first loss counts.
-        currentLoss ??= noteLoss();
+        inboxManager.noteConnectionLost();
     }
     client.on('shardReconnecting', onLoss);
     client.on('shardDisconnect', onLoss);
-    client.on('shardResume', () => {
-        currentLoss = undefined;
+
+    // Whether there is a new session whose search has not been started yet.
+    let isSearchDue = false;
+    client.ws.on(GatewayDispatchEvents.Ready, () => {
+        inboxManager.noteConnectionReplaced();
+        isSearchDue = true;
     });
-    client.on('shardReady', () => {
-        // A socket that was already closing is replaced without a loss event.
-        const loss = currentLoss ?? noteLoss();
-        currentLoss = undefined;
-        catchUps = catchUps.then(() => catchUp(loss));
+    function startDueSearch(): void {
+        if(isSearchDue) {
+            isSearchDue = false;
+            catchUps = catchUps.then(catchUp);
+        }
+    }
+    client.on('shardReady', startDueSearch);
+    client.on('shardResume', () => {
+        inboxManager.noteConnectionResumed().catch((err: unknown) => {
+            logger.warn({ err, msg: 'Cannot record that the connection to Discord resumed: a later search can list answered messages again' });
+        });
+        startDueSearch();
     });
 }
