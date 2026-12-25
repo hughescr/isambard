@@ -2885,6 +2885,26 @@ describe('WildDuckClient', () => {
 
             await expect(client.listMessages('NonExistentFolder')).rejects.toThrow(WildDuckError);
         });
+
+        test('lists one page after a cursor, and gives the cursor for the page after it', async () => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...LIST_RESPONSE, nextCursor: 'cursor 3' }));
+
+            const page = await client.listMessagesPage('CleanInbox', { limit: 250, next: 'cursor 2' });
+
+            expect(page).toEqual({ results: LIST_RESPONSE.results, nextCursor: 'cursor 3' });
+            expect(mockFetch.mock.calls[0]?.[0]).toBe('https://wildduck-api.example.com/users/me/mailboxes/mbx-clean/messages?unseen=true&limit=250&order=asc&next=cursor+2');
+        });
+
+        test.each([['false', { nextCursor: false }], ['absent', {}]])('the last page, whose cursor is %s, has no next cursor', async (_label, last) => {
+            const client = await makeInitializedClient();
+            mockFetch.mockResolvedValueOnce(makeJsonResponse({ ...LIST_RESPONSE, ...last }));
+
+            const page = await client.listMessagesPage('CleanInbox', { next: undefined });
+
+            expect(page.nextCursor).toBeUndefined();
+            expect(mockFetch.mock.calls[0]?.[0]).toBe('https://wildduck-api.example.com/users/me/mailboxes/mbx-clean/messages?unseen=true&limit=20&order=asc');
+        });
     });
 
     // -----------------------------------------------------------------------

@@ -25,8 +25,10 @@ import {
     findingsSummary,
     newInboundPreviewMeta,
     withInboundPreviewMeta,
+    type EmailStep,
     type ProcessEmailCallbacks,
-    type WildDuckListener
+    type WildDuckListener,
+    type WildDuckListenerDeps
 } from '@/integrations/email';
 import { TokenBucketRateLimiter, type ApprovedOutboundActionBackend, type ApprovedOutboundActionWriter, type ReconnectionLoop, type ServiceHealthRegistry } from '@/services';
 import type { PersonAllowlist } from '@/storage';
@@ -276,6 +278,41 @@ export function buildEmailProcessorCallbacks(deps: BuildEmailProcessorCallbacksD
     };
 }
 
+const FAILING_STEP: Record<EmailStep, string> = {
+    read:  'the download from the mail server',
+    check: 'the safety check by the model',
+    move:  'the move out of the Inbox',
+    other: 'processing',
+};
+
+/**
+ * Tells the admin channel, and Izzy without waking them, about mail that stays in the Inbox because
+ * it fails again and again. The notices name each mail by its reference only. While the admin channel
+ * cannot take the notice, it resolves false and Izzy is not told either: the listener asks again, and
+ * so each of them hears of it once.
+ */
+export function buildStuckMailReport(deps: Pick<BuildEmailProcessorCallbacksDeps, 'adminDiscordChannelId' | 'discordCapability' | 'notify'>): WildDuckListenerDeps['onStuck'] {
+    return async (step, uids) => {
+        const references = uids.map(uid => formatMailboxMessageRef({ folder: EmailFolder.Inbox, uid })).join(', ');
+        const text = `Email keeps failing at ${FAILING_STEP[step]}: ${references}. It stays unread in the Inbox and is tried again, with pauses of up to an hour; newer email does not wait for it. If other email fails at this step too, there is no further notice until the step works again.`;
+        const delivered = await sendToAdminChannel(
+            deps.discordCapability,
+            deps.adminDiscordChannelId,
+            { content: `${text}\nYou need to do nothing now. To end the attempts, mark the email as read in your mail program.` },
+            'Failed to send the notice about failing email to admin channel'
+        );
+        if(delivered) {
+            deps.notify({
+                source: 'email',
+                wake:   false,
+                key:    `stuck:${references}`,
+                text:   `${text} You cannot read it while it is in the Inbox. The admin channel gets this notice too, so you need to do nothing.`,
+            });
+        }
+        return delivered;
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Email setup
 // ---------------------------------------------------------------------------
@@ -330,7 +367,12 @@ export async function setupEmail(options: EmailSetupOptions): Promise<EmailSetup
     const rateLimiter = new TokenBucketRateLimiter({ capacity: emailConfig.sendReservoirCapacity, refillRatePerHour: emailConfig.sendReservoirRefillRatePerHour });
 
     // Create listener (not started yet — started in clientReady handler)
-    const listener = createWildDuckListener({ wildDuckClient, processor, healthRegistry: options.healthRegistry });
+    const listener = createWildDuckListener({
+        wildDuckClient,
+        processor,
+        onStuck:        buildStuckMailReport({ adminDiscordChannelId, discordCapability, notify: options.notify }),
+        healthRegistry: options.healthRegistry,
+    });
 
     // The outbound approval operations — the only writer of an existing draft's metaData, under
     // `email-draft:<uid>` keys on the process-wide card gate — and their Discord adapter (handles
@@ -424,24 +466,26 @@ export function buildEmailApprovalCardTransport(deps: EmailApprovalCardTransport
 
 /**
  * Send a message payload to the admin Discord channel, or queue it in the outbox.
- * Errors are non-fatal — logs the provided error message and returns, also when the payload was
- * neither sent nor queued.
+ * Errors are non-fatal — logs the provided error message and resolves false, also when the payload
+ * was neither sent nor queued.
  */
 async function sendToAdminChannel(
     discordCapability: Pick<DiscordCapability, 'sendToChannel'>,
     channelId:         ChannelId,
     payload:           ChannelContent,
     errorMsg:          string
-): Promise<void> {
+): Promise<boolean> {
     try {
         const { status } = await discordCapability.sendToChannel(channelId, payload, { type: 'email_notification' });
         if(status === 'unavailable') {
             throw new ChannelNotAccessibleError(channelId);
         }
+        return true;
     } catch (err) {
         logger.error({
             error: err,
             msg:   errorMsg,
         });
+        return false;
     }
 }

@@ -15,9 +15,9 @@ export type {
 } from './types';
 export { EmailClassifier } from './classifier';
 export { EmailProcessor } from './email-processor';
-export type { ProcessEmailCallbacks } from './email-processor';
+export type { EmailStep, ProcessEmailCallbacks } from './email-processor';
 export { createWildDuckListener } from './wildduck-listener';
-export type { WildDuckListener } from './wildduck-listener';
+export type { WildDuckListener, WildDuckListenerDeps } from './wildduck-listener';
 export { WildDuckClient, isWildDuckAttachmentId } from './wildduck-client';
 export type { WildDuckAttachment, WildDuckAttachmentMeta, WildDuckMessage, WildDuckMessageAttachment, WildDuckSearchParams, WildDuckSearchRow, WildDuckThreadingHeader, WildDuckUploadPayload } from './wildduck-client';
 export { createBoundedRunner, startDraftPreview, TAILSCALE_COMMAND_TIMEOUT_MS } from './preview';
