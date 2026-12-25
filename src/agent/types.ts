@@ -68,6 +68,8 @@ export interface AssistantEvent {
         text?: string
     }
     message?: {
+        /** The same for every frame of one message. */
+        id?:      string
         content?: (Pick<TextBlock, 'type' | 'text'> | Pick<ThinkingBlock, 'type' | 'thinking'> | Pick<ToolUseBlock, 'type' | 'id' | 'name' | 'input'>)[]
     }
 }
