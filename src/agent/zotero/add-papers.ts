@@ -7,8 +7,9 @@
  * then the PDFs through `storePdfs` (one create, per-file upload, one cleanup).
  *
  * Duplicates are found by identity keys (DOI, arXiv id, URL) compared against a complete transient
- * scan of the library, because Zotero's search does not look at DOI, archiveID, url or extra. If the
- * scan fails nothing is created. The whole call holds the shared lock, so the two sessions cannot
+ * scan of the library, because Zotero's search does not look at DOI, archiveID, url or extra. An item
+ * added by a link that led to another address keeps the link in `extra`, as a key too. If the scan
+ * fails nothing is created. The whole call holds the shared lock, so the two sessions cannot
  * race between the scan and the create. An item that a person adds in between is not seen.
  */
 
@@ -23,6 +24,7 @@ import {
     normalizeArxivId,
     normalizeDoi,
     parseCitationMeta,
+    requestedUrlLine,
     urlIdentityKey,
     zoteroTimestamp,
     type ArxivId,
@@ -199,6 +201,19 @@ function pdfDocument(finalUrl: string, accessDate: string): MappedItem {
     };
 }
 
+/**
+ * `item` with the requested `url` noted at the end of `extra` when it led to another address
+ * (`finalUrl`). The link may lead elsewhere next time, also to a PDF that names no identifier.
+ */
+function withRequestedUrl(item: MappedItem, url: string, finalUrl: string): MappedItem {
+    if(urlIdentityKey(url) === urlIdentityKey(finalUrl)) {
+        return item;
+    }
+    const line = requestedUrlLine(url);
+    const { extra } = item.fields;
+    return { ...item, fields: { ...item.fields, extra: extra === undefined ? line : `${extra}\n${line}` } };
+}
+
 /** Round 1 (batched DOIs, arXiv ids, pages) and round 2 (identifiers the pages named), then one resolution per input. */
 async function resolveAll(deps: AddPapersDeps, parsed: Parsed[], stage: StagePdf | undefined): Promise<Resolution[]> {
     // Stryker disable next-line LlmLogical: p.doi is a normalizeDoi result (non-empty), so `&& p.doi` is always true after the kind test. (A `.trim()` before `.toLowerCase()` is equally a no-op, but it is a method mutant on the expression that also has observable ones, so it is left to survive.)
@@ -251,7 +266,7 @@ function resolveUrlInput(url: string, page: Page, id: ReturnType<typeof pageIden
         return { status: 'failed', error: page.error };
     }
     if(page.kind === 'pdf') {
-        return withKeys(pdfDocument(page.finalUrl, accessDate), [urlIdentityKey(url)], page.directPdf);
+        return withKeys(withRequestedUrl(pdfDocument(page.finalUrl, accessDate), url, page.finalUrl), [], page.directPdf);
     }
     const { meta } = page;
     let resolved: MappedItem | Resolution | undefined;
@@ -264,9 +279,10 @@ function resolveUrlInput(url: string, page: Page, id: ReturnType<typeof pageIden
         identifierKey = arxivKey(id.arxiv);
     }
     // An identifier the page names but Crossref/arXiv cannot resolve falls back to the page's own metadata.
-    const mapped = resolved !== undefined && 'itemType' in resolved ? resolved : meta.item;
+    const mapped = withRequestedUrl(resolved !== undefined && 'itemType' in resolved ? resolved : meta.item, url, page.finalUrl);
     const pdfCandidates = [...new Set([...mapped.pdfCandidates, ...meta.item.pdfCandidates])];
-    return withKeys({ ...mapped, pdfCandidates }, [urlIdentityKey(url), urlIdentityKey(page.finalUrl), identifierKey]);
+    // The requested link needs no key here: it is the final address, or `extra` notes it.
+    return withKeys({ ...mapped, pdfCandidates }, [urlIdentityKey(page.finalUrl), identifierKey]);
 }
 
 /** Union-find over shared identity keys: each input's representative is the first input it shares a key with, transitively. */

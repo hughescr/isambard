@@ -3,17 +3,7 @@
  * HTML from Izzy (or from anything Izzy read) ever reaches a note.
  */
 
-const ESCAPES: Readonly<Record<string, string>> = {
-    '&':  '&amp;',
-    '<':  '&lt;',
-    '>':  '&gt;',
-    '"':  '&quot;',
-    '\'': '&#39;',
-};
-
-function escapeHtml(text: string): string {
-    return text.replaceAll(/[&<>"']/g, character => ESCAPES[character]!);
-}
+import { escape } from 'lodash-es';
 
 /**
  * Escapes `& < > " '`, splits paragraphs on blank lines into `<p>` elements, and turns the single
@@ -25,6 +15,6 @@ export function textToNoteHtml(text: string): string {
         .split(/\n[ \t]*\n/)
         .map(paragraph => paragraph.trim())
         .filter(paragraph => paragraph !== '')
-        .map(paragraph => `<p>${paragraph.split('\n').map(line => escapeHtml(line.trim())).join('<br>')}</p>`)
+        .map(paragraph => `<p>${paragraph.split('\n').map(line => escape(line.trim())).join('<br>')}</p>`)
         .join('');
 }

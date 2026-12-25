@@ -9,6 +9,7 @@ export {
     classifyUrl,
     doiIdentityKey,
     urlIdentityKey,
+    requestedUrlLine,
     identityKeys,
     type ArxivId,
     type ClassifiedUrl,

@@ -27,9 +27,6 @@ ignores:
   - 'tests/unit/integrations/discord/channel-registry/manager-extra.test.ts'
   - 'tests/unit/integrations/discord/message-coordinator.test.ts'
   - 'tests/unit/integrations/discord/presence/status-generator-idle.test.ts'
-  - 'tests/unit/integrations/zotero/client.llm.test.ts'
-  - 'tests/unit/integrations/zotero/metadata.llm.test.ts'
-  - 'tests/unit/integrations/zotero/request.llm.test.ts'
   - 'tests/unit/utils/retry/classifier.test.ts'
 
 rule:

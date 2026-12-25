@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from 'bun:test';
+import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
 import { z } from 'zod';
 import {
     API,
@@ -23,27 +23,22 @@ import {
     ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
-import { ZoteroRequester, type ZoteroMethod, type ZoteroTarget } from '@/integrations/zotero/request';
+import { ZoteroRequester, intHeader, type ZoteroMethod, type ZoteroTarget } from '@/integrations/zotero/request';
 
 const ITEMS: ZoteroTarget = { scope: 'library', path: '/items' };
 
 function setup(handler: FakeHandler, options: { clock?: FakeClock, maxWaitMs?: number } = {}) {
     const clock = options.clock ?? fakeClock();
     const { fetch, calls } = recordingFetch(handler, clock);
-    const signals: number[] = [];
     const requester = new ZoteroRequester({
-        apiKey:        TEST_API_KEY,
-        groupId:       6_692_257,
+        apiKey:  TEST_API_KEY,
+        groupId: 6_692_257,
         fetch,
-        sleep:         clock.sleep,
-        now:           clock.now,
-        timeoutSignal: (ms) => {
-            signals.push(ms);
-            return new AbortController().signal;
-        },
+        sleep:   clock.sleep,
+        now:     clock.now,
         ...options.maxWaitMs === undefined ? {} : { maxWaitMs: options.maxWaitMs },
     });
-    return { requester, calls, clock, signals };
+    return { requester, calls, clock };
 }
 
 async function caught(promise: Promise<unknown>): Promise<unknown> {
@@ -62,6 +57,25 @@ function expectNoKey(error: unknown): void {
     expect(JSON.stringify((error as ZoteroError).context ?? {})).not.toContain(TEST_API_KEY);
 }
 
+afterEach(() => {
+    jest.restoreAllMocks();
+});
+
+describe('intHeader', () => {
+    test.each([
+        ['0', 0],
+        ['9', 9],
+        ['0099', 99],
+        ['1234567', 1_234_567],
+        ['abc123', undefined],
+        ['12a', undefined],
+        ['', undefined],
+        [undefined, undefined],
+    ])('reads %p as %p: only a whole decimal number counts', (value, expected) => {
+        expect(intHeader(new Headers(value === undefined ? {} : { 'X-Count': value }), 'X-Count')).toBe(expected);
+    });
+});
+
 describe('ZoteroRequester construction and URLs', () => {
     test('sends the key, API version and user agent to a URL under the group', async () => {
         const { requester, calls } = setup(() => json([]));
@@ -75,6 +89,8 @@ describe('ZoteroRequester construction and URLs', () => {
         expect(calls[0].headers.get('Zotero-API-Version')).toBe('3');
         expect(calls[0].headers.get('User-Agent')).toBe('Isambard (+https://github.com/hughescr/isambard)');
         expect(calls[0].init.redirect).toBe('follow');
+        expect(calls[0].bodyText).toBeUndefined();
+        expect(calls[0].headers.get('Content-Type')).toBeNull();
     });
 
     test('the only global endpoint is the item template', async () => {
@@ -85,46 +101,72 @@ describe('ZoteroRequester construction and URLs', () => {
         expect(calls[0].url).toBe(`${API}/items/new?itemType=book`);
     });
 
-    test('a custom base URL is used as given', async () => {
+    test.each([
+        ['an absent', undefined, 'https://api.zotero.org/groups/5/items'],
+        ['an empty', '', 'https://api.zotero.org/groups/5/items'],
+        ['a given', 'https://zotero.test', 'https://zotero.test/groups/5/items'],
+    ])('with %s base URL the request goes to the right host', async (_label, baseUrl, expected) => {
         const clock = fakeClock();
         const { fetch, calls } = recordingFetch(() => json([]), clock);
-        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 5, baseUrl: 'https://zotero.test', fetch, sleep: clock.sleep, now: clock.now });
+        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 5, baseUrl, fetch, sleep: clock.sleep, now: clock.now });
 
         await requester.request('GET', ITEMS, { idempotent: true });
 
-        expect(calls[0].url).toBe('https://zotero.test/groups/5/items');
+        expect(calls.map(call => call.url)).toEqual([expected]);
         expect(requester.groupId).toBe(5);
     });
 
-    test.each([0, -1, 1.5, Number.NaN])('rejects group id %p', (groupId) => {
-        expect(() => new ZoteroRequester({ apiKey: TEST_API_KEY, groupId })).toThrow(InvariantViolationError);
+    test.each([0, -1, 1.5, Number.NaN, 2 ** 53, 1e300])('rejects group id %p', (groupId) => {
+        expect(() => new ZoteroRequester({ apiKey: TEST_API_KEY, groupId })).toThrow(new InvariantViolationError('ZoteroRequester', `groupId must be a positive integer, got ${groupId}`));
     });
 
     test.each([
         ['no leading slash', 'items'],
+        ['a slash that does not lead', 'a/items'],
         ['a parent segment', '/items/../../users/1/items'],
         ['an embedded URL', '/items?x=https://evil.test/'],
     ])('rejects a library path with %s, sending nothing', async (_label, path) => {
         const { requester, calls } = setup(() => json([]));
 
-        expect(await caught(requester.request('GET', { scope: 'library', path }, { idempotent: true }))).toBeInstanceOf(InvariantViolationError);
+        const error = await caught(requester.request('GET', { scope: 'library', path }, { idempotent: true })) as InvariantViolationError;
+
+        expect(error).toBeInstanceOf(InvariantViolationError);
+        expect(error.message).toBe(`Invariant violated in ZoteroRequester: invalid library path "${path}"`);
         expect(calls).toHaveLength(0);
     });
 
-    test('rejects any schema path but /items/new, and an unknown scope', async () => {
+    test.each([
+        ['a single dot', '/items/ABCD2345.json'],
+        ['a colon and one slash', '/items/x:/y'],
+    ])('accepts a library path with %s', async (_label, path) => {
         const { requester, calls } = setup(() => json([]));
 
-        expect(await caught(requester.request('GET', { scope: 'schema', path: '/itemTypes' } as unknown as ZoteroTarget, { idempotent: true }))).toBeInstanceOf(InvariantViolationError);
-        expect(await caught(requester.request('GET', { scope: 'users', path: '/items' } as unknown as ZoteroTarget, { idempotent: true }))).toBeInstanceOf(InvariantViolationError);
+        await requester.request('GET', { scope: 'library', path }, { idempotent: true });
+
+        expect(calls.map(call => call.url)).toEqual([`${LIBRARY}${path}`]);
+    });
+
+    test.each([
+        { scope: 'schema', path: '/itemTypes' },
+        { scope: 'users', path: '/items' },
+        { scope: 'users', path: '/items/new' },
+    ])('rejects $scope $path: only the library and /items/new exist', async (target) => {
+        const { requester, calls } = setup(() => json([]));
+
+        const error = await caught(requester.request('GET', target as unknown as ZoteroTarget, { idempotent: true })) as InvariantViolationError;
+
+        expect(error).toBeInstanceOf(InvariantViolationError);
+        expect(error.message).toBe('Invariant violated in ZoteroRequester: only the group library and /items/new may be requested');
         expect(calls).toHaveLength(0);
     });
 
     test.each(['DELETE', 'PUT', 'delete'])('has no %s verb, even through a cast', async (method) => {
         const { requester, calls } = setup(() => json([]));
 
-        const error = await caught(requester.request(method as ZoteroMethod, ITEMS, { idempotent: false }));
+        const error = await caught(requester.request(method as ZoteroMethod, ITEMS, { idempotent: false })) as InvariantViolationError;
 
         expect(error).toBeInstanceOf(InvariantViolationError);
+        expect(error.message).toBe(`Invariant violated in ZoteroRequester: method ${method} is not allowed`);
         expect(calls).toHaveLength(0);
     });
 
@@ -158,8 +200,8 @@ describe('ZoteroRequester bodies and responses', () => {
         expect(calls[0].headers.get('Content-Type')).toBe('application/x-www-form-urlencoded');
     });
 
-    test('parses the body with the schema, plus the library version and total results', async () => {
-        const { requester } = setup(() => json([{ a: 1 }], { headers: { 'Last-Modified-Version': '17', 'Total-Results': '240' } }));
+    test('parses the body with the schema, dropping unknown keys, plus the library version and total results', async () => {
+        const { requester } = setup(() => json([{ a: 1, extra: 2 }], { headers: { 'Last-Modified-Version': '17', 'Total-Results': '240' } }));
 
         const response = await requester.request('GET', ITEMS, { idempotent: true, schema: z.array(z.object({ a: z.number() })) });
 
@@ -170,14 +212,13 @@ describe('ZoteroRequester bodies and responses', () => {
         expect(response.headers.get('Total-Results')).toBe('240');
     });
 
-    test('non-numeric or missing version headers are undefined; an empty or 204 body is undefined', async () => {
+    test('non-numeric or missing version headers leave their keys out; an empty or 204 body is undefined', async () => {
         const responses = [status(204, '', { 'Last-Modified-Version': 'abc' }), status(200, ''), json({ x: 1 }, { headers: { 'Total-Results': '12a' } })];
         const { requester } = setup(() => responses.shift()!);
 
         const noContent = await requester.request('POST', ITEMS, { idempotent: false });
         expect(noContent.body).toBeUndefined();
-        expect(noContent.libraryVersion).toBeUndefined();
-        expect(noContent.totalResults).toBeUndefined();
+        expect(Object.keys(noContent)).toEqual(['status', 'headers', 'body']);
         const empty = await requester.request('GET', ITEMS, { idempotent: true });
         expect(empty.body).toBeUndefined();
         const unparsed = await requester.request('GET', ITEMS, { idempotent: true });
@@ -204,62 +245,31 @@ describe('ZoteroRequester bodies and responses', () => {
 
         const notJson = await caught(requester.request('GET', ITEMS, { idempotent: true }));
         expect((notJson as ZoteroError).message).toBe('unexpected Zotero response shape from /items (not JSON)');
+        expect((notJson as ZoteroError).context).toEqual({ path: '/items' });
     });
 
-    test('uses the request timeout, or the file timeout for file transfers', async () => {
-        const { requester, signals } = setup(() => json([]));
+    test('without an injected clock a wait is slept off against Date.now', async () => {
+        const start = 1_800_000_000_000;
+        let time = start;
+        jest.spyOn(Date, 'now').mockImplementation(() => time);
+        const sleeps: number[] = [];
+        const responses = [status(429, '', { 'Retry-After': '2' }), json([])];
+        const { fetch, calls } = recordingFetch(() => responses.shift()!);
+        const sleep = async (ms: number) => {
+            sleeps.push(ms);
+            // A clock that never moves would loop here forever; fail instead.
+            if(sleeps.length > 5) {
+                throw new Error('the clock is not advancing');
+            }
+            time += ms;
+        };
 
-        await requester.request('GET', ITEMS, { idempotent: true });
-        await requester.request('GET', ITEMS, { idempotent: true, file: true });
+        const response = await new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 5, fetch, sleep }).request('GET', ITEMS, { idempotent: true });
 
-        expect(signals).toEqual([30_000, 120_000]);
-    });
-
-    test('custom timeouts are honoured', async () => {
-        const clock = fakeClock();
-        const { fetch } = recordingFetch(() => json([]), clock);
-        const signals: number[] = [];
-        const requester = new ZoteroRequester({
-            apiKey:           TEST_API_KEY,
-            groupId:          1,
-            fetch,
-            sleep:            clock.sleep,
-            now:              clock.now,
-            requestTimeoutMs: 5,
-            fileTimeoutMs:    6,
-            timeoutSignal:    (ms) => {
-                signals.push(ms);
-                return new AbortController().signal;
-            },
-        });
-
-        await requester.request('GET', ITEMS, { idempotent: true });
-        await requester.request('GET', ITEMS, { idempotent: true, file: true });
-
-        expect(signals).toEqual([5, 6]);
-    });
-
-    test('without an injected clock the shared deadline runs on wall-clock time', async () => {
-        const { fetch, calls } = recordingFetch(() => json([], { headers: { Backoff: '90' } }));
-        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 1, fetch });
-
-        await requester.request('GET', ITEMS, { idempotent: true });
-        const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroRateLimitError;
-
-        expect(error.overBudget).toBe(true);
-        expect(error.retryAfterMs).toBeGreaterThan(89_000);
-        expect(error.retryAfterMs).toBeLessThanOrEqual(90_000);
-        expect(calls).toHaveLength(1);
-    });
-
-    test('without a timeout seam the fetch still gets an abort signal', async () => {
-        const clock = fakeClock();
-        const { fetch, calls } = recordingFetch(() => json([]), clock);
-        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 1, fetch, sleep: clock.sleep, now: clock.now });
-
-        await requester.request('GET', ITEMS, { idempotent: true });
-
-        expect(calls[0].init.signal).toBeInstanceOf(AbortSignal);
+        expect(response.status).toBe(200);
+        expect(calls).toHaveLength(2);
+        expect(sleeps).toHaveLength(2);
+        expect(time).toBe(start + 2000);
     });
 });
 
@@ -267,6 +277,7 @@ describe('ZoteroRequester error mapping', () => {
     test.each([
         [400, ZoteroError, 'ZoteroError'],
         [428, ZoteroError, 'ZoteroError'],
+        [499, ZoteroError, 'ZoteroError'],
         [401, ZoteroAuthError, 'ZoteroAuthError'],
         [403, ZoteroAuthError, 'ZoteroAuthError'],
         [404, ZoteroNotFoundError, 'ZoteroNotFoundError'],
@@ -283,6 +294,14 @@ describe('ZoteroRequester error mapping', () => {
         expect((error as Error).name).toBe(name);
         expect(calls).toHaveLength(1);
         expectNoKey(error);
+    });
+
+    test('HTTP 399 is an ordinary response', async () => {
+        const { requester } = setup(() => status(399));
+
+        const response = await requester.request('GET', ITEMS, { idempotent: true });
+
+        expect(response.status).toBe(399);
     });
 
     test('messages and contexts carry status, path and body text', async () => {
@@ -313,7 +332,7 @@ describe('ZoteroRequester error mapping', () => {
         const conflict = await post() as ZoteroVersionConflictError;
         expect(conflict.message).toBe('Zotero rejected a version precondition on /items (HTTP 412): Item has been modified');
         expect(conflict.context).toEqual({ currentVersion: 15, path: '/items' });
-        expect((await post() as ZoteroVersionConflictError).context).toEqual({ path: '/items' });
+        expect((await post() as ZoteroVersionConflictError).context).toStrictEqual({ path: '/items' });
 
         const quota = await post() as ZoteroQuotaError;
         expect(quota.message).toBe('Zotero storage is full or the file exceeds the plan limit; Craig owns the storage plan (HTTP 413)');
@@ -324,8 +343,8 @@ describe('ZoteroRequester error mapping', () => {
         expect(server.context).toEqual({ status: 500, idempotent: false, path: '/items' });
     });
 
-    test('the body in an error message is capped at 500 characters', async () => {
-        const { requester } = setup(() => status(400, 'x'.repeat(2000)));
+    test('an error message carries the first 500 characters of the body', async () => {
+        const { requester } = setup(() => status(400, `${'x'.repeat(500)}TAIL`));
 
         const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroError;
 
@@ -436,6 +455,18 @@ describe('ZoteroRequester rate limits and the shared deadline', () => {
         }
     });
 
+    test('a rate limit is waited out although discarding its answer fails', async () => {
+        const cancel = mock(() => Promise.reject(new Error('cancel exploded')));
+        const responses = [new Response(new ReadableStream({ cancel }), { status: 429, headers: { 'Retry-After': '1' } }), json({ ok: true })];
+        const { requester, calls } = setup(() => responses.shift()!);
+
+        const response = await requester.request('GET', ITEMS, { idempotent: true });
+
+        expect(response.body).toEqual({ ok: true });
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(calls).toHaveLength(2);
+    });
+
     test('a 503 is a rate limit too, and a missing Retry-After waits one second', async () => {
         const responses = [status(503), json({ ok: true })];
         const { requester, calls } = setup(() => responses.shift()!);
@@ -454,6 +485,60 @@ describe('ZoteroRequester rate limits and the shared deadline', () => {
         expect(error.context).toEqual({ retryAfterMs: 1000, overBudget: false });
         expect(error.message).toBe('Zotero rate-limited /items (HTTP 503); retry after ~1s');
         expect(calls).toHaveLength(3);
+    });
+
+    test('the first request is free only from time 0 on', async () => {
+        const { requester, clock } = setup(() => json([]));
+        clock.advance(-0.5);
+
+        await requester.request('GET', ITEMS, { idempotent: true });
+
+        expect(clock.sleeps).toEqual([0.5]);
+    });
+
+    test('a last millisecond of Backoff is still waited out', async () => {
+        const responses = [json([], { headers: { Backoff: '1' } }), json([])];
+        const { requester, clock } = setup(() => responses.shift()!);
+
+        await requester.request('GET', ITEMS, { idempotent: true });
+        clock.advance(999);
+        await requester.request('GET', ITEMS, { idempotent: true });
+
+        expect(clock.sleeps).toEqual([1]);
+    });
+
+    test('one millisecond over the default 60-second budget is refused', async () => {
+        const { requester, calls, clock } = setup(() => json([], { headers: { Backoff: '61' } }));
+
+        await requester.request('GET', ITEMS, { idempotent: true });
+        clock.advance(999);
+        const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroRateLimitError;
+
+        expect(error).toBeInstanceOf(ZoteroRateLimitError);
+        expect(error.context).toEqual({ retryAfterMs: 60_001, overBudget: true });
+        expect(calls).toHaveLength(1);
+    });
+
+    test.each([
+        ['9', 0, 9],
+        ['10', 991, 10],
+    ])('after a Backoff of %s s and %d ms the refusal asks for ~%d s, rounded up', async (backoff, elapsed, seconds) => {
+        const { requester, clock } = setup(() => json([], { headers: { Backoff: backoff } }), { maxWaitMs: 5000 });
+
+        await requester.request('GET', ITEMS, { idempotent: true });
+        clock.advance(elapsed);
+        const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroRateLimitError;
+
+        expect(error.message).toBe(`Zotero asked us to wait ~${seconds}s before the next request to /items; try again later`);
+    });
+
+    test('the rate-limit message rounds up even when float division is inexact', async () => {
+        const { requester } = setup(() => status(429, '', { 'Retry-After': '691255716708088' }));
+
+        const error = await caught(requester.request('GET', ITEMS, { idempotent: true })) as ZoteroRateLimitError;
+
+        expect(error).toBeInstanceOf(ZoteroRateLimitError);
+        expect(error.message).toBe('Zotero rate-limited /items (HTTP 429); retry after ~691255716708089s');
     });
 
     test('a Backoff exactly at the budget still waits', async () => {
@@ -648,27 +733,28 @@ describe('ZoteroRequester raw and external requests', () => {
     });
 
     test('external requests carry no Zotero headers and follow redirects', async () => {
-        const { requester, calls, signals } = setup(() => status(201));
+        const { requester, calls } = setup(() => status(201, 'stored'));
 
         const body = new Uint8Array([1, 2, 3]);
         const response = await requester.external('POST', 'https://storage.test/upload', { idempotent: true, headers: { 'Content-Type': 'application/pdf' }, body });
 
         expect(response.status).toBe(201);
+        expect(await response.text()).toBe('stored');
         expect(calls[0].url).toBe('https://storage.test/upload');
         expect(calls[0].headers.get('Zotero-API-Key')).toBeNull();
         expect(calls[0].headers.get('Zotero-API-Version')).toBeNull();
         expect(calls[0].headers.get('Content-Type')).toBe('application/pdf');
         expect(calls[0].bodyBytes).toEqual(body);
         expect(calls[0].init.redirect).toBe('follow');
-        expect(signals).toEqual([120_000]);
     });
 
-    test('external requests return client errors to the caller unmapped', async () => {
-        const { requester } = setup(() => status(400, 'bad policy'));
+    test.each([400, 499])('external requests return the client error %d to the caller unmapped', async (code) => {
+        const { requester } = setup(() => status(code, 'bad policy'));
 
         const response = await requester.external('POST', 'https://storage.test/upload', { idempotent: true });
 
-        expect(response.status).toBe(400);
+        expect(response.status).toBe(code);
+        expect(await response.text()).toBe('bad policy');
     });
 
     test('external 5xx is retried when idempotent and 429 is a rate limit', async () => {
@@ -681,20 +767,23 @@ describe('ZoteroRequester raw and external requests', () => {
         expect(calls).toHaveLength(3);
     });
 
-    test('an external 5xx that persists is a ZoteroServerError naming the storage host', async () => {
+    test('an external 5xx that persists is a ZoteroServerError naming the storage host and port', async () => {
         const { requester } = setup(() => status(502, 'upstream'));
 
-        const error = await caught(requester.external('GET', 'https://storage.test/f?sig=secret', { idempotent: true })) as ZoteroServerError;
+        const error = await caught(requester.external('GET', 'https://storage.test:8443/f?sig=secret', { idempotent: true })) as ZoteroServerError;
 
-        expect(error.message).toBe('Zotero server error on storage.test (HTTP 502): upstream');
-        expect(error.context).toEqual({ status: 502, idempotent: true, path: 'storage.test' });
+        expect(error).toBeInstanceOf(ZoteroServerError);
+        expect(error.message).toBe('Zotero server error on storage.test:8443 (HTTP 502): upstream');
+        expect(error.context).toEqual({ status: 502, idempotent: true, path: 'storage.test:8443' });
     });
 
-    test('external requests refuse anything but https', async () => {
+    test.each(['http://storage.test/f', 'not a url'])('external requests refuse %p: only https is allowed', async (url) => {
         const { requester, calls } = setup(() => status(201));
 
-        expect(await caught(requester.external('GET', 'http://storage.test/f', { idempotent: true }))).toBeInstanceOf(InvariantViolationError);
-        expect(await caught(requester.external('GET', 'not a url', { idempotent: true }))).toBeInstanceOf(InvariantViolationError);
+        const error = await caught(requester.external('GET', url, { idempotent: true })) as InvariantViolationError;
+
+        expect(error).toBeInstanceOf(InvariantViolationError);
+        expect(error.message).toBe('Invariant violated in ZoteroRequester.external: storage URLs must be absolute https URLs');
         expect(calls).toHaveLength(0);
     });
 });
@@ -720,33 +809,22 @@ describe('ZoteroRequester default deadline', () => {
         return { signal: await inFlight, settled };
     }
 
-    test('aborts a request at exactly requestTimeoutMs, not a millisecond earlier', async () => {
+    test.each<[string, number, { requestTimeoutMs?: number, fileTimeoutMs?: number }, (requester: ZoteroRequester) => Promise<unknown>]>([
+        ['an API call, by default', 30_000, {}, async requester => requester.request('GET', ITEMS, { idempotent: false })],
+        ['a file, by default', 120_000, {}, async requester => requester.requestRaw('GET', ITEMS, { idempotent: false, file: true })],
+        ['a storage request, by default', 120_000, {}, async requester => requester.external('GET', 'https://storage.test/f', { idempotent: false })],
+        ['an API call, as configured', 700, { requestTimeoutMs: 700, fileTimeoutMs: 800 }, async requester => requester.request('GET', ITEMS, { idempotent: false })],
+        ['a file, as configured', 800, { requestTimeoutMs: 700, fileTimeoutMs: 800 }, async requester => requester.requestRaw('GET', ITEMS, { idempotent: false, file: true })],
+    ])('aborts %s, after exactly %d ms', async (_label, timeoutMs, configured, run) => {
         jest.useFakeTimers();
-        const { signal, settled } = await startHungRequest({ requestTimeoutMs: 700 }, async requester => requester.request('GET', ITEMS, { idempotent: false }));
+        const { signal, settled } = await startHungRequest(configured, run);
 
-        jest.advanceTimersByTime(699);
+        jest.advanceTimersByTime(timeoutMs - 1);
         expect(signal.aborted).toBe(false);
         jest.advanceTimersByTime(1);
 
         expect(signal.aborted).toBe(true);
         expect(await settled).toBeInstanceOf(ZoteroServerError);
-    });
-
-    test('defaults to 30 seconds for an API call and 120 seconds for a file', async () => {
-        jest.useFakeTimers();
-        const api = await startHungRequest({}, async requester => requester.request('GET', ITEMS, { idempotent: false }));
-        jest.advanceTimersByTime(29_999);
-        expect(api.signal.aborted).toBe(false);
-        jest.advanceTimersByTime(1);
-        expect(api.signal.aborted).toBe(true);
-        await api.settled;
-
-        const file = await startHungRequest({}, async requester => requester.requestRaw('GET', ITEMS, { idempotent: false, file: true }));
-        jest.advanceTimersByTime(119_999);
-        expect(file.signal.aborted).toBe(false);
-        jest.advanceTimersByTime(1);
-        expect(file.signal.aborted).toBe(true);
-        await file.settled;
     });
 
     test('leaves no deadline timer armed after a parsed request', async () => {

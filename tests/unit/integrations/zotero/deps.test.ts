@@ -35,6 +35,14 @@ describe('createZoteroDeps', () => {
         expect(calls[1].url).toStartWith('https://export.arxiv.org/api/query?');
     });
 
+    test('without a mailto the Crossref User-Agent names none', async () => {
+        const { fetch, calls } = recordingFetch(() => json(okFixture));
+
+        await createZoteroDeps(CONFIG, { fetch }).metadata.lookupDois(['10.1038/nature14539']);
+
+        expect(calls[0].headers.get('User-Agent')).toBe('Isambard (+https://github.com/hughescr/isambard)');
+    });
+
     test('the injected clock drives arXiv spacing', async () => {
         const clock = fakeClock();
         const { fetch } = recordingFetch(() => new Response('<feed></feed>', { status: 200 }));
