@@ -59,16 +59,18 @@ export interface CompactionGuard {
      */
     onTurnEnd:            (args: { isCurrent: () => boolean, isIdle: () => boolean }) => Promise<void>
     /**
-     * Call for every raw SDK frame observed, in order. Only has an effect while a compaction is
-     * in flight: releases on `compact_boundary` (success), on the `error-compacting-conversation`
-     * notification (failure), and on any `result` frame — the `/compact` turn's own answer, when
-     * nothing else already released the hold (failure, `'no-boundary'`).
+     * Call for every raw SDK frame observed, in order. Releases a compaction in flight on
+     * `compact_boundary` (success), on the `error-compacting-conversation` notification (failure;
+     * reported whoever started the compaction), and on any `result` frame — the `/compact` turn's
+     * own answer, when nothing else already released the hold (failure, `'no-boundary'`).
      */
     onFrame:              (frame: SDKMessage) => void
     /** Call when the PostCompact hook reports a finished compaction (not itself a stream frame). Releases as success. */
     onCompactionFinished: () => void
     /** Call when the session is replaced: a compaction in flight ended with it (failure, `'session-replaced'`). */
     onSessionReplaced:    () => void
+    /** Call at the final shutdown: drops a compaction in flight and its timer, and reports nothing. */
+    cancel:               () => void
     /** The percentage {@link onTurnEnd} currently compares context usage against. */
     getThresholdPercent:  () => number
     /**
@@ -94,15 +96,23 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
     /** Identifies the newest usage poll; an older one's answer is out of date. */
     let latestPoll: symbol | undefined;
 
-    function release(reason: 'success' | CompactionFailureReason): void {
-        if(!inFlight) {
-            return;
-        }
+    function cancel(): void {
         inFlight = false;
         if(ceilingTimer !== undefined) {
             clock.clearTimer(ceilingTimer);
             ceilingTimer = undefined;
         }
+    }
+
+    function release(reason: 'success' | CompactionFailureReason): void {
+        if(!inFlight) {
+            // Also ends a compaction that only the PreCompact hook reported; without one the conductor ignores it.
+            if(reason === 'notification') {
+                compactionFailed(reason);
+            }
+            return;
+        }
+        cancel();
         if(reason === 'success') {
             nextBackoffSkips = 1;
             // Stryker disable next-line NumberLiteralValue: skipRemaining is only read via `> 0`, where reset values 0 and -1 are indistinguishable.
@@ -183,6 +193,8 @@ export function createCompactionGuard(params: CreateCompactionGuardParams): Comp
         onSessionReplaced(): void {
             release('session-replaced');
         },
+
+        cancel,
 
         getThresholdPercent(): number {
             return thresholdPercentCell;

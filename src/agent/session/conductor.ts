@@ -162,6 +162,11 @@ function isRootAssistantFrame(frame: SDKMessage): boolean {
     return frame.type === 'assistant' && frame.parent_tool_use_id === null;
 }
 
+/** True for a frame that comes before the first assistant message of a turn: SDK 0.3.354 starts each one, also that of a quiet message, with a `system/init`. */
+function isSdkAtWork(frame: SDKMessage): boolean {
+    return frame.type === 'system' && (frame.subtype === 'init' || frame.subtype === 'thinking_tokens');
+}
+
 /**
  * An announcement of a turn that the SDK starts itself: the end of background work (a wake, R2) or
  * a peer message (session-peers block 2).
@@ -469,7 +474,7 @@ export interface Conductor {
      * the conductor closes the current handle and reopens it with `resume` and freshly built
      * options. The reopen runs at the next idle point — no turn running —
      * once the old session's background work is done (#97):
-     * no background task still running, no SDK-started wake or peer turn still pending adoption,
+     * no background task still running, no SDK-started turn still without its first assistant message,
      * and no task finished within the last few seconds (its result may still be on its way; see
      * `REOPEN_WAKE_SETTLE_MS`). Closing the session would kill that work or lose its result. The
      * wait for background work is bounded by `config.reopenTaskWaitMs` from the first request
@@ -548,6 +553,7 @@ export interface Conductor {
      */
     deliver:                       (envelopeId: string, send: () => Promise<SendOutcome>) => Promise<DeliverResult>
     interruptCurrent:              (options?: InterruptCurrentOptions) => Promise<void>
+    /** Reports every frame with the id of the current turn (`'none'` without one), except those of a turn that the SDK runs ahead of the current turn's message. */
     subscribeTurn:                 (handler: (turnId: string, frame: SDKMessage) => void) => () => void
     /** A snapshot of the conductor's state; its `lifecycle` is a projection with a fixed precedence (see `currentLifecycle` in `createConductor`). */
     status:                        () => ConductorStatus
@@ -674,6 +680,9 @@ function isHandedOn(frame: ResultFrame): boolean {
 
 /** What a turn that the host pushed fails with when its session has sent nothing for {@link TURN_SILENCE_LIMIT_MS} (#273). */
 const SILENT_TURN_ERROR = `The session sent nothing for this turn for ${TURN_SILENCE_LIMIT_MS / 60_000} minutes`;
+
+/** What a `/compact` fails with when its session ends before it does. */
+const LOST_COMPACT_ERROR = 'The session process ended during /compact; it is not sent again';
 
 /**
  * The error an SDK-started (adopted) turn settles with when a crash cuts it off (#99). Such a
@@ -840,6 +849,11 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * cleared when a new session opens, which has nothing left to wake.
      */
     let wakeSettleFrom: number | undefined;
+    /**
+     * True from a frame that shows the SDK at work ({@link isSdkAtWork}) until the next result: the
+     * SDK works on something, although no assistant message may have come yet.
+     */
+    let sdkAtWork = false;
     /**
      * Accumulate-only envelopes appended while a reopen was in flight, flushed onto the
      * replacement session's queue once it opens. Buffered rather than dropped because the caller's
@@ -1403,7 +1417,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         if(frame.subtype === 'success') {
-            settleQuiet(frame, turn);
+            settleQuiet(turn);
             item.deferred.resolve({ ...settled, status: 'completed', response: frame.result });
             return;
         }
@@ -1772,9 +1786,27 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
+    /**
+     * Adds `frame` to the progress of its turn, and reports it to the subscribers, unless it belongs
+     * to a turn that the SDK runs ahead of the current turn's message: they would take it for work
+     * on that message. The SDK names the message on the first frames of its own turn, so work
+     * without the name is another turn's, also when no announcement of it is known.
+     */
+    function trackProgress(frame: SDKMessage): void {
+        const ahead = turnAhead();
+        if(currentTurn?.wireUuid !== undefined && !currentTurn.started && (sdkAtWork || ahead !== undefined)) {
+            ahead?.tracker?.update(frame);
+            return;
+        }
+        currentTurn?.tracker.update(frame);
+        notifyTurnSubscribers(frame);
+    }
+
     function onFrame(frame: SDKMessage): void {
         if(frame.type === 'result') {
+            sdkAtWork = false;
             const endsCurrent = endsCurrentTurn(frame);
+            consumeNamedQuiet(frame, endsCurrent ? currentTurn : null);
             // A notice that was handed on had no turn of its own.
             if(!isHandedOn(frame)) {
                 forgetPassedOver();
@@ -1783,6 +1815,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
                 return;
             }
         } else {
+            sdkAtWork ||= isSdkAtWork(frame);
             noteTurnStart(frame);
         }
         guard.onFrame(frame);
@@ -1791,9 +1824,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
         // After that, because the frame that opens a turn can already make a tool call.
         silence.onFrame(frame);
-        const ahead = currentTurn?.started ? undefined : turnAhead();
-        (ahead ?? currentTurn)?.tracker?.update(frame);
-        notifyTurnSubscribers(frame);
+        trackProgress(frame);
         if(frame.type === 'system' && frame.subtype === 'task_notification') {
             // Every task_notification (re)starts the REOPEN_WAKE_SETTLE_MS window (#97), including
             // one for a task already finished, with an unchanged status, or whose finished record
@@ -1897,6 +1928,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
                     if(handle === currentHandleRef) {
                         acknowledgeQuiet(frame);
                         noteAcknowledgedCost(frame.total_cost_usd, echoedUserMessageUuids(frame).includes(handshakeUuid));
+                        sdkAtWork = false;
+                        maybeStartRequestedReopen();
                     }
                 },
                 onClosed: (error) => {
@@ -1946,6 +1979,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         // session has no wake of the old one's left to wait for (#97), and a turn that the old one
         // announced will never start.
         wakeSettleFrom = undefined;
+        sdkAtWork = false;
         pendingAdoptions = [];
         try {
             resumeStore.save(role, sessionId);
@@ -2109,21 +2143,21 @@ export function createConductor(params: CreateConductorParams): Conductor {
         }
     }
 
-    /** A completed query consumes earlier acknowledged appends, or ones explicitly folded into its result. */
-    function settleQuiet(frame: ResultFrame, turn: ActiveTurn): void {
-        if(turn.kind === 'compact') {
-            return;
-        }
-        const echoed = echoedUserMessageUuids(frame);
-        // Only host-submitted queries have a snapshot of earlier quiet appends.
-        if(turn.quietBefore !== undefined) {
-            for(const uuid of turn.quietBefore) {
-                if(quietReceipts.get(uuid)?.acknowledged) {
-                    consumeQuiet(uuid);
-                }
+    /** A completed query consumes the earlier acknowledged appends. */
+    function settleQuiet({ kind, quietBefore = [] }: ActiveTurn): void {
+        for(const uuid of kind === 'compact' ? [] : quietBefore) {
+            if(quietReceipts.get(uuid)?.acknowledged) {
+                consumeQuiet(uuid);
             }
         }
-        for(const uuid of echoed) {
+    }
+
+    /** A successful result of a model call (so not that of a `/compact`) consumes the appends that it names, whoever started that turn; `ended` is the current turn, when the result ends it. */
+    function consumeNamedQuiet(frame: ResultFrame, ended: ActiveTurn | null): void {
+        if(frame.subtype !== 'success' || frame.is_error || isHandedOn(frame) || ended?.interruptSource !== undefined) {
+            return;
+        }
+        for(const uuid of echoedUserMessageUuids(frame)) {
             consumeQuiet(uuid);
         }
     }
@@ -2340,13 +2374,12 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * The item a crash reopen re-queues from the turn it interrupted: only a turn the host pushed
      * itself (`beginTurn` set its {@link ActiveTurn.wireUuid}), whose input the replacement
      * session must be sent again. `undefined` when nothing was running, for a bare spontaneous
-     * turn, for a turn {@link settleCrashedAbortedTurn} settles instead, for a `/compact`, which
-     * the guard asks for again when it is still needed, and for an adopted
+     * turn, for a turn {@link settleCrashedAbortedTurn} settles instead, and for an adopted
      * wake/peer turn (#99) — `mode`/`kind` cannot tell these apart, since an adopted wake's
      * envelope is a `mode: 'query'`, `kind: 'task'` one like a submitted task's.
      */
     function itemToResend(turn: ActiveTurn | null): QueuedItem | undefined {
-        return turn?.wireUuid === undefined || turn.callerAborted || turn.kind === 'compact' ? undefined : turn.item;
+        return turn?.wireUuid === undefined || turn.callerAborted ? undefined : turn.item;
     }
 
     /**
@@ -2388,7 +2421,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         logger.error({ error }, 'Session ended unexpectedly; reopening');
-        replaceLostSession('the previous session process ended unexpectedly (it crashed or was killed)', item => item);
+        replaceLostSession('the previous session process ended unexpectedly (it crashed or was killed)');
     }
 
     /**
@@ -2401,21 +2434,19 @@ export function createConductor(params: CreateConductorParams): Conductor {
             return;
         }
         logger.error({ turnId: turnIdFor(currentTurn) }, 'The session sent nothing for the running turn for too long; ending the turn and reopening');
-        replaceLostSession('the previous session process stopped answering and the host closed it', (item, turn) => {
-            failTurn(turn, item, new Error(SILENT_TURN_ERROR), ledgerStore.get().context.percentage);
-            return undefined;
-        });
+        replaceLostSession('the previous session process stopped answering and the host closed it', SILENT_TURN_ERROR);
     }
 
     /**
      * Settles what the lost session was running and opens its replacement.
      * @param why See {@link ReopenHandshake}
-     * @param settleHostTurn Gets the turn that the host pushed, when one was running that
-     *   {@link itemToResend} would send again; returns its item to do so, or settles it
+     * @param failure What the turn that the host pushed fails with, instead of being sent again. A
+     *   `/compact` always fails: the guard asks for one again when it is still needed.
      */
-    function replaceLostSession(why: string, settleHostTurn: (item: QueuedItem, turn: ActiveTurn) => QueuedItem | undefined): void {
+    function replaceLostSession(why: string, failure?: string): void {
         reopening = true;
         const interrupted = endTurn();
+        const error = failure ?? (interrupted?.kind === 'compact' ? LOST_COMPACT_ERROR : undefined);
         // Before any open: commitOpen clears the ledger's task list. An
         // adopted turn is settled here, before any reopen attempt, so neither an abandoned reopen
         // nor a shutdown can leave it pending (#99).
@@ -2425,8 +2456,13 @@ export function createConductor(params: CreateConductorParams): Conductor {
             cutOffTurn:      settleCutOffAdoptedTurn(interrupted),
         };
         settleCrashedAbortedTurn(interrupted);
-        const item = itemToResend(interrupted);
-        reopenInFlight = replaceSession(handshake, item === undefined ? undefined : settleHostTurn(item, interrupted!), 'crash_reopen');
+        let item = itemToResend(interrupted);
+        if(item !== undefined && error !== undefined) {
+            // Set: the item is that of the interrupted turn.
+            failTurn(interrupted!, item, new Error(error), ledgerStore.get().context.percentage);
+            item = undefined;
+        }
+        reopenInFlight = replaceSession(handshake, item, 'crash_reopen');
     }
 
     /** Runs a requested reopen. `reopening` is set first so nothing is pushed into the dying session's queue. */
@@ -2470,7 +2506,9 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * - a pending wake or peer adoption is still fresh: the SDK has started that turn but its first
      *   assistant frame has not arrived, and closing now would kill it (released when it goes stale,
      *   at `setAt + PENDING_WAKE_TTL_MS + 1`, the first instant {@link isExpired} is true);
-     * - the {@link REOPEN_WAKE_SETTLE_MS} window is running (released when it ends).
+     * - the {@link REOPEN_WAKE_SETTLE_MS} window is running (released when it ends);
+     * - {@link sdkAtWork}: a turn may have begun whose announcement is not known (released by the
+     *   assistant message that opens the turn, or by the next result).
      *
      * Returns the EARLIEST of the active holds' boundaries, clamped to the deadline, so the one
      * recheck timer never fires later than the deadline; each recheck recomputes from scratch. A
@@ -2486,7 +2524,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const [oldestAdoption] = freshPendingAdoptions();
         const settleEnd = wakeSettleEnd();
         const settling = at < settleEnd;
-        if(!tasksRunning && oldestAdoption === undefined && !settling) {
+        if(!tasksRunning && oldestAdoption === undefined && !settling && !sdkAtWork) {
             return undefined;
         }
         return Math.min(
@@ -2520,7 +2558,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             logger.warn({ reason: pending.reason, tasks, waitedMs }, 'Reopening the session with background tasks still running: the wait for them (reopenTaskWaitMs) ran out, so the reopen handshake lists them as cut off');
         }
         const adoptions = freshPendingAdoptions();
-        const settling = at < wakeSettleEnd();
+        const settling = at < wakeSettleEnd() || sdkAtWork;
         if(adoptions.length > 0 || settling) {
             logger.warn(
                 { reason: pending.reason, waitedMs, pendingAdoptions: adoptions.map(entry => describeAdoption(entry)), settling },
@@ -2870,6 +2908,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
             retireCurrentSession();
         }
         closed = true;
+        guard.cancel();
         settleTurnCutOffByShutdown();
     }
 

@@ -13,6 +13,7 @@ import { FakeResumeStore } from '../../../helpers/fake-resume-store';
 import * as frames from '../../../helpers/sdk-frames';
 import { createConductor, type BootBundleRequest, type Conductor, type CreateConductorParams, type TurnResult } from '@/agent/session/conductor';
 import { createCostCeiling } from '@/agent/session/cost-ceiling';
+import { buildCompactEnvelope } from '@/agent/session/envelope';
 import { createLedgerStore, type LedgerEvent, type LedgerStore } from '@/agent/session/ledger';
 import { createTaskLaunchRegistry } from '@/agent/session/task-launch-registry';
 import type { AccumulationEnvelope, AdoptedPeerEnvelope, DiscordQueryEnvelope, JournalEntry, QueryEnvelope, SessionQueryFn, TaskFinishedOutcome } from '@/agent/session/types';
@@ -6418,6 +6419,69 @@ describe('createConductor', () => {
             await expect(reply).resolves.toMatchObject({ status: 'interrupted', partialWork: { text: '' } });
         });
 
+        describe('what the subscribers hear while another turn runs ahead of the message', () => {
+            /** The turn id and the text, or else the type, of each frame that a subscriber heard. */
+            function listen(h: Harness): string[] {
+                const heard: string[] = [];
+                h.conductor.subscribeTurn((turnId, frame) => {
+                    const block = frame.type === 'assistant' ? frame.message.content[0] : undefined;
+                    heard.push(`${turnId}: ${block?.type === 'text' ? block.text : frame.type}`);
+                });
+                return heard;
+            }
+
+            it('nothing of an announced turn, also when no frame showed its start', async () => {
+                const { h } = await openWithEndedTask();
+                const heard = listen(h);
+                const envelope = discordEnvelope();
+                void h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: human });
+                await flush();
+                h.conductor.adoptWakeTurn(task);
+
+                h.instances[0].emit(frames.assistantText('about the task'));
+                h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-of-task'));
+                h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-a')));
+                await flush();
+                const [message] = turnPrompts(h.instances[0]);
+                h.instances[0].emit(initFor(message));
+                h.instances[0].emit(frames.assistantText('hello', frames.echoOf(message)));
+                await flush();
+
+                expect(heard).toEqual([`${envelope.id}: system`, `${envelope.id}: hello`]);
+            });
+
+            it.each([
+                ['before', true],
+                ['after', false],
+            ])('nothing of a turn that nobody announced, when the message is pushed %s its start', async (_name, pushedFirst) => {
+                const h = build();
+                await openWith(h);
+                const heard = listen(h);
+                if(!pushedFirst) {
+                    h.instances[0].emit(frames.init('sess-1'));
+                    await flush();
+                }
+                heard.length = 0;
+                const envelope = discordEnvelope();
+                const reply = h.conductor.submit(envelope, { priority: 'urgent', requestingChannelId: human });
+                await flush();
+                if(pushedFirst) {
+                    h.instances[0].emit(frames.init('sess-1'));
+                }
+                h.instances[0].emit(frames.assistantText('about something else'));
+                h.instances[0].emit(frames.resultSuccess(frames.taskOrigin('run-x')));
+                await flush();
+                expect(heard).toEqual([]);
+
+                const [message] = turnPrompts(h.instances[0]);
+                void h.conductor.interruptCurrent({ requestingChannelId: human });
+                h.instances[0].emit(initFor(message));
+                h.instances[0].emit(frames.resultInterrupted(frames.echoOf(message)));
+                await expect(reply).resolves.toMatchObject({ status: 'interrupted', partialWork: { text: '' } });
+                expect(heard).toEqual([`${envelope.id}: system`, `${envelope.id}: result`]);
+            });
+        });
+
         it('a message answered inside the task\'s turn: the one result ends both, and the task\'s announcement is forgotten', async () => {
             const { h, settled, envelope, reply, message } = await humanBehindTask();
             h.instances[0].emit(frames.assistantText('both', frames.echoOf(message)));
@@ -6882,6 +6946,61 @@ describe('createConductor', () => {
                 expect(settled).toHaveBeenCalledWith(expect.objectContaining({ kind: 'task' }), expect.objectContaining({ response: 'the task is done' }));
                 expect(h.conductor.status().turn).toBeNull();
                 expect(consumed).toHaveBeenCalledTimes(1);
+            });
+
+            describe('a quiet notice that the result of a turn names, when nobody announced that turn', () => {
+                async function quietNotice(): Promise<{ h: Harness, consumed: ReturnType<typeof jest.fn>, notice: SDKUserMessage }> {
+                    const h = build();
+                    await openWith(h);
+                    const consumed = jest.fn();
+                    h.conductor.appendWithoutTurn(notificationEnvelope({ text: 'remember this' }), consumed);
+                    await flush();
+                    return { h, consumed, notice: turnPrompts(h.instances[0])[0] };
+                }
+
+                it('is consumed, and a requested resume does not send it again', async () => {
+                    const { h, consumed, notice } = await quietNotice();
+                    endTask(h, 'b');
+                    await flush();
+                    h.conductor.adoptWakeTurn({ taskId: 'task-b', toolUseId: 'tool-b', summary: 'task b finished' });
+                    h.instances[0].emit(frames.assistantToolUse('Bash', {}, 'tool-of-task'));
+                    h.instances[0].emit(frames.assistantText('noted', frames.echoOf(notice)));
+                    h.instances[0].emit(frames.resultSuccess({ ...frames.taskOrigin('run-unknown'), ...frames.echoOf(notice) }));
+                    await flush();
+                    expect(consumed).toHaveBeenCalledTimes(1);
+
+                    h.conductor.requestReopen('an identity change');
+                    h.clock.advance(DEFAULT_CONFIG.reopenTaskWaitMs);
+                    await flush();
+                    h.instances[1].emit(frames.init('sess-1'));
+                    await flush();
+                    expect(turnPrompts(h.instances[1])).toEqual([]);
+                    expect(consumed).toHaveBeenCalledTimes(1);
+                });
+
+                it('is consumed while a person\'s message waits, also when that message was interrupted', async () => {
+                    const { h, consumed, notice } = await quietNotice();
+                    void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: human });
+                    await flush();
+                    void h.conductor.interruptCurrent({ requestingChannelId: human });
+                    h.instances[0].emit(frames.resultSuccess({ ...frames.taskOrigin('run-unknown'), ...frames.echoOf(notice) }));
+                    await flush();
+
+                    expect(consumed).toHaveBeenCalledTimes(1);
+                });
+
+                it.each([
+                    ['an error', frames.resultInterrupted()],
+                    ['an error with the subtype of a success', frames.resultSuccess({ is_error: true })],
+                    ['no model call', frames.resultSuccess({ num_turns: 0 })],
+                ])('is not consumed by a result of %s', async (_name, result) => {
+                    const { h, consumed, notice } = await quietNotice();
+
+                    h.instances[0].emit({ ...result, ...frames.taskOrigin('run-unknown'), ...frames.echoOf(notice) });
+                    await flush();
+
+                    expect(consumed).not.toHaveBeenCalled();
+                });
             });
         });
 
@@ -7384,6 +7503,66 @@ describe('createConductor', () => {
             expect(turnPrompts(h.instances[1])).toEqual([]);
             expect(h.conductor.status().turn).toBeNull();
             expect(h.clock.pending()).toBe(0);
+        });
+
+        it.each([
+            ['a crash', (h: Harness) => { h.instances[0].fail(new Error('worker crashed')); }, 'The session process ended during /compact; it is not sent again'],
+            ['30 silent minutes', (h: Harness) => { h.clock.advance(30 * 60 * 1000); }, 'The session sent nothing for this turn for 30 minutes'],
+        ])('%s settles a /compact that a caller submitted as failed, and does not send it again', async (_name, lose, message) => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const envelope = buildCompactEnvelope(new Date(0));
+            const compact = h.conductor.submit(envelope, { priority: 'normal' });
+            await flush();
+
+            lose(h);
+
+            await expect(compact).resolves.toEqual({
+                status: 'failed', envelopeId: envelope.id, response: null, sessionId: 'sess-1', contextUsagePercent: 0, error: new Error(message),
+            });
+            await flush();
+            h.instances[1].emit(frames.init('sess-1'));
+            await flush();
+            expect(turnPrompts(h.instances[1])).toEqual([]);
+        });
+
+        it('an error report ends a compaction that only the PreCompact hook reported, and queued work starts again', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            const first = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            h.conductor.compactionStarted('auto');
+            const held = h.conductor.submit(catchupEnvelope(), { priority: 'normal' });
+
+            h.instances[0].emit(notificationFrame('error-compacting-conversation'));
+            h.instances[0].emit(frames.resultSuccess({ is_error: true, result: 'prompt is too long', api_error_status: 400 }));
+
+            await expect(first).resolves.toMatchObject({ status: 'failed' });
+            await flush();
+            expect(h.journal.byKind('compaction_failed')).toEqual([{ type: 'compaction_failed', at: expect.any(Date), error: 'notification' }]);
+            expect(turnPrompts(h.instances[0])).toHaveLength(2);
+            h.instances[0].emit(frames.resultSuccess());
+            await expect(held).resolves.toMatchObject({ status: 'completed' });
+        });
+
+        it('a shutdown during the host\'s own /compact leaves no timer and writes nothing after its own entry', async () => {
+            const h = build();
+            await openWith(h, 'sess-1');
+            h.instances[0].scriptContextUsage(frames.contextUsage({ percentage: 60 }));
+            void h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+            await flush();
+            h.instances[0].emit(frames.resultSuccess());
+            await flush();
+            expect(h.conductor.status().turn).toMatchObject({ kind: 'compact' });
+
+            const shutdown = h.conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 2000 });
+            await flush();
+            h.clock.advance(2000);
+            await shutdown;
+
+            expect(h.clock.pending()).toBe(0);
+            h.clock.advance(300_000);
+            expect(h.journal.byKind('compaction_failed')).toEqual([]);
         });
 
         it('a shutdown that a listener to the end of the compaction starts rejects the message that the crash cut off', async () => {
@@ -8543,6 +8722,85 @@ describe('createConductor', () => {
                 await advance(h, 1);
                 expect(h.instances).toHaveLength(2);
                 expect(h.instances[0].closeCalls).toBe(1);
+            });
+
+            describe('the SDK works on a turn that has no assistant message yet', () => {
+                const taskA = { task_id: 'task-a', run_id: 'run-a', tool_use_id: 'tool-a' };
+                const taskB = { task_id: 'task-b', run_id: 'run-b', tool_use_id: 'tool-b' };
+
+                /** Two tasks end together; the turn of the first runs under the notice of the second, and ends; the second one's turn begins. */
+                async function secondTurnBegins(settled = jest.fn()): Promise<Harness> {
+                    const h = build({ onWakeTurnSettled: settled });
+                    await openWith(h, 'sess-1');
+                    for(const ids of [taskA, taskB]) {
+                        h.instances[0].emit(frames.taskStarted(ids));
+                        h.instances[0].emit(frames.taskNotification('completed', ids));
+                    }
+                    await flush();
+                    h.conductor.adoptWakeTurn({ taskId: 'task-a', toolUseId: 'tool-a', summary: 'task a finished' });
+                    h.conductor.adoptWakeTurn({ taskId: 'task-b', toolUseId: 'tool-b', summary: 'task b finished' });
+                    h.instances[0].emit(frames.assistantText('about a'));
+                    h.instances[0].emit(frames.resultSuccess({ result: 'about a', ...frames.taskOrigin('run-a') }));
+                    h.instances[0].emit(frames.init('sess-1'));
+                    await flush();
+                    h.conductor.requestReopen('an identity change');
+                    return h;
+                }
+
+                it('holds the reopen until that turn has ended, and its reply arrives', async () => {
+                    const settled = jest.fn();
+                    const h = await secondTurnBegins(settled);
+                    h.instances[0].emit(frames.thinkingTokens());
+                    await advance(h, SETTLE_MS + 1000);
+                    expect(h.instances).toHaveLength(1);
+
+                    h.instances[0].emit(frames.assistantText('about b'));
+                    h.instances[0].emit(frames.resultSuccess({ result: 'about b', ...frames.taskOrigin('run-b') }));
+                    await flush();
+                    expect(settled).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'task b finished' }), expect.objectContaining({ response: 'about b' }));
+                    await advance(h, SETTLE_MS);
+                    expect(h.instances).toHaveLength(2);
+                });
+
+                it('holds it no longer than reopenTaskWaitMs, and the log says that a result may be lost', async () => {
+                    const h = await secondTurnBegins();
+                    await advance(h, WAIT_MS - 1);
+                    expect(h.instances).toHaveLength(1);
+                    await advance(h, 1);
+
+                    expect(h.instances).toHaveLength(2);
+                    expect(callsWithMessage(h.logger.warn, UNDELIVERED_MESSAGE)).toEqual([
+                        [{ reason: 'an identity change', waitedMs: WAIT_MS, pendingAdoptions: [], settling: true }, UNDELIVERED_MESSAGE],
+                    ]);
+                });
+
+                it('thinking alone holds it too', async () => {
+                    const h = build();
+                    await openWith(h, 'sess-1');
+                    h.instances[0].emit(frames.thinkingTokens());
+                    await flush();
+                    h.conductor.requestReopen('an identity change');
+                    await flush();
+
+                    expect(h.instances).toHaveLength(1);
+                });
+
+                it('the acknowledgement of a quiet notice releases the hold at once', async () => {
+                    const h = build();
+                    await openWith(h, 'sess-1');
+                    h.conductor.appendWithoutTurn(notificationEnvelope());
+                    await flush();
+                    const [notice] = turnPrompts(h.instances[0]);
+                    h.instances[0].emit({ ...frames.init('sess-1'), ...frames.echoOf(notice) });
+                    await flush();
+                    h.conductor.requestReopen('an identity change');
+                    await flush();
+                    expect(h.instances).toHaveLength(1);
+
+                    h.instances[0].emitAck(notice);
+                    await flush();
+                    expect(h.instances).toHaveLength(2);
+                });
             });
 
             it('a pending wake stops holding at its PENDING_WAKE_TTL_MS staleness boundary, well before a longer reopenTaskWaitMs', async () => {

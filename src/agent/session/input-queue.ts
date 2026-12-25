@@ -62,20 +62,19 @@ export class InputQueue {
      * querying message is a real turn (a quiet message folded into it) and is never claimed; a
      * result that echoes nothing is never claimed. Neither is the result of a turn that the CLI
      * started itself: a quiet message that the CLI put into such a turn gets no result of its own,
-     * and the turn's one result names it (SDK 0.3.354). Each uuid is claimed at most once.
+     * and the turn's one result names it (SDK 0.3.354). No later result is waited for once one has
+     * named a message, whether it was claimed or not.
      *
      * @param frame A `result` frame read from the session this queue feeds
      * @returns `true` when `frame` is an acknowledgement and has now been claimed
      */
     claimAcknowledgement(frame: SDKResultMessage): boolean {
         const echoed = echoedUserMessageUuids(frame);
-        if(sdkStartedOrigin(frame) !== undefined || echoed.length === 0 || !echoed.every(uuid => this.pendingAcks.has(uuid))) {
-            return false;
-        }
+        const claimed = sdkStartedOrigin(frame) === undefined && echoed.length > 0 && echoed.every(uuid => this.pendingAcks.has(uuid));
         for(const uuid of echoed) {
             this.pendingAcks.delete(uuid);
         }
-        return true;
+        return claimed;
     }
 
     /**

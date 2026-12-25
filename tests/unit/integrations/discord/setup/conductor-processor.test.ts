@@ -8,12 +8,19 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { Message } from 'discord.js';
 import { DateTime } from 'luxon';
+import { FakeClock } from '../../../../helpers/fake-clock';
 import { makeHealthEntry, makeHealthRegistry } from '../../../../helpers/fake-health-registry';
+import { FakeJournal } from '../../../../helpers/fake-journal';
+import { fakeQueryFn } from '../../../../helpers/fake-query';
+import { FakeResumeStore } from '../../../../helpers/fake-resume-store';
+import * as frames from '../../../../helpers/sdk-frames';
 import * as agentModule from '@/agent';
 import {
     type AgendaEntry, type CalendarDelta, type CalendarService, type Conductor, type ConductorStatus, type ContextBuilder, type ContextPolicy, type DiscordEnvelopeInput, type EventsDelta, type StateTopSetDelta, type StateTopSetRead, type SubmitOptions, type TurnResult, StreamTracker, createContextBuilder, createContextPolicy, formatTimeHeader
 } from '@/agent';
 import type { Envelope } from '@/agent/session/types';
+import { DEFAULT_RETRY_CONFIG } from '@/config/retry-config';
+import { sessionConfigSchema } from '@/config/schemas';
 import { createLocalDate, createLocalDateTime, formatCalendarContext, type CalendarEvent } from '@/integrations/caldav';
 import { MessageCoordinator } from '@/integrations/discord/message-coordinator';
 import { createConductorProcessor, type DiscordEnvelopeDeps } from '@/integrations/discord/setup/conductor-processor';
@@ -321,6 +328,74 @@ describe('createConductorProcessor', () => {
         const continuedEnvelope = conductor.submitCalls[1].envelope;
         expect(continuedEnvelope.text).toContain('[RESUME NOTE]');
         expect(continuedEnvelope.text).toContain('partial reply');
+    });
+
+    describe('with the real conductor, when a message is interrupted behind the turn of a background task', () => {
+        /** The next prompt of the channel, after a follow-up aborted the first message, whose turn had written `ownText`. */
+        async function promptAfterInterrupt(announced: boolean, ownText?: string): Promise<string> {
+            const { queryFn, instances } = fakeQueryFn();
+            const real = agentModule.createConductor({
+                role:         'conversation',
+                queryFn,
+                buildOptions: () => ({}),
+                clock:        new FakeClock(0),
+                ledgerStore:  agentModule.createLedgerStore('conversation', { logger }),
+                config:       sessionConfigSchema.parse({}),
+                retryPolicy:  DEFAULT_RETRY_CONFIG.claude,
+                journal:      new FakeJournal(),
+                resumeStore:  new FakeResumeStore(),
+                logger,
+            });
+            const opened = real.open();
+            await flush();
+            const [sdk] = instances;
+            sdk.emit(frames.init('sess-1'));
+            await opened;
+            coordinator.setProcessor(createConductorProcessor({ conductor: real, contextPolicy, envelopeProvider, contextBuilder, resolveTimezone, logger }));
+
+            coordinator.handleMessage(makeContext({ messageId: 'msg-H' }), makeDiscordMessage('chan-1', 'msg-H', 'first'));
+            await flush();
+            if(announced) {
+                real.adoptWakeTurn({ taskId: 'task-a', toolUseId: 'tool-a', summary: 'task a finished' });
+            }
+            sdk.emit(frames.init('sess-1'));
+            sdk.emit(frames.assistantText('private reply for A'));
+            sdk.emit(frames.resultSuccess({ result: 'private reply for A', ...frames.taskOrigin('run-a') }));
+            await flush();
+            const echo = frames.echoOf(sdk.consumedPrompts[1]);
+            sdk.emit({ ...frames.init('sess-1'), ...echo });
+            if(ownText !== undefined) {
+                sdk.emit(frames.assistantText(ownText, echo));
+            }
+            await flush();
+            coordinator.handleMessage(makeContext({ messageId: 'msg-F', content: 'second' }), makeDiscordMessage('chan-1', 'msg-F', 'second'));
+            jest.advanceTimersByTime(100);
+            await flush();
+            sdk.emit(frames.resultInterrupted(echo));
+            await flush();
+            await flush();
+
+            expect(sdk.consumedPrompts).toHaveLength(3);
+            return JSON.stringify(sdk.consumedPrompts[2].message);
+        }
+
+        it.each([
+            ['announced', true],
+            ['not announced', false],
+        ])('the next prompt contains nothing of a task\'s turn that was %s', async (_name, announced) => {
+            const prompt = await promptAfterInterrupt(announced);
+
+            expect(prompt).toContain('second');
+            expect(prompt).not.toContain('private reply for A');
+            expect(prompt).not.toContain('[RESUME NOTE]');
+        });
+
+        it('the next prompt contains what the message\'s own turn had written', async () => {
+            const prompt = await promptAfterInterrupt(true, 'hello, I was');
+
+            expect(prompt).toContain('hello, I was');
+            expect(prompt).not.toContain('private reply for A');
+        });
     });
 
     it('submits no [RESUME NOTE] section on a fresh (non-continuation) turn', async () => {
