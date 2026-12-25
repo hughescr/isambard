@@ -359,6 +359,31 @@ describe('an application whose bot becomes ready', () => {
         expect(savedAtClose!.journal.map(entry => entry.type)).toEqual(['session_opened', 'session_ended', 'shutdown']);
     });
 
+    test('a stop cuts short a start that is still under way: a bot that becomes ready later opens no session', async () => {
+        await build();
+        const commands = Promise.withResolvers<undefined>();
+        const registering = jest.spyOn(registerCommandsModule, 'registerAllCommands').mockReturnValue(commands.promise);
+        const starting = app!.start();
+        await until('the start registers the commands', () => registering.mock.calls.length > 0);
+
+        const stopping = stop();
+        discord.events.emit('clientReady', discord.client);
+        await settle();
+        const whileStarting = [stopping.done, savedAtClose, sessions.length];
+
+        // A session that opened by mistake gets its answer, and nothing is checked before the stop has
+        // finished: an open that is never answered would end the whole test run at its time limit.
+        for(const session of sessions) {
+            session.emit(frames.init(SESSION));
+        }
+        commands.resolve(undefined);
+        await starting;
+        await finish(stopping);
+        expect(whileStarting).toEqual([false, undefined, 0]);
+        expect(savedAtClose).toEqual({ journal: [], outbox: [], resume: [], sessionsClosed: 0 });
+        expect(sessions).toEqual([]);
+    });
+
     test('a message that a tool is still sending at the stop, and that then fails, is in the outbox before the database closes', async () => {
         await build();
         const session = await becomeReady();

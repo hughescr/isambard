@@ -7,7 +7,7 @@
  * rejection before a fallback throw, or an array-order mutation whose only observable effect is
  * the shape of a follow-up request. No test here weakens an existing assertion.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import {
     FakeZoteroServer,
     STORAGE,
@@ -384,22 +384,35 @@ describe('a non-https upload URL is refused by substring, not by prefix', () => 
 });
 
 describe('response bodies are drained (awaited) before being discarded', () => {
-    test('the storage response body is drained before its status is checked', async () => {
-        const { client } = setup((s) => {
-            s.override = (call) => {
-                if(call.url === `${STORAGE}/upload`) {
-                    return new Response(rejectingBody('cancel boom'), { status: 201 });
-                }
-                if(pathOf(call) === '/items/ATTC2345/file') {
-                    return call.bodyText?.startsWith('upload=')
-                        ? status(204)
-                        : json({ url: `${STORAGE}/upload`, contentType: 'application/pdf', prefix: '', suffix: '', uploadKey: 'UPKEY' });
-                }
-                return undefined;
-            };
+    test('an upload that storage accepted is registered, although the connection drops while the answer is discarded', async () => {
+        // Without a `close()`, as in rejectingBody: a closed stream does not run its `cancel`.
+        const cancel = mock(() => Promise.reject(new Error('cancel boom')));
+        const { server, client } = uploadServer({ storage: new Response(new ReadableStream({ cancel }), { status: 201 }) });
+
+        expect(await client.uploadAttachmentFile('ATTC2345', file)).toBe('uploaded');
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(posts(server).at(-1)!.bodyText).toBe('upload=UPKEY');
+    });
+
+    test('an upload that storage refused is judged by its status, although discarding the answer fails', async () => {
+        const { client } = uploadServer({ storage: new Response(rejectingBody('cancel boom'), { status: 400 }) });
+
+        await expect(client.uploadAttachmentFile('ATTC2345', file)).rejects.toThrow('Uploading the file for ATTC2345 to Zotero storage failed (HTTP 400)');
+    });
+
+    test.each([429, 503])('an upload that storage puts off with HTTP %d is repeated and registered, although discarding that answer fails', async (code) => {
+        const cancel = mock(() => Promise.reject(new Error('cancel boom')));
+        const answers = [new Response(new ReadableStream({ cancel }), { status: code, headers: { 'Retry-After': '1' } }), status(201)];
+        const { server, client } = uploadServer({
+            get storage() {
+                return answers.shift();
+            },
         });
 
-        await expect(client.uploadAttachmentFile('ATTC2345', file)).rejects.toThrow('cancel boom');
+        expect(await client.uploadAttachmentFile('ATTC2345', file)).toBe('uploaded');
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(server.calls.filter(call => call.url === `${STORAGE}/upload`)).toHaveLength(2);
+        expect(posts(server).at(-1)!.bodyText).toBe('upload=UPKEY');
     });
 
     test('the redirect response body is drained before the redirect is followed', async () => {

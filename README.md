@@ -155,7 +155,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 
    Both env files must exist in the checkout you start from (step 3 creates the second), and the service account token must be in the login keychain (step 2).
    ```bash
-   bun run start   # scripts/start.sh: op run with both env files, then bun --no-env-file --hot src/index.ts
+   bun run start   # scripts/start.sh: op run with both env files, then bun --no-env-file src/index.ts
    ```
 
 ## Development
@@ -165,7 +165,7 @@ See [docs/email-preview.md](docs/email-preview.md) for exactly what Izzy does wi
 | Command | Description |
 |---------|-------------|
 | `bun run deploy:running` | Stop Izzy in their zellij pane, fast-forward the running worktree to local develop, install, clear any stale llama.cpp source build, and start Izzy again (not a rollback command) |
-| `bun run start` | Start Izzy through `scripts/start.sh` under `op run` (secrets from the 1Password item `Isambard` in the vault `Agent Services`, plain settings from `isambard.local.env`) with hot reload |
+| `bun run start` | Start Izzy through `scripts/start.sh` under `op run` (secrets from the 1Password item `Isambard` in the vault `Agent Services`, plain settings from `isambard.local.env`). A changed file takes effect at the next start |
 | `bun test` | Run tests |
 | `bun run mutate` | Mutation testing (Stryker), LLM mutator frozen to cached mutants |
 | `bun run mutate:discover` | Mutation testing with the LLM mutator unfrozen, growing the cache within its per-run budget — see [docs/mutation-testing.md](docs/mutation-testing.md) |
@@ -201,7 +201,7 @@ isambard/                      # Main development (develop branch)
 | `running/` | `running` | Isolated production execution |
 | `scratch/izzy-codebase/` | `izzy-codebase` | Izzy's code access |
 
-This separation allows editing code in the main directory without triggering hot-reload restarts in the running instance.
+This separation allows editing code in the main directory without changing the files that the running instance uses.
 
 **Initial worktree setup:**
 ```bash
@@ -581,9 +581,8 @@ src/
 │   ├── sessions.ts                  # Assembles the conversation and perch conductors and their shared session ambience
 │   ├── runtime.ts                   # createSessionSupervisor + startSessions: opens both conductors, cross-session shutdown, boot recovery (#41)
 │   ├── quota-poller.ts              # createQuotaPoller: process-wide vendor quota polling lifecycle and ledger fan-out (wire parsing lives in src/integrations/utraque + src/integrations/anthropic, #46)
-│   ├── startup-chain.ts             # createStartupChain: single-flight guard so a repeated app.start() never reruns startSessions (#113)
-│   ├── lifecycle.ts                 # Process-lifecycle seams: signal handlers, Discord recovery handler
-│   ├── hot-reload-guard.ts          # Hot-reload guard for the composition root (survives Bun --hot)
+│   ├── startup-chain.ts             # createStartupChain: one start and one stop, for the application and for its sessions (#113, #300)
+│   ├── lifecycle.ts                 # Process-lifecycle seams: launch, signal handlers, Discord recovery handler
 │   └── index.ts                     # Composition-root barrel: re-exports every factory above
 ├── errors/                          # Centralized error hierarchy
 │   ├── base.ts                      # IsambardError base class with ErrorCode and typed context

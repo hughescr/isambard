@@ -32,7 +32,7 @@ import {
     ZoteroServerError,
     ZoteroVersionConflictError
 } from '@/errors';
-import { clearDeadlineWhenBodySettles, deadlineFactory, retryAsync, type Deadline, type ErrorClassification } from '@/utils';
+import { clearDeadlineWhenBodySettles, deadlineFactory, discardBody, retryAsync, type Deadline, type ErrorClassification } from '@/utils';
 
 export interface ZoteroRequestDeps {
     apiKey:            string
@@ -314,7 +314,12 @@ export class ZoteroRequester {
                 const retryAfterSeconds = intHeader(response.headers, 'Retry-After');
                 const waitMs = retryAfterSeconds === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : retryAfterSeconds * 1000;
                 this.#extend(waitMs);
-                await response.body?.cancel();
+                if(meta.mapClientErrors) {
+                    await response.body?.cancel();
+                } else {
+                    // Storage: the status alone decides, so a connection that drops here must not stop the retry.
+                    discardBody(response);
+                }
                 throw new ZoteroRateLimitError(
                     `Zotero rate-limited ${meta.label} (HTTP ${response.status}); retry after ~${Math.ceil(waitMs / 1000)}s`,
                     { retryAfterMs: waitMs, overBudget: waitMs > this.#maxWaitMs }
