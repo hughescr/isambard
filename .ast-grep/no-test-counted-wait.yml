@@ -1,0 +1,81 @@
+id: no-test-counted-wait
+language: typescript
+severity: error
+message: |
+  A test must not count the promise steps that the code under test takes: the number says nothing to a
+  reader, and it changes with the code. Use `flushMicrotasks()` to run every pending step, or
+  `await waitFor(() => condition)` to stop as soon as a condition holds. Both are in
+  tests/helpers/event-loop.ts.
+note: |
+  Reports two or more `await Promise.resolve();` in a row, once for each row, and a loop with a counter
+  that holds one. A row in a function that is passed to a call, assigned or put into an object is not
+  reported: that is a fake which takes time. A callback of a test or hook is reported.
+
+files:
+  - 'tests/**/*.ts'
+
+utils:
+  step:
+    kind: expression_statement
+    has:
+      pattern: await Promise.resolve()
+  function:
+    any:
+      - kind: arrow_function
+      - kind: function_expression
+      - kind: function_declaration
+      - kind: method_definition
+  fake:
+    any:
+      - kind: method_definition
+      - all:
+          - any:
+              - kind: arrow_function
+              - kind: function_expression
+          - any:
+              - inside:
+                  any:
+                    - kind: pair
+                    - kind: assignment_expression
+              - inside:
+                  kind: arguments
+                  not:
+                    inside:
+                      kind: call_expression
+                      has:
+                        field: function
+                        regex: '^(test|it|beforeEach|afterEach|beforeAll|afterAll)\b'
+
+rule:
+  any:
+    - all:
+        - matches: step
+        - precedes:
+            matches: step
+            stopBy:
+              not:
+                kind: comment
+        - not:
+            follows:
+              matches: step
+              stopBy:
+                not:
+                  kind: comment
+        - not:
+            inside:
+              matches: fake
+              stopBy:
+                matches: function
+    - all:
+        - any:
+            - kind: for_statement
+            - kind: while_statement
+              has:
+                field: condition
+                has:
+                  kind: update_expression
+                  stopBy: end
+        - has:
+            matches: step
+            stopBy:
+              matches: function

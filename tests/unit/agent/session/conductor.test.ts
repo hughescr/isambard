@@ -4569,6 +4569,7 @@ describe('createConductor', () => {
 
             h.instances[0].emit(frames.init('sess-1'));
             sample();
+            // ast-grep-ignore: no-test-counted-wait -- takes a sample after each step, so it cannot run them all at once
             for(let i = 0; i < 10; i += 1) {
                 // eslint-disable-next-line no-await-in-loop -- samples the projection at every microtask tick of the open's continuations, which is the window under test
                 await Promise.resolve();
@@ -4816,6 +4817,7 @@ describe('createConductor', () => {
             const h = build();
             await openWith(h);
             const deliverLate = async (envelopeId: string): Promise<unknown> => {
+                // ast-grep-ignore: no-test-counted-wait -- a fake delivery that takes many steps to start
                 for(let step = 0; step < 200; step += 1) {
                     // eslint-disable-next-line no-await-in-loop -- the delivery takes this many steps to start, while the shutdown goes on
                     await Promise.resolve();

@@ -418,6 +418,70 @@ describe('shared ast-grep rules replacing ESLint no-restricted-syntax', () => {
     });
 });
 
+describe('rules for waits and for the shared logger in tests', () => {
+    const STEP = 'await Promise.resolve();';
+
+    /** The lines on which `rule` reports `code`, written to a test file of a scratch project. */
+    async function reportedLines(rule: string, code: string[]): Promise<number[]> {
+        // eslint-disable-next-line n/no-sync -- real filesystem required; node:fs/promises is globally mocked in tests (see file header)
+        const projectDir = mkdtempSync(path.join(tmpdir(), 'ast-grep-waits-'));
+        try {
+            await copyInto(projectDir, path.join(REPO_ROOT, '.ast-grep', `${rule}.yml`), `rules/${rule}.yml`);
+            await Bun.write(path.join(projectDir, 'sgconfig.yml'), 'ruleDirs:\n  - rules\n');
+            await Bun.write(path.join(projectDir, 'tests/unit/code.test.ts'), code.join('\n'));
+            await Bun.write(path.join(projectDir, 'src/code.ts'), code.join('\n'));
+            const proc = Bun.spawn(['ast-grep', 'scan', '--json'], { cwd: projectDir, stdout: 'pipe', stderr: 'pipe' });
+            const matches = JSON.parse(await new Response(proc.stdout).text()) as ReplacementMatch[];
+            expect(matches.every(match => match.ruleId === rule && match.file === 'tests/unit/code.test.ts')).toBe(true);
+            return matches.map(match => match.range.start.line + 1).toSorted((a, b) => a - b);
+        } finally {
+            // eslint-disable-next-line n/no-sync -- real filesystem required; node:fs/promises is globally mocked in tests (see file header)
+            rmSync(projectDir, { recursive: true, force: true });
+        }
+    }
+
+    test('refuse a wait that counts promise steps, in a test, a hook or a helper', async () => {
+        expect(await reportedLines('no-test-counted-wait', [
+            `test('a', async () => { start(); ${STEP} ${STEP} ${STEP} check(); });`,
+            `test.each([1])('b', async () => { ${STEP} ${STEP} });`,
+            `beforeEach(async () => { ${STEP} /* once more */ ${STEP} });`,
+            `async function flush() { ${STEP} ${STEP} }`,
+            `const drain = async () => { ${STEP} ${STEP} };`,
+            `async function pump(n) { for(let i = 0; i < n; i++) { ${STEP} } }`,
+            `const spin = async () => { for(let i = 0; i < 5; i++) ${STEP} };`,
+            `async function poll() { for(let i = 0; i < 50; i++) { if(done()) { break; } ${STEP} } }`,
+            `async function countDown(n) { while(n-- > 0) { ${STEP} } }`,
+        ])).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    });
+
+    test('allow one step, and the steps that a fake takes', async () => {
+        expect(await reportedLines('no-test-counted-wait', [
+            `test('a', async () => { start(); ${STEP} check(); ${STEP} });`,
+            `test('b', async () => { flushMicrotasks(); await waitFor(() => done); });`,
+            `test('c', async () => { await launch(async () => { ${STEP} ${STEP} finished = true; }); });`,
+            `test('d', async () => { fake.send = async () => { ${STEP} ${STEP} }; });`,
+            `const client = { upload: async () => { ${STEP} ${STEP} }, async load() { ${STEP} ${STEP} } };`,
+            `for(let i = 0; i < 3; i++) { mock(async () => { ${STEP} }); }`,
+            `async function stream(items) { for(const item of items) { ${STEP} emit(item); } }`,
+        ])).toEqual([]);
+    });
+
+    test('refuse to clear the shared logger in a hook', async () => {
+        expect(await reportedLines('no-test-logger-clear-in-hook', [
+            'beforeEach(() => { mockLogger.warn.mockClear(); });',
+            'afterEach(() => { if(used) { mockLogger.info.mockReset(); } });',
+            'beforeEach(() => mockLogger.error.mockClear());',
+        ])).toEqual([1, 2, 3]);
+    });
+
+    test('allow a clear of the shared logger inside a test, and of another fake in a hook', async () => {
+        expect(await reportedLines('no-test-logger-clear-in-hook', [
+            "test('a', () => { start(); mockLogger.warn.mockClear(); stop(); });",
+            'beforeEach(() => { ownLogger.warn.mockClear(); send.mockClear(); });',
+        ])).toEqual([]);
+    });
+});
+
 describe('naming rules for tests and comments', () => {
     const NAMING_RULES = ['no-mutation-tooling-in-test-title', 'no-mutation-tooling-in-test-file-name', 'no-plan-label-in-comment'];
 

@@ -82,6 +82,7 @@ export interface Card {
 
 /** Takes this many promise steps, as an answer from outside does. Which of two answers comes first depends on the number, so it stays counted. */
 export async function settle(turns = 10): Promise<void> {
+    // ast-grep-ignore: no-test-counted-wait -- the number of steps decides which of two answers comes first
     for(let turn = 0; turn < turns; turn++) {
         // eslint-disable-next-line no-await-in-loop -- intentional sequential microtask flushing
         await Promise.resolve();
