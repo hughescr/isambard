@@ -17,7 +17,7 @@ import { mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger, mockQuery, textContent } from '../setup';
 import { createChannelId, type ChannelId } from '@/agent/types';
 import * as configLoader from '@/config/loader';
-import { sessionConfigSchema, type Config } from '@/config/schemas';
+import { perchConfigSchema, sessionConfigSchema, type Config } from '@/config/schemas';
 import { ChannelNotAccessibleError } from '@/errors';
 import { createApp, type App } from '@/index';
 import * as discordClientModule from '@/integrations/discord/client';
@@ -37,6 +37,8 @@ const GARDEN = createChannelId('800000000000000003');
 const SLOW = createChannelId('800000000000000004');
 const HOME = createGuildId('111222333444555666');
 const AT = '2026-01-01T00:00:00.000Z';
+/** The time at which each test starts. The next perch slot is an hour away, so none starts during a test. */
+const START = Date.parse('2026-01-15T12:00:00.000Z');
 const SESSION = createSessionId('11111111-1111-4111-8111-111111111111');
 const PERCH_SESSION = createSessionId('22222222-2222-4222-8222-222222222222');
 
@@ -55,7 +57,7 @@ const CONFIG = {
     agent:                 AGENT,
     session:               sessionConfigSchema.parse({}),
     storage:               { dbPath: TEST_APP_DB_PATH },
-    perch:                 { enabled: false, timezone: 'UTC'  },
+    perch:                 perchConfigSchema.parse({ enabled: false, timezone: 'UTC' }),
     adminDiscordUserId:    CRAIG,
     adminDiscordChannelId: ADMIN,
 } as unknown as Config; // boundary cast: plain strings stand for the branded ids of a parsed configuration
@@ -229,7 +231,7 @@ describe('an application whose bot becomes ready', () => {
             // Put back by hand, because a reset leaves the shared mock without its default generator.
             () => mockQuery.mockReset().mockImplementation(query),
         ];
-        jest.useFakeTimers();
+        jest.useFakeTimers({ now: START });
     });
 
     afterEach(async () => {
