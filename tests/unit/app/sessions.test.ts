@@ -2719,7 +2719,7 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
         expect(sessions.map(({ ledgerStore }) => ledgerStore.get().turn?.synopsis)).toEqual(['Chasing the thread', 'Tidying notes']);
     });
 
-    describe('a shutdown that cuts off a turn, so that no result frame closes it', () => {
+    describe('a shutdown while a synopsis call is under way', () => {
         /** A session of `role` whose turn has a synopsis call under way that has not answered yet. */
         async function openWithCallUnderWay(role: 'conversation' | 'perch') {
             jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
@@ -2738,7 +2738,28 @@ describe('#39: each conductor factory wires its own turn synopsis producer', () 
             return { ...h, conductor, ledgerStore, answer, turn, signal };
         }
 
-        it.each(['conversation', 'perch'] as const)('%s: stops the synopsis call once the conductor has shut down, and drops its late answer', async (role) => {
+        it.each(['conversation', 'perch'] as const)('%s: a turn that ends in the grace period still gets its answer out, and its synopsis call is stopped', async (role) => {
+            const { conductor, ledgerStore, instances, answer, turn, signal } = await openWithCallUnderWay(role);
+            const send = jest.fn(async () => ({ kind: 'committed' as const, disposition: 'sent' as const, channelId: createChannelId('chan-1'), messageIds: ['msg-1'] }));
+            const delivery = (async () => {
+                const { envelopeId } = await turn;
+                await flush();
+                return conductor.deliver(envelopeId, send);
+            })();
+
+            const stopping = conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });
+            instances[0].emit(frames.resultSuccess());
+            await stopping;
+
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(await delivery).toEqual({ outcome: 'committed', disposition: 'sent' });
+            expect(signal?.aborted).toBe(true);
+            answer.resolve('Chasing the thread');
+            await flush();
+            expect(ledgerStore.get().turn).toBeNull();
+        });
+
+        it.each(['conversation', 'perch'] as const)('%s: stops the synopsis call of a turn that no result frame ends once the conductor has shut down, and drops its late answer', async (role) => {
             const { conductor, ledgerStore, clock, answer, turn, signal } = await openWithCallUnderWay(role);
 
             const stopping = conductor.shutdown({ turnWaitMs: 1000, deadlineMs: 5000 });

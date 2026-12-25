@@ -28,7 +28,6 @@ import { getSlotForHour } from './schedule';
 import type { PerchConfig, PerchSlot } from './types';
 import type { ContextBuilder } from '@/agent/context-builder';
 import type { Clock, Conductor, TimeHeaderProvider } from '@/agent/session';
-import { formatTimeHeader } from '@/agent/time-header';
 
 /** Grace period fallback (minutes) used when {@link PerchConfig.interruptGraceMinutes} is
  * omitted — mirrors `perchConfigSchema`'s own default in `@/config`. */
@@ -76,12 +75,10 @@ export interface PerchDriverDeps {
     activityLogger?:     Pick<ActivityLogger, 'log'>
     /**
      * Renders the slot envelope's time header. The composition root supplies a provider that
-     * appends the ambient other-session/quota lines; omitted, this falls back to the bare
-     * `formatTimeHeader`.
+     * appends the ambient other-session/quota lines.
      */
-    timeHeader?:         TimeHeaderProvider
-    /** Optional slot-boundary callbacks — see {@link PerchSlotHooks}. Omitted, the driver reports no boundaries. */
-    slotHooks?:          PerchSlotHooks
+    timeHeader:          TimeHeaderProvider
+    slotHooks:           PerchSlotHooks
     logger:              Pick<Logger, 'info' | 'warn' | 'error' | 'debug'>
 }
 
@@ -107,7 +104,7 @@ const noLimit = (): void => undefined;
  * @returns A {@link PerchDriver}.
  */
 export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
-    const { conductor, contextBuilder, clock, config, getCurrentLocalHour, isPerchPaused, activityLogger, logger, slotHooks, timeHeader = formatTimeHeader } = deps;
+    const { conductor, contextBuilder, clock, config, getCurrentLocalHour, isPerchPaused, activityLogger, logger, slotHooks, timeHeader } = deps;
     const limitMs = (config.slotWindowMinutes + (config.interruptGraceMinutes ?? DEFAULT_INTERRUPT_GRACE_MINUTES)) * 60_000;
 
     let stopped = false;
@@ -146,7 +143,7 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
         // Before the pending-trigger branch below: a host deferring work to the slot boundary
         // (the identity-driven system-prompt reopen) must be told the slot is over BEFORE the
         // next one is started, or its "no slot is open" test would read the new slot instead.
-        slotHooks?.onSlotEnd();
+        slotHooks.onSlotEnd();
 
         if(pending) {
             pending = false;
@@ -210,7 +207,7 @@ export function createPerchDriver(deps: PerchDriverDeps): PerchDriver {
         }
 
         slotRunning = true;
-        slotHooks?.onSlotStart();
+        slotHooks.onSlotStart();
         logger.info({ slot }, 'Starting perch slot');
         slotDone = submitSlot(slot, new Date(clock.now()), armLimit());
 

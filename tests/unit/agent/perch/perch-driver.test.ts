@@ -97,9 +97,11 @@ describe('createPerchDriver', () => {
         deps = {
             conductor,
             clock,
-            config: makeConfig(),
+            config:     makeConfig(),
             getCurrentLocalHour,
             activityLogger,
+            timeHeader: () => 'TIME-HEADER',
+            slotHooks:  { onSlotStart: () => undefined, onSlotEnd: () => undefined },
             logger,
         };
     });
@@ -125,15 +127,7 @@ describe('createPerchDriver', () => {
         expect(envelope.text.endsWith('Deliberate breadth protects against attractor-capture, and convergence rarely notices itself from the inside.')).toBe(true);
     });
 
-    test('renders the slot envelope\'s time header with formatTimeHeader and the perch timezone by default', () => {
-        const driver = createPerchDriver(deps);
-
-        driver.runSlot('afternoon');
-
-        expect(conductor.submissions[0].envelope.text).toContain('## Current Time');
-    });
-
-    test('takes the slot envelope\'s time header from an injected provider, called with the perch timezone (session-peers block 4)', () => {
+    test('takes the slot envelope\'s time header from the provider, called with the perch timezone', () => {
         const timeHeader = mock((_tz?: string) => 'AMBIENT-HEADER\n- Perch: idle');
         const driver = createPerchDriver({ ...deps, timeHeader });
 
@@ -406,16 +400,6 @@ describe('createPerchDriver', () => {
             await flush();
 
             expect(calls).toEqual(['start', 'end']);
-        });
-
-        test('the driver runs perfectly well with no slot hooks wired at all', async () => {
-            const driver = createPerchDriver(deps);
-
-            expect(driver.runSlot('afternoon')).toBe('started');
-            conductor.submissions[0].resolve(makeTurnResult());
-            await flush();
-
-            expect(activityLogger.log).toHaveBeenCalledWith(expect.objectContaining({ type: 'perch-end' }));
         });
     });
 

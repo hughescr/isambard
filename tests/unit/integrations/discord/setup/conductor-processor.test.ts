@@ -625,7 +625,7 @@ describe('createConductorProcessor', () => {
         await flush();
         const envelope = conductor.settleOldestWith(build);
 
-        await expect(resultPromise).resolves.toEqual({ ...expected, sessionId: 'sess-1', envelopeId: envelope.id });
+        await expect(resultPromise).resolves.toEqual({ ...expected, envelopeId: envelope.id });
     });
 
     it.each<[string, (envelopeId: string) => TurnResult]>([

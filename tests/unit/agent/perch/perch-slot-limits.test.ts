@@ -86,6 +86,7 @@ describe('perch slot limits on a real conductor', () => {
             config:              { enabled: true, timezone: 'America/Los_Angeles',  slotWindowMinutes: SLOT_MINUTES, interruptGraceMinutes: LIMIT_MINUTES - SLOT_MINUTES },
             getCurrentLocalHour: () => 10,
             isPerchPaused:       () => paused,
+            timeHeader:          () => 'TIME-HEADER',
             slotHooks:           { onSlotStart: () => undefined, onSlotEnd: () => { slotEnds += 1; } },
             logger,
         });

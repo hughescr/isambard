@@ -375,13 +375,13 @@ describe('MessageCoordinator', () => {
         it('passes on the contexts, the work, the result and the Discord messages unchanged', async () => {
             const [first, second] = [arrival('a1'), arrival('a2')];
             const work = { ...wrote('half'), thinking: 'thoughts', pendingToolUse: { type: 'tool_use' as const, id: 'tool-1', name: 'Read', input: {} } };
-            const answer: ProcessResult = { response: null, sessionId: 'session-123', wasInterrupted: false, envelopeId: 'envelope-1' };
+            const answer: ProcessResult = { response: null, wasInterrupted: false, envelopeId: 'envelope-1' };
             const processor = mock(async (_contexts: DiscordMessageContext[], _continuation: ContinuationContext | null, signal: AbortSignal): Promise<ProcessResult> => {
                 if(processor.mock.calls.length === 2) {
                     return answer;
                 }
                 await passes(3000);
-                return { response: null, sessionId: 'session-123', wasInterrupted: signal.aborted, partialWork: work };
+                return { response: null, wasInterrupted: signal.aborted, partialWork: work };
             });
             const onResponse = mock(async (_result: ProcessResult, _first: Message, _batch: Message[]): Promise<void> => undefined);
             coordinator = new MessageCoordinator({ processor, onResponse });

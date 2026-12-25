@@ -30,7 +30,6 @@ const MAX_BATCH_MESSAGES = 50;
 /** Result from processing messages */
 export interface ProcessResult {
     response:       string | null
-    sessionId?:     string
     wasInterrupted: boolean
     /** Of an interrupted run: what it had done, or else the earlier work that it was to report and did not. Absent when there is neither. */
     partialWork?:   StreamProgress
@@ -100,7 +99,6 @@ interface ChannelState {
  *   debounceMs: 500,
  *   processor: async (contexts, continuationContext, abortSignal) => ({
  *     response: 'Response text',
- *     sessionId: 'session-123',
  *     wasInterrupted: false
  *   })
  * });
