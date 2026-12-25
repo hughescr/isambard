@@ -1145,6 +1145,13 @@ describe('ApprovedOutboundActionBackend', () => {
                 expect(await backend.listOutcomeReportWork('2026-03-29T12:00:00.000Z')).toEqual([{ ...EXECUTED, id: HIGH_UUID }]);
                 expectUnparseableWarning('listOutcomeReportWork', UNPARSEABLE_ROW);
             });
+
+            test('deleteExpired deletes it and logs it', () => {
+                insertUnparseable(OPEN_UNPARSEABLE_ROW);
+
+                expect(backend.deleteExpired(createEpochSeconds(EXPECTED_TTL))).toBe(1);
+                expectUnparseableWarning('deleteExpired', OPEN_UNPARSEABLE_ROW);
+            });
         });
 
         describe('listAll', () => {

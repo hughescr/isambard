@@ -116,10 +116,15 @@ function brokenBody(code: number, partial: string): Response {
     }), { status: code });
 }
 
-/** Counts `cancel()` calls on the body and makes each one reject. */
+/** A refusal whose body cannot be read. Counts `cancel()` calls on the body and makes each one reject. */
 function failingCancel(code: number, headers: Record<string, string> = {}): { response: Response, cancelled: () => number } {
     let count = 0;
     const response = status(code, 'x', headers);
+    Object.defineProperty(response, 'text', {
+        value: async () => {
+            throw new Error('connection reset');
+        },
+    });
     Object.defineProperty(response, 'body', {
         value: {
             cancel: async () => {

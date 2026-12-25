@@ -32,12 +32,16 @@ describe('utraque provider capacity adapter', () => {
         const parsed = parseVendorSnapshot(report({ quota: {
             collected_at: generatedAt,
             quotas:       [{ id:               'weekly_scoped:model=opus', bucket:           'weekly_scoped', kind:             'weekly_scoped', used_percent:     5,
-                unit:             'percent_0_100', duration_seconds: 604_800, scope:            { model: { id: 'opus', display_name: 'Opus' } } }],
+                unit:             'percent_0_100', duration_seconds: 604_800, active:           false, scope:            { model: { id: 'opus', display_name: 'Opus' } } },
+            { id: 'weekly_scoped:surface=cli', bucket: 'weekly_scoped', kind: 'weekly_scoped', used_percent: 6, unit: 'percent_0_100', scope: { surface: { id: 'cli' } } }],
             balances:     [{ kind: 'workspace_credits', limit_id: 'codex', remaining: '0', amount_unit: 'credits', available: false }],
             spend_limits: [{ limit_id: 'codex', reached: false }],
         } }));
         expect(parsed?.providers[0]?.quota).toMatchObject({
-            quotas:      [{ id: 'weekly_scoped:model=opus', durationSeconds: 604_800, scope: { model: { id: 'opus', displayName: 'Opus' } } }],
+            quotas: [
+                { id: 'weekly_scoped:model=opus', durationSeconds: 604_800, active: false, scope: { model: { id: 'opus', displayName: 'Opus' } } },
+                { id: 'weekly_scoped:surface=cli', scope: { surface: { id: 'cli' } } },
+            ],
             balances:    [{ kind: 'workspace_credits', limitId: 'codex', remaining: '0', amountUnit: 'credits', available: false }],
             spendLimits: [{ limitId: 'codex', reached: false }],
         });

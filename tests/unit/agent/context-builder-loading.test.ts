@@ -1191,7 +1191,7 @@ describe('createContextBuilder loading methods', () => {
             expect(result).toEndWith('Text: Rejected Bluesky order marker');
             const orderedHeadings = ['## Recent Focus', '## Recent Events', '## Calendar', '## Inbox', '## Messages You Attempted to Send (Rejected by Admin)', '## Bluesky DMs', '## Rejected Bluesky Posts/DMs'];
             for(let index = 1; index < orderedHeadings.length; index++) {
-                expect(result.indexOf(orderedHeadings[index])).toBeGreaterThan(result.indexOf(orderedHeadings[index - 1]));
+                expect(result.indexOf(`\n\n${orderedHeadings[index]}\n`)).toBeGreaterThan(result.indexOf(orderedHeadings[index - 1]));
             }
         });
 
@@ -1737,7 +1737,7 @@ describe('createContextBuilder loading methods', () => {
             expect(result).toContain('bob@example.com');
             // Verify subject appears in rejection line: Subject: "Hi there" (not just anywhere)
             expect(result).toContain('Subject: "Hi there"');
-            expect(result).toContain('Inappropriate content');
+            expect(result).toEndWith('Inappropriate content\nMore rejected drafts are available beyond the first 250 search results.');
             expect(emailService.wildDuckClient.searchByKeyword).toHaveBeenCalledTimes(1);
             expect(emailService.wildDuckClient.searchByKeyword).toHaveBeenCalledWith('Drafts', 'SendRejectedByAdmin');
         });

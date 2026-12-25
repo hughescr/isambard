@@ -411,8 +411,11 @@ describe('checkFtsIntegrity', () => {
         writer.run("INSERT INTO memory_fts(rowid, path, content) VALUES (1, '/a/b', 'glacier')");
         // The writer stays open, so the last rows are in the log and the file alone does not hold them.
         const readOnly = new Database(file, { readonly: true });
+        const deserialize = spyOn(Database, 'deserialize');
         try {
             expect(checkFtsIntegrity(readOnly, [MEMORY_FTS_SPEC])).toEqual([undefined]);
+            // The SQLite on macOS also opens a copy that is still marked as write-ahead-log; the one bundled with Bun on Linux does not.
+            expect((deserialize.mock.calls[0][0] as Uint8Array).slice(18, 20)).toEqual(Uint8Array.of(1, 1));
             writer.run("INSERT INTO memory_fts(rowid, path, content) VALUES (99, '/ghost', 'phantom')");
             expect(checkFtsIntegrity(readOnly, [MEMORY_FTS_SPEC])[0]).toMatch(/malformed/);
         } finally {

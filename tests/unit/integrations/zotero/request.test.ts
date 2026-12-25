@@ -103,13 +103,13 @@ describe('ZoteroRequester construction and URLs', () => {
     });
 
     test.each([
-        ['an absent', undefined, 'https://api.zotero.org/groups/5/items'],
-        ['an empty', '', 'https://api.zotero.org/groups/5/items'],
-        ['a given', 'https://zotero.test', 'https://zotero.test/groups/5/items'],
-    ])('with %s base URL the request goes to the right host', async (_label, baseUrl, expected) => {
+        ['an absent', undefined, 'https://api.zotero.org/groups/1/items'],
+        ['an empty', '', 'https://api.zotero.org/groups/1/items'],
+        ['a given', 'https://zotero.test', 'https://zotero.test/groups/1/items'],
+    ])('with %s base URL the request goes to the right host, also for the lowest group id', async (_label, baseUrl, expected) => {
         const clock = fakeClock();
         const { fetch, calls } = recordingFetch(() => json([]), clock);
-        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 5, baseUrl, fetch, sleep: clock.sleep, now: clock.now });
+        const requester = new ZoteroRequester({ apiKey: TEST_API_KEY, groupId: 1, baseUrl, fetch, sleep: clock.sleep, now: clock.now });
 
         await requester.request('GET', ITEMS, { idempotent: true });
 
