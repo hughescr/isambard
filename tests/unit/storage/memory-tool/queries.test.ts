@@ -188,7 +188,7 @@ describe('SQLite memory list and search', () => {
         expect(await backend.listTagCounts()).toEqual([]);
     });
 
-    test('lists only direct children, ordered by created time then id across pages', async () => {
+    test('lists only direct children, ordered by created time then id', async () => {
         seed(
             { path: '/state/a/new', created: LATE },
             { path: '/state/a/z', updated: AFTER, tags: ['live'] },
@@ -206,24 +206,17 @@ describe('SQLite memory list and search', () => {
         const everything = await backend.list('/state/a');
         expect(paths(everything.items)).toEqual(expected);
         expect(everything.items[0]).toEqual({
-            path:           createMemoryPath('/state/a/z'),
-            content:        'body',
-            contentType:    'text/plain',
-            metadata:       {},
-            createdAt:      EARLY,
-            updatedAt:      AFTER,
-            tags:           new Set(['live']),
-            contentPreview: 'body',
+            path:        createMemoryPath('/state/a/z'),
+            content:     'body',
+            contentType: 'text/plain',
+            metadata:    {},
+            createdAt:   EARLY,
+            updatedAt:   AFTER,
+            tags:        new Set(['live']),
         });
-        expect(everything.nextCursor).toBeUndefined();
-        expect(await backend.list('/state/a', { limit: 3 })).toEqual(everything);
-        const firstPage = await backend.list('/state/a', { limit: 2 });
-        expect(paths(firstPage.items)).toEqual(expected.slice(0, 2));
-        expect(typeof firstPage.nextCursor).toBe('string');
-        expect(paths(await walk(cursor => backend.list('/state/a', { limit: 1, cursor }), [1, 1, 1]))).toEqual(expected);
     });
 
-    test('lists a whole layer newest first, with inclusive bounds, expiry and id tie breaks', async () => {
+    test('lists a whole layer or its newest N, newest first, with expiry and id tie breaks', async () => {
         seed(
             { path: '/state/upper', updated: LATE },
             { path: '/state/lower', created: AFTER },
@@ -234,22 +227,11 @@ describe('SQLite memory list and search', () => {
             { path: '/identity/not-state', updated: LATE },
             { path: '/stateful/other' }
         );
-        const expected = ['/state/nested/z', '/state/upper', '/state/lower'];
-        const bounds = { startDate: EARLY, endDate: LATE };
-        const everything = await backend.listByLayer(STATE, bounds);
+        const expected = ['/state/after', '/state/nested/z', '/state/upper', '/state/lower', '/state/before'];
+        const everything = await backend.listByLayer(STATE);
         expect(paths(everything.items)).toEqual(expected);
-        expect(everything.nextCursor).toBeUndefined();
-        expect(await backend.listByLayer(STATE, { ...bounds, limit: 3 })).toEqual(everything);
-        const firstPage = await backend.listByLayer(STATE, { ...bounds, limit: 2 });
-        expect(paths(firstPage.items)).toEqual(expected.slice(0, 2));
-        expect(typeof firstPage.nextCursor).toBe('string');
-        expect(paths(await walk(cursor => backend.listByLayer(STATE, { ...bounds, limit: 1, cursor }), [1, 1, 1]))).toEqual(expected);
-        const allDates = await backend.listByLayer(STATE);
-        const fromEarly = await backend.listByLayer(STATE, { startDate: EARLY });
-        const untilLate = await backend.listByLayer(STATE, { endDate: LATE });
-        expect(paths(allDates.items)).toEqual(['/state/after', ...expected, '/state/before']);
-        expect(paths(fromEarly.items)).toEqual(['/state/after', ...expected]);
-        expect(paths(untilLate.items)).toEqual([...expected, '/state/before']);
+        expect(await backend.listByLayer(STATE, {})).toEqual(everything);
+        expect(await backend.listByLayer(STATE, { limit: 2 })).toEqual({ items: everything.items.slice(0, 2) });
     });
 
     test('time range selects the true newest N across cognitive layers and returns them oldest first', async () => {
@@ -379,7 +361,7 @@ describe('SQLite memory list and search', () => {
         expect(scored[0]?.item.metadata).toEqual({ accessCount: 50, lastAccessed: AFTER });
         expect(scored[0]?.item.tags).toEqual(new Set(['one', 'two']));
         expect(scored[1]?.item.metadata).toEqual({ accessCount: 3 });
-        expect(scored[1]?.item.contentPreview).toBe('body');
+        expect(scored[1]?.item.content).toBe('body');
     });
 
     test('loads full rows only for the winners, in a constant number of statements', async () => {
@@ -637,55 +619,41 @@ describe('SQLite memory list and search', () => {
     test('cursors are opaque tokens that carry their scope and sort key', async () => {
         seed({ path: '/state/a', tags: ['match', 'two'] }, { path: '/state/b', tags: ['match', 'two'] });
         const bounds = { startDate: BEFORE, endDate: AFTER };
-        const directory = await backend.list('/state', { limit: 1 });
-        const layer = await backend.listByLayer(STATE, { limit: 1 });
-        const boundedLayer = await backend.listByLayer(STATE, { ...bounds, limit: 1 });
+        const directory = await backend.listMemoriesIn('/state', { limit: 1 });
+        const boundedDirectory = await backend.listMemoriesIn('/state', { ...bounds, limit: 1 });
         const tags = await backend.searchByTags(new Set(['Two', 'MATCH']), undefined, { limit: 1 });
         const boundedTags = await backend.searchByTags(MATCH, STATE, { ...bounds, limit: 1 });
-        expect(readCursor(directory.nextCursor)).toEqual(['dir', '/state', EARLY, 1]);
-        expect(readCursor(layer.nextCursor)).toEqual(['layer', 'state', null, null, EARLY, 2]);
-        expect(readCursor(boundedLayer.nextCursor)).toEqual(['layer', 'state', BEFORE, AFTER, EARLY, 2]);
+        expect(readCursor(directory.nextCursor)).toEqual(['in', '/state', 'direct', null, null, EARLY, 2]);
+        expect(readCursor(boundedDirectory.nextCursor)).toEqual(['in', '/state', 'direct', BEFORE, AFTER, EARLY, 2]);
         expect(readCursor(tags.nextCursor)).toEqual(['tag', '["match","two"]', null, null, null, '/state/a']);
         expect(readCursor(boundedTags.nextCursor)).toEqual(['tag', '["match"]', 'state', BEFORE, AFTER, '/state/a']);
-        for(const cursor of [directory.nextCursor, layer.nextCursor, boundedLayer.nextCursor, tags.nextCursor, boundedTags.nextCursor]) {
+        for(const cursor of [directory.nextCursor, boundedDirectory.nextCursor, tags.nextCursor, boundedTags.nextCursor]) {
             expect(cursor).toMatch(/^[\w-]+$/u);
         }
     });
 
-    test('a directory cursor from another directory restarts instead of skipping rows', async () => {
-        seed({ path: '/a/1' }, { path: '/a/2' }, { path: '/a/3' }, { path: '/b/1' }, { path: '/b/2' });
-        const fetch = (dir: string, cursor?: string) => backend.list(dir, { limit: 1, cursor });
-        const foreign = await cursorOf(fetch('/b'));
-        const first = await fetch('/a');
-        expect(paths(first.items)).toEqual(['/a/1']);
-        expect(await fetch('/a', foreign)).toEqual(first);
-        expect(await pathsOf(fetch('/a', first.nextCursor))).toEqual(['/a/2']);
-        expect(await pathsOf(fetch('/b', foreign))).toEqual(['/b/2']);
-    });
-
-    describe('a layer cursor from another scope restarts', () => {
+    describe('a directory cursor from another scope restarts', () => {
         const base = { startDate: BEFORE, endDate: AFTER };
         const early = '2026-12-01T08:00:00.000Z';
         const late = '2026-12-01T13:00:00.000Z';
-        const events = createLayerName('events');
         test.each([
-            ['layer', events, base],
-            ['start date', STATE, { ...base, startDate: early }],
-            ['end date', STATE, { ...base, endDate: late }],
-            ['missing start date', STATE, { endDate: AFTER }],
-            ['missing end date', STATE, { startDate: BEFORE }],
-            ['both dates missing', STATE, {}],
-        ] as const)('different %s', async (_name, layer, options) => {
+            ['directory', '/events', base],
+            ['start date', '/state', { ...base, startDate: early }],
+            ['end date', '/state', { ...base, endDate: late }],
+            ['missing start date', '/state', { endDate: AFTER }],
+            ['missing end date', '/state', { startDate: BEFORE }],
+            ['both dates missing', '/state', {}],
+        ] as const)('different %s', async (_name, dir, options) => {
             seed(
                 { path: '/state/a', updated: BEFORE }, { path: '/state/b', updated: EARLY }, { path: '/state/c', updated: LATE },
                 { path: '/events/a', updated: BEFORE }, { path: '/events/b', updated: EARLY }, { path: '/events/c', updated: LATE }
             );
-            const fetch = (target: typeof layer, scope: typeof options, size: number, cursor?: string) => backend.listByLayer(target, { ...scope, limit: size, cursor });
-            const foreign = await cursorOf(fetch(layer, options, 2));
-            const first = await fetch(STATE, base, 1);
+            const fetch = (target: typeof dir, scope: typeof options, size: number, cursor?: string) => backend.listMemoriesIn(target, { ...scope, limit: size, cursor });
+            const foreign = await cursorOf(fetch(dir, options, 2));
+            const first = await fetch('/state', base, 1);
             expect(paths(first.items)).toEqual(['/state/c']);
-            expect(await fetch(STATE, base, 1, foreign)).toEqual(first);
-            expect(await pathsOf(fetch(STATE, base, 1, first.nextCursor))).toEqual(['/state/b']);
+            expect(await fetch('/state', base, 1, foreign)).toEqual(first);
+            expect(await pathsOf(fetch('/state', base, 1, first.nextCursor))).toEqual(['/state/b']);
         });
     });
 
@@ -729,35 +697,25 @@ describe('SQLite memory list and search', () => {
 
     test('unreadable, old and wrong-shaped cursors restart from the first row', async () => {
         seed({ path: '/state/a', created: BEFORE, updated: BEFORE, tags: ['match'] }, { path: '/state/b', created: LATE, updated: LATE, tags: ['match'] });
-        const directory = (cursor?: string) => backend.list('/state', { limit: 1, cursor });
-        const layer = (cursor?: string) => backend.listByLayer(STATE, { limit: 1, cursor });
+        const directory = (cursor?: string) => backend.listMemoriesIn('/state', { limit: 1, cursor });
         const tags = (cursor?: string) => backend.searchByTags(MATCH, undefined, { limit: 1, cursor });
-        const [directoryPage, layerPage, tagPage] = await Promise.all([directory(), layer(), tags()]);
-        expect(paths(directoryPage.items)).toEqual(['/state/a']);
-        expect(paths(layerPage.items)).toEqual(['/state/b']);
+        const [directoryPage, tagPage] = await Promise.all([directory(), tags()]);
+        expect(paths(directoryPage.items)).toEqual(['/state/b']);
         expect(tagPaths(tagPage.items)).toEqual(['/state/a']);
-        // Every kind of cursor given to another kind of listing.
-        expect(await directory(layerPage.nextCursor)).toEqual(directoryPage);
+        // Either kind of cursor given to the other kind of listing.
         expect(await directory(tagPage.nextCursor)).toEqual(directoryPage);
-        expect(await layer(tagPage.nextCursor)).toEqual(layerPage);
-        expect(await layer(directoryPage.nextCursor)).toEqual(layerPage);
         expect(await tags(directoryPage.nextCursor)).toEqual(tagPage);
-        expect(await tags(layerPage.nextCursor)).toEqual(tagPage);
-        const unreadable = Buffer.concat([Buffer.from('["dir","'), Buffer.from([0xFF]), Buffer.from('",1]')]).toString('base64url');
+        const unreadable = Buffer.concat([Buffer.from('["in","'), Buffer.from([0xFF]), Buffer.from('",1]')]).toString('base64url');
         const oldFormat = { PK: 'DIR#/state', SK: 'FILE#zz' };
         const standard = Buffer.from(JSON.stringify(oldFormat)).toString('base64');
         expect(standard.endsWith('=')).toBe(true);
-        const common = ['plain!', 'eA', '', unreadable, standard, token(null), token(oldFormat), token([]), token('dir'), token(7)];
+        const common = ['plain!', 'eA', '', unreadable, standard, token(null), token(oldFormat), token([]), token('in'), token(7)];
+        const directoryScope = ['in', '/state', 'direct', null, null];
         const wrongDirectory = [
-            ['dir', '/state', LATE], ['dir', '/state', LATE, 1, 'extra'], ['tag', '/state', LATE, 1],
-            ['dir', 2, LATE, 1], ['dir', '/state', LATE, '1'], ['dir', '/state', LATE, 0], ['dir', '/state', LATE, -1],
-            ['dir', '/state', LATE, 1.5], ['dir', '/state', LATE, null],
-        ].map(parts => token(parts));
-        const wrongLayer = [
-            ['layer', 'state', null, null, LATE], ['layer', 'state', null, null, LATE, 2, 'extra'], ['dir', 'state', null, null, LATE, 2],
-            ['layer', 7, null, null, LATE, 2], ['layer', 'state', 7, null, LATE, 2], ['layer', 'state', null, 7, LATE, 2],
-            ['layer', 'state', null, null, 7, 2], ['layer', 'state', null, null, LATE, '2'], ['layer', 'state', null, null, LATE, 0],
-            ['layer', 'state', null, null, LATE, -1], ['layer', 'state', null, null, LATE, 1.5], ['layer', 'state', null, null, LATE, null],
+            ['tag', '/state', 'direct', null, null, LATE, 2], ['in', 7, 'direct', null, null, LATE, 2], ['in', '/state', 'below', null, null, LATE, 2],
+            ['in', '/state', 'direct', 7, null, LATE, 2], ['in', '/state', 'direct', null, 7, LATE, 2],
+            [...directoryScope, LATE], [...directoryScope, LATE, 2, 'extra'], [...directoryScope, 7, 2], [...directoryScope, LATE, '2'],
+            [...directoryScope, LATE, 0], [...directoryScope, LATE, -1], [...directoryScope, LATE, 1.5], [...directoryScope, LATE, null],
         ].map(parts => token(parts));
         const wrongTag = [
             ['tag', '["match"]', null, null, null], ['tag', '["match"]', null, null, null, '/state/a', 'extra'], ['dir', '["match"]', null, null, null, '/state/a'],
@@ -765,46 +723,31 @@ describe('SQLite memory list and search', () => {
             ['tag', '["match"]', null, null, 7, '/state/a'],
         ].map(parts => token(parts));
         expect(await Promise.all([...common, ...wrongDirectory].map(cursor => directory(cursor)))).toEqual([...common, ...wrongDirectory].map(() => directoryPage));
-        expect(await Promise.all([...common, ...wrongLayer].map(cursor => layer(cursor)))).toEqual([...common, ...wrongLayer].map(() => layerPage));
         expect(await Promise.all([...common, ...wrongTag].map(cursor => tags(cursor)))).toEqual([...common, ...wrongTag].map(() => tagPage));
         // Padded base64 of a valid cursor is not the canonical token either.
         const valid = directoryPage.nextCursor;
         expect(await directory(`${valid}=`)).toEqual(directoryPage);
         // And a well-formed cursor of the right scope does continue.
-        expect(await pathsOf(directory(token(['dir', '/state', BEFORE, 1])))).toEqual(['/state/b']);
-        expect(await pathsOf(layer(token(['layer', 'state', null, null, LATE, 2])))).toEqual(['/state/a']);
+        expect(await pathsOf(directory(token([...directoryScope, LATE, 2])))).toEqual(['/state/a']);
         expect(await tagPathsOf(tags(token(['tag', '["match"]', null, null, null, '/state/a'])))).toEqual(['/state/b']);
-    });
-
-    test('a layer cursor survives deletion of its anchor row', async () => {
-        seed({ path: '/state/a', updated: BEFORE }, { path: '/state/b', updated: EARLY }, { path: '/state/c', updated: LATE });
-        const first = await backend.listByLayer(STATE, { limit: 1 });
-        expect(paths(first.items)).toEqual(['/state/c']);
-        db.query('DELETE FROM memories WHERE path = $path').run({ path: '/state/c' });
-        const next = await backend.listByLayer(STATE, { limit: 5, cursor: first.nextCursor });
-        expect(paths(next.items)).toEqual(['/state/b', '/state/a']);
-        expect(next.nextCursor).toBeUndefined();
     });
 
     test('rows inserted between pages appear exactly where the order puts them', async () => {
         seed({ path: '/state/a', tags: ['match'] }, { path: '/state/b', tags: ['match'] }, { path: '/state/c', tags: ['match'] });
-        const firstList = await backend.list('/state', { limit: 1 });
-        const firstLayer = await backend.listByLayer(STATE, { limit: 1 });
+        const firstDirectory = await backend.listMemoriesIn('/state', { limit: 1 });
         const firstTags = await backend.searchByTags(MATCH, undefined, { limit: 1 });
-        expect(paths(firstList.items)).toEqual(['/state/a']);
-        expect(paths(firstLayer.items)).toEqual(['/state/c']);
+        expect(paths(firstDirectory.items)).toEqual(['/state/c']);
         expect(tagPaths(firstTags.items)).toEqual(['/state/a']);
         seed(
-            // Same timestamp, higher id: after the list anchor, before the layer anchor.
+            // Same timestamp, higher id: before the directory anchor.
             { path: '/state/d', tags: ['match'] },
-            // Newer than every row: last in the list, first in the layer.
+            // Newer than every row: first in the directory.
             { path: '/state/e', created: LATE, updated: LATE, tags: ['match'] },
-            // Older than every row: never in the list, last in the layer.
+            // Older than every row: last in the directory.
             { path: '/state/0', created: BEFORE, updated: BEFORE, tags: ['match'] }
         );
         const everything = { limit: 10 };
-        expect(await pathsOf(backend.list('/state', { ...everything, cursor: firstList.nextCursor }))).toEqual(['/state/b', '/state/c', '/state/d', '/state/e']);
-        expect(await pathsOf(backend.listByLayer(STATE, { ...everything, cursor: firstLayer.nextCursor }))).toEqual(['/state/b', '/state/a', '/state/0']);
+        expect(await pathsOf(backend.listMemoriesIn('/state', { ...everything, cursor: firstDirectory.nextCursor }))).toEqual(['/state/b', '/state/a', '/state/0']);
         // Path order: '/state/0' sorts before the anchor and is skipped.
         expect(await tagPathsOf(backend.searchByTags(MATCH, undefined, { ...everything, cursor: firstTags.nextCursor }))).toEqual(['/state/b', '/state/c', '/state/d', '/state/e']);
     });
@@ -819,17 +762,20 @@ describe('SQLite memory list and search', () => {
             { path: '/state/d', created: EARLY, updated: EARLY, tags: ['match'] },
             { path: '/state/g', created: LATE, updated: BEFORE, tags: ['match'] },
         ];
-        const byCreated = ['/state/b', '/state/f', '/state/c', '/state/e', '/state/d', '/state/a', '/state/g'];
         const byUpdated = ['/state/e', '/state/a', '/state/f', '/state/d', '/state/b', '/state/c', '/state/g'];
         const byPath = ['/state/a', '/state/b', '/state/c', '/state/d', '/state/e', '/state/f', '/state/g'];
         test.each([1, 2, 3, 7, 8])('at page size %i', async (size) => {
             seed(...rows);
-            const lists = await collect(cursor => backend.list('/state', { limit: size, cursor }), size);
-            const layers = await collect(cursor => backend.listByLayer(STATE, { limit: size, cursor }), size);
+            const directory = await collect(cursor => backend.listMemoriesIn('/state', { limit: size, cursor }), size);
             const tags = await collect(cursor => backend.searchByTags(MATCH, undefined, { limit: size, cursor }), size);
-            expect(paths(lists)).toEqual(byCreated);
-            expect(paths(layers)).toEqual(byUpdated);
+            expect(paths(directory)).toEqual(byUpdated);
             expect(tagPaths(tags)).toEqual(byPath);
+        });
+
+        test('and the lists without pages keep the same order', async () => {
+            seed(...rows);
+            expect(await pathsOf(backend.list('/state'))).toEqual(['/state/b', '/state/f', '/state/c', '/state/e', '/state/d', '/state/a', '/state/g']);
+            expect(await pathsOf(backend.listByLayer(STATE))).toEqual(byUpdated);
         });
     });
 
@@ -839,51 +785,44 @@ describe('SQLite memory list and search', () => {
             { path: '/state/epoch', updated: '1970-01-01T00:00:00.000Z', tags: ['match'] },
             { path: '/state/last', updated: '9999-12-31T23:59:59.999Z', tags: ['match'] }
         );
-        expect(await pathsOf(backend.listByLayer(STATE))).toEqual(['/state/last', '/state/epoch', '/state/old']);
-        expect(await pathsOf(backend.listByLayer(STATE, { endDate: LATE }))).toEqual(['/state/epoch']);
-        expect(await pathsOf(backend.listByLayer(STATE, { startDate: BEFORE }))).toEqual(['/state/last']);
+        expect(await pathsOf(backend.listMemoriesIn('/state'))).toEqual(['/state/last', '/state/epoch', '/state/old']);
+        expect(await pathsOf(backend.listMemoriesIn('/state', { endDate: LATE }))).toEqual(['/state/epoch']);
+        expect(await pathsOf(backend.listMemoriesIn('/state', { startDate: BEFORE }))).toEqual(['/state/last']);
         expect(await tagPathsOf(backend.searchByTags(MATCH))).toEqual(['/state/epoch', '/state/last', '/state/old']);
         expect(await tagPathsOf(backend.searchByTags(MATCH, STATE, { endDate: LATE }))).toEqual(['/state/epoch']);
         expect(await tagPathsOf(backend.searchByTags(MATCH, STATE, { startDate: BEFORE }))).toEqual(['/state/last']);
     });
 
-    test('directory listings ignore the date bounds and an empty tag request has no page', async () => {
+    test('an empty tag request has no page', async () => {
         seed({ path: '/state/a', updated: BEFORE, tags: ['match'] }, { path: '/state/b', updated: AFTER, tags: ['match'] });
-        expect(await pathsOf(backend.list('/state', { startDate: EARLY, endDate: LATE }))).toEqual(['/state/a', '/state/b']);
         expect(await backend.searchByTags(new Set(), STATE, { limit: 1 })).toEqual({ items: [] });
         expect(await backend.searchByTags(new Set(), undefined, { limit: 1, cursor: token(['tag', '[]', null, null, null, '']) })).toEqual({ items: [] });
     });
 
-    test('can continue a listing when the last raw row was unreadable', async () => {
-        mockLogger.warn.mockClear();
-        seed({ path: '/state/broken', created: '!' }, { path: '/state/next' });
-        const first = await backend.list('/state', { limit: 1 });
-        expect(first.items).toEqual([]);
-        expect(typeof first.nextCursor).toBe('string');
-        const next = await backend.list('/state', { limit: 1, cursor: first.nextCursor });
-        expect(paths(next.items)).toEqual(['/state/next']);
-        expect(next.nextCursor).toBeUndefined();
-        const warnings = schemaWarnings();
-        expect(warnings).toHaveLength(1);
-        expect(warnings[0]?.[0]).toMatchObject({ path: '/state/broken' });
-        expect(warnings[0]?.[1]).toBe(SCHEMA_WARNING);
+    test('a directory walk continues past a row whose stored update time is not a timestamp', async () => {
+        seed({ path: '/state/broken', updated: '!' }, { path: '/state/first' });
+        expect(paths(await walk(cursor => backend.listMemoriesIn('/state', { limit: 1, cursor }), [1, 1]))).toEqual(['/state/first', '/state/broken']);
+        seed({ path: '/state/older', updated: ' ' });
+        expect(paths(await walk(cursor => backend.listMemoriesIn('/state', { limit: 1, cursor }), [1, 1, 1]))).toEqual(['/state/first', '/state/broken', '/state/older']);
     });
 
-    test('layer and time listings skip and warn about a malformed stored memory', async () => {
+    test('directory, layer and time listings skip and warn about a malformed stored memory', async () => {
         mockLogger.warn.mockClear();
         seed({ path: '/state/broken', created: 'not a timestamp' }, { path: '/state/valid' });
 
-        const [layer, range, since] = await Promise.all([
+        const [directory, layer, range, since] = await Promise.all([
+            backend.list('/state'),
             backend.listByLayer(STATE),
             backend.searchByTimeRange(EARLY, LATE),
             backend.searchSince(EARLY),
         ]);
 
+        expect(directory).toEqual({ items: range });
         expect(layer).toEqual({ items: range });
         expect(since).toEqual(range);
         expect(paths(range)).toEqual(['/state/valid']);
         const warnings = schemaWarnings();
-        expect(warnings).toHaveLength(3);
+        expect(warnings).toHaveLength(4);
         for(const warning of warnings) {
             expect(warning).toEqual([
                 { path: '/state/broken', issues: [expect.objectContaining({ path: ['createdAt'] })] },
@@ -894,28 +833,28 @@ describe('SQLite memory list and search', () => {
 
     test('zero limit retains the legacy unlimited query behavior', async () => {
         seed({ path: '/state/a', tags: ['match'] }, { path: '/state/b', tags: ['match'] });
-        const directory = await backend.list('/state', { limit: 0 });
+        const directory = await backend.listMemoriesIn('/state', { limit: 0 });
+        const layer = await backend.listByLayer(STATE, { limit: 0 });
         const times = await backend.searchSince(EARLY, undefined, { limit: 0 });
-        expect(paths(directory.items)).toEqual(['/state/a', '/state/b']);
+        expect(paths(directory.items)).toEqual(['/state/b', '/state/a']);
         expect(directory.nextCursor).toBeUndefined();
+        expect(paths(layer.items)).toEqual(['/state/b', '/state/a']);
         expect(paths(times)).toEqual(['/state/a', '/state/b']);
     });
 
     test('keyset cursors remain valid after the anchor rows are deleted, including a non-ASCII path', async () => {
         seed({ path: '/state/z', tags: ['match'] }, { path: '/state/é', tags: ['match'] }, { path: '/state/💮', tags: ['match'] });
         const opts = { limit: 1 };
-        const firstList = await backend.list('/state', opts);
-        const firstLayer = await backend.listByLayer(STATE, opts);
+        const firstDirectory = await backend.listMemoriesIn('/state', opts);
+        expect(paths(firstDirectory.items)).toEqual(['/state/💮']);
         const firstTags = await backend.searchByTags(MATCH, undefined, { limit: 2 });
         expect(tagPaths(firstTags.items)).toEqual(['/state/z', '/state/é']);
         db.query('DELETE FROM memories WHERE path IN ($first, $second)').run({ first: '/state/z', second: '/state/é' });
-        const nextList = await backend.list('/state', { ...opts, cursor: firstList.nextCursor });
         const nextTags = await backend.searchByTags(MATCH, undefined, { ...opts, cursor: firstTags.nextCursor });
-        expect(paths(nextList.items)).toEqual(['/state/💮']);
         expect(tagPaths(nextTags.items)).toEqual(['/state/💮']);
         seed({ path: '/state/older', updated: BEFORE });
         db.query('DELETE FROM memories WHERE path = $path').run({ path: '/state/💮' });
-        const nextLayer = await backend.listByLayer(STATE, { ...opts, cursor: firstLayer.nextCursor });
-        expect(paths(nextLayer.items)).toEqual(['/state/older']);
+        const nextDirectory = await backend.listMemoriesIn('/state', { ...opts, cursor: firstDirectory.nextCursor });
+        expect(paths(nextDirectory.items)).toEqual(['/state/older']);
     });
 });

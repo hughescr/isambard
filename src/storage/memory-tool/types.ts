@@ -91,15 +91,14 @@ const memoryMetadataSchema = z.record(z.string(), z.unknown());
  * Represents a stored piece of content in the agent's memory system.
  */
 export const memoryToolItemSchema = z.object({
-    path:           memoryPathSchema,
-    content:        z.string().min(1).max(300_000), // the 300,000-character limit on a memory
-    contentType:    contentTypeSchema,
-    metadata:       memoryMetadataSchema.default({}),
-    createdAt:      z.iso.datetime(),
+    path:        memoryPathSchema,
+    content:     z.string().min(1).max(300_000), // the 300,000-character limit on a memory
+    contentType: contentTypeSchema,
+    metadata:    memoryMetadataSchema.default({}),
+    createdAt:   z.iso.datetime(),
     // Last write: stamped by `create` and by `update` (a same-content, metadata-only or tag-only update included, unless `preserveUpdatedAt`); `updateTags` and reads leave it alone, and `recordMemoryAccess` stamps `metadata.lastAccessed` instead
-    updatedAt:      z.iso.datetime(),
-    tags:           z.custom<Set<string>>(val => val instanceof Set).optional(),
-    contentPreview: z.string().max(CONTENT_PREVIEW_MAX_LENGTH).optional(), // First 100 chars of content, derived on read
+    updatedAt:   z.iso.datetime(),
+    tags:        z.custom<Set<string>>(val => val instanceof Set).optional(),
 });
 
 export type MemoryToolItemData = z.infer<typeof memoryToolItemSchema>;

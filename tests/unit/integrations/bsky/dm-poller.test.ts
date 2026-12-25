@@ -1,61 +1,67 @@
 /**
  * Tests for the Bluesky DM poller (Q8): a health-gated setInterval tick that lists unread
- * conversations, runs them through `BskyCheckpointManager.processDirectMessages` (which persists
- * the checkpoint itself), and raises exactly one accumulate notification per non-empty batch.
+ * conversations, picks the new ones with the real `BskyCheckpointManager` over an in-memory store,
+ * raises exactly one accumulate notification per non-empty batch, and stores the batch as seen only
+ * once that notification has been accepted.
  */
 import { describe, it, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
+import { FakeClock } from '../../../helpers/fake-clock';
 import { makeHealthRegistry } from '../../../helpers/fake-health-registry';
+import { createFakeOperationalStateStore, type FakeOperationalStateStore } from '../../../helpers/fake-operational-state-store';
 import { mockLogger } from '../../../setup';
 import type { NotifyParams } from '@/agent';
+import type { Envelope } from '@/agent/session';
+import { createNotificationBridge, type CreateNotificationBridgeParams, type NotificationConductor } from '@/agent/session/notification-bridge';
 import type { BlueskyClient, BskyConversation } from '@/integrations/bsky';
-import type { BskyCheckpointManager } from '@/integrations/bsky/checkpoint';
+import { BskyCheckpointManager } from '@/integrations/bsky/checkpoint';
 import {
     createBskyDmPoller, DEFAULT_DM_POLL_INTERVAL_MS, type BskyDmPollerOptions
 } from '@/integrations/bsky/dm-poller';
+import type { OperationalStateKey } from '@/storage/operational-state';
 
-/** Flush enough microtask turns for a tick's `await`-chain (listConversations → processDirectMessages) to settle. */
+const DM_KEY: OperationalStateKey = { owner: 'bsky', name: 'dm/checkpoint' };
+
+/** Flush enough microtask turns for a tick's `await`-chain (list, read, notify, read, put) to settle. */
 async function flushMicrotasks(): Promise<void> {
-    for(let i = 0; i < 5; i++) {
+    for(let i = 0; i < 12; i++) {
         // eslint-disable-next-line no-await-in-loop -- sequential microtask flush by design
         await Promise.resolve();
     }
 }
 
-function makeConvo(overrides: Partial<BskyConversation> = {}): BskyConversation {
+function makeConvo(messageId: string, sentAt = '2026-01-01T00:00:00.000Z'): BskyConversation {
     return {
-        id:          'convo-1',
+        id:          `convo-of-${messageId}`,
         rev:         'rev-1',
         members:     [],
         muted:       false,
         unreadCount: 1,
-        lastMessage: {
-            id: 'msg-1', rev: 'rev-1', text: 'hi', senderDid: 'did:plc:them', sentAt: '2026-01-01T00:00:00.000Z',
-        },
-        ...overrides,
+        lastMessage: { id: messageId, rev: 'rev-1', text: 'hi', senderDid: 'did:plc:them', sentAt },
     };
 }
 
 describe('bsky-dm-poller', () => {
     let listConversations: ReturnType<typeof mock>;
-    let processDirectMessages: ReturnType<typeof mock>;
-    let unprocessDirectMessages: ReturnType<typeof mock>;
     let notify: ReturnType<typeof mock>;
+    let store: FakeOperationalStateStore;
     let options: BskyDmPollerOptions;
+
+    /** The message ids stored as seen, or undefined when nothing was stored. */
+    function seenIds(): unknown {
+        return (store.stored(DM_KEY) as { processedMessageIds: unknown } | undefined)?.processedMessageIds;
+    }
 
     beforeEach(() => {
         jest.useFakeTimers();
         mockLogger.error.mockClear();
 
-        listConversations = mock(async () => ({ conversations: [makeConvo()] }));
-        processDirectMessages = mock(async () => ({
-            newConvos: [makeConvo()], totalFetched: 1, lastSeenSentAt: '2026-01-01T00:00:00.000Z', hadExistingCheckpoint: true,
-        }));
-        unprocessDirectMessages = mock(async () => undefined);
+        listConversations = mock(async () => ({ conversations: [makeConvo('msg-1')] }));
         notify = mock((_params: NotifyParams) => true);
+        store = createFakeOperationalStateStore();
 
         options = {
             client:            { listConversations } as unknown as BlueskyClient,
-            checkpointManager: { processDirectMessages, unprocessDirectMessages } as unknown as BskyCheckpointManager,
+            checkpointManager: new BskyCheckpointManager({ store }),
             notify,
             healthRegistry:    makeHealthRegistry({ available: { bsky: true } }),
             intervalMs:        1000,
@@ -79,18 +85,9 @@ describe('bsky-dm-poller', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
-    it('calls notify exactly once for a non-empty batch, keyed and worded on the newest lastMessage.id even when it is neither the first nor the last array element', async () => {
-        processDirectMessages.mockImplementation(async () => ({
-            // Newest message listed in the MIDDLE — pins that selection sorts by sentAt rather
-            // than trusting array position: `newConvos[0]` would pick 'msg-mid', and `.at(-1)` on
-            // unsorted input would pick 'msg-old', so only an actual sort-by-sentAt lands on
-            // 'msg-new' here.
-            newConvos: [
-                makeConvo({ id: 'a', lastMessage: { id: 'msg-mid', rev: 'r', text: 't', senderDid: 'd', sentAt: '2026-01-02T00:00:00.000Z' } }),
-                makeConvo({ id: 'b', lastMessage: { id: 'msg-new', rev: 'r', text: 't', senderDid: 'd', sentAt: '2026-01-03T00:00:00.000Z' } }),
-                makeConvo({ id: 'c', lastMessage: { id: 'msg-old', rev: 'r', text: 't', senderDid: 'd', sentAt: '2026-01-01T00:00:00.000Z' } }),
-            ],
-            totalFetched: 3, lastSeenSentAt: '2026-01-03T00:00:00.000Z', hadExistingCheckpoint: true,
+    it('calls notify exactly once for a non-empty batch, keyed on all its message ids in sorted order', async () => {
+        listConversations.mockImplementation(async () => ({
+            conversations: [makeConvo('msg-b'), makeConvo('msg-c'), makeConvo('msg-a')],
         }));
         const poller = createBskyDmPoller(options);
 
@@ -100,79 +97,112 @@ describe('bsky-dm-poller', () => {
 
         expect(listConversations).toHaveBeenCalledTimes(1);
         expect(listConversations).toHaveBeenCalledWith(undefined, undefined, 'unread');
-        expect(notify).toHaveBeenCalledTimes(1);
-        expect(notify.mock.calls[0]?.[0]).toMatchObject({
+        expect(notify.mock.calls).toEqual([[{
             source: 'bsky-dm',
             text:   '3 new unread Bluesky conversation(s)',
             wake:   false,
-            key:    'msg-new',
+            key:    '["msg-a","msg-b","msg-c"]',
+        }]]);
+        expect(seenIds()).toEqual(['msg-b', 'msg-c', 'msg-a']);
+    });
+
+    it('announces an older message that joins the batch after a failed save, through the real bridge', async () => {
+        const appendWithoutTurn = mock((_envelope: Envelope) => true);
+        const bridge = createNotificationBridge({
+            clock:      new FakeClock(0),
+            timezone:   'UTC',
+            timeHeader: () => 'HEADER',
+            logger:     mockLogger as unknown as CreateNotificationBridgeParams['logger'],
         });
-    });
-
-    it('unprocesses the batch\'s message ids when notify() cannot deliver (conductor not yet open) so the next tick retries', async () => {
-        processDirectMessages.mockImplementation(async () => ({
-            newConvos: [
-                makeConvo({ id: 'a', lastMessage: { id: 'msg-a', rev: 'r', text: 't', senderDid: 'd', sentAt: '2026-01-01T00:00:00.000Z' } }),
-                makeConvo({ id: 'b', lastMessage: { id: 'msg-b', rev: 'r', text: 't', senderDid: 'd', sentAt: '2026-01-02T00:00:00.000Z' } }),
-            ],
-            totalFetched: 2, lastSeenSentAt: '2026-01-02T00:00:00.000Z', hadExistingCheckpoint: true,
-        }));
-        notify.mockImplementation(() => false);
-        const poller = createBskyDmPoller(options);
-
-        poller.start();
-        jest.advanceTimersByTime(1000);
-        await flushMicrotasks();
-
-        expect(unprocessDirectMessages).toHaveBeenCalledTimes(1);
-        expect(unprocessDirectMessages).toHaveBeenCalledWith(['msg-a', 'msg-b']);
-    });
-
-    it('propagates a rejection from unprocessDirectMessages into the tick\'s catch handler (proves the await is not dropped)', async () => {
-        notify.mockImplementation(() => false);
-        unprocessDirectMessages.mockImplementation(async () => {
-            throw new Error('unprocess failed');
+        bridge.attachConductor({ appendWithoutTurn, status: () => ({ lifecycle: 'open' }) } as unknown as NotificationConductor);
+        options.notify = bridge.notify;
+        const newer = makeConvo('msg-newer', '2026-01-02T00:00:00.000Z');
+        const older = makeConvo('msg-older', '2026-01-01T00:00:00.000Z');
+        listConversations
+            .mockImplementationOnce(async () => ({ conversations: [newer] }))
+            .mockImplementationOnce(async () => ({ conversations: [newer, older] }));
+        store.put.mockImplementationOnce(async () => {
+            throw new Error('database is locked');
         });
         const poller = createBskyDmPoller(options);
 
         poller.start();
         jest.advanceTimersByTime(1000);
         await flushMicrotasks();
+        expect(appendWithoutTurn).toHaveBeenCalledTimes(1);
+        expect(seenIds()).toBeUndefined();
 
-        expect(mockLogger.error).toHaveBeenCalledWith({
-            err: expect.any(Error),
-            msg: 'Bluesky DM poll tick failed',
-        });
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
+        expect(appendWithoutTurn).toHaveBeenCalledTimes(2);
+        expect(appendWithoutTurn.mock.calls[1][0].text).toContain('2 new unread Bluesky conversation(s)');
+        expect(seenIds()).toEqual(['msg-newer', 'msg-older']);
     });
 
-    it('does not unprocess anything when notify() delivers successfully', async () => {
+    it('stores nothing as seen before the notice is accepted', async () => {
+        const storedAtNotify: unknown[] = [];
+        notify.mockImplementation(() => {
+            storedAtNotify.push(seenIds());
+            return true;
+        });
         const poller = createBskyDmPoller(options);
 
         poller.start();
         jest.advanceTimersByTime(1000);
         await flushMicrotasks();
 
+        expect(storedAtNotify).toEqual([undefined]);
+        expect(seenIds()).toEqual(['msg-1']);
+        expect(store.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('a refused notice writes nothing, and the next tick offers the same batch again', async () => {
+        notify.mockImplementationOnce(() => false);
+        const poller = createBskyDmPoller(options);
+
+        poller.start();
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
         expect(notify).toHaveBeenCalledTimes(1);
-        expect(unprocessDirectMessages).not.toHaveBeenCalled();
+        expect(store.put).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
+        expect(notify.mock.calls.map(([params]) => (params as NotifyParams).key)).toEqual(['["msg-1"]', '["msg-1"]']);
+        expect(seenIds()).toEqual(['msg-1']);
     });
 
-    it('calls notify nothing for an empty batch', async () => {
-        processDirectMessages.mockImplementation(async () => ({
-            newConvos: [], totalFetched: 0, lastSeenSentAt: undefined, hadExistingCheckpoint: false,
-        }));
+    it('logs a failed save after an accepted notice, and offers the batch again on the next tick', async () => {
+        const saveError = new Error('database is locked');
+        store.put.mockImplementationOnce(async () => {
+            throw saveError;
+        });
         const poller = createBskyDmPoller(options);
 
         poller.start();
         jest.advanceTimersByTime(1000);
         await flushMicrotasks();
+        expect(mockLogger.error.mock.calls).toEqual([[{ err: saveError, msg: 'Bluesky DM poll tick failed' }]]);
+        expect(seenIds()).toBeUndefined();
 
-        expect(notify).not.toHaveBeenCalled();
-        // Pins the `newConvos.length > 0` guard itself (not just its consequence): a mutant that
-        // widens the comparison to `>= 0` (or forces the branch to always-true) still ends up with
-        // `notify` uncalled here, because `newestMessageId([])` throws on the empty array and the
-        // tick's outer catch swallows it — but the original code never enters that branch at all
-        // for an empty batch, so it never throws or logs. Asserting no error was logged catches
-        // the mutant that the notify-call-count assertion above cannot distinguish.
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
+        expect(notify).toHaveBeenCalledTimes(2);
+        expect(seenIds()).toEqual(['msg-1']);
+    });
+
+    it('does not notify, write or log an error when every message was already seen', async () => {
+        const poller = createBskyDmPoller(options);
+
+        poller.start();
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
+
+        expect(listConversations).toHaveBeenCalledTimes(2);
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(store.put).toHaveBeenCalledTimes(1);
         expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
@@ -201,12 +231,12 @@ describe('bsky-dm-poller', () => {
     it('joins overlapping ticks through their checkpoint writes on shutdown', async () => {
         const first = Promise.withResolvers<void>();
         const last = Promise.withResolvers<void>();
-        processDirectMessages.mockImplementationOnce(async () => {
+        listConversations.mockImplementationOnce(async () => {
             await first.promise;
-            return { newConvos: [makeConvo()] };
+            return { conversations: [makeConvo('msg-first')] };
         }).mockImplementationOnce(async () => {
             await last.promise;
-            return { newConvos: [makeConvo()] };
+            return { conversations: [makeConvo('msg-last')] };
         });
         const poller = createBskyDmPoller(options);
         poller.start();
@@ -219,9 +249,14 @@ describe('bsky-dm-poller', () => {
         expect(listConversations).toHaveBeenCalledTimes(2);
         expect(notify).toHaveBeenCalledTimes(1);
         expect(close).not.toHaveBeenCalled();
+        const write = Promise.withResolvers<void>();
+        store.put.mockImplementationOnce(() => write.promise);
         first.resolve();
-        await stopping;
+        await flushMicrotasks();
         expect(notify).toHaveBeenCalledTimes(2);
+        expect(close).not.toHaveBeenCalled();
+        write.resolve();
+        await stopping;
         expect(close).toHaveBeenCalledTimes(1);
         // A completed poll must not remain in the next join, even behind a stuck sibling.
         const join = jest.spyOn(Promise, 'all');

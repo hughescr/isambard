@@ -274,7 +274,7 @@ describe('the triggers keep the index in step', () => {
         insert('/state/gone', 'glacier', 50);
         const kept = insert('/state/kept', 'glacier', 500);
         const result = createExpiryJob({
-            db, now: () => 100_000, tables: ['memories'], logger: { error: jest.fn(), info: jest.fn() },
+            db, now: () => 100_000, hooks: { deleteExpiredOutbox: () => 0 }, logger: { error: jest.fn(), info: jest.fn() },
         }).runOnce();
         expect(result.deleted.memories).toBe(1);
         expect(hits('glacier')).toEqual([kept]);

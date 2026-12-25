@@ -1512,7 +1512,7 @@ describe('createApp', () => {
             const createConversationConductorSpy = spyOn(staticSessionsModule, 'createConversationConductor').mockResolvedValue({
                 conductor: fakeConductor('conv-sess'), ledgerStore: { subscribe: mock(() => () => undefined) } as unknown as LedgerStore, contextPolicy: {} as ContextPolicy, compactionTelemetry: {} as CompactionTelemetry, bootLostTasks: [], setWakeTurnDelivery: mock(() => undefined),
             });
-            const operationalStateStore = { read: mock(), put: mock(), listByPrefix: mock() } as unknown as OperationalStateStore;
+            const operationalStateStore = { read: mock(), put: mock(), listByOwner: mock() } as unknown as OperationalStateStore;
             // @ts-expect-error - Mocking constructor
             const storeBackendSpy = spyOn(staticOperationalStateModule, 'OperationalStateBackend').mockImplementation(() => operationalStateStore);
             const createMcpSharedDepsSpy = spyOn(staticMcpServersModule, 'createMcpSharedDeps');

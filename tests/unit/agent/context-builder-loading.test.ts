@@ -5,7 +5,7 @@ import type { BskyRejectionBackend } from '../../../src/integrations/bsky/reject
 import type { CalDAVClient, CalendarRegistryBackend, CalendarEventsResult, CalendarServerEntry } from '../../../src/integrations/caldav';
 import type { ServiceHealthRegistry } from '../../../src/services';
 import { MemoryToolBackend } from '../../../src/storage/memory-tool/backend';
-import { createMemoryPath, type ListResult, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
+import { createMemoryPath, type MemoryToolItemData } from '../../../src/storage/memory-tool/types';
 import { createTestDatabase } from '../../helpers/sqlite-test-db';
 import { mockLogger } from '../../setup';
 
@@ -1048,49 +1048,6 @@ describe('createContextBuilder loading methods', () => {
             await contextBuilder.loadUserMemories('alice');
 
             expect(backend.list).toHaveBeenCalledWith('/users/alice');
-        });
-
-        test('should use preview format when content is undefined but contentPreview exists', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.list = mock(async (): Promise<ListResult<MemoryToolItemData>> => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/note'),
-                    content:        undefined as unknown as string, // No full content (tag index item)
-                    contentPreview: 'A brief note about the user',
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadUserMemories('user123', now);
-
-            // Should use preview format since no full content
-            expect(result).toContain('[preview] A brief note about the user... (memory view /users/user123/note for full)');
-        });
-
-        test('should use no-content format when both content and contentPreview are undefined', async () => {
-            const now = new Date('2025-01-15T12:00:00.000Z');
-
-            backend.list = mock(async (): Promise<ListResult<MemoryToolItemData>> => ({
-                items: [{
-                    path:           createMemoryPath('/users/user123/empty'),
-                    content:        undefined as unknown as string,
-                    contentPreview: undefined,
-                    contentType:    'text/plain' as const,
-                    metadata:       {},
-                    createdAt:      '2025-01-15T10:00:00.000Z',
-                    updatedAt:      '2025-01-15T10:00:00.000Z',
-                }],
-            }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.loadUserMemories('user123', now);
-
-            expect(result).toContain('[no content]');
         });
 
         test('should multiply maxUserTokens by CHARS_PER_TOKEN (4) for budget', async () => {

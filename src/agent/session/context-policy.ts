@@ -405,7 +405,7 @@ export function createContextPolicy(params: CreateContextPolicyParams): ContextP
             }
 
             const items = await contextBuilder.loadRecentEventsSince(readAtMs - lastEventsSeenMs, eventLimit, new Date(readAtMs));
-            return { events: items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, new Date(readAtMs))), readAtMs };
+            return { events: items.map(item => formatMemoryPreview(item.path, item.content, item.updatedAt, new Date(readAtMs))), readAtMs };
         },
 
         markEventsSeen(readAtMs: number): void {

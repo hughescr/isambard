@@ -5,22 +5,20 @@
  * `start()` is a no-op.
  *
  * Each tick is fully self-contained: skip entirely when `!healthRegistry.isAvailable('bsky')`,
- * otherwise list unread conversations and hand them to
- * `BskyCheckpointManager.processDirectMessages` — which does the dedupe work AND persists the
- * checkpoint itself, so this module never touches the checkpoint directly. When the batch of
+ * otherwise list unread conversations, pick those whose newest message is not stored as seen
+ * (`BskyCheckpointManager.findNewDirectMessages`), and store them as seen
+ * (`markDirectMessagesSeen`) only after the notice about them was accepted. When the batch of
  * newly-unread conversations is non-empty, `notify()` is called exactly once (never per-convo),
- * keyed on the newest candidate's `lastMessage.id` (under source `bsky-dm`) so the bridge's dedupe set —
- * not this poller — decides whether a repeat of the very same newest message is worth another
- * notification. A tick that throws or rejects (a transient Bluesky API failure, most likely, or a
+ * keyed on every message id of the batch (under source `bsky-dm`), so the bridge's dedupe set drops
+ * a repeat of the very same batch but never a batch with a message it has not announced. A tick that throws or rejects (a transient Bluesky API failure, most likely, or a
  * throwing health check) is caught and logged, never propagated into the `setInterval` callback;
  * the tick promise itself can never reject, even when the logger throws.
  *
  * @module integrations/bsky/dm-poller
  */
 import { logger as defaultLogger, type Logger } from '@hughescr/logger';
-import type { BskyCheckpointManager } from './checkpoint';
+import type { BskyCheckpointManager, ConversationWithMessage } from './checkpoint';
 import type { BlueskyClient } from './client';
-import type { BskyConversation } from './types';
 import type { NotifyFn } from '@/agent';
 import type { ServiceHealthRegistry } from '@/services';
 
@@ -45,17 +43,12 @@ export interface BskyDmPoller {
     stop(): Promise<void>
 }
 
-/** A {@link BskyConversation} narrowed to guarantee it carries a `lastMessage`. */
-type ConvoWithMessage = BskyConversation & { lastMessage: NonNullable<BskyConversation['lastMessage']> };
-
 /**
- * The lexicographically newest candidate's `lastMessage.id` in a non-empty batch. Callers must
- * only invoke this when `convos.length > 0` — `processDirectMessages`'s own contract guarantees
- * every entry in `newConvos` carries a `lastMessage`, so there is no defensive empty/undefined
- * case to handle here.
+ * Notification key of a batch: all its message ids, sorted. Every id counts because the bridge
+ * reports a repeated key as accepted without announcing it, and an accepted batch is stored as seen.
  */
-function newestMessageId(convos: ConvoWithMessage[]): string {
-    return convos.toSorted((a, b) => a.lastMessage.sentAt.localeCompare(b.lastMessage.sentAt)).at(-1)!.lastMessage.id;
+function batchKey(convos: ConversationWithMessage[]): string {
+    return JSON.stringify(convos.map(convo => convo.lastMessage.id).toSorted((a, b) => a.localeCompare(b)));
 }
 
 /**
@@ -92,23 +85,21 @@ export function createBskyDmPoller(options: BskyDmPollerOptions): BskyDmPoller {
                 return;
             }
             const { conversations } = await client.listConversations(undefined, undefined, 'unread');
-            const { newConvos } = await checkpointManager.processDirectMessages(conversations);
-            if(newConvos.length > 0) {
-                const newestId = newestMessageId(newConvos);
-                const delivered = notify({
-                    source: 'bsky-dm',
-                    text:   `${newConvos.length} new unread Bluesky conversation(s)`,
-                    wake:   false,
-                    key:    newestId,
-                });
-                // `processDirectMessages` already durably recorded this batch's ids as processed
-                // before `notify()` was attempted. When delivery could not be attempted (the
-                // conductor is attached but not yet open — see notification-bridge.ts's module
-                // doc), undo that so the same batch is treated as new again on the next tick
-                // instead of being silently lost forever (review finding).
-                if(!delivered) {
-                    await checkpointManager.unprocessDirectMessages(newConvos.map(c => c.lastMessage.id));
-                }
+            const newConvos = await checkpointManager.findNewDirectMessages(conversations);
+            if(newConvos.length === 0) {
+                return;
+            }
+            const accepted = notify({
+                source: 'bsky-dm',
+                text:   `${newConvos.length} new unread Bluesky conversation(s)`,
+                wake:   false,
+                key:    batchKey(newConvos),
+            });
+            // Accepted means handed over, not read. A refused batch (the conductor cannot take work
+            // yet, see notification-bridge.ts's module doc) stays new for the next tick, and so does
+            // an accepted one whose save fails, so its messages can be announced twice.
+            if(accepted) {
+                await checkpointManager.markDirectMessagesSeen(newConvos);
             }
         } catch (err) {
             logTickFailure(err);

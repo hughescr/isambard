@@ -103,7 +103,7 @@ describe('context builder final mutation boundaries', () => {
         const store = backend();
         const path = createMemoryPath(`/users/u/${'p'.repeat(9980)}`);
         const memory = item(path, 'x');
-        const formatted = formatMemoryPreview(path, memory.content, undefined, memory.updatedAt, NOW);
+        const formatted = formatMemoryPreview(path, memory.content, memory.updatedAt, NOW);
         expect(formatted).toHaveLength(10_000);
         store.list = mock(async () => ({ items: [memory] }));
         expect(await createContextBuilder({ backend: store }).loadUserMemories('u', NOW)).toBe(formatted);
@@ -113,7 +113,7 @@ describe('context builder final mutation boundaries', () => {
         const store = backend();
         const path = createMemoryPath(`/users/u/${'p'.repeat(9981)}`);
         const memory = item(path, 'x');
-        const formatted = formatMemoryPreview(path, memory.content, undefined, memory.updatedAt, NOW);
+        const formatted = formatMemoryPreview(path, memory.content, memory.updatedAt, NOW);
         expect(formatted).toHaveLength(10_001);
         store.list = mock(async () => ({ items: [memory] }));
         expect(await createContextBuilder({ backend: store }).loadUserMemories('u', NOW)).toContain('...and 1 more user memories');
@@ -203,10 +203,10 @@ describe('context builder final mutation boundaries', () => {
         const store = backend();
         const path = createMemoryPath('/users/u/exact');
         let content = '';
-        let formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+        let formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         for(let index = 0; formatted.length % 4 !== 0 && index < 4; index++) {
             content += 'x';
-            formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+            formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         }
         expect(formatted.length % 4).toBe(0);
         store.list = mock(async () => ({ items: [item(path, content)] }));
@@ -220,10 +220,10 @@ describe('context builder final mutation boundaries', () => {
         const store = backend();
         const path = createMemoryPath('/users/u/over');
         let content = '';
-        let formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+        let formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         for(let index = 0; formatted.length % 4 !== 1 && index < 4; index++) {
             content += 'x';
-            formatted = formatMemoryPreview(path, content, undefined, NOW.toISOString(), NOW);
+            formatted = formatMemoryPreview(path, content, NOW.toISOString(), NOW);
         }
         expect(formatted.length % 4).toBe(1);
         store.list = mock(async () => ({ items: [item(path, content)] }));
@@ -239,12 +239,12 @@ describe('context builder final mutation boundaries', () => {
         const firstPath = createMemoryPath('/users/u/first');
         const secondPath = createMemoryPath('/users/u/second');
         const content = 'x';
-        const first = formatMemoryPreview(firstPath, content, undefined, NOW.toISOString(), NOW);
+        const first = formatMemoryPreview(firstPath, content, NOW.toISOString(), NOW);
         let secondContent = 'x';
-        let second = formatMemoryPreview(secondPath, secondContent, undefined, NOW.toISOString(), NOW);
+        let second = formatMemoryPreview(secondPath, secondContent, NOW.toISOString(), NOW);
         for(let index = 0; (first.length + second.length) % 4 !== 0 && index < 4; index++) {
             secondContent += 'x';
-            second = formatMemoryPreview(secondPath, secondContent, undefined, NOW.toISOString(), NOW);
+            second = formatMemoryPreview(secondPath, secondContent, NOW.toISOString(), NOW);
         }
         expect((first.length + second.length) % 4).toBe(0);
         store.list = mock(async () => ({ items: [item(firstPath, content), item(secondPath, secondContent)] }));

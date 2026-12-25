@@ -318,7 +318,7 @@ async function loadEventsSection(
 
     const nowDate = new Date(now());
     const items = await contextBuilder.loadRecentEventsSince(windowMs, bootEventsLimit, nowDate);
-    return items.map(item => formatMemoryPreview(item.path, item.content, item.contentPreview, item.updatedAt, nowDate)).join('\n') || undefined;
+    return items.map(item => formatMemoryPreview(item.path, item.content, item.updatedAt, nowDate)).join('\n') || undefined;
 }
 
 /**

@@ -11,9 +11,6 @@ interface CheckpointManagerOptions {
     store: OperationalStateStore
 }
 
-/** Every Discord channel checkpoint key starts with this name prefix in the `discord` partition. */
-const CHANNEL_CHECKPOINT_PREFIX: OperationalStateKey = { owner: 'discord', name: 'channels/' };
-
 type Handled = NonNullable<DiscordChannelCheckpoint['handled']>;
 
 /**
@@ -371,6 +368,6 @@ export class CheckpointManager {
      * ```
      */
     async listAll(): Promise<DiscordChannelCheckpoint[]> {
-        return this.store.listByPrefix(CHANNEL_CHECKPOINT_PREFIX, discordChannelCheckpointSchema);
+        return this.store.listByOwner('discord', discordChannelCheckpointSchema);
     }
 }

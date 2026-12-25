@@ -17,8 +17,8 @@ describe('draft context subsections', () => {
         const now = new Date('2026-09-12T01:00:00Z');
         const updatedAt = '2026-09-12T00:00:00Z';
         const exactly100 = 'a'.repeat(100);
-        expect(formatMemoryPreview(path, exactly100, undefined, updatedAt, now).endsWith(`: ${exactly100}`)).toBe(true);
-        expect(formatMemoryPreview(path, `${exactly100}b`, undefined, updatedAt, now).endsWith(`: ${exactly100}...`)).toBe(true);
+        expect(formatMemoryPreview(path, exactly100, updatedAt, now).endsWith(`: ${exactly100}`)).toBe(true);
+        expect(formatMemoryPreview(path, `${exactly100}b`, updatedAt, now).endsWith(`: ${exactly100}...`)).toBe(true);
     });
 
     test('uses the Drafts mailbox and omits empty subsections', async () => {

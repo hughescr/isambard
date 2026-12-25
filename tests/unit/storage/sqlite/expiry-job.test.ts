@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { createTestDatabase } from '../../../helpers/sqlite-test-db';
-import { ConfigValidationError, InvariantViolationError } from '@/errors';
+import { InvariantViolationError } from '@/errors';
 import { createEpochSeconds, type EpochSeconds } from '@/storage/expiry';
 import {
     EXPIRING_TABLES,
@@ -51,6 +51,9 @@ function makeLogger(): ExpiryJobOptions['logger'] & { info: ReturnType<typeof mo
 
 const SKIPPED_TABLE_MESSAGE = 'Expiry job could not delete expired rows; continuing with the other tables';
 
+/** What a pass deletes from the seeded tables other than `memories`. */
+const DELETED_ELSEWHERE = { session_journal: 2, outbox: 2, allowlist_sagas: 2, approved_actions: 2, approved_action_admin_pings: 2, bsky_rejections: 2 };
+
 describe('createExpiryJob', () => {
     let db: Database;
     let job: ExpiryJob | undefined;
@@ -93,34 +96,14 @@ describe('createExpiryJob', () => {
         expect(logger.error).not.toHaveBeenCalled();
     });
 
-    test('visits only the tables it is given', () => {
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['bsky_rejections'], logger: makeLogger() });
-        expect(job.runOnce()).toEqual({ deleted: { bsky_rejections: 2 }, failed: [] });
-        expect(count(db, 'session_journal')).toBe(3);
-    });
-
-    test('runs its own delete in an immediate transaction', () => {
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['bsky_rejections'], logger: makeLogger() });
+    test('runs each of its own deletes in an immediate transaction, and leaves the outbox to its hook', () => {
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox: () => 0 }, logger: makeLogger() });
         const run = spyOn(db, 'run');
         job.runOnce();
-        expect(run.mock.calls).toEqual([['BEGIN IMMEDIATE'], ['DELETE FROM bsky_rejections WHERE expires_at <= ?', [NOW_SECONDS]], ['COMMIT']]);
-    });
-
-    test('requires deleteExpiredOutbox when its tables include the outbox', () => {
-        let caught: unknown;
-        try {
-            createExpiryJob({ db, now: () => NOW_MS, logger: makeLogger() });
-        } catch (error) {
-            caught = error;
-        }
-        expect(caught).toBeInstanceOf(ConfigValidationError);
-        expect((caught as ConfigValidationError).message).toStartWith('Expiry job options: ');
-        expect((caught as ConfigValidationError).context.validationErrors).toEqual([{
-            path:    'hooks.deleteExpiredOutbox',
-            message: 'required when the tables include outbox: expired outbox items are deleted through the outbox backend, which logs each one',
-        }]);
-        expect(() => createExpiryJob({ db, now: () => NOW_MS, tables: ['outbox'], hooks: {}, logger: makeLogger() })).toThrow(ConfigValidationError);
-        expect(count(db, 'outbox')).toBe(3);
+        const ownTables = ['session_journal', 'allowlist_sagas', 'approved_actions', 'approved_action_admin_pings', 'bsky_rejections', 'memories'];
+        expect(run.mock.calls as unknown[]).toEqual(ownTables.flatMap(table => [
+            ['BEGIN IMMEDIATE'], [`DELETE FROM ${table} WHERE expires_at <= ?`, [NOW_SECONDS]], ['COMMIT'],
+        ]));
     });
 
     test('passes the expired memory ids to deleteMemoryVectors inside the transaction, before the delete', () => {
@@ -129,8 +112,8 @@ describe('createExpiryJob', () => {
         const deleteMemoryVectors = mock((target: Database, ids: readonly number[]): undefined => {
             seen.push({ same: target === db, inTransaction: target.inTransaction, ids, memories: count(target, 'memories') });
         });
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['memories'], hooks: { deleteMemoryVectors }, logger: makeLogger() });
-        expect(job.runOnce().deleted).toEqual({ memories: 2 });
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox, deleteMemoryVectors }, logger: makeLogger() });
+        expect(job.runOnce().deleted.memories).toBe(2);
         expect(seen).toEqual([{ same: true, inTransaction: true, ids: expiredIds, memories: 4 }]);
         expect(expiredIds).toHaveLength(2);
     });
@@ -138,15 +121,15 @@ describe('createExpiryJob', () => {
     test('calls deleteMemoryVectors when exactly one memory has expired', () => {
         const [firstId] = db.query<{ id: number }, []>('SELECT id FROM memories WHERE expires_at <= 1699999990 ORDER BY id').all().map(row => row.id);
         const deleteMemoryVectors = mock((_target: Database, _ids: readonly number[]) => undefined);
-        job = createExpiryJob({ db, now: () => (NOW_SECONDS - 10) * 1000, tables: ['memories'], hooks: { deleteMemoryVectors }, logger: makeLogger() });
-        expect(job.runOnce().deleted).toEqual({ memories: 1 });
+        job = createExpiryJob({ db, now: () => (NOW_SECONDS - 10) * 1000, hooks: { deleteExpiredOutbox, deleteMemoryVectors }, logger: makeLogger() });
+        expect(job.runOnce().deleted.memories).toBe(1);
         expect(deleteMemoryVectors.mock.calls).toEqual([[db, [firstId]]]);
     });
 
     test('does not call deleteMemoryVectors when no memory has expired', () => {
         const deleteMemoryVectors = mock(() => undefined);
-        job = createExpiryJob({ db, now: () => (NOW_SECONDS - 100) * 1000, tables: ['memories'], hooks: { deleteMemoryVectors }, logger: makeLogger() });
-        expect(job.runOnce().deleted).toEqual({ memories: 0 });
+        job = createExpiryJob({ db, now: () => (NOW_SECONDS - 100) * 1000, hooks: { deleteExpiredOutbox, deleteMemoryVectors }, logger: makeLogger() });
+        expect(job.runOnce().deleted.memories).toBe(0);
         expect(deleteMemoryVectors).not.toHaveBeenCalled();
     });
 
@@ -155,16 +138,16 @@ describe('createExpiryJob', () => {
         const logger = makeLogger();
         job = createExpiryJob({
             db,
-            now:    () => NOW_MS,
-            tables: ['memories', 'bsky_rejections'],
-            hooks:  {
+            now:   () => NOW_MS,
+            hooks: {
+                deleteExpiredOutbox,
                 deleteMemoryVectors: () => {
                     throw failure;
                 },
             },
             logger,
         });
-        expect(job.runOnce()).toEqual({ deleted: { bsky_rejections: 2 }, failed: ['memories'] });
+        expect(job.runOnce()).toEqual({ deleted: DELETED_ELSEWHERE, failed: ['memories'] });
         expect(count(db, 'memories')).toBe(4);
         expect(db.inTransaction).toBe(false);
         expect(logger.error.mock.calls).toEqual([[{ error: failure, table: 'memories', msg: SKIPPED_TABLE_MESSAGE }]]);
@@ -177,8 +160,8 @@ describe('createExpiryJob', () => {
         const deleteMemoryVectors: DeleteMemoryVectors = (target, ids) => {
             target.run(`DELETE FROM vector_sentinel WHERE memory_id IN (${ids.join(', ')})`);
         };
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['memories'], hooks: { deleteMemoryVectors }, logger: makeLogger() });
-        expect(job.runOnce()).toEqual({ deleted: {}, failed: ['memories'] });
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox, deleteMemoryVectors }, logger: makeLogger() });
+        expect(job.runOnce()).toEqual({ deleted: DELETED_ELSEWHERE, failed: ['memories'] });
         expect(count(db, 'vector_sentinel')).toBe(4);
         expect(count(db, 'memories')).toBe(4);
     });
@@ -193,8 +176,8 @@ describe('createExpiryJob', () => {
         };
         const logger = makeLogger();
         // @ts-expect-error -- the hook must be synchronous; a promise-returning one is a type error.
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['memories'], hooks: { deleteMemoryVectors: deleteThenReturnThenable }, logger });
-        expect(job.runOnce()).toEqual({ deleted: {}, failed: ['memories'] });
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox, deleteMemoryVectors: deleteThenReturnThenable }, logger });
+        expect(job.runOnce()).toEqual({ deleted: DELETED_ELSEWHERE, failed: ['memories'] });
         expect(count(db, 'vector_sentinel')).toBe(4);
         expect(count(db, 'memories')).toBe(4);
         const [[logged]] = logger.error.mock.calls as [[{ error: unknown }]];
@@ -217,8 +200,9 @@ describe('createExpiryJob', () => {
         // @ts-expect-error -- the hook must return its count synchronously; an async one is a type error.
         const asyncOutboxHook: DeleteExpiredOutbox = () => pending;
         const logger = makeLogger();
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['outbox', 'bsky_rejections'], hooks: { deleteExpiredOutbox: asyncOutboxHook }, logger });
-        expect(job.runOnce()).toEqual({ deleted: { bsky_rejections: 2 }, failed: ['outbox'] });
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox: asyncOutboxHook }, logger });
+        const { outbox: _, ...deletedElsewhere } = DELETED_ELSEWHERE;
+        expect(job.runOnce()).toEqual({ deleted: { ...deletedElsewhere, memories: 2 }, failed: ['outbox'] });
         await pending;
         const [[logged]] = logger.error.mock.calls as [[{ error: unknown, table: string }]];
         expect(logged.table).toBe('outbox');
@@ -263,9 +247,8 @@ describe('createExpiryJob', () => {
         const logger = makeLogger();
         job = createExpiryJob({
             db,
-            now:    () => NOW_MS,
-            tables: ['outbox'],
-            hooks:  {
+            now:   () => NOW_MS,
+            hooks: {
                 deleteExpiredOutbox,
                 afterPass: () => {
                     throw failure;
@@ -273,14 +256,14 @@ describe('createExpiryJob', () => {
             },
             logger,
         });
-        expect(job.runOnce()).toEqual({ deleted: { outbox: 2 }, failed: [] });
+        expect(job.runOnce()).toEqual({ deleted: { ...DELETED_ELSEWHERE, memories: 2 }, failed: [] });
         expect(logger.error.mock.calls).toEqual([[{ error: failure, msg: 'Expiry job afterPass hook failed' }]]);
     });
 
     test('start runs a pass at once and then every hour, until stopped', () => {
         jest.useFakeTimers();
         const afterPass = mock(() => undefined);
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['outbox'], hooks: { deleteExpiredOutbox, afterPass }, logger: makeLogger() });
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox, afterPass }, logger: makeLogger() });
         job.start();
         expect(afterPass).toHaveBeenCalledTimes(1);
         expect(count(db, 'outbox')).toBe(1);
@@ -298,7 +281,7 @@ describe('createExpiryJob', () => {
     test('the hourly timer does not keep the process alive', () => {
         jest.useFakeTimers();
         const setIntervalSpy = spyOn(globalThis, 'setInterval');
-        job = createExpiryJob({ db, now: () => NOW_MS, tables: ['bsky_rejections'], logger: makeLogger() });
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox }, logger: makeLogger() });
         job.start();
         expect(setIntervalSpy).toHaveBeenCalledTimes(1);
         const handle: unknown = setIntervalSpy.mock.results[0]?.value;
@@ -308,17 +291,17 @@ describe('createExpiryJob', () => {
     test('a second start while started does nothing; start after stop starts again', () => {
         jest.useFakeTimers();
         const afterPass = mock(() => undefined);
-        job = createExpiryJob({ db, now: () => NOW_MS, intervalMs: 1000, tables: ['outbox'], hooks: { deleteExpiredOutbox, afterPass }, logger: makeLogger() });
+        job = createExpiryJob({ db, now: () => NOW_MS, hooks: { deleteExpiredOutbox, afterPass }, logger: makeLogger() });
         job.start();
         job.start();
         expect(afterPass).toHaveBeenCalledTimes(1);
-        jest.advanceTimersByTime(1000);
+        jest.advanceTimersByTime(EXPIRY_INTERVAL_MS);
         expect(afterPass).toHaveBeenCalledTimes(2);
         job.stop();
         job.stop();
         job.start();
         expect(afterPass).toHaveBeenCalledTimes(3);
-        jest.advanceTimersByTime(1000);
+        jest.advanceTimersByTime(EXPIRY_INTERVAL_MS);
         expect(afterPass).toHaveBeenCalledTimes(4);
     });
 });

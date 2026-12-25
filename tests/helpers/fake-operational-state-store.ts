@@ -2,24 +2,25 @@
  * In-memory {@link OperationalStateStore} for manager-level tests. Values are held as the JSON
  * `content` strings a real row would carry, and every read decodes through the real
  * {@link decodeOperationalState}, so corrupt-row behaviour matches production. `read`, `put` and
- * `listByPrefix` are `mock()` spies so call counts and exact arguments can be asserted.
+ * `listByOwner` are `mock()` spies so call counts and exact arguments can be asserted.
  */
 import { mock, type Mock } from 'bun:test';
-import type {
-    OperationalStateKey,
-    OperationalStateRead,
-    OperationalStateSchema,
-    OperationalStateStore
+import {
+    decodeOperationalState,
+    type OperationalStateKey,
+    type OperationalStateOwner,
+    type OperationalStateRead,
+    type OperationalStateSchema,
+    type OperationalStateStore
 } from '@/storage/operational-state';
-import { decodeOperationalState } from '@/storage/operational-state/decode';
 
 type ReadFn = (key: OperationalStateKey, schema: OperationalStateSchema<unknown>) => Promise<OperationalStateRead<unknown>>;
-type ListFn = (prefix: OperationalStateKey, schema: OperationalStateSchema<unknown>) => Promise<unknown[]>;
+type ListFn = (owner: OperationalStateOwner, schema: OperationalStateSchema<unknown>) => Promise<unknown[]>;
 
 export interface FakeOperationalStateStore extends OperationalStateStore {
-    read:         OperationalStateStore['read'] & Mock<ReadFn>
-    put:          Mock<OperationalStateStore['put']>
-    listByPrefix: OperationalStateStore['listByPrefix'] & Mock<ListFn>
+    read:        OperationalStateStore['read'] & Mock<ReadFn>
+    put:         Mock<OperationalStateStore['put']>
+    listByOwner: OperationalStateStore['listByOwner'] & Mock<ListFn>
     /** Stores raw `content` (e.g. corrupt JSON) under `key` without recording a `put` call. */
     seedRaw(key: OperationalStateKey, content: string): void
     /** Stores `value` JSON-encoded under `key` without recording a `put` call. */
@@ -44,9 +45,9 @@ export function createFakeOperationalStateStore(): FakeOperationalStateStore {
         rows.set(storageKey(key), { key, content: JSON.stringify(value) });
     }
 
-    async function listByPrefix<T>(prefix: OperationalStateKey, schema: OperationalStateSchema<T>): Promise<T[]> {
+    async function listByOwner<T>(owner: OperationalStateOwner, schema: OperationalStateSchema<T>): Promise<T[]> {
         const matching = [...rows.values()]
-            .filter(row => row.key.owner === prefix.owner && row.key.name.startsWith(prefix.name))
+            .filter(row => row.key.owner === owner)
             .toSorted((a, b) => a.key.name.localeCompare(b.key.name));
         const values: T[] = [];
         for(const row of matching) {
@@ -59,10 +60,10 @@ export function createFakeOperationalStateStore(): FakeOperationalStateStore {
     }
 
     return {
-        read:         mock(read) as unknown as FakeOperationalStateStore['read'],
-        put:          mock(put),
-        listByPrefix: mock(listByPrefix) as unknown as FakeOperationalStateStore['listByPrefix'],
-        seedRaw:      (key, content) => {
+        read:        mock(read) as unknown as FakeOperationalStateStore['read'],
+        put:         mock(put),
+        listByOwner: mock(listByOwner) as unknown as FakeOperationalStateStore['listByOwner'],
+        seedRaw:     (key, content) => {
             rows.set(storageKey(key), { key, content });
         },
         seed: (key, value) => {

@@ -42,7 +42,6 @@ describe('public numeric schema boundaries', () => {
         ['contact.displayName max', contactSchema, { ...contact, displayName: 'x'.repeat(200) }],
         ['memory.content', memoryToolItemSchema, { ...memory, content: 'x' }],
         ['memory.content max', memoryToolItemSchema, { ...memory, content: 'x'.repeat(300_000) }],
-        ['memory.contentPreview max', memoryToolItemSchema, { ...memory, contentPreview: 'x'.repeat(100) }],
     ])('accepts %s at its documented boundary', (_name, schema, value) => {
         expect(schema.safeParse(value).success).toBe(true);
     });
@@ -56,7 +55,6 @@ describe('public numeric schema boundaries', () => {
 
     test.each([
         ['memory.content over max', { ...memory, content: 'x'.repeat(300_001) }],
-        ['memory.contentPreview over max', { ...memory, contentPreview: 'x'.repeat(101) }],
     ])('rejects %s', (_name, value) => {
         expect(memoryToolItemSchema.safeParse(value).success).toBe(false);
     });

@@ -9,7 +9,8 @@ export const MAX_PROCESSED_URIS = 500;
 
 /**
  * Bluesky feed checkpoint schema.
- * Tracks the last-seen state for a feed to avoid re-processing posts.
+ * Tracks the processed posts of a feed to avoid re-processing them.
+ * Rows stored before #315 also hold a `lastIndexedAt`, which parsing drops.
  */
 export const bskyFeedCheckpointSchema = z.object({
     /** Service identifier (always 'bsky') */
@@ -18,8 +19,6 @@ export const bskyFeedCheckpointSchema = z.object({
     type:          z.literal('feed'),
     /** Feed name or sanitized AT URI */
     feedName:      z.string().min(1),
-    /** High-water mark: latest indexedAt from fetched items */
-    lastIndexedAt: z.iso.datetime().optional(),
     /** Bounded set of processed post AT URIs (FIFO-evicted at MAX_PROCESSED_URIS) */
     processedUris: z.array(z.string()),
     /** ISO 8601 timestamp when this checkpoint was last updated */
@@ -49,15 +48,14 @@ export type BskyNotificationCheckpoint = z.infer<typeof bskyNotificationCheckpoi
 
 /**
  * Bluesky direct-message checkpoint schema.
- * Tracks the last-seen state for DM conversations.
+ * Tracks the messages that Izzy has been told about.
+ * Rows stored before #315 also hold a `lastSeenSentAt`, which parsing drops.
  */
 export const bskyDmCheckpointSchema = z.object({
     /** Service identifier (always 'bsky') */
     service:             z.literal('bsky'),
     /** Checkpoint type (always 'dm') */
     type:                z.literal('dm'),
-    /** High-water mark: latest lastMessage.sentAt from candidate conversations */
-    lastSeenSentAt:      z.iso.datetime().optional(),
     /** Bounded set of processed lastMessage.id values (FIFO-evicted at MAX_PROCESSED_URIS) */
     processedMessageIds: z.array(z.string()),
     /** ISO 8601 timestamp when this checkpoint was last updated */
