@@ -336,9 +336,9 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
      * never actually surfaced.
      *
      * Submits NOTHING at all — never calls `submit` nor `appendWithoutTurn` — when there is
-     * genuinely nothing to report (no unread mail, no lost task, no events delta, and no reply
-     * sent or queued again): the acceptance criterion is "a resume boot with nothing to report ... submits
-     * no envelope", not an envelope containing only a header and a time stamp. The events mark is
+     * genuinely nothing to report (no unread mail, no channel that could not be searched, no lost
+     * task, no events delta, and no reply sent or queued again): the acceptance criterion is "a
+     * resume boot with nothing to report ... submits no envelope", not an envelope containing only a header and a time stamp. The events mark is
      * still advanced via `markEventsSeen()` in this case too — the delta was computed (and found
      * empty) either way, so there is nothing lost by moving the mark forward.
      *
@@ -353,8 +353,10 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         const overview = inboxManager.getUnreadOverview();
         // What the overview counts: a message that becomes unread during the turn is not reported by it.
         const told = inboxManager.listUnread();
+        const unsearched = inboxManager.listUnsearched();
         // Stryker disable next-line llm: InboxManager.getUnreadOverview sums filter(...).length values from zero, so totalUnread is never negative and `<= 0` is unreachable.
         const hasNothingToReport = overview.totalUnread === 0
+          && unsearched.length === 0
           && lostTasks.length === 0
           && eventsRead.events.length === 0
           && redeliveredTexts.length === 0
@@ -367,6 +369,7 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
                 now:          new Date(),
                 timezone,
                 timeHeader:   timeHeader(),
+                unsearched,
                 eventsDelta:  eventsRead.events,
                 lostTasks,
                 redelivered:  redeliveredTexts,
@@ -434,13 +437,18 @@ export async function runConductorInboxInit(params: RunConductorInboxInitParams)
         }
 
         bootSequenceStarted = true;
-        await recoveryRuntime.runBoot<ReplayableMessage>({
-            recovery,
-            deliver:         deliverUndelivered,
-            replayUnhandled: () => inboxManager.replayUnhandled(),
-            submitReplay,
-            ingressGate,
-        });
+        try {
+            await recoveryRuntime.runBoot<ReplayableMessage>({
+                recovery,
+                deliver:         deliverUndelivered,
+                replayUnhandled: () => inboxManager.replayUnhandled(),
+                submitReplay,
+                ingressGate,
+            });
+        } catch (err) {
+            // The report below does not depend on the replay.
+            logger.error({ err, msg: 'Cannot replay unanswered messages at the start: the next start has to find them' });
+        }
 
         if(!skipCatchUp) {
             try {

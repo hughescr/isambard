@@ -97,8 +97,8 @@ function fakeDiscord(history: { id: string, channelId: string }[] = []) {
     const posts: { channel: string, content: string }[] = [];
     // Runs before each post is accepted; a test replaces it to hold a post back, or to refuse it.
     const gate = { accept: async (): Promise<void> => undefined };
-    // What a search of the history rejects with; a test sets it.
-    const search: { failure?: Error } = {};
+    // What a search of the history rejects with, in every channel or only in `channel`; a test sets it.
+    const search: { failure?: Error, channel?: ChannelId } = {};
     // What the fetch of one message by its id rejects with; a test sets it.
     const unfetchable = new Map<string, Error>();
     const channelOf = (id: string) => ({
@@ -122,7 +122,7 @@ function fakeDiscord(history: { id: string, channelId: string }[] = []) {
                 if(typeof what === 'string') {
                     throw unfetchable.get(what) ?? new Error(`the test has no message ${what}`);
                 }
-                if(search.failure) {
+                if(search.failure && (search.channel ?? id) === id) {
                     throw search.failure;
                 }
                 const { before } = what;
@@ -696,6 +696,40 @@ describe('an application whose bot becomes ready', () => {
         expect(told[1]).toMatch(/Background tasks lost at restart[^#]*Index the photos/);
         expect(discord.posts).toEqual([{ channel: DM, content: 'The photos are ready' }]);
         expect(mockLogger.error.mock.calls).toContainEqual([{ err, msg: 'Cannot search for missed messages at the start: the next search has to find them' }]);
+    });
+
+    test('a start that cannot search one channel replays the others and reports, and the next start finds what is in that channel, once', async () => {
+        await build();
+        await storeChannel(GARDEN, false);
+        await becomeReady();
+        discord.say('Hello Izzy');
+        discord.say('The roses are out', 'garden');
+        await settle();
+        await rebuild();
+        discord.write('Are you there?');
+        await new SessionJournalBackend(db).append('conversation', { type: 'task_started', taskId: 'task-1', description: 'Index the photos', at: new Date(Date.now() - 60_000) });
+        Object.assign(discord.search, { failure: new Error('read ECONNRESET'), channel: DM });
+        jest.advanceTimersByTime(1000);
+        const session = await startOpening();
+        discord.say('Back again');
+        await settle();
+        session.emit(frames.init(SESSION));
+        session.emitAck(session.consumedPrompts[0]);
+        await sessionsAttached();
+
+        const told = await answerAll(session);
+        expect(told).toHaveLength(3);
+        expect(told[0]).toContain('The roses are out');
+        const live = told.find(prompt => prompt.includes('Back again'));
+        expect(live).not.toContain('Hello Izzy');
+        const report = told.find(prompt => prompt.includes('Index the photos'));
+        expect(report).toMatch(new RegExp(`Channels that could not be searched[^#]*${DM}`));
+        expect(report).not.toContain(GARDEN);
+
+        const next = await restart();
+        expect(next).toEqual([expect.stringContaining('Hello Izzy'), expect.stringContaining('You have 1 unread message across 1 channel.')]);
+        expect(next.join('')).not.toMatch(/The roses are out|Back again|could not be searched/);
+        expect(await restart()).toEqual([]);
     });
 
     test.each([

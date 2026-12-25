@@ -584,12 +584,21 @@ describe('messages found again after a restart', () => {
         });
     });
 
-    test('a network failure ends the replay and is not taken for a channel without access', async () => {
-        await receive(start(), post(0), post(0, { channelId: other }));
+    test('a channel whose search fails is skipped, is not taken for one without access, and stays unhandled', async () => {
+        const [missed, interrupted] = [post(0), post(0, { channelId: other })];
+        await receive(start(), missed, interrupted);
         const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
         messageErrors.set(general, reset);
 
-        await expect(start().replayUnhandled()).rejects.toMatchObject({ name: 'MessageFetchError', cause: reset });
+        expect(await replayedIds()).toEqual([interrupted.id]);
+        expect(mockLogger.warn.mock.calls).toEqual([[{
+            channelId: general,
+            error:     expect.objectContaining({ name: 'MessageFetchError', cause: reset }),
+            msg:       'Cannot replay unanswered messages: the search failed',
+        }]]);
+
+        messageErrors.clear();
+        expect(await replayedIds()).toEqual([missed.id, interrupted.id]);
     });
 
     describe('older than the 7 days of maxCatchUpAgeDays', () => {
