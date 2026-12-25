@@ -1179,7 +1179,9 @@ describe('createContextBuilder loading methods', () => {
             const bskyRejectionBackend = { listRejections: mock(async () => [{ type: 'dm' as const, uuid: 'order-rejection', text: 'Rejected Bluesky order marker', recipientHandles: ['other.bsky.social'], convoId: 'order-convo', reason: 'Order test', rejectedAt: '2026-03-18T09:45:00.000Z' }]) } as unknown as BskyRejectionBackend;
 
             const result = await createContextBuilder({ backend, calendarService, emailService, bskyDMService, bskyRejectionBackend }).buildPerchContext(now);
-            const orderedHeadings = ['## Current Time', '## Recent Focus', '## Recent Events', '## Calendar', '## Inbox', '## Messages You Attempted to Send (Rejected by Admin)', '## Bluesky DMs', '## Rejected Bluesky Posts/DMs'];
+            expect(result).toStartWith('## Recent Focus\n');
+            expect(result).toEndWith('Text: Rejected Bluesky order marker');
+            const orderedHeadings = ['## Recent Focus', '## Recent Events', '## Calendar', '## Inbox', '## Messages You Attempted to Send (Rejected by Admin)', '## Bluesky DMs', '## Rejected Bluesky Posts/DMs'];
             for(let index = 1; index < orderedHeadings.length; index++) {
                 expect(result.indexOf(orderedHeadings[index])).toBeGreaterThan(result.indexOf(orderedHeadings[index - 1]));
             }
@@ -1196,34 +1198,35 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, healthRegistry });
             const result = await contextBuilder.buildPerchContext();
 
-            expect(result).toContain('## Service Status');
-            expect(result).toContain('- email: offline');
-            expect(result).toContain('\n\n## Service Status\n');
+            expect(result).toBe('## Service Status\n⚠️ Some services are currently unavailable:\n- email: offline\nAll other services are operating normally.');
         });
 
-        test('omits perch service status when every service is healthy', async () => {
+        test('omits the service status when every service is healthy', async () => {
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => []);
             backend.listByLayer = mock(async () => ({ items: [] }));
             const buildStatusSummary = mock(() => undefined);
             const healthRegistry = { buildStatusSummary } as unknown as ServiceHealthRegistry;
 
-            const result = await createContextBuilder({ backend, healthRegistry }).buildPerchContext();
-
+            expect(await createContextBuilder({ backend, healthRegistry }).buildPerchContext()).toBe('');
             expect(buildStatusSummary).toHaveBeenCalledTimes(1);
-            expect(result).not.toContain('## Service Status');
-            expect(result.trim().split('\n\n')).toHaveLength(1);
         });
 
-        test('should include time header', async () => {
+        test('is empty when there is nothing to show, without a clock of its own', async () => {
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => []);
             backend.listByLayer = mock(async () => ({ items: [] }));
 
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildPerchContext();
+            expect(await createContextBuilder({ backend }).buildPerchContext()).toBe('');
+        });
 
-            expect(result).toContain('## Current Time');
+        test('fails when a memory read fails', async () => {
+            backend.getStateItemsScored = mock(async () => []);
+            backend.searchByTimeRange = mock(async () => {
+                throw new Error('database closed');
+            });
+
+            await expect(createContextBuilder({ backend }).buildPerchContext()).rejects.toThrow('database closed');
         });
 
         test('should include top 3 state memories under Recent Focus', async () => {
@@ -1466,17 +1469,6 @@ describe('createContextBuilder loading methods', () => {
             expect(result).toContain(exactContent);
         });
 
-        test('should end with trailing double newline', async () => {
-            backend.getStateItemsScored = mock(async () => []);
-            backend.searchByTimeRange = mock(async () => []);
-            backend.listByLayer = mock(async () => ({ items: [] }));
-
-            const contextBuilder = createContextBuilder({ backend });
-            const result = await contextBuilder.buildPerchContext();
-
-            expect(result).toMatch(/\n\n$/);
-        });
-
         test('should call loadRecentEvents with limit of 5', async () => {
             backend.getStateItemsScored = mock(async () => []);
             backend.searchByTimeRange = mock(async () => []);
@@ -1543,8 +1535,7 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, maxEventItemMaxChars: 100 });
             const result = await contextBuilder.buildPerchContext(now);
 
-            expect(result).not.toContain('[truncated');
-            expect(result).toContain(`/events/exact-limit.md (2h ago):\n${content}\n\n`);
+            expect(result).toBe(`## Recent Events\n/events/exact-limit.md (2h ago):\n${content}`);
         });
 
         // -------------------------------------------------------------------
@@ -1760,8 +1751,7 @@ describe('createContextBuilder loading methods', () => {
             const contextBuilder = createContextBuilder({ backend, emailService });
             const result = await contextBuilder.buildPerchContext();
 
-            expect(result).not.toContain('Messages You Attempted to Send');
-            expect(result.trim().split('\n\n')).toHaveLength(1);
+            expect(result).toBe('');
         });
 
         test.each([false, true])('reports whether more drafts exist when none on the first page can be shown (%s)', async (hasMore) => {

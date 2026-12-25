@@ -1,7 +1,6 @@
-import { describe, test, expect, afterEach, beforeEach, jest, mock, spyOn } from 'bun:test';
+import { describe, test, expect, afterEach, beforeEach, jest, mock } from 'bun:test';
 import { Settings } from 'luxon';
 import { createContextBuilder, type CalendarService } from '../../../src/agent/context-builder';
-import * as timeHeader from '../../../src/agent/time-header';
 import { CaldavAuthError, CaldavTimeoutError } from '../../../src/errors';
 import { CalendarRegistryBackend, createCalendarServerId, createLocalDate, formatCalendarContext, type CalDAVClient, type CalendarEventsResult, type CalendarServerEntry } from '../../../src/integrations/caldav';
 import { ColumnCipher } from '../../../src/storage';
@@ -168,21 +167,15 @@ describe('createContextBuilder calendar context injection', () => {
 
         describe.sequential('calendar day boundaries', () => {
             let originalZone: typeof Settings.defaultZone;
-            let restoreTimeHeader: () => void;
 
             beforeEach(() => {
                 originalZone = Settings.defaultZone;
                 Settings.defaultZone = 'UTC';
                 jest.useFakeTimers();
-                const header = spyOn(timeHeader, 'formatTimeHeader').mockReturnValue('## Current Time');
-                restoreTimeHeader = () => {
-                    header.mockRestore();
-                };
                 setupBackendMocks();
             });
 
             afterEach(() => {
-                restoreTimeHeader();
                 Settings.defaultZone = originalZone;
                 jest.useRealTimers();
             });

@@ -1,6 +1,6 @@
 /**
  * The one display-zone policy for {@link CalendarTimeRange}s, shared by the calendar context
- * formatter, the session agenda window/projection and the Discord change-list renderer.
+ * formatter and the session agenda.
  *
  * - `timed` ranges are instants; the display zone only changes how they are rendered.
  * - `floating` wall-clock times are interpreted in the display zone. A wall time that falls in a

@@ -7,7 +7,6 @@
 
 import { logger } from '@hughescr/logger';
 import pLimit from 'p-limit';
-import { formatTimeHeader } from './time-header';
 import type { BlueskyClient, BskyRejectionBackend } from '@/integrations/bsky';
 import { formatCalendarContext, formatUnparsedEventsNote, formatUnreadCalendarsNote, type CalDAVClient, type CalendarRegistryBackend, type CalendarEvent, type CalendarEventsResult, type FailedCalendarEvent, type UnreadCalendars, CaldavTimeoutError, CaldavAuthError } from '@/integrations/caldav';
 // eslint-disable-next-line @hughescr/module-boundaries/dependencies -- The perch context consumes public email display and draft-state contracts.
@@ -114,7 +113,7 @@ export interface ContextBuilder {
     /**
      * Load a user's raw calendar events for the given reference time, together with
      * what the fetch could not cover, so a gap is never taken for an empty calendar. Used by
-     * `ContextPolicy.calendarDelta` (Q12) to build the day's agenda for change detection.
+     * `ContextPolicy.calendarAgenda` (Q12) to build the day's agenda.
      * @param userId User whose registered calendar servers to fetch
      * @param now Reference time passed through to `client.getContextEvents`
      * @returns The events read, the events that could not be parsed and the calendars that could
@@ -158,9 +157,10 @@ export interface ContextBuilder {
     loadUserTimezone: (userId: string) => Promise<string | undefined>
 
     /**
-     * Build lightweight perch context with time, state, and events.
+     * Build the perch context: service health, state, events, calendar, mail and Bluesky, in that
+     * order. It holds no clock: whatever carries it, a slot envelope or a boot bundle, prints one.
      * @param now Optional reference time
-     * @returns Context prefix string for perch sessions
+     * @returns The sections that have something to show, or `''` when none has
      */
     buildPerchContext: (now?: Date) => Promise<string>
 }
@@ -671,58 +671,16 @@ class ContextBuilderImpl implements ContextBuilder {
     }
 
     async buildPerchContext(now: Date = new Date()): Promise<string> {
-        // 1. Time header (no user timezone for perch)
-        const sections: string[] = [formatTimeHeader()];
-
-        // 2. Service health status (shown early so Izzy knows which services are available)
-        const healthSection = this.#buildServiceHealthSection();
-        if(healthSection) {
-            sections.push(healthSection);
-        }
-
-        // 3. Top state memories (full content, truncated per-item)
-        const stateSection = await this.#buildPerchStateSection(now);
-        if(stateSection) {
-            sections.push(stateSection);
-        }
-
-        // 4. Recent events (all shown in full, no summarization)
-        const eventSection = await this.#buildPerchEventSection(now);
-        if(eventSection) {
-            sections.push(eventSection);
-        }
-
-        // 5. Calendar context (optional — skip if no calendar service configured)
-        const perchCalendarSection = await this.#buildPerchCalendarSection(now);
-        if(perchCalendarSection) {
-            sections.push(perchCalendarSection);
-        }
-
-        // 6. Email inbox summary (optional — skip if no email service configured)
-        const inboxSection = await this.#buildEmailInboxSection(now);
-        if(inboxSection) {
-            sections.push(inboxSection);
-        }
-
-        // 7. Rejected drafts context (outbound emails rejected by admin)
-        const rejectedDraftsSection = await this.#buildRejectedDraftSection();
-        if(rejectedDraftsSection) {
-            sections.push(rejectedDraftsSection);
-        }
-
-        // 8. Bluesky DM summary (optional — skip if no bsky service configured)
-        const bskyDMSection = await this.#buildBskyDMSection();
-        if(bskyDMSection) {
-            sections.push(bskyDMSection);
-        }
-
-        // 9. Rejected Bluesky posts/DMs (admin rejections awaiting agent review)
-        const bskyRejectedSection = await this.#buildBskyRejectedPostsSection();
-        if(bskyRejectedSection) {
-            sections.push(bskyRejectedSection);
-        }
-
-        return `${sections.join('\n\n')}\n\n`;
+        const loaded = await Promise.all([
+            this.#buildPerchStateSection(now),
+            this.#buildPerchEventSection(now),
+            this.#buildPerchCalendarSection(now),
+            this.#buildEmailInboxSection(now),
+            this.#buildRejectedDraftSection(),
+            this.#buildBskyDMSection(),
+            this.#buildBskyRejectedPostsSection(),
+        ]);
+        return [this.#buildServiceHealthSection(), ...loaded].filter(Boolean).join('\n\n');
     }
 }
 

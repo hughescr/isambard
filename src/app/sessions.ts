@@ -323,7 +323,7 @@ export interface CreateConversationConductorParams {
     /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`). */
     emailServerFactory?: () => McpServerConfig
     plugins?:            SdkPluginConfig[]
-    /** Widened past the boot bundle's own `BootContextSource` to also cover `contextPolicy`'s `stateTopSetDelta`/`markStateTopSetSeen` gate (Q9) and `calendarDelta` gate (Q12) — perch's `CreatePerchConductorParams` stays at the narrower `BootContextSource` since it has no `ContextPolicy`. */
+    /** Widened past the boot bundle's own `BootContextSource` to also cover `contextPolicy`'s `stateTopSetDelta`/`markStateTopSetSeen` gate (Q9) and `calendarAgenda` gate (Q12) — perch's `CreatePerchConductorParams` stays at the narrower `BootContextSource` since it has no `ContextPolicy`. */
     contextBuilder:      BootContextSource & StateTopSetSource & CalendarAgendaSource
     /** Q12: drives `contextPolicy.healthNote()`/`markHealthSeen()` — the `[Service health]` envelope section pushed on change. Omit to leave the gate permanently disabled (`healthNote()` always returns `undefined`), exactly like omitting `healthRegistry` from `CreateContextPolicyParams` itself. `getAll` feeds the non-volatile change-detection fingerprint; `buildStatusSummary` renders the body. */
     healthRegistry?:     Pick<ServiceHealthRegistry, 'buildStatusSummary' | 'getAll'>
@@ -816,7 +816,7 @@ export interface PerchConductorResult {
  * `boot-bundle.ts`'s perch variant), so there is nothing for a compaction to reset.
  *
  * Q12 perch decision (pinned, deliberate): this is also why perch gets none of the Discord
- * conductor's memory-tuning deltas (Q9's `stateTopSetDelta`, Q12's `calendarDelta`/`healthNote`)
+ * conductor's memory-tuning deltas (Q9's `stateTopSetDelta`, Q12's `calendarAgenda`/`healthNote`)
  * — with no `ContextPolicy` here, there is no mark/delta baseline to diff against. Perch turns
  * instead carry the FULL context every time (`buildPerchContext`: full agenda, full health, top-3
  * state — see `agent/perch/envelope.ts`'s own module doc for the fuller rationale), which is the

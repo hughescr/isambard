@@ -188,7 +188,7 @@ export {
     type StateTopSetDelta,
     type StateTopSetRead,
     type CalendarAgendaSource,
-    type CalendarDelta,
+    type CalendarAgenda,
     type HealthNote,
     DEFAULT_CALENDAR_POLL_INTERVAL_MS,
     DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS
@@ -261,15 +261,6 @@ export {
     type NotifyParams,
     type CreateNotificationBridgeParams
 } from './notification-bridge';
-
-export {
-    agendaKey,
-    agendaFingerprint,
-    diffAgenda,
-    dayWindow,
-    toAgenda,
-    type AgendaEntry
-} from './calendar-delta';
 
 export {
     createQuotaNotes,

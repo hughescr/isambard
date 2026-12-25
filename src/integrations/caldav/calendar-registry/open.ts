@@ -1,11 +1,25 @@
 import type { Database } from 'bun:sqlite';
+import { logger } from '@hughescr/logger';
 import { CalendarRegistryBackend } from './backend';
 import { encryptStoredPasswords, removePlainTextRemains } from './password-encryption';
+import { withoutUrlCredentials } from './types';
 import { ColumnDecryptionError } from '@/errors';
 import { ColumnCipher } from '@/storage';
 
 /** The registry, or why calendars are off. The reason is safe to log and to show to a user. */
 export type CalendarRegistryOutcome = { readonly registry: CalendarRegistryBackend } | { readonly registry?: undefined, readonly unavailable: string };
+
+/** Warns once about the servers whose stored URL holds a user name or password (#262). Changes nothing in the database. */
+function warnAboutUrlCredentials(db: Database): void {
+    const servers = db.query<{ scope: string, description: string, serverUrl: string }, []>(
+        'SELECT scope, description, server_url AS serverUrl FROM calendar_servers ORDER BY scope, position'
+    ).all()
+        .filter(({ serverUrl }) => withoutUrlCredentials(serverUrl) !== serverUrl)
+        .map(({ scope, description }) => ({ scope, description }));
+    if(servers.length > 0) {
+        logger.warn({ servers, msg: 'The stored URL of these calendar servers holds a user name or password in plain text; remove each server with /calendar and add it again without them' });
+    }
+}
 
 /**
  * Opens the calendar registry with the key that encrypts its passwords. Without a usable key, or
@@ -31,5 +45,6 @@ export function openCalendarRegistry(db: Database, encryptionKey: string | undef
         throw error;
     }
     removePlainTextRemains(db);
+    warnAboutUrlCredentials(db);
     return { registry: new CalendarRegistryBackend(db, cipher) };
 }

@@ -53,6 +53,18 @@ describe('CalendarRegistryBackend', () => {
         jest.useRealTimers();
     });
 
+    test('leaves a password that an older build stored in a URL out of every read, and out of the row at the next edit (#262)', async () => {
+        await backend.addServer('alice', { ...other, serverUrl: 'https://bob:marker-secret@other.example.com/', calendars: [middle, { ...last, calendarPath: 'https://bob:marker-secret@other.example.com/cal' }] });
+        const clean = { ...other, calendars: [middle, { ...last, calendarPath: 'https://other.example.com/cal' }] };
+        const stored = () => db.query('SELECT server_url, calendar_path FROM calendar_servers JOIN calendar_entries USING (scope) ORDER BY calendar_path DESC LIMIT 1').get();
+
+        expect(await backend.getAllCalendars('alice')).toEqual([clean]);
+        expect(stored()).toEqual({ server_url: 'https://bob:marker-secret@other.example.com/', calendar_path: 'https://bob:marker-secret@other.example.com/cal' });
+
+        expect(await backend.removeCalendar('alice', other.serverId, middle.calendarPath)).toBe(true);
+        expect(stored()).toEqual({ server_url: 'https://other.example.com/', calendar_path: 'https://other.example.com/cal' });
+    });
+
     test('registers a server and its ordered calendars', async () => {
         await backend.addServer('alice', other);
         expect(await backend.getUserRecord('alice')).toStrictEqual({
