@@ -10,7 +10,7 @@
  * @module agent/session/input-queue
  */
 import type { SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import { echoedUserMessageUuids } from './result-echo';
+import { echoedUserMessageUuids, sdkStartedOrigin } from './result-echo';
 import { InvariantViolationError } from '@/errors';
 
 /** A host-owned FIFO of {@link SDKUserMessage}, consumed by the Agent SDK as its prompt iterable. */
@@ -60,21 +60,21 @@ export class InputQueue {
      * A frame is claimed only when it echoes at least one uuid and every uuid it echoes is a
      * still-unclaimed `shouldQuery:false` push from this queue. A result that also names a
      * querying message is a real turn (a quiet message folded into it) and is never claimed; a
-     * result that echoes nothing (a turn the CLI started itself) is never claimed. Each uuid is
-     * claimed at most once.
+     * result that echoes nothing is never claimed. Neither is the result of a turn that the CLI
+     * started itself: a quiet message that the CLI put into such a turn gets no result of its own,
+     * and the turn's one result names it (SDK 0.3.354). No later result is waited for once one has
+     * named a message, whether it was claimed or not.
      *
      * @param frame A `result` frame read from the session this queue feeds
      * @returns `true` when `frame` is an acknowledgement and has now been claimed
      */
     claimAcknowledgement(frame: SDKResultMessage): boolean {
         const echoed = echoedUserMessageUuids(frame);
-        if(echoed.length === 0 || !echoed.every(uuid => this.pendingAcks.has(uuid))) {
-            return false;
-        }
+        const claimed = sdkStartedOrigin(frame) === undefined && echoed.length > 0 && echoed.every(uuid => this.pendingAcks.has(uuid));
         for(const uuid of echoed) {
             this.pendingAcks.delete(uuid);
         }
-        return true;
+        return claimed;
     }
 
     /**

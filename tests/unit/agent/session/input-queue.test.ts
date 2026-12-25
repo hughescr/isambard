@@ -263,6 +263,21 @@ describe('InputQueue', () => {
             expect(queue.claimAcknowledgement(echoing(turn, ack))).toBe(false);
         });
 
+        test('never claims the result of a turn that the CLI started and put the quiet message into (#263)', () => {
+            const queue = new InputQueue();
+            const ack = queue.push(userMessage('quiet', { shouldQuery: false }));
+
+            expect(queue.claimAcknowledgement({ ...echoing(ack), ...frames.taskOrigin('run-a') })).toBe(false);
+        });
+
+        test('waits no longer for the acknowledgement of a message that the result of a turn has named', () => {
+            const queue = new InputQueue();
+            const ack = queue.push(userMessage('quiet', { shouldQuery: false }));
+            queue.claimAcknowledgement({ ...echoing(ack), ...frames.taskOrigin('run-a') });
+
+            expect(queue.claimAcknowledgement(echoing(ack))).toBe(false);
+        });
+
         test('never claims a uuid this queue did not stamp', () => {
             const queue = new InputQueue();
             queue.push(userMessage('quiet', { shouldQuery: false }));

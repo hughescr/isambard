@@ -251,6 +251,18 @@ describe('createCompactionGuard', () => {
         expect(logger.error).toHaveBeenCalledWith({ reason: 'no-boundary' }, 'Compaction guard: compaction failed');
     });
 
+    it('a session that is replaced during a compaction releases the hold and reports compactionFailed(session-replaced)', async () => {
+        getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+        await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+
+        guard.onSessionReplaced();
+
+        expect(compactionFailed.mock.calls).toEqual([['session-replaced']]);
+        expect(clock.pending()).toBe(0);
+        guard.onSessionReplaced();
+        expect(compactionFailed).toHaveBeenCalledTimes(1);
+    });
+
     it('a stray success signal after a failed attempt does not erase the armed backoff', async () => {
         getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
         submitCompact.mockRejectedValueOnce(new Error('CLI refused /compact'));
@@ -285,6 +297,28 @@ describe('createCompactionGuard', () => {
         guard.onFrame(notificationFrame('error-compacting-conversation'));
 
         expect(compactionFailed.mock.calls).toEqual([['notification']]);
+    });
+
+    it('the error-compacting-conversation notification also ends a compaction that the guard did not start, without a backoff', async () => {
+        getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+
+        guard.onFrame(notificationFrame('error-compacting-conversation'));
+
+        expect(compactionFailed.mock.calls).toEqual([['notification']]);
+        await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+        expect(submitCompact).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancel drops the compaction in flight without a report, and clears the ceiling timer', async () => {
+        getContextUsage.mockResolvedValue(frames.contextUsage({ percentage: 60 }));
+        await guard.onTurnEnd({ isCurrent: () => true, isIdle: () => true });
+        expect(clock.pending()).toBe(1);
+
+        guard.cancel();
+
+        expect(clock.pending()).toBe(0);
+        guard.onFrame(frames.resultSuccess());
+        expect(compactionFailed).not.toHaveBeenCalled();
     });
 
     it('other notification keys are ignored — the guard stays in flight', async () => {

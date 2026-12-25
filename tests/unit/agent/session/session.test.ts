@@ -277,9 +277,10 @@ describe('openSession', () => {
         expect(fake.interruptCalls).toBe(1);
         expect(mockLogger.debug).toHaveBeenCalledWith({ role: 'conversation', msg: 'Session interrupt requested' });
 
-        fake.resolveInterrupt();
-        await interruptPromise;
+        const receipt = { still_queued: ['message-1'] };
+        fake.resolveInterrupt(receipt);
 
+        await expect(interruptPromise).resolves.toBe(receipt);
         expect(settled).toBe(true);
         expect(mockLogger.error).not.toHaveBeenCalled();
     });

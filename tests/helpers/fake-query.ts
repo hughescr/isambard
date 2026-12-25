@@ -53,7 +53,7 @@ export class FakeQuery implements SessionQuery {
     /** What waits for the first prompt to be read. */
     private readonly held:             QueueItem[] = [];
     private readonly waitingResolvers: ((item: QueueItem) => void)[] = [];
-    private pendingInterrupts:         { resolve: (response: SDKControlInterruptResponse) => void, reject: (error: unknown) => void }[] = [];
+    private pendingInterrupts:         { resolve: (response: SDKControlInterruptResponse | undefined) => void, reject: (error: unknown) => void }[] = [];
     private contextUsageScript:        ContextUsageSummary | Error | (() => Promise<ContextUsageSummary>) = { percentage: 0, totalTokens: 0, maxTokens: 0 };
 
     /** Push a frame the fake query "yields" to whatever is iterating it, once it has read its first prompt. */
@@ -102,6 +102,11 @@ export class FakeQuery implements SessionQuery {
 
     /** Resolve every {@link interrupt} call still pending, in the order they were made. */
     resolveInterrupt(response: SDKControlInterruptResponse = DEFAULT_INTERRUPT_RESPONSE): void {
+        this.answerInterrupt(response);
+    }
+
+    /** {@link resolveInterrupt} without a default: `undefined` is the answer of a CLI that sends no receipt. */
+    answerInterrupt(response: SDKControlInterruptResponse | undefined): void {
         const pending = this.pendingInterrupts;
         this.pendingInterrupts = [];
         for(const { resolve } of pending) {
