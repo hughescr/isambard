@@ -892,6 +892,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
     /** The one live session and its input queue. Both are set by {@link attemptOpen} and cleared by {@link retireCurrentSession}, always together. */
     let currentHandleRef: SessionHandle | undefined;
     let currentQueue: InputQueue | undefined;
+    /** The wire id of a resumed session's handshake until a result names it — see {@link restoreCostBaseline}. */
+    let unreadHandshake: string | undefined;
     let currentTurn: ActiveTurn | null = null;
     const pendingQueue: QueuedItem[] = [];
     /** Items waiting out a {@link scheduleRetry} backoff: owned by neither `currentTurn` nor `pendingQueue`, so {@link rejectAllHeld} settles them from here. */
@@ -1818,6 +1820,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
     function onFrame(frame: SDKMessage): void {
         if(frame.type === 'result') {
             sdkAtWork = false;
+            restoreCostBaseline(frame);
             const endsCurrent = endsCurrentTurn(frame);
             consumeNamedQuiet(frame, endsCurrent ? currentTurn : null);
             // A notice that was handed on had no turn of its own.
@@ -1899,8 +1902,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * first. Every `shouldQuery:false` message — this handshake and every
      * {@link Conductor.appendWithoutTurn} — gets such a result, which the handle's
      * {@link InputQueue} claims by its echoed wire uuid before it can reach {@link onFrame} (see
-     * `session.ts`); its running cost total comes back through {@link noteAcknowledgedCost},
-     * flagged as the restored baseline only when it echoes this handshake's wire uuid.
+     * `session.ts`); its running cost total is live spend, except where
+     * {@link restoreCostBaseline} takes it as the baseline.
      *
      * A `result` frame arriving before `system/init` is dropped: that is how a
      * failed resume reports itself (an `error_during_execution` result with no echo, then the
@@ -1950,12 +1953,15 @@ export function createConductor(params: CreateConductorParams): Conductor {
                     resolve(sessionId);
                     currentQueue = queue;
                     currentHandleRef = handle;
+                    unreadHandshake = outcome === 'resumed' ? handshakeUuid : undefined;
                     commitOpen(plan, outcome, sessionId, queue);
                 },
                 onAcknowledgement: (frame) => {
                     if(handle === currentHandleRef) {
                         acknowledgeQuiet(frame);
-                        noteAcknowledgedCost(frame.total_cost_usd, echoedUserMessageUuids(frame).includes(handshakeUuid));
+                        restoreCostBaseline(frame);
+                        // Live spend: the total includes subagent work that can land between turns.
+                        ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
                         sdkAtWork = false;
                         maybeStartRequestedReopen();
                     }
@@ -2041,16 +2047,20 @@ export function createConductor(params: CreateConductorParams): Conductor {
     }
 
     /**
-     * Folds the running `total_cost_usd` a `shouldQuery:false` acknowledgement of the current
-     * session carries into the ledger — never as a turn result. The handshake's acknowledgement
-     * (`restoresBaseline`) is a `cost_baseline`: the only way a resumed session's restored total
-     * (which `session_opened` zeroes) comes back before its first turn's result, so that turn is
-     * charged only its own delta and the daily cost ceiling does not re-book history. Any later
-     * acknowledgement is a `cost_update`: live spend (`total_cost_usd` includes background
-     * subagent work that can land between turns), which the ceiling books.
+     * Until the handshake of a resumed session is acknowledged, takes the running `total_cost_usd`
+     * of every result as the cost baseline: it holds what the session cost before (which
+     * `session_opened` zeroes), and the daily cost ceiling has booked that already. Before it reads
+     * the handshake, the SDK sends such a result for a task that the old process lost (#263).
+     * Whatever is dispatched for `frame` afterwards then adds nothing.
      */
-    function noteAcknowledgedCost(cumulativeUsd: number, restoresBaseline: boolean): void {
-        ledgerStore.dispatch({ type: restoresBaseline ? 'cost_baseline' : 'cost_update', cumulativeUsd, at: now() });
+    function restoreCostBaseline(frame: ResultFrame): void {
+        if(unreadHandshake === undefined) {
+            return;
+        }
+        ledgerStore.dispatch({ type: 'cost_baseline', cumulativeUsd: frame.total_cost_usd, at: now() });
+        if(echoedUserMessageUuids(frame).includes(unreadHandshake)) {
+            unreadHandshake = undefined;
+        }
     }
 
     /** The opening handshake for {@link open}: `bundle` (this attempt's {@link buildBoundedBundle}) when non-empty, else a bare open/resume marker. */

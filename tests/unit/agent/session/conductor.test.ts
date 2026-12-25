@@ -1208,6 +1208,138 @@ describe('createConductor', () => {
 
                 expect(h.ledgerStore.get().cost.cumulativeUsd).toBe(0);
             });
+
+            describe('the day total until the handshake of a resumed session is acknowledged (#263)', () => {
+                /** A harness whose ledger feeds the real cost ceiling, as in the application, and the day total. */
+                function withDayTotal(stored?: string): { h: Harness, dayTotal: () => number } {
+                    const h = build();
+                    if(stored !== undefined) {
+                        h.resumeStore.save('conversation', stored);
+                    }
+                    const ceiling = createCostCeiling({ clock: h.clock, timezone: 'UTC', ceilingUsd: 100 });
+                    h.ledgerStore.subscribe((ledger, event) => {
+                        ceiling.record(h.ledgerStore, ledger, event);
+                    });
+                    return { h, dayTotal: () => ceiling.snapshot().totalUsd };
+                }
+
+                /** One whole turn of a person in the session `instance`; its result also names the messages `alsoNamed`. */
+                async function humanTurn(h: Harness, instance: FakeQuery, totalCostUsd: number, alsoNamed: readonly SDKUserMessage[] = []): Promise<void> {
+                    const reply = h.conductor.submit(discordEnvelope(), { priority: 'urgent', requestingChannelId: createChannelId('chan-1') });
+                    await flush();
+                    const message = turnPrompts(instance).at(-1)!;
+                    instance.emit(frames.resultSuccess({ ...frames.echoOf(message), user_message_uuids: [...alsoNamed, message].map(({ uuid }) => uuid!), total_cost_usd: totalCostUsd }));
+                    await reply;
+                }
+
+                async function emitLostTask(h: Harness, instance: FakeQuery): Promise<void> {
+                    for(const frame of frames.resumeOverLostTask('sess-1', 'task-a', 0.5)) {
+                        instance.emit(frame);
+                    }
+                    await flush();
+                    await flush();
+                    expect(h.ledgerStore.get().cost.cumulativeUsd).toBe(0.5);
+                }
+
+                it('a start: what the lost task\'s empty result says was spent is not booked again, and the next turn is booked', async () => {
+                    const { h, dayTotal } = withDayTotal('sess-1');
+                    const opening = h.conductor.open();
+                    await flush();
+                    await emitLostTask(h, h.instances[0]);
+                    await opening;
+                    expect(dayTotal()).toBe(0);
+                    h.instances[0].emitAck(h.instances[0].consumedPrompts[0], { total_cost_usd: 0.5 });
+                    await flush();
+                    expect(dayTotal()).toBe(0);
+
+                    await humanTurn(h, h.instances[0], 0.75);
+                    expect(dayTotal()).toBe(0.25);
+                });
+
+                it.each([
+                    ['a crash', (h: Harness): void => { h.instances[0].fail(new Error('worker crashed')); }],
+                    ['a requested reopen', (h: Harness): void => { h.conductor.requestReopen('an identity change'); }],
+                ])('%s: the same inside one process', async (_name, takeAway) => {
+                    const { h, dayTotal } = withDayTotal();
+                    await openWith(h);
+                    await humanTurn(h, h.instances[0], 0.5);
+                    expect(dayTotal()).toBe(0.5);
+                    takeAway(h);
+                    await flush();
+                    await emitLostTask(h, h.instances[1]);
+                    expect(dayTotal()).toBe(0.5);
+
+                    h.instances[1].emitAck(h.instances[1].consumedPrompts[0], { total_cost_usd: 0.5 });
+                    await humanTurn(h, h.instances[1], 0.75);
+                    expect(dayTotal()).toBe(0.75);
+                });
+
+                it('the acknowledgement of another quiet message, which comes first, books nothing', async () => {
+                    const { h, dayTotal } = withDayTotal('sess-1');
+                    await openWith(h);
+                    h.conductor.appendWithoutTurn(notificationEnvelope());
+                    await flush();
+                    h.instances[0].emitAck(turnPrompts(h.instances[0])[0], { total_cost_usd: 0.5 });
+                    await flush();
+
+                    expect(dayTotal()).toBe(0);
+                    expect(h.ledgerStore.get().cost.cumulativeUsd).toBe(0.5);
+                });
+
+                it('a turn\'s result that also names the handshake acknowledges it', async () => {
+                    const { h, dayTotal } = withDayTotal('sess-1');
+                    await openWith(h);
+                    await humanTurn(h, h.instances[0], 0.5, [h.instances[0].consumedPrompts[0]]);
+                    expect(dayTotal()).toBe(0);
+
+                    await humanTurn(h, h.instances[0], 0.75);
+                    expect(dayTotal()).toBe(0.25);
+                });
+
+                it('every result up to the acknowledgement sets the baseline, not only the first', async () => {
+                    const { h, dayTotal } = withDayTotal('sess-1');
+                    await openWith(h);
+                    await emitLostTask(h, h.instances[0]);
+                    await humanTurn(h, h.instances[0], 0.625);
+                    expect(dayTotal()).toBe(0);
+                    h.instances[0].emitAck(h.instances[0].consumedPrompts[0], { total_cost_usd: 0.625 });
+
+                    await humanTurn(h, h.instances[0], 0.75);
+                    expect(dayTotal()).toBe(0.125);
+                });
+
+                it('a new session has no earlier cost: its first turn is booked, also before the acknowledgement', async () => {
+                    const { h, dayTotal } = withDayTotal();
+                    await openWith(h);
+                    await humanTurn(h, h.instances[0], 0.5);
+                    expect(dayTotal()).toBe(0.5);
+                });
+
+                it('a new session after a resume that failed has none either', async () => {
+                    const { h, dayTotal } = withDayTotal('sess-1');
+                    const opening = h.conductor.open();
+                    await flush();
+                    h.instances[0].fail(new Error('no resume'));
+                    await flush();
+                    h.instances[1].emit(frames.init('sess-2'));
+                    await opening;
+                    await humanTurn(h, h.instances[1], 0.5);
+                    expect(dayTotal()).toBe(0.5);
+                });
+
+                it('a new session that takes the place of a resumed one whose handshake was never acknowledged', async () => {
+                    const { h, dayTotal } = withDayTotal('sess-1');
+                    await openWith(h);
+                    h.instances[0].fail(new Error('worker crashed'));
+                    await flush();
+                    h.instances[1].fail(new Error('no resume'));
+                    await flush();
+                    h.instances[2].emit(frames.init('sess-2'));
+                    await flush();
+                    await humanTurn(h, h.instances[2], 0.5);
+                    expect(dayTotal()).toBe(0.5);
+                });
+            });
         });
     });
 

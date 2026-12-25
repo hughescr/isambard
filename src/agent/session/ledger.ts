@@ -197,16 +197,16 @@ export type LedgerEvent
       | { type: 'context_usage_polled', usage: ContextUsageSummary, at: Date }
       | { type: 'session_opened', sessionId: string, at: Date }
       /**
-       * The session's running `total_cost_usd` as reported by the bare result that acknowledges
-       * the opening `[BOOT]` handshake (`conductor.ts`'s `noteAcknowledgedCost`). Not a turn's
-       * result, so it sets only `cost.cumulativeUsd` and never closes a turn. On a resumed session
-       * it is how the restored total (which `session_opened` zeroed) comes back; the daily cost
+       * The running `total_cost_usd` of a resumed session, as reported by each result up to the one
+       * that acknowledges the opening `[BOOT]` handshake (`conductor.ts`'s `restoreCostBaseline`).
+       * It sets only `cost.cumulativeUsd` and never closes a turn. It is how the restored total
+       * (which `session_opened` zeroed) comes back; the daily cost
        * ceiling re-baselines on it rather than booking it.
        */
       | { type: 'cost_baseline', cumulativeUsd: number, at: Date }
       /**
        * The session's running `total_cost_usd` as reported by the bare result that acknowledges
-       * any LATER `shouldQuery:false` message (an append). Reduced exactly like `cost_baseline`,
+       * any `shouldQuery:false` message, or by a result that ends no turn of the host's. Reduced exactly like `cost_baseline`,
        * but it is live spend — `total_cost_usd` includes background subagent work that can land
        * between turns — so the daily cost ceiling books its delta.
        */
