@@ -463,13 +463,26 @@ describe('an application whose bot becomes ready', () => {
         mockLogger.info.mockClear();
         jest.advanceTimersByTime(3 * 3_600_000);
         await settle();
-        expect(mockLogger.info).not.toHaveBeenCalledWith(expect.anything(), 'Triggering perch time');
+        expect(mockLogger.info).not.toHaveBeenCalledWith(expect.anything(), 'Starting perch slot');
 
         await ask(conversation, 'Hello Izzy');
         conversation.emit(frames.resultSuccess({ result: 'Hello Craig' }));
         await until('the answer is posted', () => discord.posts.length === 2);
         expect(discord.posts[1]).toEqual({ channel: DM, content: 'Hello Craig' });
         expect(exit).not.toHaveBeenCalled();
+    });
+
+    test('a report of a lost session that the admin channel cannot take is logged as an error', async () => {
+        jest.spyOn(process, 'exit').mockReturnValue(undefined as never);
+        await build();
+        await becomeReady();
+        jest.spyOn(discord.client.channels, 'fetch').mockResolvedValue(null);
+        await lose(0);
+        await until('the process ends', () => jest.mocked(process.exit).mock.calls.length > 0);
+
+        expect(discord.posts).toEqual([]);
+        expect(savedAtClose!.outbox).toEqual([]);
+        expect(mockLogger.error).toHaveBeenCalledWith({ error: expect.stringContaining(ADMIN), msg: 'Could not tell the owner that a session was lost' });
     });
 
     // A hot reload stops the application and then starts the next one in this same process, so an exit here would end both.
