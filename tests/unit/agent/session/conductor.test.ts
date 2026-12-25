@@ -8323,6 +8323,29 @@ describe('createConductor', () => {
             expect(sent).toEqual([[channelOf.a, 'The photos are indexed.']]);
         });
 
+        it.each([
+            ['asks once when that message was for another channel', other, 1],
+            ['withdraws the question when that message was for the same channel', channelOf.a, 0],
+        ])('a notice seemed to go into a person\'s turn, but the task\'s own turn came and took in the next message: %s', async (_name, channelId, asked) => {
+            const { h, sent } = await openWithTasks();
+            await noticeInTurnOf(h);
+            void say(h, channelId);
+            flushMicrotasks();
+            const message = prompts(h).at(-1)!;
+            h.instances[0].emit(frames.init('sess-1'));
+            h.instances[0].emit(frames.assistantToolUse('Read', {}, 'tool-read'));
+            h.instances[0].emit(frames.assistantText('both', frames.echoOf(message)));
+            h.instances[0].emit(frames.resultSuccess({ result: 'both', ...frames.taskOrigin('run-a'), ...frames.echoOf(message) }));
+            flushMicrotasks();
+
+            waitOut(h);
+            expect(questions(h)).toHaveLength(asked);
+            answer(h, 'The photos are indexed.');
+            waitOut(h);
+            expect(questions(h)).toHaveLength(asked);
+            expect(sent).toEqual(asked === 0 ? [] : [[channelOf.a, 'The photos are indexed.']]);
+        });
+
         it('asks nothing when the message that was put into the task\'s turn was for the same channel', async () => {
             const { h, sent } = await openWithTasks();
             endTask(h, 'a');

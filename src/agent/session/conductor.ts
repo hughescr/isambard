@@ -1709,12 +1709,8 @@ export function createConductor(params: CreateConductorParams): Conductor {
         const echoed = echoedUserMessageUuids(frame);
         const namesTurn = turn?.wireUuid !== undefined && echoed.includes(turn.wireUuid);
         if(origin !== undefined && !namesTurn && isHandedOn(frame)) {
-            const notice = announcedBy(origin);
-            if(notice !== undefined) {
-                // It goes into a turn that is still to come, whatever an earlier turn seemed to do with it.
-                notice.question = undefined;
-                passOver([notice]);
-            }
+            // It goes into a turn that is still to come.
+            passOverNoticeOf(origin);
             ledgerStore.dispatch({ type: 'cost_update', cumulativeUsd: frame.total_cost_usd, at: now() });
             return undefined;
         }
@@ -1733,9 +1729,20 @@ export function createConductor(params: CreateConductorParams): Conductor {
             logger.warn({ echoed, turnId: turn.id }, 'Ignoring a result frame that answers a different message than the current turn');
             return undefined;
         }
-        const answered = origin && announcedBy(origin);
-        passOver(pendingAdoptions.filter(entry => entry === answered || entry.ahead !== undefined));
+        if(origin !== undefined) {
+            passOverNoticeOf(origin);
+        }
+        passOver(pendingAdoptions.filter(entry => entry.ahead !== undefined));
         return turn;
+    }
+
+    /** A result says where the notice of `origin` went. That counts, whatever an earlier turn seemed to do with it, so the question of that turn is withdrawn. */
+    function passOverNoticeOf(origin: SdkStartedOrigin): void {
+        const notice = announcedBy(origin);
+        if(notice !== undefined) {
+            notice.question = undefined;
+            passOver([notice]);
+        }
     }
 
     /**
