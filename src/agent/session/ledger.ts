@@ -160,7 +160,7 @@ export interface Ledger {
     /** The {@link FINISHED_TASKS_CAP} most recently finished tasks, newest last. */
     finishedTasks:    LedgerTask[]
     compaction:       'none' | 'compacting'
-    context:          { percentage: number, lastCompactionAt?: Date }
+    context:          { percentage: number }
     cost:             { cumulativeUsd: number }
     /** Subscription rate-limit utilization; absent until the first `rate_limit_event`. */
     quota?:           LedgerQuota
@@ -1084,17 +1084,8 @@ function reduceCompactionStarted(ledger: Ledger): Ledger {
     return { ...ledger, compaction: 'compacting' };
 }
 
-/** A compaction completed: back to `'none'`, stamping `lastCompactionAt`. A no-op (same reference) when none is in progress. */
-function reduceCompactionCompleted(ledger: Ledger, at: Date): Ledger {
-    // Stryker disable next-line llm: Ledger.context is a required object on every ledger (initialLedger sets it and no reducer clears it), so the added `context === undefined` disjunct is never true
-    if(ledger.compaction === 'none') {
-        return ledger;
-    }
-    return { ...ledger, compaction: 'none', context: { ...ledger.context, lastCompactionAt: at } };
-}
-
-/** A failed compaction attempt returns `compaction` to `'none'` — no `lastCompactionAt` stamp, since nothing actually compacted. */
-function reduceCompactionFailed(ledger: Ledger): Ledger {
+/** A compaction completed or failed: back to `'none'`. A no-op (same reference) when none is in progress. */
+function reduceCompactionEnded(ledger: Ledger): Ledger {
     if(ledger.compaction === 'none') {
         return ledger;
     }
@@ -1105,7 +1096,7 @@ function reduceContextUsagePolled(ledger: Ledger, { percentage }: ContextUsageSu
     if(ledger.context.percentage === percentage) {
         return ledger;
     }
-    return { ...ledger, context: { ...ledger.context, percentage } };
+    return { ...ledger, context: { percentage } };
 }
 
 /**
@@ -1167,11 +1158,9 @@ export function reduceLedger(ledger: Ledger, event: LedgerEvent): Ledger {
         case 'compaction_started': {
             return reduceCompactionStarted(ledger);
         }
-        case 'compaction_completed': {
-            return reduceCompactionCompleted(ledger, event.at);
-        }
+        case 'compaction_completed':
         case 'compaction_failed': {
-            return reduceCompactionFailed(ledger);
+            return reduceCompactionEnded(ledger);
         }
         case 'context_usage_polled': {
             return reduceContextUsagePolled(ledger, event.usage);

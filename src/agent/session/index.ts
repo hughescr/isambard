@@ -172,13 +172,6 @@ export {
 } from './compaction-guard';
 
 export {
-    createCompactionTelemetry,
-    type CompactionTelemetry,
-    type CompactionTelemetryRecord,
-    type CreateCompactionTelemetryParams
-} from './compaction-telemetry';
-
-export {
     createContextPolicy,
     type ContextPolicy,
     type CreateContextPolicyParams,
@@ -193,15 +186,6 @@ export {
     DEFAULT_CALENDAR_POLL_INTERVAL_MS,
     DEFAULT_INCOMPLETE_CALENDAR_POLL_INTERVAL_MS
 } from './context-policy';
-
-export {
-    computeTunedThreshold,
-    createCompactionThresholdTuner,
-    DEFAULT_STEP_PERCENT,
-    INTERVAL_HISTORY_WINDOW,
-    type CompactionThresholdBand,
-    type CreateCompactionThresholdTunerParams
-} from './compaction-tuner';
 
 export {
     createConductor,

@@ -14,7 +14,7 @@ import { fakeQueryFn, type FakeQuery } from '../../helpers/fake-query';
 import { FakeResumeStore } from '../../helpers/fake-resume-store';
 import * as frames from '../../helpers/sdk-frames';
 import { mockGenerateTextWithSystemPrompt, mockLogger, originalGenerateTextWithSystemPrompt } from '../../setup';
-import { DEFAULT_STEP_PERCENT, createLedgerStore, formatTimeHeader, type AttachTurnSynopsisDeps, type ContextBuilder, type DiscordQueryEnvelope, type Envelope, type LedgerEvent, type QueryEnvelope, type TimeHeaderProvider } from '@/agent';
+import { createLedgerStore, formatTimeHeader, type AttachTurnSynopsisDeps, type ContextBuilder, type DiscordQueryEnvelope, type Envelope, type LedgerEvent, type QueryEnvelope, type TimeHeaderProvider } from '@/agent';
 import * as turnSynopsisModule from '@/agent/session/turn-synopsis';
 import type { JournalEntry } from '@/agent/session/types';
 import { createChannelId, createUserId, type UserId } from '@/agent/types';
@@ -1034,75 +1034,6 @@ describe('createConversationConductor', () => {
         expect(contextPolicy.healthNote()).toBeUndefined();
     });
 
-    it('returns a compactionTelemetry subscribed to the ledgerStore, recording a compaction_started/compaction_completed pair as one completed record', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { ledgerStore, compactionTelemetry } = await createConversationConductor(h.params);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(5) });
-        ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(10) });
-
-        expect(compactionTelemetry.getRecords()).toEqual([
-            { startedAt: new Date(5), thresholdAtStart: DEFAULT_CONFIG.compactThresholdPercent, finishedAt: new Date(10) },
-        ]);
-    });
-
-    it('compactionTelemetry reads the conductor\'s live threshold at each compaction_started, not a value cached at construction', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore, compactionTelemetry } = await createConversationConductor(h.params);
-        conductor.setCompactionThresholdPercent(77);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(0) });
-
-        expect(compactionTelemetry.getRecords()).toHaveLength(1);
-        expect(compactionTelemetry.getRecords()[0].thresholdAtStart).toBe(77);
-    });
-
-    // Q11: createConversationConductor wires createCompactionThresholdTuner to the ledgerStore
-    // (and Q4's compactionTelemetry), so observed compaction intervals move the guard's live
-    // threshold once a band is configured -- and the wrapped conductor object (the `submit`
-    // spread wrapper) still exposes the change through its own getCompactionThresholdPercent.
-    it('constructs a compaction threshold tuner that adjusts the wrapped conductor\'s threshold once a band is configured', async () => {
-        const h = build({
-            config: {
-                ...DEFAULT_CONFIG,
-                compactThresholdMinPercent: 10,
-                compactThresholdMaxPercent: 90,
-                compactTargetIntervalMs:    100,
-            },
-        });
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createConversationConductor(h.params);
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-
-        // Three compaction cycles 1000ms apart -- far longer than the 100ms target -- give the
-        // tuner two observed intervals, enough to take one bounded step down.
-        for(let i = 0; i < 3; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 500) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent - DEFAULT_STEP_PERCENT);
-    });
-
-    it('with all three tuner band fields unset, the guard threshold never leaves compactThresholdPercent across many observed compactions', async () => {
-        const h = build();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createConversationConductor(h.params);
-
-        for(let i = 0; i < 5; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 1) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-    });
-
     it('wires all thirteen MCP server instances into the session\'s SDK options, correctly keyed', async () => {
         const h = build();
         jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FULL_MCP_SERVERS);
@@ -1812,71 +1743,6 @@ describe('createPerchConductor', () => {
         const result = await createPerchConductor(h.params);
 
         expect(result.ledgerStore.get().role).toBe('perch');
-    });
-
-    it('returns a compactionTelemetry subscribed to the ledgerStore, recording a compaction_started/compaction_completed pair as one completed record', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { ledgerStore, compactionTelemetry } = await createPerchConductor(h.params);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(5) });
-        ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(10) });
-
-        expect(compactionTelemetry.getRecords()).toEqual([
-            { startedAt: new Date(5), thresholdAtStart: DEFAULT_CONFIG.compactThresholdPercent, finishedAt: new Date(10) },
-        ]);
-    });
-
-    it('compactionTelemetry reads the conductor\'s live threshold at each compaction_started, not a value cached at construction', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore, compactionTelemetry } = await createPerchConductor(h.params);
-        conductor.setCompactionThresholdPercent(88);
-
-        ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(0) });
-
-        expect(compactionTelemetry.getRecords()).toHaveLength(1);
-        expect(compactionTelemetry.getRecords()[0].thresholdAtStart).toBe(88);
-    });
-
-    // Q11: createPerchConductor also wires createCompactionThresholdTuner (see the identical
-    // createConversationConductor tests above for the reasoning).
-    it('constructs a compaction threshold tuner that adjusts the conductor\'s threshold once a band is configured', async () => {
-        const h = buildPerch({
-            config: {
-                ...DEFAULT_CONFIG,
-                compactThresholdMinPercent: 10,
-                compactThresholdMaxPercent: 90,
-                compactTargetIntervalMs:    100,
-            },
-        });
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createPerchConductor(h.params);
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
-
-        for(let i = 0; i < 3; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 500) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent - DEFAULT_STEP_PERCENT);
-    });
-
-    it('with all three tuner band fields unset, the guard threshold never leaves compactThresholdPercent across many observed compactions', async () => {
-        const h = buildPerch();
-        jest.spyOn(mcpServersModule, 'createMcpServerInstances').mockReturnValue(FAKE_MCP_SERVERS);
-
-        const { conductor, ledgerStore } = await createPerchConductor(h.params);
-
-        for(let i = 0; i < 5; i += 1) {
-            ledgerStore.dispatch({ type: 'compaction_started', trigger: 'auto', at: new Date(i * 1000) });
-            ledgerStore.dispatch({ type: 'compaction_completed', at: new Date(i * 1000 + 1) });
-        }
-
-        expect(conductor.getCompactionThresholdPercent()).toBe(DEFAULT_CONFIG.compactThresholdPercent);
     });
 
     it('a fresh boot open carries the perch fresh bundle (task list and perch context) in its [BOOT] handshake, and the SessionStart callback builds nothing for startup', async () => {

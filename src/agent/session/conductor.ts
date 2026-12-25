@@ -429,9 +429,9 @@ export interface DeliverResult {
 
 /** The long-lived session conductor returned by {@link createConductor}. */
 export interface Conductor {
-    open:                          () => Promise<{ sessionId: string, resumed: boolean }>
+    open:                () => Promise<{ sessionId: string, resumed: boolean }>
     /** Opens a turn, so it takes only a {@link QueryEnvelope}: an {@link AccumulationEnvelope} belongs on {@link Conductor.appendWithoutTurn}, and an {@link AdoptedPeerEnvelope} on {@link Conductor.adoptPeerTurn} — the SDK already started that turn. */
-    submit:                        (envelope: QueryEnvelope, options: SubmitOptions) => Promise<TurnResult>
+    submit:              (envelope: QueryEnvelope, options: SubmitOptions) => Promise<TurnResult>
     /**
      * Pushes `envelope` onto the live SDK queue without opening a turn — mirrors the private
      * boot-bundle push (`pushBootBundle`). Returns `true` once the envelope is the conductor's
@@ -449,7 +449,7 @@ export interface Conductor {
      * instead would open a turn that bare result settles with an empty reply — which is why the
      * two seams take disjoint envelope contracts.
      */
-    appendWithoutTurn:             (envelope: AccumulationEnvelope, onConsumed?: () => void) => boolean
+    appendWithoutTurn:   (envelope: AccumulationEnvelope, onConsumed?: () => void) => boolean
     /**
      * Asks for a controlled close-and-resume of the live session.
      *
@@ -480,7 +480,7 @@ export interface Conductor {
      * @param reason Short human phrase for the journal, log and boot handshake (e.g. `'an
      *   identity change'`).
      */
-    requestReopen:                 (reason: string) => void
+    requestReopen:       (reason: string) => void
     /**
      * Adopts a pending wake turn synthesized from background work finishing (R2): the NEXT
      * spontaneous assistant frame — the one the SDK's own `<task-notification>` wake produces —
@@ -496,7 +496,7 @@ export interface Conductor {
      * notification): it settles as failed — so the wake delivery sends nothing — and the reopen
      * handshake tells the model the turn was cut off (#99).
      */
-    adoptWakeTurn:                 (input: { taskId: string, toolUseId: string, summary: string }) => void
+    adoptWakeTurn:       (input: { taskId: string, toolUseId: string, summary: string }) => void
     /**
      * Adopts a pending peer-message turn (session-peers block 2): the NEXT spontaneous assistant
      * frame — the one the SDK's own `<cross-session-message>` delivery produces — opens a real
@@ -522,7 +522,7 @@ export interface Conductor {
      * {@link Conductor.appendWithoutTurn} pushes. A second call before the first pending peer
      * message is consumed overwrites it and logs a warning.
      */
-    adoptPeerTurn:                 (envelope: AdoptedPeerEnvelope) => void
+    adoptPeerTurn:       (envelope: AdoptedPeerEnvelope) => void
     /**
      * Delivers `envelopeId`'s response, deduplicated against confirmed prior deliveries (P8): if
      * the delivery guard already knows this id, `send` is skipped entirely. A committed outcome
@@ -532,11 +532,11 @@ export interface Conductor {
      * append/flush that marks delivery, so a crash in that window can still cause a redelivery on
      * the next restart (see "Session journal" in `docs/architecture.md`).
      */
-    deliver:                       (envelopeId: string, send: () => Promise<SendOutcome>) => Promise<DeliverResult>
-    interruptCurrent:              (options?: InterruptCurrentOptions) => Promise<void>
-    subscribeTurn:                 (handler: (turnId: string, frame: SDKMessage) => void) => () => void
+    deliver:             (envelopeId: string, send: () => Promise<SendOutcome>) => Promise<DeliverResult>
+    interruptCurrent:    (options?: InterruptCurrentOptions) => Promise<void>
+    subscribeTurn:       (handler: (turnId: string, frame: SDKMessage) => void) => () => void
     /** A snapshot of the conductor's state; its `lifecycle` is a projection with a fixed precedence (see `currentLifecycle` in `createConductor`). */
-    status:                        () => ConductorStatus
+    status:              () => ConductorStatus
     /**
      * Ends the conductor for good; a second call while one is running is a no-op. Rejects every
      * submit still queued, waits up to `turnWaitMs` for a running turn to finish and then
@@ -545,24 +545,20 @@ export interface Conductor {
      * at the close resolves `status: 'interrupted'` with the source that first asked for an
      * interrupt, or `'shutdown'` (#120); frames the closed handle still forwards are ignored.
      */
-    shutdown:                      (options: ShutdownOptions) => Promise<void>
-    /** The compaction guard's live threshold percentage — see {@link CompactionGuard.getThresholdPercent}. */
-    getCompactionThresholdPercent: () => number
-    /** Changes the compaction guard's live threshold percentage — see {@link CompactionGuard.setThresholdPercent}. */
-    setCompactionThresholdPercent: (percent: number) => void
+    shutdown:            (options: ShutdownOptions) => Promise<void>
     /**
      * The PreCompact hook announced a compaction. Moves the ledger to `'compacting'` (holding the
      * queue until it ends); a no-op while one is already in progress — the conductor is the
      * single producer of `compaction_started`, whichever of the guard or the hook reports first.
      */
-    compactionStarted:             (trigger?: 'manual' | 'auto') => void
+    compactionStarted:   (trigger?: 'manual' | 'auto') => void
     /**
      * The PostCompact hook reported a compaction finished. Releases the compaction guard as a
      * success and ends the compaction on the ledger (journaling `compaction_completed` and
      * releasing held submits). Idempotent with the conductor's own `compact_boundary`
      * observation: whichever arrives second is a no-op.
      */
-    compactionCompleted:           () => void
+    compactionCompleted: () => void
 }
 
 /** How a caller's `submit()` promise is settled once its turn is resolved one way or another. */
@@ -1058,7 +1054,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
      * Each reducer is idempotent and the store notifies nobody on an unchanged ledger, so a second
      * start (the guard's `/compact` then the PreCompact hook) or a second completion (the
      * `compact_boundary` frame and the PostCompact hook, in either order) is invisible to every
-     * subscriber — the journal, the queue gate, telemetry and the tuner hear each fact once.
+     * subscriber — the journal and the queue gate hear each fact once.
      */
     function compactionStarted(trigger?: 'manual' | 'auto'): void {
         ledgerStore.dispatch({ type: 'compaction_started', trigger, at: now() });
@@ -1645,7 +1641,7 @@ export function createConductor(params: CreateConductorParams): Conductor {
         ledgerStore.dispatch({ type: 'sdk_frame', frame, at: now() });
         if(frame.type === 'system' && frame.subtype === 'compact_boundary') {
             // After the frame's own fold, so everything that hears of the completion (the journal,
-            // processQueue, telemetry, the tuner) sees the ledger with this frame applied. The
+            // processQueue) sees the ledger with this frame applied. The
             // guard has already released through guard.onFrame above, so compactionCompleted's
             // own guard release is a no-op here.
             compactionCompleted();
@@ -2771,7 +2767,5 @@ export function createConductor(params: CreateConductorParams): Conductor {
 
     return {
         open, submit, appendWithoutTurn, requestReopen, adoptWakeTurn, adoptPeerTurn, deliver, interruptCurrent, subscribeTurn, status, shutdown, compactionStarted, compactionCompleted,
-        getCompactionThresholdPercent: () => guard.getThresholdPercent(),
-        setCompactionThresholdPercent: (percent: number) => { guard.setThresholdPercent(percent); },
     };
 }

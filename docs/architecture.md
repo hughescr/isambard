@@ -260,7 +260,7 @@ The files are in `src/agent/session/` unless the table says otherwise.
 | Ledger | `ledger.ts` | What is happening now, computed from the SDK's frames. Presence and task board read it. |
 | Journal, recovery | `journal.ts`, `recovery.ts` | What must be known after a crash. Never used for live state. |
 | Delivery guard | `delivery-guard.ts` | A reply that is recorded as delivered is not sent again. |
-| Compaction | `compaction-guard.ts`, `compaction-tuner.ts` | The application asks for a compaction between turns, before the SDK would do it in the middle of one. |
+| Compaction | `compaction-guard.ts` | The application asks for a compaction between turns, before the SDK would do it in the middle of one. |
 | Cost ceiling | `cost-ceiling.ts` | Pauses perch when the cost of the day passes the limit. The conversation goes on. |
 | Perch driver | `src/agent/perch/perch-driver.ts` | A slot is never suspended and resumed: it finishes, is interrupted at its time limit, or is withdrawn before its turn starts. The catch-up at start is an ordinary turn too. |
 

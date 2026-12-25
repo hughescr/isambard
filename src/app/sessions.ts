@@ -28,7 +28,7 @@
  *
  * @module app/sessions
  */
-import type { HookCallbackMatcher, HookEvent, McpServerConfig, Options, SdkPluginConfig } from '@anthropic-ai/claude-agent-sdk';
+import type { HookCallbackMatcher, HookEvent, McpServerConfig, Options } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from '@hughescr/logger';
 import { createMcpServerInstances, type McpSharedDeps } from './mcp-servers';
 import { createQuotaPoller, type CreateQuotaPollerParams, type QuotaPoller } from './quota-poller';
@@ -46,8 +46,6 @@ import {
     createBootBundleBuilder,
     createBootBundleHooks,
     createCompactionHooks,
-    createCompactionTelemetry,
-    createCompactionThresholdTuner,
     createConductor,
     createContextPolicy,
     createLedgerStore,
@@ -67,7 +65,6 @@ import {
     type BootKind,
     type Clock,
     type CompactionSink,
-    type CompactionTelemetry,
     type Conductor,
     type ContextPolicy,
     type CreateBootBundleBuilderParams,
@@ -178,8 +175,8 @@ async function loadBootRecovery(
  * a shared generator let one session's Haiku call abort the other's, and a shared budget would
  * let a busy session starve the other's "working on …" line). Wired here, at construction and
  * before `open()`, so the synopsis the OTHER session reads in its ambient line never depends on
- * Discord presence being configured. Fire-and-forget for process lifetime, like the compaction
- * tuner beside it: no conductor-scoped ledgerStore subscription has a disposal path today.
+ * Discord presence being configured. Fire-and-forget for process lifetime: no
+ * conductor-scoped ledgerStore subscription has a disposal path today.
  *
  * The generator takes the identity read at construction; like before the move, it is not
  * rebuilt when the identity changes.
@@ -322,7 +319,6 @@ export interface CreateConversationConductorParams {
     mcpShared:           McpSharedDeps
     /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`). */
     emailServerFactory?: () => McpServerConfig
-    plugins?:            SdkPluginConfig[]
     /** Widened past the boot bundle's own `BootContextSource` to also cover `contextPolicy`'s `stateTopSetDelta`/`markStateTopSetSeen` gate (Q9) and `calendarAgenda` gate (Q12) — perch's `CreatePerchConductorParams` stays at the narrower `BootContextSource` since it has no `ContextPolicy`. */
     contextBuilder:      BootContextSource & StateTopSetSource & CalendarAgendaSource
     /** Q12: drives `contextPolicy.healthNote()`/`markHealthSeen()` — the `[Service health]` envelope section pushed on change. Omit to leave the gate permanently disabled (`healthNote()` always returns `undefined`), exactly like omitting `healthRegistry` from `CreateContextPolicyParams` itself. `getAll` feeds the non-volatile change-detection fingerprint; `buildStatusSummary` renders the body. */
@@ -356,7 +352,6 @@ export interface ConversationConductorResult {
     conductor:           Conductor
     ledgerStore:         LedgerStore
     contextPolicy:       ContextPolicy
-    compactionTelemetry: CompactionTelemetry
     /**
      * R1: background-task descriptions lost at restart, captured by reading `journal` HERE —
      * before this function returns, and therefore necessarily before the caller ever calls the
@@ -391,11 +386,11 @@ export interface ConversationConductorResult {
  * policy, and returns a {@link Conductor} that has NOT been opened. The caller is responsible for
  * calling `conductor.open()` when it decides opening is safe.
  * @param params See {@link CreateConversationConductorParams}.
- * @returns `{ conductor, ledgerStore, contextPolicy, compactionTelemetry, bootLostTasks }` — see {@link ConversationConductorResult}.
+ * @returns `{ conductor, ledgerStore, contextPolicy, bootLostTasks }` — see {@link ConversationConductorResult}.
  */
 export async function createConversationConductor(params: CreateConversationConductorParams): Promise<ConversationConductorResult> {
     const {
-        config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, healthRegistry,
+        config, queryFn, mcpShared, emailServerFactory, contextBuilder, healthRegistry,
         identityCache, taskListReader, journal, resumeStore, channelListProvider, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
         onThinkingContentUpdate, onSessionLost,
     } = params;
@@ -543,14 +538,6 @@ export async function createConversationConductor(params: CreateConversationCond
         return text;
     }
 
-    // Q4: structured per-compaction telemetry, fed only from this role's ledgerStore. The getter
-    // runs after construction, so it can capture the conductor declared below and read its live
-    // threshold after a later setCompactionThresholdPercent() call.
-    const compactionTelemetry = createCompactionTelemetry({
-        getThresholdPercent: () => getInnerConductor().getCompactionThresholdPercent(),
-    });
-    ledgerStore.subscribe((_ledger, event) => compactionTelemetry.record(event));
-
     const compactionSink: CompactionSink = {
         onCompactionStart: (trigger) => {
             getInnerConductor().compactionStarted(trigger);
@@ -612,7 +599,6 @@ export async function createConversationConductor(params: CreateConversationCond
             // A getter, read at every open and reopen — see BuildSessionQueryOptionsParams.
             subagentSystemPrompt: () => subagentSystemPrompt,
             mcpServers:           sessionMcpServers,
-            plugins,
             // The compaction boot-bundle hook comes first (SessionStart[0]) and is bound to THIS
             // query's cause. Fresh and restart-resume bundles go in the conductor's handshake (#98).
             hooks:                mergeHookMaps(createBootBundleHooks(async () => buildBootBundleText('compact', cause)), sharedHooks),
@@ -709,26 +695,10 @@ export async function createConversationConductor(params: CreateConversationCond
         },
     };
 
-    // Q11: nudges the guard's live threshold toward config.compactTargetIntervalMs, clamped to
-    // [compactThresholdMinPercent, compactThresholdMaxPercent] — both default to
-    // compactThresholdPercent, so with none of the three set this is a permanent no-op (see
-    // compaction-tuner.ts's module doc). Fire-and-forget for process lifetime, matching
-    // src/index.ts's own health-registry/cost-ceiling subscribers — no disposal path exists for
-    // any conductor-scoped ledgerStore subscription today.
-    createCompactionThresholdTuner({
-        ledgerStore,
-        telemetry:           compactionTelemetry,
-        config,
-        getThresholdPercent: () => conductor.getCompactionThresholdPercent(),
-        setThresholdPercent: (percent) => { conductor.setCompactionThresholdPercent(percent); },
-        clock,
-        logger,
-    });
-
     attachSessionTurnSynopsis({ conductor: innerConductor, ledgerStore, identity, clock, onThinkingContentUpdate });
 
     return {
-        conductor, ledgerStore, contextPolicy, compactionTelemetry, bootLostTasks, setWakeTurnDelivery,
+        conductor, ledgerStore, contextPolicy, bootLostTasks, setWakeTurnDelivery,
     };
 }
 
@@ -744,7 +714,6 @@ export interface CreatePerchConductorParams {
     mcpShared:           McpSharedDeps
     /** Optional email MCP server factory (see `CreateMcpServerInstancesOptions`) — a fresh instance for this session, exactly as the conversation conductor gets. Perch turns triage the inbox, so they need the same email tools (unified tool set; first perch soak 2026-09-06 found them missing). */
     emailServerFactory?: () => McpServerConfig
-    plugins?:            SdkPluginConfig[]
     contextBuilder:      BootContextSource
     identityCache:       IdentitySource
     taskListReader:      TaskListSource
@@ -772,7 +741,6 @@ export interface CreatePerchConductorParams {
 export interface PerchConductorResult {
     conductor:           Conductor
     ledgerStore:         LedgerStore
-    compactionTelemetry: CompactionTelemetry
     /**
      * Late-binds the delivery function for a settled background-work wake turn (R2) — see
      * {@link ConversationConductorResult.setWakeTurnDelivery}'s identical doc. The envelope
@@ -823,11 +791,11 @@ export interface PerchConductorResult {
  * right tradeoff for a session that runs only a handful of turns per day rather than a wrong one
  * to fix later.
  * @param params See {@link CreatePerchConductorParams}.
- * @returns `{ conductor, ledgerStore, compactionTelemetry }` — see {@link PerchConductorResult}.
+ * @returns `{ conductor, ledgerStore, setWakeTurnDelivery, slotHooks }` — see {@link PerchConductorResult}.
  */
 export async function createPerchConductor(params: CreatePerchConductorParams): Promise<PerchConductorResult> {
     const {
-        config, queryFn, mcpShared, emailServerFactory, plugins, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
+        config, queryFn, mcpShared, emailServerFactory, contextBuilder, identityCache, taskListReader, journal, resumeStore, clock, logger, ambience, crossVendorRoutes, mainModel, fallbackModel,
         onThinkingContentUpdate, onSessionLost,
     } = params;
 
@@ -897,12 +865,6 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         });
     }
 
-    // Q4: the telemetry getter runs after construction and reads the live threshold.
-    const compactionTelemetry = createCompactionTelemetry({
-        getThresholdPercent: () => getConductor().getCompactionThresholdPercent(),
-    });
-    ledgerStore.subscribe((_ledger, event) => compactionTelemetry.record(event));
-
     const compactionSink: CompactionSink = {
         onCompactionStart: (trigger) => {
             getConductor().compactionStarted(trigger);
@@ -964,7 +926,6 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
             // See createConversationConductor: read at every open and reopen, not captured here.
             subagentSystemPrompt: () => subagentSystemPrompt,
             mcpServers:           sessionMcpServers,
-            plugins,
             hooks,
             resume,
             mainModel,
@@ -1057,20 +1018,9 @@ export async function createPerchConductor(params: CreatePerchConductorParams): 
         },
     };
 
-    // Q11: see createConversationConductor's identical wiring/comment above.
-    createCompactionThresholdTuner({
-        ledgerStore,
-        telemetry:           compactionTelemetry,
-        config,
-        getThresholdPercent: () => conductor.getCompactionThresholdPercent(),
-        setThresholdPercent: (percent) => { conductor.setCompactionThresholdPercent(percent); },
-        clock,
-        logger,
-    });
-
     attachSessionTurnSynopsis({ conductor, ledgerStore, identity, clock, onThinkingContentUpdate });
 
     return {
-        conductor, ledgerStore, compactionTelemetry, setWakeTurnDelivery, slotHooks,
+        conductor, ledgerStore, setWakeTurnDelivery, slotHooks,
     };
 }

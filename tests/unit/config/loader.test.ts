@@ -854,29 +854,14 @@ describe('loadConfig - Session Config', () => {
         expect(loadConfig(makeEnv()).session.timezone).toBe(resolveTimezone());
     });
 
-    // Q11: compaction threshold tuner band inputs, all independently optional (see schemas.test.ts).
-    test('overrides compactThresholdMinPercent from SESSION_COMPACT_THRESHOLD_MIN_PERCENT', () => {
-        expect(loadConfig(makeEnv({ SESSION_COMPACT_THRESHOLD_MIN_PERCENT: '40' })).session.compactThresholdMinPercent).toBe(40);
-    });
-
-    test('leaves compactThresholdMinPercent undefined when SESSION_COMPACT_THRESHOLD_MIN_PERCENT is unset', () => {
-        expect(loadConfig(makeEnv()).session.compactThresholdMinPercent).toBeUndefined();
-    });
-
-    test('overrides compactThresholdMaxPercent from SESSION_COMPACT_THRESHOLD_MAX_PERCENT', () => {
-        expect(loadConfig(makeEnv({ SESSION_COMPACT_THRESHOLD_MAX_PERCENT: '80' })).session.compactThresholdMaxPercent).toBe(80);
-    });
-
-    test('leaves compactThresholdMaxPercent undefined when SESSION_COMPACT_THRESHOLD_MAX_PERCENT is unset', () => {
-        expect(loadConfig(makeEnv()).session.compactThresholdMaxPercent).toBeUndefined();
-    });
-
-    test('overrides compactTargetIntervalMs from SESSION_COMPACT_TARGET_INTERVAL_MS', () => {
-        expect(loadConfig(makeEnv({ SESSION_COMPACT_TARGET_INTERVAL_MS: '900000' })).session.compactTargetIntervalMs).toBe(900_000);
-    });
-
-    test('leaves compactTargetIntervalMs undefined when SESSION_COMPACT_TARGET_INTERVAL_MS is unset', () => {
-        expect(loadConfig(makeEnv()).session.compactTargetIntervalMs).toBeUndefined();
+    // #302: a deployment can still have these removed settings in its environment.
+    test.each(['40', 'not-a-number'])('ignores the removed compaction adjustment settings when they are %p', (value) => {
+        const config = loadConfig(makeEnv({
+            SESSION_COMPACT_THRESHOLD_MIN_PERCENT: value,
+            SESSION_COMPACT_THRESHOLD_MAX_PERCENT: value,
+            SESSION_COMPACT_TARGET_INTERVAL_MS:    value,
+        }));
+        expect(config).toEqual(loadConfig(makeEnv()));
     });
 
     test('overrides reopenTaskWaitMs from SESSION_REOPEN_TASK_WAIT_MS', () => {

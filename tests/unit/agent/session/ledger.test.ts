@@ -2082,13 +2082,12 @@ describe('reduceLedger: compaction', () => {
         expect(next).toBe(compacting);
     });
 
-    it('compaction_completed sets compaction to none and stamps lastCompactionAt', () => {
+    it('compaction_completed sets compaction to none and changes nothing else', () => {
         const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
 
         const ledger = reduceLedger(compacting, frozenEvent({ type: 'compaction_completed', at: T2 }));
 
-        expect(ledger.compaction).toBe('none');
-        expect(ledger.context.lastCompactionAt).toEqual(T2);
+        expect(ledger).toEqual({ ...compacting, compaction: 'none' });
     });
 
     it('compaction_completed is a no-op (same reference) when compaction is already none', () => {
@@ -2099,23 +2098,21 @@ describe('reduceLedger: compaction', () => {
         expect(next).toBe(ledger);
     });
 
-    it('an sdk_frame compact_boundary alone no longer ends a compaction or stamps lastCompactionAt', () => {
+    it('an sdk_frame compact_boundary alone does not end a compaction', () => {
         const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
 
         const ledger = reduceLedger(compacting, frozenEvent({ type: 'sdk_frame', frame: frames.compactBoundary(), at: T2 }));
 
         expect(ledger).toBe(compacting);
         expect(ledger.compaction).toBe('compacting');
-        expect(ledger.context.lastCompactionAt).toBeUndefined();
     });
 
-    it('compaction_failed returns compaction to none without stamping lastCompactionAt', () => {
+    it('compaction_failed sets compaction to none and changes nothing else', () => {
         const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
 
         const ledger = reduceLedger(compacting, frozenEvent({ type: 'compaction_failed', reason: 'timeout', at: T2 }));
 
-        expect(ledger.compaction).toBe('none');
-        expect(ledger.context.lastCompactionAt).toBeUndefined();
+        expect(ledger).toEqual({ ...compacting, compaction: 'none' });
     });
 
     it('compaction_failed is a no-op (same reference) when compaction is already none', () => {
@@ -2135,18 +2132,6 @@ describe('reduceLedger: context, session', () => {
         }));
 
         expect(ledger.context).toEqual({ percentage: 0.5 });
-    });
-
-    it('keeps the compaction timestamp when a later context usage reading changes', () => {
-        const compacting = reduceLedger(initialLedger('conversation'), frozenEvent({ type: 'compaction_started', at: T1 }));
-        const compacted = reduceLedger(compacting, frozenEvent({ type: 'compaction_completed', at: T2 }));
-
-        const ledger = reduceLedger(compacted, frozenEvent({
-            type:  'context_usage_polled', at:    T3,
-            usage: { totalTokens: 1000, maxTokens: 200_000, percentage: 0.5 },
-        }));
-
-        expect(ledger.context).toEqual({ percentage: 0.5, lastCompactionAt: T2 });
     });
 
     it('context_usage_polled is a no-op (same reference) when the percentage is unchanged', () => {

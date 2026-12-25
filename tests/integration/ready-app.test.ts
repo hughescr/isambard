@@ -13,7 +13,6 @@ import * as frames from '../helpers/sdk-frames';
 import { callSdkTool } from '../helpers/sdk-mcp-client';
 import { mockAppDatabase, TEST_APP_DB_PATH } from '../helpers/sqlite-test-db';
 import { mockLogger, mockQuery, textContent } from '../setup';
-import * as pluginLoader from '@/agent/plugin-loader';
 import { createChannelId } from '@/agent/types';
 import * as configLoader from '@/config/loader';
 import { sessionConfigSchema, type Config } from '@/config/schemas';
@@ -213,7 +212,6 @@ describe('an application whose bot becomes ready', () => {
         const openDatabase = mockAppDatabase();
         jest.spyOn(discordClientModule, 'createDiscordClient').mockReturnValue(discord.client);
         jest.spyOn(registerCommandsModule, 'registerAllCommands').mockResolvedValue(undefined);
-        jest.spyOn(pluginLoader, 'loadPlugins').mockResolvedValue([]);
         jest.spyOn(configLoader, 'loadConfig').mockReturnValue(config);
         app = await createApp();
         db = openDatabase.mock.results[0].value as Database;

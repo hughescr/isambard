@@ -1,7 +1,7 @@
 /**
  * Agent module exports
  *
- * Provides Claude agent creation, memory MCP server, context building, and plugin loading.
+ * Provides Claude agent creation, memory MCP server, and context building.
  */
 
 export { formatTimeHeader } from './time-header';
@@ -20,7 +20,6 @@ export { createMemoryMCPServer } from './memory-mcp-server';
 export type { MemorySearchVectors, MemoryKeywordSearch } from './memory-content-search';
 export type { MemoryRevisionPorts } from './memory-revision-tools';
 export { createDiscordMCPServer } from './discord-mcp-server';
-export { loadPlugins } from './plugin-loader';
 export { buildSessionSystemPrompt, type BuildSessionSystemPromptOptions, buildSubagentSystemPrompt, type BuildSubagentSystemPromptOptions } from './prompts/index.js';
 export type { EnvelopeSourceMessage, ResolvedUser, UserResolveResult, PlatformImage, AgentStreamEvent, ChannelId } from './types';
 export type { DiscordMcpChannelRegistry, DiscordMcpChannelInfo, MCPMessageSearchService, MCPDMTracker, MCPOutboundMessageSender, MCPOutboundSendResult } from './discord-ports';
