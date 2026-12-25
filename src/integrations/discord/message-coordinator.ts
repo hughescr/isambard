@@ -77,10 +77,8 @@ interface QueuedMessage {
 interface ChannelState {
     // Active processing
     activeQuery?: {
-        abortController:   AbortController
-        messages:          QueuedMessage[]
-        processingPromise: Promise<void>
-        resultCompleted:   boolean
+        abortController: AbortController
+        resultCompleted: boolean
     }
     // Messages that no run has yet; while there are any, a run or the debounce timer is active
     pendingMessages: QueuedMessage[]
@@ -233,15 +231,10 @@ export class MessageCoordinator {
         // Install ownership before invoking user code. A synchronous processor throw can run
         // catch/finally before the IIFE returns; its finally must clear this same active run.
         const abortController = new AbortController();
-        const activeQuery: NonNullable<ChannelState['activeQuery']> = {
-            abortController,
-            messages,
-            processingPromise: Promise.resolve(),
-            resultCompleted:   false,
-        };
+        const activeQuery: NonNullable<ChannelState['activeQuery']> = { abortController, resultCompleted: false };
         state.activeQuery = activeQuery;
 
-        activeQuery.processingPromise = (async () => {
+        void (async () => {
             let phase: 'processor' | 'onResponse' = 'processor';
             try {
                 const result = await this.processor(contexts, continuationContext, abortController.signal);

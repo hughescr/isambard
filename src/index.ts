@@ -971,10 +971,6 @@ async function buildAppLifecycle(registerCleanup: (step: Omit<ShutdownStep, 'onF
         // marker until the next start.
         isPerchPaused:          () => perchNotBuilt || perch?.conductor.status().lifecycle === 'failed' || costCeiling.isPaused() || quotaNotes.isPaused(),
         getLastThinkingContent: () => lastThinkingContent,
-        // Q5 / B1: the shared notification bridge's notify function — a safe no-op until
-        // notificationBridge.attachConductor() has run (above). Q6-Q8 wire the actual
-        // notification sources; this package only threads the seam through.
-        notify:                 notificationBridge.notify,
         // The session supervisor (below) opens the sessions once the bot signals readiness and
         // hands the bot the outcome; the bot only wires Discord around whichever of them opened.
         conversation,

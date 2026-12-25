@@ -21,7 +21,7 @@
  * @module integrations/discord/setup/conductor-processor
  */
 import type { Logger } from '@hughescr/logger';
-import { addAttachmentInfoToContexts } from '../attachments';
+import { withAttachmentNotes } from '../attachments';
 import type { MessageProcessor, ProcessResult } from '../message-coordinator';
 import type { DiscordMessageContext } from '../types';
 import { processAttachments, toPlatformImages } from './attachment-processing';
@@ -79,9 +79,10 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
             return emptyResult();
         }
 
-        const { images, contentAdditions } = await processAttachments(contexts);
-        const enrichedContexts = addAttachmentInfoToContexts(contexts, contentAdditions);
-        const platformImages = toPlatformImages(images);
+        // One message at a time, so that each note stands after the message that it belongs to.
+        const attached = await Promise.all(contexts.map(context => processAttachments(context)));
+        const texts = contexts.map(({ content }, index) => withAttachmentNotes(content, attached[index]!.contentAdditions));
+        const platformImages = toPlatformImages(attached.flatMap(({ images }) => images));
 
         // Gap 1/4 (timezone): every envelope stamp and time header uses the AUTHOR's own zone —
         // resolveTimezone's fallback (server zone) only kicks in when nothing is stored for them.
@@ -121,7 +122,7 @@ export function createConductorProcessor(params: CreateConductorProcessorParams)
         // The coordinator merges the messages of one channel that wait together into one batch. The
         // turn carries all their texts, and the ids of the first message, which is the one answered.
         const envelope = buildDiscordEnvelope({
-            messages:        [{ messageId: first.messageId, content: enrichedContexts.map(context => context.content).join('\n\n') }],
+            messages:        [{ messageId: first.messageId, content: texts.join('\n\n') }],
             authorId:        first.userId,
             channelId:       first.channelId,
             ...names,

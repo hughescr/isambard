@@ -935,8 +935,8 @@ describe('createDiscordBot', () => {
             await expect(bot.stop()).rejects.toBe(firstError);
             const messages = warn.mock.calls.map(call => (call[0] as { msg?: string }).msg);
             expect(messages).toContain('Coordinator stop failed during bot shutdown');
-            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Tool tracking unsubscribe', 'Channel tracking unsubscribe', 'Presence manager stop']) {
-                expect(messages).toContain(`${phase} failed after an earlier bot shutdown error`);
+            for(const phase of ['Perch scheduler stop', 'Perch driver stop', 'Ingress gate stop', 'Question registry stop', 'Ledger presence unsubscribe', 'Task board stop', 'Tool and channel tracking unsubscribe', 'Presence manager stop']) {
+                expect(messages.filter(message => message === `${phase} failed after an earlier bot shutdown error`)).toHaveLength(1);
             }
         });
     });
@@ -1109,12 +1109,11 @@ describe('createDiscordBot', () => {
             await triggerReady(client);
             await bot.stop();
 
-            // The tool-tracking ring buffer, the channel-tracking ring buffer and the task board
-            // all subscribe to the same underlying ledger store, so the fake's shared unsubscribe
-            // fires three times — after conductor.shutdown in every case.
-            expect(callOrder).toEqual(['coordinator.stop', 'conductor.shutdown', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe']);
+            // The tracking of recent tools and channels and the task board subscribe to the same
+            // ledger store, so the fake's shared unsubscribe fires twice, after conductor.shutdown.
+            expect(callOrder).toEqual(['coordinator.stop', 'conductor.shutdown', 'ring-buffer unsubscribe', 'ring-buffer unsubscribe']);
             expect(info).toHaveBeenCalledWith({ msg: 'Coordinator stopped' });
-            expect(ledgerUnsubscribe).toHaveBeenCalledTimes(3);
+            expect(ledgerUnsubscribe).toHaveBeenCalledTimes(2);
         });
 
         test('stop() releases the tool and channel tracking subscriptions of every ledger, conversation first, in order', async () => {
@@ -1141,7 +1140,7 @@ describe('createDiscordBot', () => {
 
             await bot.stop();
 
-            expect(callOrder).toEqual(['conversation', 'perch', 'conversation', 'perch']);
+            expect(callOrder).toEqual(['conversation', 'perch']);
         });
 
         test('stop() throws a ShutdownError for a failure that is not an Error, and logs what failed', async () => {

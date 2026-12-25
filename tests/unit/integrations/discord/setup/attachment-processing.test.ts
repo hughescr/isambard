@@ -1,6 +1,6 @@
 /**
  * Tests for attachment-processing.ts — `processAttachments` fetches image attachments and saves
- * non-image attachments for a batch of Discord message contexts.
+ * non-image attachments of one Discord message.
  */
 import { describe, test, expect, afterEach, spyOn } from 'bun:test';
 import { mockLogger } from '../../../../setup';
@@ -34,22 +34,13 @@ describe('processAttachments', () => {
         };
     }
 
-    test('returns empty media for an empty context batch without invoking either persistence boundary', async () => {
-        const fetchImages = spyOn(attachmentsModule, 'fetchImages');
-        const save = spyOn(attachmentsModule, 'saveNonImageAttachment');
-
-        await expect(processAttachments([])).resolves.toEqual({ images: [], contentAdditions: [] });
-
-        expect(fetchImages).not.toHaveBeenCalled();
-        expect(save).not.toHaveBeenCalled();
-    });
-
-    test('returns empty media when every context has no attachments and does not invoke either persistence boundary', async () => {
+    test.each([['an empty list of', []], ['no', undefined]])('returns empty media for a message with %s attachments and does not invoke either persistence boundary', async (_what, attachments) => {
         mockLogger.info.mockClear();
         const fetchImages = spyOn(attachmentsModule, 'fetchImages');
         const save = spyOn(attachmentsModule, 'saveNonImageAttachment');
+        spies.push(fetchImages, save);
 
-        await expect(processAttachments([context('message-1', []), context('message-2', undefined)])).resolves.toEqual({ images: [], contentAdditions: [] });
+        await expect(processAttachments(context('message-1', attachments))).resolves.toEqual({ images: [], contentAdditions: [] });
 
         expect(fetchImages).not.toHaveBeenCalled();
         expect(save).not.toHaveBeenCalled();
@@ -71,7 +62,7 @@ describe('processAttachments', () => {
             })
         );
 
-        const result = await processAttachments([context('first-message', [image, video]), context('second-message', [document])]);
+        const result = await processAttachments(context('first-message', [image, video, document]));
 
         expect(attachmentsModule.fetchImages).toHaveBeenCalledWith([image]);
         expect(attachmentsModule.saveNonImageAttachment).toHaveBeenNthCalledWith(1, video, process.cwd(), 'first-message');
@@ -98,7 +89,7 @@ describe('processAttachments', () => {
                 : { localPath: '/tmp/saved.csv', originalFilename: 'saved.csv', contentType: 'text/csv', size: 50 };
         }));
 
-        await expect(processAttachments([context('message-1', [missing, saved])])).resolves.toEqual({
+        await expect(processAttachments(context('message-1', [missing, saved]))).resolves.toEqual({
             images: [], contentAdditions: ['[Attached file: /tmp/saved.csv (text/csv, 50B)]'],
         });
 
@@ -111,7 +102,7 @@ describe('processAttachments', () => {
         spies.push(spyOn(attachmentsModule, 'saveNonImageAttachment').mockResolvedValue(null));
         mockLogger.info.mockClear();
 
-        await processAttachments([context('message-1', [document])]);
+        await processAttachments(context('message-1', [document]));
 
         expect(mockLogger.info).not.toHaveBeenCalled();
     });
@@ -122,7 +113,7 @@ describe('processAttachments', () => {
             localPath: '/tmp/weird.bin', originalFilename: 'weird.bin', contentType: 'application/x-video/octet-stream', size: 10,
         }));
 
-        const result = await processAttachments([context('message-1', [weird])]);
+        const result = await processAttachments(context('message-1', [weird]));
 
         expect(result.contentAdditions).toEqual(['[Attached file: /tmp/weird.bin (application/x-video/octet-stream, 10B)]']);
     });
@@ -134,7 +125,7 @@ describe('processAttachments', () => {
         const failureB = { filename: 'b.png', contentType: 'image/png', size: 1, error: 'refused' };
         spies.push(spyOn(attachmentsModule, 'fetchImages').mockResolvedValue({ images: [], failures: [failureA, failureB] }));
 
-        const result = await processAttachments([context('message-1', [image1, image2])]);
+        const result = await processAttachments(context('message-1', [image1, image2]));
 
         expect(result.contentAdditions).toEqual([
             '[Image fetch failed: a.png - timeout]',
@@ -149,7 +140,7 @@ describe('processAttachments', () => {
         const attB = { filename: 'b.png', contentType: 'image/png', url: 'https://example.test/b.png', size: 1 };
         spies.push(spyOn(attachmentsModule, 'fetchImages').mockResolvedValue({ images: [imgA, imgB], failures: [] }));
 
-        const result = await processAttachments([context('message-1', [attA, attB])]);
+        const result = await processAttachments(context('message-1', [attA, attB]));
 
         expect(result.images).toEqual([imgA, imgB]);
     });
@@ -165,6 +156,6 @@ describe('processAttachments', () => {
             return { localPath: '/tmp/first.txt', originalFilename: 'first.txt', contentType: 'text/plain', size: 10 };
         }));
 
-        await expect(processAttachments([context('message-1', [first, second])])).rejects.toThrow(saveError);
+        await expect(processAttachments(context('message-1', [first, second]))).rejects.toThrow(saveError);
     });
 });

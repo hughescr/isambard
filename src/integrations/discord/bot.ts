@@ -38,7 +38,7 @@ import { setupReconnectCatchUp } from './setup/reconnect-catchup';
 import { createWakeTurnDelivery } from './setup/wake-delivery';
 import { setupTaskBoard } from './task-board/setup';
 import { createUserId, type ChannelId, type ExchangeSpeaker, type RecentMessage } from './types';
-import { type QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type ConversationSession, type PerchSession, type LedgerStore, type Clock, type Shutdown, type NotifyFn, type NotificationBridge, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
+import { type QuestionRegistry, AnswerClassifier, classifyWithHaiku, createTaskListReader, LiveSignals, systemClock, type PerchDriver, type PerchScheduler, type PerchConfig, type ContextBuilder, type ActivityLogger, type RecentTool, type RecentChannel, type ConversationSession, type PerchSession, type LedgerStore, type Clock, type Shutdown, type NotificationBridge, type SessionOpenOutcome, type BootRecoveryAdapter, type BootRecoveryRuntime } from '@/agent';
 import {
     DEFAULT_TASK_BOARD_CONFIG,
     BSKY_BUTTON_PREFIXES,
@@ -233,15 +233,6 @@ export interface DiscordBotOptions {
      * feeds it from both conductor factories' `onThinkingContentUpdate`.
      */
     getLastThinkingContent?: () => string | undefined
-
-    /**
-     * Optional Q5/B1 shared notification bridge `notify` function (see
-     * `agent/session/notification-bridge.ts`). A safe no-op until the composition root
-     * (`src/index.ts`) attaches the real conductor to the bridge. Not yet consumed inside this
-     * file — Q6-Q8 land the notification sources that will call it; this field only threads the
-     * seam through the composition root.
-     */
-    notify?: NotifyFn
 
     /**
      * R2: the shared notification bridge (see `agent/session/notification-bridge.ts`), threaded in
@@ -1092,9 +1083,7 @@ export function createDiscordBot(options: DiscordBotOptions): DiscordBot {
             await runBotStopStep('Ledger presence unsubscribe', () => unsubscribeLedgerPresence?.(), recordFailure);
             await runBotStopStep('Task board stop', () => stopTaskBoard?.(), recordFailure);
             // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Tool tracking unsubscribe', unsubscribeTracking, recordFailure);
-            // Stryker disable next-line AwaitDrop: unsubscribeTracking is a synchronous `() => void`, so runBotStopStep runs it (and any recordFailure) before returning; the await only skips a microtask.
-            await runBotStopStep('Channel tracking unsubscribe', unsubscribeTracking, recordFailure);
+            await runBotStopStep('Tool and channel tracking unsubscribe', unsubscribeTracking, recordFailure);
             // Perch scheduler/driver are already stopped above, before sessionShutdown.run() — see
             // that comment.
             // Stop presence manager if it exists
